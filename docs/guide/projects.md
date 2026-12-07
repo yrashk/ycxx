@@ -15,6 +15,9 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `ycxx build app --watch` to rebuild after workspace edits.
 - An unknown field in `build.ycxx` points at the field name and suggests a replacement when
   there is one clear match among that target's fields.
+- A failed native link reports each linker error. In the interactive trace, select the `Link`
+  event for a fresh failure or the `WorkspaceBuild` event when the build reuses that result.
+  In interactive watch, press `g` for the latest request and its diagnostics.
 - A publication error identifies the target and the output path that failed. If a directory
   occupies the executable path, move it aside and run the build again.
 
@@ -49,6 +52,10 @@ can be compared with the checkout and rendered as a standalone HTML report.
 - Use `ycxx show app --format=html` to follow resolved library and named artifact dependencies
   back to their declarations.
 - Add `--against before.json` to compare dependency counts with a saved JSON plan.
+- If library dependencies form a cycle, the report identifies the dependency that closes it and
+  lists the dependencies that lead back to it. It underlines an authored `deps` entry when its
+  location is available. Select the `ProjectPlan` error in the interactive trace to see those
+  locations in color.
 
 ### The HTML report
 
@@ -68,6 +75,11 @@ Generators and witnesses can use `target_triple()` and `host_triple()` in `args`
 `environment` to pass canonical triples to the tool.
 
 ## Generators and host tools
+
+A generator must leave a separate regular file for each declared output. When a generator runs
+after planning, a collection failure names the required output and points to its filename in
+`build.ycxx` when it can locate the written value. If two declarations resolve to the same file,
+the diagnostic identifies both.
 
 A generator can take the executable output of a `cpp.host_executable` rule as an input. ycxx
 builds the tool for the host even when the app targets another platform.

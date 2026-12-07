@@ -68,6 +68,7 @@ struct DeclSpec {
   NameId class_name{};
   u32 class_at = 0;
   bool defined_local_type = false;  // a local class or enumeration specifier
+  bool anonymous_union_variable = false;
   bool ok = true;
 };
 
@@ -809,8 +810,10 @@ public:
   struct LocalType {
     std::optional<QualType> type;
     u32 end = 0;
+    bool anonymous_union_variable = false;
   };
   std::function<std::optional<LocalType>(u32)> define_class, define_enum;
+  bool in_typedef_linkage_class = false;
 
   // decl-specifier-seq ([dcl.spec.general]) with the simple-type-specifiers of [dcl.type.simple],
   // class names and elaborated-type-specifiers ([dcl.type.elab]), and the cv-qualifiers.
@@ -1119,6 +1122,7 @@ public:
             }
             cls = *local->type;
             d.defined_local_type = true;
+            d.anonymous_union_variable = local->anonymous_union_variable;
             continue;
           }
         }
@@ -1888,8 +1892,12 @@ public:
     Tk k = kind(ahead);
     return lex::is_punctuator(k) && overloadable(k) ? lex::spelling(k) : std::string_view{};
   }
-  // A name in an id-expression, including the punctuator part of an ordinary operator-function-id.
+  // A name in an id-expression, including ordinary and allocation operator-function-ids.
   std::optional<NameId> expression_id(std::string_view operator_suffix) {
+    if (allocation_operator_ahead()) {
+      bump();  // operator
+      return s_->ins().names.intern(allocation_operator_name());
+    }
     if (operator_suffix.empty()) return lookup_id();
     bump();  // operator
     bump();
@@ -6036,6 +6044,7 @@ public:
       }
     }
 
+    const u32 initializer_at = pos();
     std::unique_ptr<sema::Braced> braces;
     std::optional<std::vector<Ex>> args;
     if (is(Tk::l_brace)) {
@@ -6067,12 +6076,14 @@ public:
       }
       std::vector<Ex> given = args ? *args : std::vector<Ex>{};
       const auto form = braces ? sema::Construction::direct_list : sema::Construction::direct;
-      auto t = s_->deduce_class_type(templ, std::move(given), braces.get(), form, begin);
+      const u32 initializer = braces ? braces->begin : args ? initializer_at : begin;
+      auto t = s_->deduce_class_type(templ, std::move(given), braces.get(), form, initializer, pos());
       if (!t) return {NodeId::none, begin, pos()};
       type = s_->types().add_cv(*t, sema::Types::cv(*type));
     }
     Ex result = bound ? s_->new_array(*type, *bound, literal_arithmetic_bound, args, braces.get(), begin, pos(), placement)
-                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement);
+                      : s_->new_object(*type, args, braces.get(), begin, pos(), placement,
+                                       r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) record_written_new(result, *type, bound, placement, args, braces.get());
     return result;
   }
@@ -6106,7 +6117,8 @@ public:
       bump();
     }
     Ex operand = cast_expression();
-    Ex result = array ? s_->delete_array(operand, begin, pos()) : s_->delete_object(operand, begin, pos());
+    Ex result = array ? s_->delete_array(operand, begin, pos())
+                      : s_->delete_object(operand, begin, pos(), r_->tokens[begin_ + begin].kind == Tk::coloncolon);
     if (writing_constraint_atom_ && result.ok()) {
       const auto written = written_atom(operand);
       if (written != ConstId::none) {
@@ -6300,6 +6312,19 @@ public:
     if (writing_constraint_atom_ && result.ok())
       written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenBuiltin{name}));
     return result;
+  }
+
+  // `__builtin_convertvector(assignment-expression, type-id)` (docs/EXTENSIONS.md).
+  Ex convertvector_expression(u32 begin) {
+    bump();  // builtin name
+    bump();  // '('
+    Unangle unangle{angle_};
+    Ex source = assignment_expression();
+    if (!expect(Tk::comma)) return {NodeId::none, begin, pos()};
+    const u32 type_at = pos();
+    const auto destination = type_id();
+    if (!destination || !expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
+    return s_->convert_vector(source, *destination, begin, pos(), type_at);
   }
 
   // [support.types.layout]: a type-id and a direct non-static data member.
@@ -6787,6 +6812,7 @@ public:
           return {r.id, begin, pos(), r.info};
         }
       if (kind(1) == Tk::l_paren && s_->builtin_bit_cast(n)) return bit_cast_expression(begin);
+      if (kind(1) == Tk::l_paren && s_->builtin_convertvector(n)) return convertvector_expression(begin);
       if (kind(1) == Tk::l_paren && s_->builtin_offsetof(n)) return offsetof_expression(begin);
       // A type-testing built-in, `__is_same(T, U)` (docs/EXTENSIONS.md).
       if (kind(1) == Tk::l_paren)
@@ -7002,7 +7028,7 @@ public:
         }
         return s_->name_expr(*n, begin, pos(), is(Tk::l_paren));
       }
-      if (allocation_operator_ahead()) return allocation_function_id(begin);
+      if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
     case Tk::kw_typeid:
@@ -7020,10 +7046,12 @@ public:
       return {NodeId::none, begin, begin};
     }
   }
-  Ex allocation_function_id(u32 begin) {
+  // `operator new` and the like after `::` (`unqualified` false), which names the global
+  // functions, or alone, which unqualified lookup finds, in a class scope first.
+  Ex allocation_function_id(u32 begin, bool unqualified = false) {
     bump();  // operator
     const auto name = allocation_operator_name();
-    return s_->allocation_name_expr(name, begin, pos());
+    return s_->allocation_name_expr(name, begin, pos(), unqualified, is(Tk::l_paren));
   }
 
   static bool simple_type_keyword(Tk k) {
@@ -7143,7 +7171,7 @@ public:
         } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    auto t = s_->deduce_class_type(templ, args, list.get(), form, open);
+    auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
     if (list) {
       Ex r = s_->list_init(*t, *list);
@@ -7321,9 +7349,10 @@ public:
     if (keyword) ++next;
     std::string_view suffix;
     if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    const bool allocation_operator = s && allocation_operator_ahead(next);
     const bool dependent_conversion = before_lambda_front_attributes && s && s->type && !keyword &&
                                       conversion_id_ahead(next) && s_->types().is_dependent(*s->type);
-    if (!s || (suffix.empty() && !lookup_id_ahead(next) && !dependent_conversion)) {
+    if (!s || (suffix.empty() && !allocation_operator && !lookup_id_ahead(next) && !dependent_conversion)) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
       } else {
@@ -7343,7 +7372,7 @@ public:
       return s_->dependent_node({}, begin, pos(), std::nullopt, ast::ValueCategory::lvalue);
     }
     u32 name_at = pos();
-    bool operator_name = !suffix.empty() || literal_operator_ahead();
+    bool operator_name = allocation_operator || !suffix.empty() || literal_operator_ahead();
     auto name = expression_id(suffix);
     if (!name) return {NodeId::none, begin, pos()};
     if (ambiguous_namespace && in_integral_template_default_ && is(Tk::l_paren)) {
@@ -7692,6 +7721,14 @@ public:
       skip_to_brace_end_of_lambda();
       return Ex{NodeId::none, spec.begin, pos()};
     };
+    if (expansion_body_ != ExpansionBody::none) {
+      s_->diag(spec.begin, Diag::expansion_entity_unsupported);
+      return fail();
+    }
+    if (in_typedef_linkage_class) {
+      s_->diag(spec.begin, Diag::typedef_linkage_class_lambda);
+      return fail();
+    }
     // lambda-capture ([expr.prim.lambda.capture]): a capture-default, then captures.
     if (!is(Tk::r_square)) spec.has_capture = true;
     if ((is(Tk::equal) || is(Tk::amp)) && (kind(1) == Tk::comma || kind(1) == Tk::r_square)) {
@@ -8095,8 +8132,10 @@ public:
     case Tk::kw_try: return try_statement();
     case Tk::kw_asm: return asm_declaration();
     case Tk::kw_co_return: return co_return_statement();
-    case Tk::kw_contract_assert:
     case Tk::kw_template:
+      if (kind(1) == Tk::kw_for) return expansion_statement();
+      [[fallthrough]];
+    case Tk::kw_contract_assert:
       unsupported(begin);
       skip_statement();
       return {NodeId::none, begin, pos()};
@@ -8114,7 +8153,8 @@ public:
       NameId n = name_of(tok());
       bump();
       bump();
-      s_->define_label(n, begin, maybe_unused);
+      if (expansion_body_ != ExpansionBody::none) s_->diag(begin, Diag::expansion_entity_unsupported);
+      else s_->define_label(n, begin, maybe_unused);
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
@@ -8258,7 +8298,7 @@ public:
   // `if constexpr ( condition ) statement else statement` ([stmt.if]/2): the condition is a
   // constant expression contextually converted to bool. While it is value-dependent (a template's
   // definition) both branches are analysed; otherwise only the one it selects is the statement.
-  // In an instantiation the other, discarded, branch is not instantiated: its tokens are skipped.
+  // In a template or expansion instance the discarded branch is not instantiated.
   // Outside templates it is checked, but neither emits code nor demands anything.
   Ex if_constexpr(u32 begin) {
     bump();  // constexpr
@@ -8294,7 +8334,7 @@ public:
                       begin, pos());
     }
     auto discarded = [&] {
-      if (s_->instantiating()) return skip_substatement();
+      if (s_->instantiating() || expansion_body_ == ExpansionBody::instance) return skip_substatement();
       std::size_t n = s_->demands.size();
       // Its return statements deduce nothing: a discarded statement's are not used ([stmt.if]/2).
       ++s_->no_return_deduction;
@@ -8335,6 +8375,7 @@ public:
     };
     if (u32 n = past_attributes(0); n != 0)
       for (u32 j = 0; j < n; ++j) bump();
+    if (is(Tk::kw_template) && kind(1) == Tk::kw_for) bump();
     // A labeled statement: past its labels ([stmt.label]).
     if ((is(Tk::identifier) || is(Tk::kw_default)) && kind(1) == Tk::colon) {
       bump();
@@ -8544,14 +8585,15 @@ public:
     if (!expect(Tk::semi)) skip_to_semi();
     if (!cond.ok() || !ok) return {NodeId::none, begin, pos()};
     sema::Evaluated v = sema::Evaluator(*s_, questions()).evaluate(cond);
-    if (v.dependent && (s_->templated() || questions().instantiation_gave_up())) {
+    const bool template_definition = expansion_body_ == ExpansionBody::pattern || s_->in_template_definition();
+    if (v.dependent && (template_definition || s_->templated() || questions().instantiation_gave_up())) {
       // The instantiation checks a dependent condition ([dcl.pre]). Exceeding the nesting limit
       // has already produced a diagnostic.
     } else if (v.dependent) {
       s_->diag(e.begin, Diag::not_constant, sema::reason_unsupported);  // nothing outside a template depends
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
-    } else if (!s_->in_template_definition() && s_->world().values.rec(*v.value).bits == 0) {
+    } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
       if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
       else s_->diag(begin, Diag::static_assert_failed_message, message);
     }
@@ -8762,7 +8804,8 @@ public:
     return s_->node(ast::ExprStmt{sema::Sema::at(e, begin)}, begin, pos());
   }
 
-  void record_local_constant_initializer(u32 local, u32 declaration, Ex init, bool is_constexpr) {
+  void record_local_constant_initializer(u32 local, u32 declaration, Ex init, bool is_constexpr,
+                                         std::span<const Ex> preceding = {}) {
     if (!init.ok()) return;
     const bool reject_escape = is_constexpr && s_->compatibility() != ast::Compatibility::spec;
     const bool check_immediate = s_->needs_immediate_reference_check() || reject_escape;
@@ -8772,7 +8815,7 @@ public:
       const bool function = s_->types().is_function(object);
       if (!is_constexpr && !(function && check_immediate)) return;
       sema::Evaluator evaluator(*s_, questions());
-      const auto evaluation = evaluator.evaluate_reference_initializer(init);
+      const auto evaluation = evaluator.evaluate_after(init, preceding, /*reference_initializer=*/true);
       if (!evaluation.value) {
         if (is_constexpr && evaluation.dependent) s_->set_local_value_dependent(local);
         else if (is_constexpr) evaluator.check_local_reference_initializer(init, evaluation);
@@ -8803,14 +8846,15 @@ public:
       s_->permit_constant_initializer(declaration, target, *value);
     } else if (sema::Types::is_const(target) && !sema::Types::is_volatile(target) &&
                (s_->types().is_integral(target) || s_->types().is_enum(target))) {
-      auto v = sema::Evaluator(*s_, questions()).evaluate(init);
+      auto v = sema::Evaluator(*s_, questions()).evaluate_after(init, preceding);
       if (v.value) s_->permit_constant_initializer(declaration, target, *v.value);
     }
   }
 
   // A local usable in constant expressions ([expr.const]): constexpr, or a const integral one
   // with a constant initializer; a constexpr one must have one ([dcl.constexpr]).
-  void constant_local(u32 local, QualType t, bool is_constexpr, Ex& init, bool memberwise = false) {
+  void constant_local(u32 local, QualType t, bool is_constexpr, Ex& init, bool memberwise = false,
+                      std::span<const Ex> preceding = {}) {
     if (s_->types().is_reference(t)) return;  // recorded from the initializer's address
     bool usable_kind = sema::Types::is_const(t) && !sema::Types::is_volatile(t) && s_->types().is_integral(t);
     if (!init.ok() || !(is_constexpr || usable_kind)) return;
@@ -8824,7 +8868,8 @@ public:
                               (s_->as<ast::InitList>(init) || s_->as<ast::Literal>(init));
     const bool aggregate = scalar_record || scalar_array ||
                            (s_->is_union(t) && (s_->as<ast::InitList>(init) || s_->as<ast::ValueInit>(init)));
-    sema::Evaluated v = aggregate ? evaluator.evaluate_initializer(init, /*zero_default=*/false) : evaluator.evaluate(init);
+    sema::Evaluated v = aggregate && preceding.empty() ? evaluator.evaluate_initializer(init, /*zero_default=*/false)
+                                                      : evaluator.evaluate_after(init, preceding);
     if (v.value) {
       if (is_constexpr && !evaluator.check_constant_destruction(t, *v.value, init.begin)) return;
       if (is_constexpr && (s_->folded_immediate_result != ast::EntityId::none ||
@@ -8886,23 +8931,40 @@ public:
   struct OpenMpLoopLocals {
     u32 induction;
     std::optional<u32> reduction;
-    std::optional<u32> bound;
+    std::span<const u32> bound_inputs;
   };
+  enum class OpenMpRegion { ordinary, single, masked };
+  NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
+  bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
   ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
                                 std::optional<OpenMpLoopLocals> loop = std::nullopt,
-                                std::span<const u32> private_locals = {});
+                                std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
+                                std::optional<NameId> critical = std::nullopt);
+  bool openmp_has_structured_body(NodeId root);
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
-  struct OpenMpParallelClauses {
+  EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
+  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop };
+  struct OpenMpParallelContext {
+    u32 first_local;
+    std::span<const u32> private_locals;
+  };
+  struct OpenMpDataClauses {
     u32 threads = 0;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
   };
-  std::optional<OpenMpParallelClauses> openmp_parallel_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                                                     OpenMpDataConstruct construct);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_statement();
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
+  Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
+  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement() {
@@ -8972,6 +9034,381 @@ public:
       default: break;
       }
     }
+  }
+
+  // [stmt.expand]/5: a class with the range-for member pair, or candidates for
+  // both ADL-only calls, can be iterating rather than destructuring.
+  bool expansion_may_iterate(Ex source) {
+    auto& types = s_->types();
+    const auto begin_name = s_->ins().names.intern("begin");
+    const auto end_name = s_->ins().names.intern("end");
+    const auto record = types.class_of(source.type());
+    if (s_->find_member(record, begin_name) && s_->find_member(record, end_name)) return true;
+    const bool late = s_->instantiating();
+    const auto associations = s_->adl_associations(std::span(&source, 1), late, /*ordinary_call=*/!late);
+    const auto names = [&](NameId name) {
+      for (const auto ns : associations.namespaces)
+        if (!questions().adl_functions(ns, name, late).empty()) return true;
+      bool found = false;
+      s_->for_each_associated_friend(associations, name, late, [&](const ast::DeclSema&) { found = true; });
+      return found;
+    };
+    return names(begin_name) && names(end_name);
+  }
+
+  struct ExpansionElement {
+    Ex expression;
+    Ex initializer;
+  };
+
+  struct ExpansionRange {
+    Ex declaration;
+    std::vector<ExpansionElement> elements;
+  };
+
+  struct ExpansionLocal {
+    Ex declaration;
+    Ex reference;
+  };
+
+  std::optional<ExpansionLocal> expansion_local(QualType type, Ex source, bool is_constexpr = false) {
+    if (!source.ok()) return std::nullopt;
+    const u32 at = source.begin, end = source.end;
+    auto& types = s_->types();
+    if (types.has_placeholder(type)) {
+      const auto deduced = s_->deduce_placeholder(type, source, at);
+      if (!deduced) return std::nullopt;
+      type = *deduced;
+    }
+    if (is_constexpr) type = types.add_cv(type, sema::Cv::const_);
+    const bool reference = types.is_reference(type);
+    Ex init = reference ? s_->bind_reference(source, type, at, /*extend=*/true) : s_->convert(source, type, at);
+    if (!init.ok() || (!reference && !s_->check_destructor_access(type, at))) return std::nullopt;
+    const auto destructor = reference ? EntityId::none : s_->destructor_of(type);
+    const u32 local = s_->declare_local(s_->no_name(), type, 0, at, false);
+    const Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, at), destructor}, at, end);
+    s_->set_local_decl(local, var.id);
+    return ExpansionLocal{var, s_->local_ref(local, at, end)};
+  }
+
+  // [stmt.expand]/6 determines the distance in one immediate evaluation. The
+  // iterator and sentinel need not have the same type or support subtraction.
+  std::optional<u64> expansion_distance(ExpansionLocal range, Ex first, Ex last, QualType index) {
+    struct RestoreLocals {
+      sema::Sema& sema;
+      std::size_t first;
+      ~RestoreLocals() { sema.discard_local_declarations(first); }
+    } restore{*s_, s_->locals().size()};
+    const u32 at = range.reference.begin, end = range.reference.end;
+    const auto automatic = s_->types().placeholder(false);
+    const auto begin = expansion_local(automatic, first);
+    const auto sentinel = expansion_local(automatic, last);
+    const Ex zero = s_->literal(index, s_->world().values.integer(index, 0), ast::ValueCategory::prvalue, at, end);
+    const auto count = expansion_local(index, zero);
+    if (!begin || !sentinel || !count) return std::nullopt;
+    auto child = [at](Ex e) { return sema::Sema::at(e, at); };
+    const Ex condition = s_->to_bool(s_->binary(sema::Sema::BinOp::ne, begin->reference, sentinel->reference, at), at);
+    const Ex next = s_->unary(ast::UnaryOp::pre_inc, begin->reference, at, end, at);
+    const Ex increment = s_->unary(ast::UnaryOp::pre_inc, count->reference, at, end, at);
+    if (!condition.ok() || !next.ok() || !increment.ok()) return std::nullopt;
+    const Ex body = s_->node(ast::ExprStmt{child(s_->discarded(increment))}, at, end);
+    const Ex loop = s_->node(ast::For{{}, child(condition), child(s_->discarded(next)), child(body)}, at, end);
+    const auto declarations = s_->builder().list({child(range.declaration), child(count->declaration),
+                                                  child(begin->declaration), child(sentinel->declaration)});
+    const std::array preceding{s_->node(ast::DeclStmt{declarations}, at, end), loop};
+    const auto distance = sema::Evaluator(*s_, questions()).evaluate_after(count->reference, preceding);
+    if (distance.value) return s_->ins().values.get<ast::VInt>(*distance.value).bits.lo;
+    if (!distance.diagnosed_failure()) s_->diag(at, Diag::not_constant, distance.reason);
+    return std::nullopt;
+  }
+
+  std::optional<ExpansionRange> iterating_expansion(Ex source, bool is_constexpr, u32 lookup_at) {
+    auto& types = s_->types();
+    const u32 at = source.begin, end = source.end;
+    if (s_->compatibility() == ast::Compatibility::clang) {
+      s_->diag(at, Diag::expansion_iterating_unsupported);
+      return std::nullopt;
+    }
+    // The parenthesized initializer determines decltype(auto), preserving lvalues and xvalues.
+    QualType range_type = source.type();
+    if (source.glvalue()) {
+      range_type = source.cat() == ast::ValueCategory::lvalue ? types.lvalue_ref(range_type) : types.rvalue_ref(range_type);
+    } else if (is_constexpr) {
+      range_type = types.add_cv(range_type, sema::Cv::const_);
+    }
+    const auto range = expansion_local(range_type, source);
+    if (!range) return std::nullopt;
+    const auto cls = types.class_of(source.type());
+    const auto begin_name = s_->ins().names.intern("begin"), end_name = s_->ins().names.intern("end");
+    const bool member_range = s_->find_member(cls, begin_name) && s_->find_member(cls, end_name);
+    const auto endpoint = [&](NameId name) {
+      if (member_range) return s_->call(s_->member(range->reference, false, name, end, at, at), {}, end, end);
+      return s_->adl_call(name, range->reference, at, end, lookup_at);
+    };
+    const Ex first = endpoint(begin_name), last = endpoint(end_name);
+    if (!first.ok() || !last.ok()) return std::nullopt;
+    const QualType index = s_->builtin(s_->world().target.ptrdiff_type);
+    const auto count = expansion_distance(*range, first, last, index);
+    if (!count) return std::nullopt;
+    const QualType automatic = types.placeholder(false);
+    const auto begin = expansion_local(automatic, first, is_constexpr);
+    if (!begin) return std::nullopt;
+    auto child = [at](Ex e) { return sema::Sema::at(e, at); };
+    const auto declarations = s_->builder().list({child(range->declaration), child(begin->declaration)});
+    ExpansionRange result{s_->node(ast::DeclStmt{declarations}, at, end), {}};
+    if (*count == 0) return result;
+
+    ++s_->unevaluated;
+    const Ex distance = s_->binary(sema::Sema::BinOp::sub, begin->reference, begin->reference, at);
+    --s_->unevaluated;
+    if (!distance.ok()) return std::nullopt;
+    QualType difference = distance.type();
+    if (distance.cat() == ast::ValueCategory::lvalue) difference = types.lvalue_ref(difference);
+    if (distance.cat() == ast::ValueCategory::xvalue) difference = types.rvalue_ref(difference);
+    for (u64 i = 0; i < *count; ++i) {
+      const Ex ordinal = s_->literal(index, s_->world().values.integer(index, i), ast::ValueCategory::prvalue, at, end);
+      sema::Braced argument{at, end, {}};
+      argument.clauses.push_back({.expr = ordinal, .list = nullptr, .begin = at});
+      const Ex offset = s_->list_init(difference, argument);
+      if (!offset.ok()) return std::nullopt;
+      const Ex advanced = s_->binary(sema::Sema::BinOp::add, begin->reference, offset, at);
+      const auto iterator = expansion_local(automatic, advanced, is_constexpr);
+      if (!iterator) return std::nullopt;
+      const Ex element = s_->unary(ast::UnaryOp::deref, iterator->reference, at, end, at);
+      if (!element.ok()) return std::nullopt;
+      const Ex declaration = s_->node(ast::DeclStmt{s_->builder().list({child(iterator->declaration)})}, at, end);
+      result.elements.push_back({element, declaration});
+    }
+    return result;
+  }
+
+  // Save the destructuring initializer once, including when there are no
+  // elements. The hidden reference extends a temporary through every instance.
+  std::optional<ExpansionRange> destructuring_expansion(Ex source) {
+    auto& types = s_->types();
+    const QualType declared = types.rvalue_ref(types.placeholder(false));
+    const u32 at = source.begin, end = source.end;
+    const auto name = s_->no_name();
+    QualType hidden_type;
+    Ex init;
+    const sema::ClassRec* record = nullptr;
+    u64 size = 0;
+    if (types.is_class(source.type())) {
+      if (!s_->require_complete(source.type(), at)) return std::nullopt;
+      auto binding = s_->class_binding(declared, source, std::nullopt, at);
+      if (!binding) return std::nullopt;
+      if (binding->tuple) {
+        s_->diag(at, Diag::expansion_tuple_unsupported);
+        return std::nullopt;
+      }
+      hidden_type = binding->type;
+      init = s_->bind_reference(source, hidden_type, at, /*extend=*/true);
+      record = binding->record;
+      size = record->fields.size();
+    } else if (types.is_array(source.type())) {
+      size = types.rec(source.type()).bound;
+      auto binding = s_->array_binding(declared, source, size, at);
+      if (!binding) return std::nullopt;
+      std::tie(hidden_type, init) = *binding;
+    } else {
+      s_->diag(at, Diag::binding_unsupported_type, source.type());
+      return std::nullopt;
+    }
+    if (!init.ok()) return std::nullopt;
+    const u32 hidden = s_->declare_local(name, hidden_type, 0, at, false);
+    const Ex var = s_->node(ast::LocalVar{hidden, sema::Sema::at(init, at), EntityId::none}, at, end);
+    s_->set_local_decl(hidden, var.id);
+    s_->set_initialized(hidden);
+    const ast::Child vars[] = {sema::Sema::at(var, at)};
+    ExpansionRange range{s_->node(ast::DeclStmt{s_->builder().list(vars)}, at, end), {}};
+    const Ex object = s_->local_ref(hidden, at, end);
+    const QualType index_type = s_->builtin(s_->world().target.ptrdiff_type);
+    for (u64 i = 0; i < size; ++i) {
+      Ex element;
+      QualType binding_type;
+      if (record) {
+        const auto& field = record->fields[i];
+        element = s_->member(object, false, field.name, end, at, at);
+        if (!element.ok()) return std::nullopt;
+        binding_type = types.is_reference(field.type) ? field.type : element.type();
+      } else {
+        const Ex index = s_->literal(index_type, s_->world().values.integer(index_type, i),
+                                     ast::ValueCategory::prvalue, at, end);
+        element = s_->subscript(object, index, end, at);
+        if (!element.ok()) return std::nullopt;
+        binding_type = element.type();
+      }
+      if (source.cat() != ast::ValueCategory::lvalue)
+        element = s_->static_cast_to(element, types.rvalue_ref(binding_type), at);
+      if (!element.ok()) return std::nullopt;
+      range.elements.push_back({element, {}});
+    }
+    return range;
+  }
+
+  // The declaration has one copy per instance, deduced separately for
+  // heterogeneous elements. Its scope also contains that instance's body.
+  Ex expansion_binding(const DeclSpec& spec, const Declarator& d, Ex element, bool pattern,
+                       std::span<const Ex> preceding) {
+    auto& types = s_->types();
+    QualType type = d.type;
+    if (types.has_placeholder(type)) {
+      if (pattern) type = s_->builtin(Builtin::dependent);
+      else if (auto deduced = s_->deduce_placeholder(type, element, element.begin)) type = *deduced;
+      else return {};
+    }
+    if (types.is_void(type)) {
+      s_->diag(d.name_at, Diag::void_variable, d.name);
+      return {};
+    }
+    if (spec.is_constexpr) type = types.add_cv(type, sema::Cv::const_);
+    const u32 local = s_->declare_local(d.name, type, 0, d.name_at);
+    // The body pattern has the declared type but its value comes from each replayed element.
+    if (pattern && spec.is_constexpr) s_->set_local_value_dependent(local);
+    Ex init;
+    EntityId destructor = EntityId::none;
+    if (!pattern) {
+      init = types.is_reference(type) ? s_->bind_reference(element, type, element.begin, /*extend=*/true)
+                                       : s_->convert(element, type, element.begin);
+      if (!init.ok()) return {};
+      if (!types.is_reference(type)) {
+        constant_local(local, type, spec.is_constexpr, init, /*memberwise=*/false, preceding);
+        if (!s_->check_destructor_access(type, d.name_at)) return {};
+        destructor = s_->destructor_of(type);
+      } else if (spec.is_constexpr) {
+        record_local_constant_initializer(local, spec.begin, init, true, preceding);
+      }
+    }
+    const Ex var = s_->node(ast::LocalVar{local, sema::Sema::at(init, spec.begin), destructor},
+                            spec.begin, d.name_at + 1);
+    s_->set_local_decl(local, var.id);
+    s_->set_initialized(local);
+    const ast::Child vars[] = {sema::Sema::at(var, spec.begin)};
+    return s_->node(ast::DeclStmt{s_->builder().list(vars)}, spec.begin, d.name_at + 1);
+  }
+
+  // [stmt.expand]: replay the compound-statement at the original offsets, in
+  // a fresh scope for each element. An unbound pack keeps one dependent body.
+  Ex expansion_statement() {
+    const u32 begin = pos();
+    bump();  // template
+    bump();  // for
+    if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
+    s_->push_scope();
+    const auto header = range_for_ahead();
+    Ex init;
+    if (header && *header) init = init_statement();
+    skip_attributes();
+    const DeclSpec spec = decl_specifiers();
+    const Declarator d = declarator(spec.type, false);
+    bool valid = expect(Tk::colon) && spec.ok && d.ok;
+    if (valid && (!d.named || d.qualified || d.unknown_bound || s_->types().is_function(d.type) ||
+                  spec.is_static || spec.is_extern || spec.is_inline || spec.is_typedef || spec.is_consteval ||
+                  spec.is_constinit || spec.defined_local_type || spec.constrained_auto_at)) {
+      s_->diag(spec.begin, Diag::expansion_declaration_unsupported);
+      valid = false;
+    }
+    std::vector<ExpansionElement> elements;
+    Ex range;
+    bool dependent = s_->types().is_dependent(d.type) && !s_->types().has_placeholder(d.type);
+    if (accept(Tk::l_brace)) {
+      std::vector<Ex> expressions;
+      while (!at_end() && !is(Tk::r_brace)) {
+        bool unexpanded = false;
+        auto more = expandable([&] { return assignment_expression(); }, nullptr, &unexpanded);
+        dependent |= unexpanded;
+        for (const Ex& e : more) {
+          valid &= e.ok();
+          if (e.ok()) dependent |= s_->dependent(e);
+        }
+        expressions.append_range(more);
+        if (!accept(Tk::comma)) break;
+      }
+      valid = expect(Tk::r_brace) && valid;
+      if (dependent) range = s_->dependent_node(expressions, begin, pos());
+      else for (const Ex& expression : expressions) elements.push_back({expression, {}});
+    } else {
+      const Ex source = expression();
+      valid &= source.ok();
+      if (source.ok()) {
+        if (s_->types().is_dependent(source.type())) s_->dependent_calls.push_back(begin);
+        dependent |= s_->dependent(source);
+        if (dependent) {
+          range = source;
+        } else if (valid) {
+          std::optional<ExpansionRange> expanded;
+          if (s_->types().is_class(source.type()) && expansion_may_iterate(source)) {
+            expanded = iterating_expansion(source, spec.is_constexpr, begin);
+          } else if (spec.is_constexpr) {
+            s_->diag(spec.begin, Diag::expansion_declaration_unsupported);
+          } else {
+            expanded = destructuring_expansion(source);
+          }
+          if (expanded) {
+            range = expanded->declaration;
+            elements = std::move(expanded->elements);
+          } else {
+            valid = false;
+          }
+        }
+      }
+    }
+    valid = expect(Tk::r_paren) && valid;
+    std::vector<ast::Child> bodies;
+    if (!is(Tk::l_brace)) {
+      expect(Tk::l_brace);
+      valid = false;
+    } else if (!valid) {
+      skip_statement();
+    } else {
+      const u32 body_at = pos();
+      auto parse_instance = [&](const ExpansionElement& element, bool pattern) -> Ex {
+        i_ = begin_ + body_at;
+        s_->push_scope();
+        s_->guard_scope();
+        const std::array preceding{range, element.initializer};
+        const auto prefix = element.initializer.ok() ? std::span<const Ex>(preceding) : std::span<const Ex>{};
+        const Ex declaration = expansion_binding(spec, d, element.expression, pattern, prefix);
+        const auto context = pattern ? ExpansionBody::pattern : ExpansionBody::instance;
+        const auto outer_expansion = std::exchange(expansion_body_, context);
+        ++s_->loop_depth;
+        const Ex body = compound_statement(/*barrier=*/true);
+        --s_->loop_depth;
+        expansion_body_ = outer_expansion;
+        s_->pop_scope();
+        if (!declaration.ok() || !body.ok()) return {};
+        const ast::Child statements[] = {sema::Sema::at(element.initializer, begin),
+                                         sema::Sema::at(declaration, begin), sema::Sema::at(body, begin)};
+        return s_->node(ast::Compound{s_->builder().list(statements)}, begin, pos());
+      };
+      if (dependent) {
+        const Ex pattern = parse_instance({}, true);
+        valid = pattern.ok();
+        if (valid) bodies.push_back(sema::Sema::at(pattern, begin));
+      } else {
+        // Check the pattern before replay. This diagnoses non-dependent errors even if a
+        // concrete instance discards the branch or the expansion has no elements.
+        const auto first_local = s_->locals().size();
+        const auto first_demand = s_->demands.size();
+        const auto first_diag = s_->diag_count();
+        ++s_->no_return_deduction;
+        const Ex pattern = parse_instance({}, true);
+        --s_->no_return_deduction;
+        s_->discard_local_declarations(first_local);
+        s_->demands.resize(first_demand);
+        valid = pattern.ok() && !s_->has_error_since(first_diag);
+        for (const ExpansionElement& element : elements) {
+          if (!valid) break;
+          const Ex instance = parse_instance(element, false);
+          valid = instance.ok();
+          if (valid) bodies.push_back(sema::Sema::at(instance, begin));
+        }
+      }
+    }
+    s_->pop_scope();
+    if (!valid) return {NodeId::none, begin, pos()};
+    return s_->node(ast::ExpansionStmt{sema::Sema::at(init, begin), sema::Sema::at(range, begin),
+                                      s_->builder().list(bodies), dependent}, begin, pos());
   }
 
   // [stmt.ranged]: `for ( init-statement_opt for-range-declaration : for-range-initializer )
@@ -9474,6 +9911,39 @@ public:
     return scope && scope->ns && *scope->ns == entity.scope && last + 1 == spelling.size();
   }
 
+  Ex anonymous_union_statement(const DeclSpec& spec, u32 begin) {
+    const Ex fail{NodeId::none, begin, pos()};
+    if (spec.is_typedef) {
+      s_->diag(begin, Diag::expected_unqualified_id);
+      return fail;
+    }
+    if (spec.is_constexpr || spec.is_constinit || sema::Types::cv(spec.type) != sema::Cv::none) {
+      s_->diag(begin, Diag::not_supported, Tk::kw_union);
+      return fail;
+    }
+    const auto* rec = s_->anonymous_union_record(spec.type, begin);
+    if (!rec || !s_->require_valid_object_layout(spec.type, begin)) return fail;
+    if (s_->default_deleted(spec.type)) {
+      s_->diag(begin, Diag::deleted_constructor, spec.type);
+      return fail;
+    }
+    if (!s_->check_destructor_access(spec.type, begin)) return fail;
+    if (rec->fields.empty()) {
+      if (!rec->unnamed_bit_fields.empty()) return s_->node(ast::ExprStmt{}, begin, pos());
+      s_->diag(begin, Diag::anonymous_union_empty);
+      return fail;
+    }
+    const u32 object = s_->declare_anonymous_union(spec.type, rec->fields, spec.is_static, begin);
+    const sema::Sema::DefaultMemberScope defaults(*s_, s_->can_replay_default_members(spec.type));
+    const Ex init = s_->has_member_inits(spec.type) ? s_->default_init(spec.type, begin, pos()) : Ex{};
+    const EntityId destructor = s_->destructor_of(spec.type);
+    const Ex variable = variable_node(spec, object, init, destructor, begin);
+    if (!variable.ok()) return variable;
+    s_->set_local_decl(object, variable.id);
+    if (!spec.is_static && (init.ok() || destructor != EntityId::none)) s_->jump_barrier();
+    return s_->node(ast::DeclStmt{s_->builder().list({sema::Sema::at(variable, begin)})}, begin, pos());
+  }
+
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
   Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused) {
@@ -9485,7 +9955,9 @@ public:
       if (kind(after) == Tk::identifier && kind(after + 1) == Tk::semi) {
         const NameId n = name_of(tok(after));
         const u32 name_at = begin + after;
-        if (auto b = s_->innermost_block_type_binding(n)) {
+        if (expansion_body_ != ExpansionBody::none) {
+          s_->diag(name_at, Diag::expansion_entity_unsupported);
+        } else if (auto b = s_->innermost_block_type_binding(n)) {
           if (!b->second) s_->diag(name_at, Diag::elaborated_typedef, n);
           else if (!s_->types().is_class(b->first) || s_->is_union_type(b->first) == !(kind() == Tk::kw_union))
             s_->diag(name_at, Diag::conflicting_declaration, n);
@@ -9498,6 +9970,8 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    if (expansion_body_ != ExpansionBody::none && (spec.is_static || spec.defined_local_type))
+      s_->diag(begin, Diag::expansion_entity_unsupported);
     if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
       return structured_binding(spec, begin);
     if (spec.is_extern || spec.is_inline) {
@@ -9522,6 +9996,7 @@ public:
       }
       bump();
       if (!spec.ok) return {NodeId::none, begin, pos()};
+      if (spec.anonymous_union_variable) return anonymous_union_statement(spec, begin);
       return s_->node(ast::ExprStmt{}, begin, pos());
     }
     if (spec.is_typedef) {
@@ -9729,7 +10204,7 @@ public:
         } else if (args.size() != 1) {
           s_->diag(open, Diag::not_supported, Tk::l_paren);  // excess elements in scalar/reference initializer
         } else if (s_->types().is_reference(d.type)) {
-          init = s_->bind_reference(args[0], d.type, open, true);
+          init = s_->bind_reference(args[0], d.type, open, true, sema::ReferenceInit::direct);
         } else {
           init = s_->convert(args[0], d.type, open);
         }
@@ -9919,7 +10394,7 @@ public:
     }
     DeducedInitializer in = deduced_initializer();
     if (!in.ok) return {NodeId::none, at, pos()};
-    auto t = s_->deduce_class_type(templ, in.args, in.list.get(), in.form, in.open);
+    auto t = s_->deduce_class_type(templ, in.args, in.list.get(), in.form, in.open, pos());
     if (!t) return {NodeId::none, at, pos()};
     if (replaced && !types.is_dependent(*t) && !types.is_dependent(*replaced) &&
         types.canonical(*replaced) != types.canonical(*t)) {
@@ -9969,6 +10444,7 @@ private:
   u32 i_;
   sema::Sema* s_;
   u32 openmp_ordinal_ = 0;
+  const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
@@ -10031,6 +10507,8 @@ public:
   };
   bool body = false;  // the part is a function body, not a declaration part
   bool dependent_decay_copy_body = false;  // a function template's compound statement, before replay
+  enum class ExpansionBody { none, pattern, instance };
+  ExpansionBody expansion_body_ = ExpansionBody::none;
   bool substituting_partial_arguments = false;
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id

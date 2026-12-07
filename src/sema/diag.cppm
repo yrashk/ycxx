@@ -32,6 +32,10 @@ enum class Diag : std::uint32_t {
   local_class_friend_definition [[=message{Severity::error, "a friend function cannot be defined in a local class"}]],
   elaborated_template_param [[=message{Severity::error, "template parameter '{0:n}' after a class-key"}]],
   elaborated_typedef [[=message{Severity::error, "typedef-name '{0:n}' after a class-key or 'enum'"}]],
+  typedef_linkage_class_member [[=message{Severity::error, "class with a typedef name for linkage has a disallowed member"}]],
+  typedef_linkage_class_base [[=message{Severity::error, "class with a typedef name for linkage has a base class"}]],
+  typedef_linkage_class_initializer [[=message{Severity::error, "class with a typedef name for linkage has a default member initializer"}]],
+  typedef_linkage_class_lambda [[=message{Severity::error, "class with a typedef name for linkage contains a lambda-expression"}]],
   typedef_definition [[=message{Severity::error, "a function definition cannot be declared 'typedef'"}]],
   using_namespace_name [[=message{Severity::error, "using-declaration names the namespace '{0:n}'"}]],
   using_class_member [[=message{Severity::error, "a using-declaration at namespace scope names the class member '{0:n}'"}]],
@@ -46,6 +50,9 @@ enum class Diag : std::uint32_t {
   union_reference [[=message{Severity::error, "a union cannot have a reference member '{0:n}'"}]],
   anonymous_union_access [[=message{Severity::error, "member '{0:n}' of an anonymous union is not public"}]],
   anonymous_union_type [[=message{Severity::error, "a type cannot be declared in an anonymous union"}]],
+  anonymous_union_declaration [[=message{Severity::error, "an anonymous union can declare only non-static data members"}]],
+  anonymous_union_namespace_static [[=message{Severity::error, "a namespace-scope anonymous union requires 'static'"}]],
+  anonymous_union_empty [[=message{Severity::error, "an anonymous union must declare a data member"}]],
   union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],
@@ -86,10 +93,25 @@ enum class Diag : std::uint32_t {
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
-  openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, shared data, num_threads, or integer reduction(+:variable)"}]],
-  openmp_loop [[=message{Severity::error, "expected a canonical OpenMP int loop with a zero initializer, '<' or '!=' bound, and unit increment"}]],
+  openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, data sharing, num_threads, or integer reduction(+:variable)"}]],
+  openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with a nonnegative literal start, '<', '<=' or '!=' bound, and unit increment"}]],
   openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],
   openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
+  openmp_private_reduction [[=message{Severity::error, "an OpenMP variable cannot be both private and reduced on the same loop"}]],
+  openmp_reduction_nowait [[=message{Severity::error, "nowait is not supported yet with a standalone OpenMP loop reduction"}]],
+  openmp_reduction_original_private [[=message{Severity::error, "an OpenMP worksharing reduction variable must be shared in the enclosing context in GCC compatibility mode"}]],
+  openmp_private_bound [[=message{Severity::error, "a private OpenMP combined-loop bound is not supported yet"}]],
+  openmp_index_data [[=message{Severity::error, "the OpenMP loop index is private and cannot be shared or reduced"}]],
+  openmp_atomic_clause [[=message{Severity::error, "expected atomic read, write, or update and at most one memory-order clause"}]],
+  openmp_atomic_assignment [[=message{Severity::error, "expected a scalar assignment for OpenMP atomic read or write"}]],
+  openmp_atomic_update [[=message{Severity::error, "expected a supported scalar update expression for OpenMP atomic"}]],
+  openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
+  openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
+  openmp_critical_clause [[=message{Severity::error, "expected an optional OpenMP critical name and one hint clause"}]],
+  openmp_critical_hint [[=message{Severity::error, "expected a valid constant OpenMP critical hint"}]],
+  openmp_critical_hint_name [[=message{Severity::error, "this OpenMP critical hint requires a region name"}]],
+  openmp_critical_body [[=message{Severity::error, "expected a structured statement after the OpenMP critical directive"}]],
+  openmp_critical_nesting [[=message{Severity::error, "an OpenMP critical region cannot be nested inside a critical region of the same name"}]],
   openmp_reduction [[=message{Severity::error, "the OpenMP reduction variable must be a mutable automatic 'int'"}]],
   openmp_context [[=message{Severity::error, "experimental OpenMP regions require an ordinary non-constexpr free function"}]],
   openmp_region [[=message{Severity::error, "this statement or expression is not supported inside an OpenMP structured block"}]],
@@ -97,11 +119,17 @@ enum class Diag : std::uint32_t {
   openmp_parallel_clause [[=message{Severity::error, "expected an OpenMP parallel clause num_threads(positive int literal), shared(list), private(list), or default(shared)"}]],
   openmp_data_item [[=message{Severity::error, "the experimental OpenMP data clause requires a named automatic variable"}]],
   openmp_data_conflict [[=message{Severity::error, "an OpenMP variable cannot be both shared and private in the same region"}]],
-  openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int"}]],
+  openmp_private_type [[=message{Severity::error, "the experimental OpenMP private clause requires a variable of type int, float, or double"}]],
   openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
-  openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing loop"}]],
-  openmp_workshare_clause [[=message{Severity::error, "the experimental OpenMP worksharing directive accepts a static schedule"}]],
-  openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing loop cannot be closely nested in another worksharing loop"}]],
+  openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing region"}]],
+  openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, private(list), integer reduction(+:variable), or nowait"}]],
+  openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],
+  openmp_single_body [[=message{Severity::error, "expected a structured statement after the OpenMP single directive"}]],
+  openmp_single_clause [[=message{Severity::error, "the experimental OpenMP single directive accepts only the bare nowait clause"}]],
+  openmp_masked_body [[=message{Severity::error, "expected a structured statement after the OpenMP masked directive"}]],
+  openmp_masked_clause [[=message{Severity::error, "the experimental OpenMP masked directive accepts only filter with a signed decimal int value"}]],
+  openmp_masked_nesting [[=message{Severity::error, "an OpenMP masked region cannot be closely nested in a worksharing region in this compatibility mode"}]],
+  openmp_masked_team_nesting [[=message{Severity::error, "team-executed regions inside OpenMP masked are not supported yet"}]],
   extended_float_not_supported [[=message{Severity::error, "extended floating-point types are not supported yet"}]],
   float_literal_out_of_range [[=message{Severity::warning, "floating-point literal overflows '{0:t}' and becomes infinity"}]],
   float_literal_underflow_gcc [[=message{Severity::warning, "floating-point literal is too small for '{0:t}' and rounds to zero", lex::Warning::overflow}]],
@@ -123,6 +151,7 @@ enum class Diag : std::uint32_t {
   class_deduction_declarator [[=message{Severity::error, "the deduced class type '{0:t}' is not the whole declared type of '{1:n}'"}]],
   class_deduction_context [[=message{Severity::error, "use of class template '{0:n}' requires template arguments here"}]],
   class_deduction_failed [[=message{Severity::error, "no deduction guide of class template '{0:n}' matches the initializer"}]],
+  class_deduction_ambiguous [[=message{Severity::error, "deduction for class template '{0:n}' is ambiguous"}]],
   class_deduction_explicit [[=message{Severity::error, "copy-list-initialization of '{0:n}' selects an explicit deduction guide"}]],
   class_deduction_inconsistent [[=message{Severity::error, "'{0:n}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   deduction_guide_result [[=message{Severity::error, "a deduction guide for '{0:n}' must return a specialization of it"}]],
@@ -137,6 +166,10 @@ enum class Diag : std::uint32_t {
   binding_requires_auto [[=message{Severity::error, "a structured binding declaration requires 'auto'"}]],
   binding_requires_initializer [[=message{Severity::error, "a structured binding declaration requires an initializer"}]],
   binding_unsupported_type [[=message{Severity::error, "structured bindings for initializer type '{0:t}' are not supported yet"}]],
+  expansion_declaration_unsupported [[=message{Severity::error, "this expansion statement declaration is not supported yet"}]],
+  expansion_iterating_unsupported [[=message{Severity::error, "iterating expansion statements are not supported yet"}]],
+  expansion_tuple_unsupported [[=message{Severity::error, "tuple-like destructuring expansion statements are not supported yet"}]],
+  expansion_entity_unsupported [[=message{Severity::error, "this declaration needs distinct expansion-instance entities"}]],
   binding_arity [[=message{Severity::error, "structured binding declares {0} names for an array with {1} elements"}]],
   binding_member_arity [[=message{Severity::error, "structured binding declares {0} names for class '{1:t}' with {2} non-static data members"}]],
   binding_member_access [[=message{Severity::error, "structured binding of non-public member '{0:n}' is not supported"}]],
@@ -204,6 +237,11 @@ enum class Diag : std::uint32_t {
   new_const_uninitialized [[=message{Severity::error, "new of const type '{0:t}' requires an initializer"}]],
   delete_requires_pointer [[=message{Severity::error, "cannot delete an expression of type '{0:t}'; a pointer to object is required"}]],
   allocation_declaration [[=message{Severity::error, "unsupported declaration of '{0:n}'; expected an ordinary global allocation or deallocation function"}]],
+  allocation_signature [[=message{Severity::error, "'{0:n}' must return '{1:t}' and take '{2:t}' as its first parameter"}]],
+  allocation_template_arity [[=message{Severity::error, "a template '{0:n}' must have two or more parameters"}]],
+  allocation_member_static [[=message{Severity::error, "'{0:n}' is a static member function: it cannot be virtual or qualified"}]],
+  class_deallocation_missing [[=message{Severity::error, "the class of '{0:t}' declares no single usual '{1:n}'"}]],
+  placement_matches_usual_delete [[=message{Severity::error, "usual deallocation function '{0:n}' matches a placement allocation function"}]],
   negative_new_bound [[=message{Severity::error, "array new bound is negative"}]],
   oversized_new_bound [[=message{Severity::error, "array new bound exceeds the maximum allocation size"}]],
   array_too_large [[=message{Severity::error, "array exceeds the maximum object size"}]],
@@ -490,6 +528,7 @@ enum class Diag : std::uint32_t {
   bit_cast_incomplete [[=message{Severity::error, "'__builtin_bit_cast' requires a complete operand type, but '{0:t}' is incomplete"}]],
   bit_cast_nontrivial [[=message{Severity::error, "'__builtin_bit_cast' requires a trivially copyable type, but '{0:t}' is not"}]],
   bit_cast_size [[=message{Severity::error, "'__builtin_bit_cast' requires equal sizes, but '{0:t}' and '{1:t}' have sizes {2} and {3}"}]],
+  convertvector_unsupported [[=message{Severity::error, "'__builtin_convertvector' needs GNU vector types, which ycxx lacks (#2800); '{0:t}' is not one"}]],
   offsetof_type [[=message{Severity::error, "offsetof requires a complete class type, but '{0:t}' is not one"}]],
   offsetof_member [[=message{Severity::error, "offsetof requires a direct non-static data member named '{0:n}' in '{1:t}'"}]],
   offsetof_bit_field [[=message{Severity::error, "offsetof cannot be applied to a bit-field"}]],
@@ -524,6 +563,8 @@ enum class Diag : std::uint32_t {
   coroutine_return_both [[=message{Severity::error, "the promise type '{0:t}' declares both 'return_value' and 'return_void'"}]],
   coroutine_final_throwing [[=message{Severity::error, "'co_await promise.final_suspend()' must not be potentially-throwing"}]],
   coroutine_deallocation [[=message{Severity::error, "the promise type '{0:t}' has no usual deallocation function"}]],
+  coroutine_allocation_throwing [[=message{Severity::error, "'{0:t}' declares 'get_return_object_on_allocation_failure': the coroutine's 'operator new' must be non-throwing"}]],
+  coroutine_nothrow_missing [[=message{Severity::error, "'std::nothrow' is not declared; include <new> to use 'get_return_object_on_allocation_failure'"}]],
   builtin_bit_signed_operand [[=message{Severity::error, "this GNU bit operation requires a signed integer operand but got '{0:t}'"}]],
   builtin_fp_classify_operand [[=message{Severity::error, "floating-point classification requires an operand of floating-point type but got '{0:t}'"}]],
   builtin_fp_compare_operands [[=message{Severity::error, "floating-point comparison requires an operand of floating-point type but got '{0:t}' and '{1:t}'"}]],
@@ -608,6 +649,14 @@ enum class Diag : std::uint32_t {
   builtin_nansl_string [[=message{Severity::error, "the supported form of '__builtin_nansl' requires an empty ordinary string literal"}]],
 
   // Attached notes, never emitted as standalone errors.
+  guide_deduction_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1} of type '{2:t}'"}]],
+  guide_deduction_untyped_argument [[=message{Severity::error, "candidate '{0:n}': template arguments could not be deduced from argument {1}"}]],
+  guide_deduction_conflict [[=message{Severity::error, "candidate '{0:n}': argument {1} deduces '{2:t}', conflicting with '{3:t}' for the same template parameter"}]],
+  guide_explicit_copy [[=message{Severity::error, "candidate '{0:n}' is explicit and cannot be used in copy-initialization"}]],
+  guide_explicit_substitution [[=message{Severity::error, "candidate '{0:n}': the deduced template arguments could not be substituted into the explicit specifier"}]],
+  guide_explicit_selected [[=message{Severity::error, "this explicit deduction guide was selected"}]],
+  guide_deduction_help [[=message{Severity::error, "pass arguments accepted by a deduction guide, or write the template arguments explicitly if you know the intended type"}]],
+  guide_direct_list_help [[=message{Severity::error, "to allow an explicit deduction guide, use direct-list-initialization by removing '='"}]],
   candidate_viable [[=message{Severity::error, "viable candidate: '{0:n}' has type '{1:t}'"}]],
   candidate_deduction [[=message{Severity::error, "candidate '{0:n}': template argument deduction failed"}]],
   candidate_substitution [[=message{Severity::error, "candidate '{0:n}': substituting the template arguments produced an invalid signature"}]],
@@ -647,6 +696,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
+    case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
+    case Diag::class_deduction_ambiguous: return {"ctad.ambiguous_guide", "over.match.best.general"};
+    case Diag::class_deduction_explicit: return {"ctad.explicit_guide", "over.match.list"};
     case Diag::float_literal_out_of_range: return {"literal.float_overflow", "lex.fcon"};
     case Diag::float_literal_underflow_gcc:
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
@@ -756,6 +808,12 @@ constexpr bool survives_substitution(engine::DiagId id) {
          id == diag_id(Diag::destructibility_incomplete) || id == diag_id(Diag::virtual_class_trait_incomplete) ||
          id == diag_id(Diag::standard_layout_incomplete) || id == diag_id(Diag::implicit_lifetime_incomplete) ||
          id == diag_id(Diag::unique_object_representations_incomplete) || id == diag_id(Diag::trivial_or_pod_incomplete);
+}
+
+// Class deduction and ordinary overload selection fail for the same reason when neither
+// finds a unique best candidate. The distinct codes only affect how the error is presented.
+constexpr bool is_overload_ambiguity(engine::DiagId id) {
+  return id == diag_id(Diag::ambiguous_call) || id == diag_id(Diag::class_deduction_ambiguous);
 }
 
 constexpr std::string_view diag_name(Diag d) {

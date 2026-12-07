@@ -602,6 +602,35 @@ TEMPLATE_MOVE_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\
                         'int main() { int r = main_part(), p = r ? 0 : check_peer(); return r ? r : p ? 10 + p : 0; }\n')
 TEMPLATE_MOVE_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#define CALLER check_peer\n' +
                       TEMPLATE_MOVE_DEFINITIONS + TEMPLATE_MOVE_CALLS)
+# A volatile class member whose class writes no copy or move operation (#641): no implicit one
+# takes it, so the draft and Clang 23 delete the enclosing class's copy and move, which makes it
+# not trivially copyable and passed by address, and so is a class with such a member; GCC 16
+# ignores the volatile and passes both in registers (volatile-member-call-abi).
+VOLATILE_MEMBER_DECLARATIONS = '''\
+struct Aggregate { int x; char y; };
+struct Implicit { volatile Aggregate p; int k; };
+struct Outer { Implicit i; int d; };
+#ifdef GCC_MODE
+static_assert(__is_trivially_copyable(Implicit) && __is_trivially_copyable(Outer));
+#else
+static_assert(!__is_trivially_copyable(Implicit) && !__is_trivially_copyable(Outer));
+#endif
+int ycxx_take(Implicit, int); int peer_take(Implicit, int);
+int ycxx_outer(Outer, int); int peer_outer(Outer, int);
+Implicit ycxx_make(int); Implicit peer_make(int);
+int check_peer();
+'''
+VOLATILE_MEMBER_DEFINITIONS = '''\
+int PREFIX(take)(Implicit i, int z) { return i.k * 10 + i.p.x + z; }
+Implicit PREFIX(make)(int k) { return Implicit{{1, 2}, k}; }
+int PREFIX(outer)(Outer o, int z) { return o.i.k * 10 + o.d + z; }
+int CALLER() { return CALLEE(take)(CALLEE(make)(4), 1) != 42 || CALLEE(outer)(Outer{{{1, 2}, 4}, 1}, 1) != 42; }
+'''
+VOLATILE_MEMBER_CALLER = ('#define PREFIX(f) ycxx_##f\n#define CALLEE(f) peer_##f\n#define CALLER main_part\n' +
+                          VOLATILE_MEMBER_DEFINITIONS +
+                          'int main() { int r = main_part(), p = r ? 0 : check_peer(); return r ? r : p ? 10 + p : 0; }\n')
+VOLATILE_MEMBER_PEER = ('#define PREFIX(f) peer_##f\n#define CALLEE(f) ycxx_##f\n#define CALLER check_peer\n' +
+                        VOLATILE_MEMBER_DEFINITIONS)
 CONCEPTS = '''\
 template<class T> concept Always = true;
 template<class T> concept Never = false;
@@ -708,6 +737,20 @@ consteval int consume(int (*p)(int)) { return p(42); }
 static_assert(consume(&value) == 42);
 constexpr int ordinary = (&value)(42);
 static_assert(ordinary == 42);
+#endif
+''')
+    # __builtin_convertvector with a known non-vector type in a template's definition
+    # (docs/compatibility.toml, convertvector-template-definition): GCC waits for an instantiation.
+    (world.scope / 'convertvector.cpp').write_text('''\
+template<class C> C operand(C x) { long w = 1; return __builtin_convertvector(w, C); }
+template<class C> long destination(C x) { return __builtin_convertvector(x, long); }
+template<class C> C discarded(C x) {
+  if constexpr (sizeof(C) == 100) { long w = 1; return __builtin_convertvector(w, C); }
+  return x;
+}
+int use = discarded(1);
+#ifdef INSTANTIATE
+long wrong = destination(1);
 #endif
 ''')
     (world.scope / 'dependent-template.cpp').write_text('''\
@@ -1507,6 +1550,8 @@ int use() { return transform(7); }
         invoke(*flags, '-fsyntax-only', 'immediate-escape.cpp')
         for case in ('GLOBAL_POINTER', 'GLOBAL_REFERENCE', 'LOCAL_POINTER', 'LOCAL_REFERENCE'):
             invoke(*flags, f'-D{case}', '-fsyntax-only', 'immediate-escape.cpp', status=mode != 'spec')
+        invoke(*flags, '-fsyntax-only', 'convertvector.cpp', status=mode != 'gcc')
+        invoke(*flags, '-DINSTANTIATE', '-fsyntax-only', 'convertvector.cpp', status=1)
         invoke(*flags, '-DEXPLICIT_TEMPLATE', '-fsyntax-only', 'dependent-template.cpp')
         invoke(*flags, '-fsyntax-only', 'dependent-template.cpp', status=mode == 'clang')
         invoke(*flags, '-DTEMPLATE_ARGUMENT', '-fsyntax-only', 'dependent-template.cpp', status=1)
@@ -2144,6 +2189,39 @@ def mixed_template_moves(world, gxx):
                            ('template-move-caller-ycxx.o', 'template-move-peer-ycxx.o')):
                 subprocess.run([gxx, *inputs, '-o', 'template-moves'], cwd=scope, check=True, capture_output=True, timeout=40)
                 checked = subprocess.run([scope / 'template-moves'], cwd=scope, capture_output=True, timeout=20)
+                assert checked.returncode == 0, (mode, inputs, env is world.daemon, checked.returncode)
+        assert outputs[0] == outputs[1], mode
+        objects[mode] = outputs[0]
+    assert objects['spec'] == objects['clang'] != objects['gcc']
+
+
+def mixed_volatile_members(world, gxx):
+    """#641: the trait and the x86-64 Linux call ABI of a class with a volatile class member, per
+    mode, cold and resident, against that mode's oracle: GCC 16 under -fcompat=gcc, Clang 23
+    otherwise, in both directions."""
+    scope = world.scope
+    (scope / 'volatile-caller.cpp').write_text(VOLATILE_MEMBER_DECLARATIONS + VOLATILE_MEMBER_CALLER)
+    (scope / 'volatile-peer.cpp').write_text(VOLATILE_MEMBER_DECLARATIONS + VOLATILE_MEMBER_PEER)
+    clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
+    objects = {}
+    for mode in MODES:
+        definitions = ['-DGCC_MODE'] if mode == 'gcc' else []
+        peer = gxx if mode == 'gcc' else clang
+        if peer:
+            subprocess.run([peer, '-std=c++26', *definitions, '-c', 'volatile-peer.cpp', '-o', 'volatile-peer.o'],
+                           cwd=scope, check=True, capture_output=True, timeout=40)
+        outputs = []
+        for env in (world.cold, world.daemon):
+            for part in ('caller', 'peer'):
+                command = ['-fcompat=' + mode, *definitions, '-c', f'volatile-{part}.cpp', '-o', f'volatile-{part}-ycxx.o']
+                result = world.cxx(command, scope, env, timeout=40)
+                assert result == (0, b'', b''), (mode, part, result)
+            outputs.append((scope / 'volatile-caller-ycxx.o').read_bytes())
+            if not peer:
+                continue
+            for inputs in (('volatile-caller-ycxx.o', 'volatile-peer.o'), ('volatile-caller-ycxx.o', 'volatile-peer-ycxx.o')):
+                subprocess.run([gxx, *inputs, '-o', 'volatile-members'], cwd=scope, check=True, capture_output=True, timeout=40)
+                checked = subprocess.run([scope / 'volatile-members'], cwd=scope, capture_output=True, timeout=20)
                 assert checked.returncode == 0, (mode, inputs, env is world.daemon, checked.returncode)
         assert outputs[0] == outputs[1], mode
         objects[mode] = outputs[0]
@@ -5220,7 +5298,11 @@ def historical_syntax_modes(world, gxx):
         (duplicate_definition, ('gcc',)),
         ('templates/s3-review-partial-not-more-specialized.reject.cpp', ('gcc',)),
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
+        ('expansion-statements/iterating.run.cpp', ('spec', 'gcc')),
+        ('expansion-statements/iterating-adl-sentinel.run.cpp', ('spec', 'gcc')),
+        ('expansion-statements/iterating-runtime-distance.reject.cpp', ()),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
+        ('class-allocation/deleted-cleanup-deallocator.reject.cpp', ('gcc',)),
         ('casts/reinterpret-pointer-integral-discarded.reject.cpp', ('gcc',)),
         ('casts/reinterpret-identity-constexpr.reject.cpp', ('gcc',)),
         ('casts/reinterpret-glvalue-constexpr.reject.cpp', ()),
@@ -5244,6 +5326,7 @@ def historical_syntax_modes(world, gxx):
         ('builtins/memchr-written-declaration.reject.cpp', ('gcc',)),
         ('decls/annotations.accept.cpp', ('spec', 'gcc')),
         ('builtins/pointer_reference_related_temporary.accept.cpp', ('spec', 'gcc')),
+        ('reference-binding/conversion-result-qualified-viability.accept.cpp', ('spec', 'gcc')),
         ('local-classes/class-being-defined.run.cpp', MODES),
         ('templates/t8-make-integer-seq.run.cpp', MODES),
     )
@@ -5627,6 +5710,36 @@ struct S { union { struct N { int z; } n; int q; }; };
                 assert cold == warm and warm[0] == expected, (mode, target, unit, expected, cold, warm)
 
 
+def anonymous_union_namespace_modes(world):
+    # [class.union.anon]/2 requires static in namespaces with external linkage.
+    scope = world.scope / 'anonymous-union-unnamed-namespace'
+    scope.mkdir(exist_ok=True)
+    source = 'namespace { %s union { int x; }; } int main() { x = 3; return x - 3; }\n'
+    (scope / 'plain.cpp').write_text(source % '')
+    (scope / 'static.cpp').write_text(source % 'static')
+    conflict = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }\n'
+    (scope / 'conflict.cpp').write_text(conflict)
+    (scope / 'ambiguous.cpp').write_text(conflict + 'int main() { return B::x; }\n')
+    # [class.union.anon]/1 requires a member-declaration to define a named data member here.
+    # GCC and Clang accept a standalone unnamed bit-field as an extension ([class.bit]/2).
+    padding = 'namespace N { static union { unsigned : 3; int x; }; }\n'
+    (scope / 'padding.cpp').write_text(padding)
+    for target in (LINUX, DARWIN):
+        for mode in MODES:
+            options = [target, '-fcompat=' + mode, '-fsyntax-only']
+            cases = (('plain.cpp', mode == 'gcc'), ('static.cpp', False),
+                     ('conflict.cpp', mode != 'clang'), ('ambiguous.cpp', True),
+                     ('padding.cpp', mode == 'spec'))
+            for unit, reject in cases:
+                cold, warm = (world.cxx([*options, unit], scope, env, timeout=40)
+                              for env in (world.cold, world.daemon))
+                assert cold == warm and warm[0] == int(reject), (target, mode, unit, cold, warm)
+                if unit == 'plain.cpp' and reject:
+                    assert b"anonymous union requires 'static'" in warm[2], warm
+                if unit == 'ambiguous.cpp' and mode == 'clang':
+                    assert b'ambiguous' in warm[2], warm
+
+
 def parenthesized_scalar_multi_clause_pack(world):
     # [dcl.init.general]/16, [temp.variadic]/4: spec and Clang defer multi-clause scalar
     # parenthesized pack arity checks to instantiation; GCC rejects them in template definitions (#1596).
@@ -5827,6 +5940,7 @@ def general_syntax_tests(world, gxx):
     indirect_delegating_constructor_cycles(world)
     subscript_expression_lists(world)
     anonymous_union_nested_types(world)
+    anonymous_union_namespace_modes(world)
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
     qualified_friend_template_adl(world)
@@ -5884,6 +5998,9 @@ def abi_call_tests(world, gxx):
     if NATIVE_LINUX:
         mixed_class_calls(world, gxx)
         mixed_large_class_calls(world, gxx)
+        # PARITY: by design: Darwin's call rule passes a class whose copy constructor is deleted
+        # in registers in every mode; the modes differ on x86-64 Linux only.
+        mixed_volatile_members(world, gxx)
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)
@@ -6056,6 +6173,9 @@ def abi_mode_tests(world, gxx):
     if NATIVE_LINUX:
         mixed_class_calls(world, gxx)
         mixed_large_class_calls(world, gxx)
+        # PARITY: by design: Darwin's call rule passes a class whose copy constructor is deleted
+        # in registers in every mode; the modes differ on x86-64 Linux only.
+        mixed_volatile_members(world, gxx)
         # PARITY: by design: native array new is currently available on Linux x86-64.
         wide_array_allocations(world, gxx)
     mixed_darwin_class_calls(world, gxx)

@@ -154,20 +154,23 @@ struct Call {
 // is given. Any other allocation function with a non-throwing exception specification may return
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
-// there is none: the usual sized function without a new-placement; a placement form's is not
-// called yet (#1135).
+// there is none: without a new-placement, the usual function, which takes the size after the
+// storage when `deallocation_sized`; with one, the matching placement function (#1135). Both can
+// be the class's own ([class.free]).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
+  bool deallocation_sized = true;
   EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
 // the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
-// object, and the usual sized deallocation function releases its storage.
+// object, and the usual deallocation function `function`, global or the class's own
+// ([class.free]), releases its storage: with `size` after it, none when the function takes none.
 struct DeleteObject {
   ExprInfo info;
   EntityId function;
@@ -232,8 +235,8 @@ struct BuiltinCall {
   [[=indeterminately_sequenced]] ChildList args;
 };
 
-// GNU atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
+// Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -241,6 +244,8 @@ struct AtomicCall {
   u8 failure_order;
   u8 update;
   bool returns_new;
+  bool rhs_before_address;
+  bool reverse_operands;
   [[=indeterminately_sequenced]] ChildList args;
 };
 
@@ -539,6 +544,8 @@ struct OpenMpLoop {
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  u32 initial;
+  bool inclusive;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -546,6 +553,7 @@ struct OpenMpFor {
   Child loop;
   Child body;
   SeqId<u32> shared;
+  SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
 };
@@ -553,9 +561,30 @@ struct OpenMpFor {
 struct OpenMpWorkshare {
   Child loop;
   Child body;
+  SeqId<u32> private_locals;
   EntityId rank;
   EntityId threads;
-  EntityId barrier;
+  EntityId completion = EntityId::none;
+};
+
+struct OpenMpSingle {
+  Child body;
+  EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpMasked {
+  Child body;
+  EntityId rank;
+  int filter;
+};
+
+struct OpenMpCritical {
+  Child body;
+  Child argument;
+  NameId name;
+  EntityId enter;
+  EntityId leave;
 };
 
 struct OpenMpParallel {
@@ -573,6 +602,15 @@ struct OpenMpBarrier {
 // The outlined definition reuses the enclosing part's local indices and source offsets.
 struct OpenMpWorker {
   Child region;
+};
+
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
 };
 
 // [stmt.break], [stmt.cont].
@@ -704,10 +742,15 @@ struct DelegatingInit {
 };
 
 // A destructor's body ([class.dtor]): `body`, then on every way out of it the destruction of the
-// members (`DestroyMember`s, in reverse declaration order).
+// members (`DestroyMember`s, in reverse declaration order). A virtual destructor's class's own
+// usual deallocation function, selected as for `delete this` ([class.dtor]/16), is `deallocation`,
+// which takes the size after the storage when `deallocation_sized`; none for the global one. The
+// deleting destructor calls it.
 struct Destructor {
   Child body;
   ChildList members;
+  EntityId deallocation = EntityId::none;
+  bool deallocation_sized = true;
 };
 struct DestroyMember {
   u32 field;
@@ -820,6 +863,9 @@ enum class CoroutinePart : u8 {
   unhandled,          // `promise.unhandled_exception()`
   final_,             // the final await expression
   return_void,        // `promise.return_void()` for flowing off the end, or none ([stmt.return.coroutine]/3)
+  // The result when the allocation returns null: T::get_return_object_on_allocation_failure(),
+  // converted to the return type, or none when the promise does not declare it (/10).
+  allocation_failure,
   count
 };
 // The function's body root when it is a coroutine: `copies` are the parameter copies' LocalVars
@@ -843,7 +889,7 @@ struct CoroFramePtr {
   ExprInfo info;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -855,8 +901,10 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare>;
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpWorkshare, OpenMpSingle,
+                          OpenMpCritical, OpenMpMasked>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

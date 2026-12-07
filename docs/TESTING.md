@@ -105,6 +105,13 @@ and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still 
 and executes an OpenMP `target` region on the host. Use the same setting in a baseline.
 The runner follows VV's `test_<omp_variable>_env_<value>` filename convention for cases
 that set an OpenMP environment variable.
+The pinned VV taskloop `if` case assumes deferrable tasks execute on multiple threads.
+The runner executes its unchanged source five times with an eight-worker limit and records
+all exit codes under `run_exit_statuses` in JSON. It reports normal completions as
+`scheduler-dependent`, outside the count of stable positive passes. Compilation errors,
+link failures, abnormal exits and timeouts still regress against a completed baseline.
+`tests/own/openmp/taskloop-condition.run.cpp` checks undeferred execution and exactly-once
+iteration coverage independently of which threads take the deferrable tasks.
 
 ```sh
 tools/test --openmp-arb /path/to/Examples --require-oracles \

@@ -12,6 +12,19 @@ fingerprint = "3d2b2a9a0c60d587"
 reason = 'Include the declaration of memcpy. Check syntax only because the draft illustrates undefined behavior.'
 prepend = "#include <string.h>\n"
 
+['expr.prim.fold-1']
+fingerprint = "c2c4bc519832d62f"
+reason = 'Separate the two function templates so the invalid fold is diagnosed at its expression.'
+replace = [
+    { from = '''template<typename ...Args>
+bool f(Args ...args) {
+  return (args + ... + args);''', to = '''namespace invalid_fold {
+template<typename ...Args>
+bool f(Args ...args) {
+  return (args + ... + args);''' },
+]
+append = "}\n"
+
 ['expr.prim.lambda.general-3']
 fingerprint = '8a741b709fa1242c'
 reason = 'Provide the block scope assumed by the capture-default and check both valid return types.'
@@ -274,7 +287,6 @@ append = '''
   return 1;
 }
 '''
-xfail = 'function_ir: TryBlock with a retained try block is not supported yet'
 
 ['expr.assign-1']
 fingerprint = "e78e0ddc5badb923"
@@ -342,7 +354,6 @@ int main() {
 fingerprint = "9f8cbfdab1eaca98"
 reason = 'Instantiate the namespace-qualified access from the prose with a static anonymous union variable.'
 kind = 'run'
-xfail = "'static' is not supported yet on a namespace-scope anonymous union"
 source = '''
 namespace N { static union { int x; }; }
 int main() {

@@ -54,8 +54,11 @@ member.cpp:3:20: note: instantiation of 'send_all<::Request>' required here
 ```
 
 Long chains can omit intermediate sites while retaining the outermost call. For a failed
-overload, candidate notes can explain the relevant deduction, conversion, or constraint.
-[Template support](templates.md) · [C++ working draft [temp.inst]](https://eel.is/c++draft/temp.inst)
+overload, candidate notes can explain the relevant deduction, conversion, or constraint. When
+class template argument deduction rejects an initializer such as `Pair conflicting(1, 'x')`,
+look for the note on the constructor or explicit guide. Here `Pair(T, T)` needs both arguments
+to deduce the same type, and the note identifies `int` and `char` as the conflicting deductions.
+[Template support](templates.md) · [C++ working draft [temp.inst]](https://eel.is/c++draft/temp.inst) · [C++ working draft [over.match.class.deduct]](https://eel.is/c++draft/over.match.class.deduct)
 
 ## Read YCXX Policies reports
 
@@ -88,7 +91,8 @@ help: declare a finite limit on the called function if it can guarantee one, or 
 - **Editor.** `ycxx lsp` publishes a range, related locations and a diagnostic code when available.
   Versioned code actions let the editor apply verified edits to the text the compiler checked.
 - **Interactive engine trace.** Add `--trace-engine=interactive` to a compile or build. Press
-  `x` to move to an error and read the owning step's report in color.
+  `x` to move to an error and read the owning step's report in color. With `ycxx cxx -E`,
+  select the `Preprocess` error to see the failed source file's diagnostics together.
 - **JSON trace.** Use `--trace-engine=json` for machine-readable events. For a compiler
   invocation, find the result by its `exit_status` field and the origin by `error_here`.
   JSON trace reports use plain diagnostic text.

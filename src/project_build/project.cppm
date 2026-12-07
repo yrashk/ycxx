@@ -45,6 +45,7 @@ struct ProjectReport {
   bool outputs_published = false;
   std::string preview = {};
   std::vector<std::size_t> tool_stderr_entries = {};
+  std::vector<pipeline::Message> link_diagnostics = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
@@ -462,6 +463,8 @@ struct Demand {
   bool prepare = false;
   std::vector<std::uint8_t> image;
   std::vector<std::string> errors;
+  std::vector<pipeline::Message> link_diagnostics;
+  std::string link_report;
 };
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -651,6 +654,8 @@ struct WorkspaceBuild {
   using Key = WorkspacePlan::Key;
   using Value = Demand;
 
+  static const std::string& errors(const Value& value) { return value.link_report; }
+
   static engine::query_task<Value> run(engine::Ctx& cx, const Key& key) {
     const auto& snapshot = cx.fetch<WorkspacePlan>(key);
     const auto& plan = snapshot.resolved;
@@ -684,11 +689,16 @@ struct WorkspaceBuild {
     const auto& native = co_await cx.fetch<pipeline::Build>(prepared->request);
     if (native.linked) {
       demand.image = native.linked->image;
-      demand.errors = native.linked->errors;
+      if (demand.image.empty()) {
+        for (const std::string& text : native.linked->errors)
+          demand.link_diagnostics.push_back({.offset = std::nullopt, .text = text, .where = {}});
+        demand.link_diagnostics.append_range(native.linked->diagnostics);
+        demand.link_report = pipeline::Link::errors(*native.linked);
+      }
     }
-    if (demand.image.empty()) {
+    if (demand.image.empty() && demand.link_diagnostics.empty()) {
       std::string errors = pipeline::Build::errors(native);
-      if (!errors.empty() && demand.errors.empty()) demand.errors.push_back(std::move(errors));
+      if (!errors.empty()) demand.errors.push_back(std::move(errors));
     }
     co_return demand;
   }
@@ -1014,34 +1024,51 @@ std::optional<Fp128> manifest_stamp(const fs::path& cwd) {
   return std::nullopt;
 }
 
+struct GeneratorSources {
+  std::optional<pipeline::DiagnosticSource> primary;
+  std::optional<pipeline::DiagnosticSource> alias;
+};
+
 // Only label a written generator if the file still has the bytes that the planner used.
-// Rule-generated names can lack an authored generator declaration.
-std::optional<pipeline::DiagnosticSource> generator_source(const fs::path& cwd, Fp128 stamp, std::string_view name) {
+// Rule-generated names and output paths can lack authored locations.
+GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string_view name,
+                                   const std::optional<RequiredOutputFailure>& failure) {
   const auto bytes = workspace_manifest(cwd);
-  if (!bytes || fingerprint128(*bytes) != stamp || !std::in_range<std::uint32_t>(bytes->size())) return std::nullopt;
+  if (!bytes || fingerprint128(*bytes) != stamp || !std::in_range<std::uint32_t>(bytes->size())) return {};
   const auto manifest = parse_manifest(*bytes);
-  if (!manifest) return std::nullopt;
+  if (!manifest) return {};
   const auto declaration = std::ranges::find_if(manifest->targets, [&](const auto& item) {
     return item.kind == "generate" && item.name == name;
   });
-  if (declaration == manifest->targets.end()) return std::nullopt;
-  const auto at = declaration->location;
-  // The manifest parser counts only LF. Convert its position to a byte offset before using
-  // the renderer's line table, which also treats a lone CR as a line break.
-  std::size_t start = 0;
-  for (std::size_t line = 1; line < at.line; ++line) {
-    const auto lf = bytes->find('\n', start);
-    if (lf == std::string::npos) return std::nullopt;
-    start = lf + 1;
-  }
-  const auto offset = start + at.column - 1;
-  if (offset >= bytes->size() || !std::string_view(*bytes).substr(offset).starts_with(declaration->kind))
-    return std::nullopt;
+  if (declaration == manifest->targets.end()) return {};
   const pipeline::LineTable lines(*bytes);
-  const auto first = lines.line_column(static_cast<std::uint32_t>(offset));
-  const auto end = lines.line_column(static_cast<std::uint32_t>(offset + declaration->kind.size()));
-  const auto line = std::string_view(*bytes).substr(lines.start_of(first.line));
-  return pipeline::DiagnosticSource{"build.ycxx", first, end, std::string(line.substr(0, line.find_first_of("\r\n")))};
+  const auto place = [&](std::size_t first, std::size_t end) -> std::optional<pipeline::DiagnosticSource> {
+    if (first >= end || end > bytes->size()) return std::nullopt;
+    const auto begin = lines.line_column(static_cast<std::uint32_t>(first));
+    const auto finish = lines.line_column(static_cast<std::uint32_t>(end));
+    const auto line = std::string_view(*bytes).substr(lines.start_of(begin.line));
+    return pipeline::DiagnosticSource{"build.ycxx", begin, finish,
+                                      std::string(line.substr(0, line.find_first_of("\r\n")))};
+  };
+  const auto offset = declaration->location.offset;
+  GeneratorSources sources{place(offset, offset + declaration->kind.size()), std::nullopt};
+  if (!failure) return sources;
+
+  const auto field = std::ranges::find_if(declaration->fields, [](const auto& entry) { return entry.first == "outputs"; });
+  if (field == declaration->fields.end()) return sources;
+  const auto* outputs = std::get_if<Record>(&field->second.data);
+  if (!outputs) return sources;
+  const auto output_source = [&](const ActionOutput& output) -> std::optional<pipeline::DiagnosticSource> {
+    const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
+    if (entry == outputs->end()) return std::nullopt;
+    const auto* filename = std::get_if<std::string>(&entry->second.data);
+    const auto& range = entry->second.written_string;
+    if (!filename || *filename != output.filename || !range) return std::nullopt;
+    return place(range->first, range->end);
+  };
+  if (auto written = output_source(failure->output)) sources.primary = std::move(written);
+  if (failure->aliases) sources.alias = output_source(*failure->aliases);
+  return sources;
 }
 
 std::string action_signal(int number) {
@@ -1066,14 +1093,44 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
   else if (kind == "RuleWitness") role = "witness";
   else if (kind == "RuleWorker") role = "rule worker";
   else if (kind.starts_with("ToolchainProbe")) role = "toolchain probe";
-  const auto subject = std::format("{} '{}'", role, name);
+  const auto subject = std::format("{} '{}'", role, diagnostics::display_diagnostic_text(name));
   pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx", .code = "build.action_failure"};
+  GeneratorSources sources;
+  if (manifest && kind == "ExternalAction") {
+    sources = generator_sources(cwd, *manifest, name, result.required_output);
+    if (sources.primary) {
+      const auto& source = *sources.primary;
+      message.where = std::format("{}:{}:{}", source.file, source.first.line, source.first.column);
+      message.source = std::move(sources.primary);
+    }
+  }
   std::string_view stderr_text;
   if (const auto& output = result.required_output) {
-    const auto verb = output->missing ? "did not produce" : "could not collect";
-    message.text = std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename);
+    using enum RequiredOutputFailure::Cause;
+    const auto verb = output->cause == missing ? "did not produce" : "could not collect";
+    message.text = diagnostics::display_diagnostic_text(
+        std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename));
     const std::string_view evidence = result.err;
-    if (!output->missing) message.notes.push_back({std::string(evidence.substr(output->explanation_offset))});
+    const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", "outputs/" + output->output.filename));
+    switch (output->cause) {
+      case missing:
+        message.help = std::format("make the tool write to {} before returning successfully", path);
+        break;
+      case wrong_file_type:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("make the tool write a regular file at {}", path);
+        break;
+      case read_error:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("check that the tool leaves a readable regular file at {}", path);
+        break;
+      case alias:
+        const auto& prior = *output->aliases;
+        auto same_file = std::format("the same file also supplies output '{}' ({:?})", prior.name, prior.filename);
+        message.notes.push_back({diagnostics::display_diagnostic_text(same_file), std::move(sources.alias)});
+        message.help = "make the tool write each declared output to a separate regular file";
+        break;
+    }
     stderr_text = evidence.substr(0, output->explanation_offset);
   } else {
     using enum ActionCompletion;
@@ -1092,11 +1149,6 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
       case output_failed: message.text = std::format("{} could not capture tool output: {}", subject, result.err); break;
     }
   }
-  if (manifest && kind == "ExternalAction")
-    if (auto source = generator_source(cwd, *manifest, name)) {
-      message.where = std::format("{}:{}:{}", source->file, source->first.line, source->first.column);
-      message.source = std::move(source);
-    }
   message.notes.push_back({std::format("tool {:?} for build target {:?}", action.tool, target)});
   const auto last = stderr_text.find_last_not_of("\r\n");
   if (last != std::string_view::npos) {
@@ -1105,9 +1157,6 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
     message.notes.push_back({std::format("tool stderr: {:?}{}", clipped ? stderr_text.substr(0, 4096) : stderr_text,
                                          clipped ? " (truncated for the trace)" : "")});
   }
-  if (result.required_output && result.required_output->missing)
-    message.help = std::format("make the tool write to {:?} before returning successfully",
-                               "outputs/" + result.required_output->output.filename);
   return message;
 }
 
@@ -1141,9 +1190,10 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
                               const RuleSnapshot& snapshot, std::string_view native_triple,
                               const ProjectWatchState* observed = nullptr);
 
-using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, std::string>(
+using RuleActionFailure = std::variant<std::string, pipeline::Message>;
+using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, RuleActionFailure>(
     std::string_view, std::string_view, const Action&, std::span<const ActionInput>, Fp128,
-    std::function_ref<bool()>)>;
+    std::function_ref<bool()>, std::optional<Fp128>)>;
 using RunRulePackage = std::function<std::expected<RulePackageBuild, std::string>(
     const RulePackageRef&, const RulePackagePlan&, Fp128, std::function_ref<bool()>)>;
 using RunRuleWitness = std::function<std::expected<WitnessEvidence, std::string>(
@@ -1241,9 +1291,9 @@ ProducerClosure producer_closure(const ProjectPlan& plan, const Inputs& requeste
   return closure;
 }
 
-std::expected<StagedProducers, std::string> stage_producers(
+std::expected<StagedProducers, RuleActionFailure> stage_producers(
     const ProjectPlan& plan, std::span<const std::size_t> needed, std::span<const Artifact> host_images,
-    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current) {
+    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current, std::optional<Fp128> manifest) {
   const auto count = plan.generators.size();
   StagedProducers staged{std::vector<ActionOutputs>(count), std::vector<Fp128>(count)};
   const auto output_at = [&](std::size_t i) { return staged.output_at(i); };
@@ -1252,7 +1302,8 @@ std::expected<StagedProducers, std::string> stage_producers(
     auto inputs = producer.inputs;
     (void)append_generator_inputs(producer, output_at, host_images, inputs);
     const auto key = action_key(producer, inputs);
-    auto result = run("ExternalAction", producer.name, producer.action, inputs, key, [&] { return current(i, key); });
+    auto result = run("ExternalAction", producer.name, producer.action, inputs, key,
+                      [&] { return current(i, key); }, manifest);
     if (!result) return std::unexpected(std::move(result.error()));
     staged.outputs[i] = std::move(*result);
     staged.keys[i] = key;
@@ -1302,16 +1353,17 @@ std::optional<HostInputs> resolve_host_inputs(const fs::path& cwd, const Project
   return HostInputs{std::move(overlay), std::move(archives)};
 }
 
-std::expected<std::vector<HostInputs>, std::string> stage_host_inputs(
+std::expected<std::vector<HostInputs>, RuleActionFailure> stage_host_inputs(
     const fs::path& cwd, const ProjectPlan& plan, std::span<const std::size_t> needed, const ast::Target* host_target,
     const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current_action,
-    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed) {
+    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed,
+    std::optional<Fp128> manifest) {
   std::vector<HostInputs> inputs(needed.size());
   const auto closure = host_input_closure(plan, needed);
   if (closure.generators.empty()) return inputs;
   if (!closure.hosts.empty()) return std::unexpected("generated host inputs require host-independent producers");
   if (!current_recipe()) return changed();
-  auto staged = stage_producers(plan, closure.generators, {}, run, current_action);
+  auto staged = stage_producers(plan, closure.generators, {}, run, current_action, manifest);
   if (!staged) return std::unexpected(std::move(staged.error()));
   if (!current_recipe()) return changed();
 
@@ -1362,6 +1414,7 @@ struct HostProducerStage {
   const RunRuleAction& run;
   const BuildHostTools& build;
   FindActionReceipt receipt;
+  std::optional<Fp128> manifest;
   std::shared_ptr<const BuiltHostTools> hosts = {};
   std::optional<std::vector<HostInputs>> inputs = std::nullopt;
 
@@ -1374,13 +1427,13 @@ struct HostProducerStage {
     return {};
   }
 
-  std::expected<StagedProducers, std::string> stage(
+  std::expected<StagedProducers, RuleActionFailure> stage(
       std::function_ref<bool()> current_recipe,
       std::function_ref<void(const std::vector<HostFileObservation>&)> observe,
       std::function_ref<std::unexpected<std::string>()> changed) {
     if (!inputs) {
       auto staged = stage_host_inputs(cwd, plan, closure.hosts, pp::native_target, run,
-          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed);
+          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       inputs = std::move(*staged);
     }
@@ -1406,7 +1459,7 @@ struct HostProducerStage {
         if (!plan.generators[index].host_dependent) return current_recipe();
         if (!refresh() || !hosts->error.empty()) return false;
         return same_images() || current_producer_key(plan, closure, index, images(), receipt) == key;
-      });
+      }, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       if (!refresh()) return changed();
       if (same_images()) return staged;
@@ -1421,7 +1474,7 @@ bool agree_on_shared_host_files(const BuiltHostTools& first, const BuiltHostTool
   });
 }
 
-std::expected<std::string, std::string> invoke_rule_worker(
+std::expected<std::string, RuleActionFailure> invoke_rule_worker(
     const RunRuleAction& run, const RuleToolchain& toolchain, std::string_view kind, std::string_view label,
     const Artifact& library, RuleInvocation invocation, std::function_ref<bool()> current) {
   const auto request = lsp::dump(lsp::to_json(invocation.request));
@@ -1435,13 +1488,13 @@ std::expected<std::string, std::string> invoke_rule_worker(
   inputs.push_back({"library", "package/rules.so", library});
   inputs.push_back({"request", "request.json", text_artifact(request)});
   const auto key = fingerprint(std::tie(worker, inputs, toolchain.executable_build));
-  auto result = run(kind, label, worker, inputs, key, current);
+  auto result = run(kind, label, worker, inputs, key, current, std::nullopt);
   if (!result) return std::unexpected(std::move(result.error()));
   const auto& bytes = result->front().contents.bytes;
   return std::string(bytes.begin(), bytes.end());
 }
 
-std::expected<void, std::string> prepare_project(
+std::expected<void, RuleActionFailure> prepare_project(
     const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
     const RunRuleAction& run, const RunRulePackage& run_package, const RunRuleWitness& run_witness,
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
@@ -1547,8 +1600,8 @@ std::expected<void, std::string> prepare_project(
       pending.insert_or_assign(demand.target, files);
       prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
     };
-    std::optional<std::string> staging_error;
-    const auto staging_failure = [&](std::string diagnostic) {
+    std::optional<RuleActionFailure> staging_error;
+    const auto staging_failure = [&](RuleActionFailure diagnostic) {
       auto error = std::exchange(staging_error, std::nullopt);
       if (!error) return std::unexpected(std::move(diagnostic));
       // A guard rejected admission because a producer actually failed. Do not
@@ -1566,10 +1619,11 @@ std::expected<void, std::string> prepare_project(
     if (planning_plan) {
       auto closure = producer_closure(planning_plan->producers, planning_plan->inputs);
       if (!closure.hosts.empty())
-        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt);
+        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt,
+                                   prepared.manifest);
       auto staged = planning_producers ? stage_planning()
           : stage_producers(planning_plan->producers, closure.generators, {}, run,
-                            [&](std::size_t, Fp128) { return current_invocation(); });
+                            [&](std::size_t, Fp128) { return current_invocation(); }, prepared.manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       for (const auto& input : planning_plan->inputs) {
         const auto& selected = staged->outputs[input.producer][input.output].contents;
@@ -1641,7 +1695,7 @@ std::expected<void, std::string> prepare_project(
       witness_key = witness_stamp(plan);
       HostProducerStage witness_producers{cwd, plan.producers,
           producer_closure(plan.producers, plan.witness.artifact_inputs, plan.witness.host_inputs),
-          run, build_host_tools, receipt};
+          run, build_host_tools, receipt, prepared.manifest};
       const auto current_witness_recipe = [&] {
         if (!current_invocation()) return false;
         const auto current = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple);
@@ -1656,7 +1710,7 @@ std::expected<void, std::string> prepare_project(
         return !planning_producers || !witness_producers.hosts ||
                agree_on_shared_host_files(*planning_producers->hosts, *witness_producers.hosts);
       };
-      const auto stage_witness = [&]() -> std::expected<StagedProducers, std::string> {
+      const auto stage_witness = [&]() -> std::expected<StagedProducers, RuleActionFailure> {
         if (planning_producers && !current_planning()) return staging_failure(changed_witness().error());
         const auto current_staging_recipe = [&] {
           // The producer guard can invalidate an obsolete expansion while the
@@ -2274,7 +2328,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         const auto message = action_failure(cwd, target, kind, label, action, result, manifest, true);
         message.append_trace_error(event.errors, tracer);
         if (const auto& source = message.source)
-          event.span = {source->file, source->first.line, source->first.column, source->first.line, source->first.column};
+          event.span = {source->file, source->first.line, source->first.column, source->end.line, source->end.column};
       }
       tracer->event(std::move(event));
     };
@@ -2314,8 +2368,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   };
   const RunRuleAction run_rule = [&](std::string_view kind, std::string_view label, const Action& action,
                                    std::span<const ActionInput> inputs, Fp128 id,
-                                   std::function_ref<bool()> still_current)
-      -> std::expected<std::vector<NamedArtifact>, std::string> {
+                                   std::function_ref<bool()> still_current, std::optional<Fp128> manifest)
+      -> std::expected<std::vector<NamedArtifact>, RuleActionFailure> {
     auto known = session_.run<RuleActionResult>(id, poll, nullptr, tracer);
     if (!known || cancelled()) return std::unexpected("build cancelled");
     if (*known) return std::move(**known);
@@ -2323,14 +2377,17 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed before execution", kind, label));
     }
-    auto result = run_action(kind, label, action, inputs);
+    auto result = run_action(kind, label, action, inputs, manifest);
     if (!still_current()) {
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed during execution", kind, label));
     }
-    if (result.exit_status != 0)
+    if (result.exit_status != 0) {
+      if (kind == "ExternalAction" && result.required_output)
+        return std::unexpected(action_failure(cwd, target, kind, label, action, result, manifest));
       return std::unexpected(std::format("{} '{}': {}", kind, label,
           result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
+    }
     if (!result.err.empty()) {
       report.tool_stderr_entries.push_back(report.diagnostics.size());
       report.diagnostics.push_back(std::move(result.err));
@@ -2415,7 +2472,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       const auto& candidate = plan.candidates[index];
       const auto label = std::format("{} via {}", package.target, candidate.action.tool);
       const auto attempt = fingerprint(std::tie(candidate, plan.inputs));
-      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current);
+      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current, std::nullopt);
       if (compiled) {
         if (!still_current()) {
           superseded = true;
@@ -2425,9 +2482,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
         return selected;
       }
-      if (cancelled() || superseded) return std::unexpected(compiled.error());
+      // Only staged generators produce structured output-collection failures here.
+      const auto& failure = std::get<std::string>(compiled.error());
+      if (cancelled() || superseded) return std::unexpected(failure);
       if (!errors.empty()) errors += '\n';
-      errors += compiled.error();
+      errors += failure;
     }
     return std::unexpected(std::move(errors));
   };
@@ -2661,9 +2720,14 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
     if (!prepared) {
+      if (auto* action = std::get_if<pipeline::Message>(&prepared.error())) {
+        report.status = 1;
+        report.execution_diagnostic = std::move(*action);
+        return report;
+      }
       const bool plan_rejected = syntax || planning_error;
       auto message = planning_message(planning_diagnostic, syntax, planning_error);
-      if (!message) return fail(prepared.error());
+      if (!message) return fail(std::move(std::get<std::string>(prepared.error())));
       if (tracer) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
@@ -2712,10 +2776,15 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       auto inputs = stage_host_inputs(cwd, plan, needed, host_target, run_rule, current_host_input_action, current_recipe, [&] {
         superseded = true;
         return std::unexpected(std::string("generated host inputs changed during preparation"));
-      });
+      }, planned.manifest);
       if (!inputs) {
         if (superseded) continue;
-        return fail(std::move(inputs.error()));
+        if (auto* action = std::get_if<pipeline::Message>(&inputs.error())) {
+          report.status = 1;
+          report.execution_diagnostic = std::move(*action);
+          return report;
+        }
+        return fail(std::move(std::get<std::string>(inputs.error())));
       }
       std::vector<pipeline::RequestId> host_requests;
       for (const auto& [executable, staged] : std::views::zip(plan.host_executables, *inputs)) {
@@ -2847,7 +2916,9 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         if (!publish(before, [] {})) break;
         report.status = 1;
         report.diagnostics.append_range(std::move(demand->errors));
-        if (report.diagnostics.empty()) report.diagnostics.push_back("build produced no executable");
+        report.link_diagnostics = std::move(demand->link_diagnostics);
+        if (report.diagnostics.empty() && report.link_diagnostics.empty())
+          report.diagnostics.push_back("build produced no executable");
         return report;
       }
       phase(BuildPhase::publishing);

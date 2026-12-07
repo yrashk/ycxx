@@ -171,6 +171,14 @@ def check_watch(scope, watch):
     assert executable.read_bytes() == previous, 'failed watch build replaced the previous executable'
     check_program(executable, 23)
 
+    replace_source(scope, 'schema.txt', 'alias\n')
+    summary, events, watched = watch.build('generator writes two names for one file', succeeds=False)
+    check_wire_failure(summary, events, 1, 'could not collect required output \'header\' ("wire.h")',
+                       'note: the same file also supplies output \'source\' ("wire.cc")',
+                       'help: make the tool write each declared output to a separate regular file',
+                       line=6, output='wire.h')
+    assert str(scope / 'schema.txt') in watched and executable.read_bytes() == previous, watched
+
     replace_source(scope, 'schema.txt', '17\n')
     summary, events, _ = watch.build('recover after generator failure')
     check_wire_action(summary, events)

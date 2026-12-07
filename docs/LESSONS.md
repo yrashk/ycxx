@@ -139,6 +139,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
   (#1930, #72). Learned on #2727.
 
+- **Check expansion patterns and their concrete instances.** Concrete element types determine
+  which `if constexpr` arm survives, while non-dependent errors belong to the pattern.
+  - Do: check a type-dependent discarded arm, a non-dependent error, and a nested expansion
+    in the discarded arm. Learned on #325.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
@@ -1301,6 +1306,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   inquiry after the join. Use a list of thread counts to test both inheritance and the request
   for the next nesting level. Learned on #2741.
 
+- **After merging main, grep for the names you added before you spend a build turn.** On #293,
+  the review fixes added a `Sema::class_scope_declares` helper. Main had meanwhile added a member
+  with the same name and meaning, the merge was clean, and the build failed on the redefinition.
+  An earlier turn had already failed on a diagnostic message over the 119-character limit. While
+  the build-turn queue and the merge trains were busy, each failed turn cost one to two hours of
+  waiting for a 5-minute build.
+  - Do: after merging main, run `git grep -n '<name>('` for each function you added, and check
+    new `diag.cppm` messages against the `message` length limit. Build with `-- -k 0` so one turn
+    reports every error.
+  - Learned on #293.
+
 - **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
   and stride wider than the induction variable. Test the start against the trip count before
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
@@ -1317,6 +1333,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Redraw for a diagnostic or watch list that arrives after the engine has finished.
     Keep the owning child navigable and verify both presentations after a live edit.
   - Learned on #2805.
+
+- **A worksharing `single` selects one thread and synchronizes the whole team.** Emit the
+  implicit barrier after the branch rejoins, where every participant reaches it. Use a helper
+  called from the team to test that both selection and synchronization use the current team.
+  Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
+
+- **An inclusive OpenMP endpoint needs a wide loop condition.** A valid `int` value at the
+  bound may have a one-past position outside `int`. Schedule and compare wide logical
+  positions, then add the lower bound and materialize the private index inside the body.
+  Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
 
 ## Data the front end needs
 
@@ -1338,6 +1364,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
     editing a compound gate. (`is_aggregate` looks at access since #2531.)
   - Learned on #2530.
+
+- **An AST node's payload is at most 32 bytes: say "absent" with a none child, not a flag.** On
+  #293, `DeleteObject` needed to know whether the class's `operator delete` takes the size. A
+  new `bool sized` pushed the node past the limit, and `nodes.cppm`'s static assertion stopped the
+  build after a full rebuild of everything that imports it. The size child set to `Child{}` when
+  no size is passed carries the same fact for free. In `NewObject`, the new flag fit only next to
+  the other flags, before the `EntityId`.
+  - Do: before adding a field to a node in `src/ast/nodes.cppm`, add up its payload (an
+    `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
+    child, and keep `bool` fields together.
+  - Learned on #293.
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
@@ -2028,6 +2065,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+- **Rank the result after identifying its conversion function.** Comparing reference
+  qualifications alone picked a winner between different conversion functions. Dropping the
+  result's standard conversion made an exact reference binding tie with a base conversion,
+  and a promotion tie with a conversion.
+  - Do carry both the selected function and its deduced arguments into overload ranking.
+    Reuse the standard conversion sequence already computed for its result. Exercise the
+    chosen overload at runtime and check ambiguity between distinct specializations.
+  - Learned on #2714.
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
@@ -2149,6 +2194,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template argument, #2616), file that gap and rewrite the test the way the library spells it.
   - Learned on #297.
 
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
 - **A function-try-block can protect work outside the written compound statement.** Its handlers
   also cover a constructor's member initializers or a destructor's subobject destruction.
   - Do: keep those operations inside the protected region, and verify that the handler sees
@@ -2219,6 +2271,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     independent use of the same name inside the same outer expansion.
   - Learned on #2232.
 
+- **Check omitted reference defaults while validating their declarations.** An aggregate can
+  omit an earlier valid reference initializer and a later recursive one. A runtime replay
+  limitation on the first can hide the required diagnostic for the second.
+  - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
+    omission and an omission that selects a different default. Learned on #2865.
+
+- **Class deduction uses candidates with no function entity.** A guide's underlying overload
+  candidate can have no entity even when a constructor or explicit deduction guide was written.
+  - Carry the source of the candidate independently of its semantic identity. Count tokens in
+    semantic ranges, and preserve the initializer and guide locations when the source moves.
+  - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
@@ -2228,6 +2292,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: report each observation and use a nonzero exit status small enough to survive
     process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
   - Learned on #2712.
+
+- **Reference binding needs the conversion function's result before value conversion.** The
+  fallback in [dcl.init.ref]/5.4.1 uses the non-reference copy-initialization rules to pick a
+  function. The binding then sees that function's result with its own type and value category.
+  Converting it to the destination's value type first permitted moves from related lvalues and
+  dropped qualifications from a const class prvalue.
+  - Keep the selected result intact and test both a related lvalue that must be rejected and an
+    unrelated one that can undergo a standard conversion. Before materializing a class prvalue,
+    run the normal object checks. The full fixture run caught an incomplete class result that
+    the focused reference tests did not exercise. Learned on #2694 and #2838.
 
 - **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
   CTests copied fixtures to temporary directories and lost their relative includes of the
@@ -2388,6 +2462,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the same shape without the new feature.
   - Learned on #2184.
 
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
@@ -2474,6 +2555,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     body-local, parameter, and exception-object destruction after the handler exits. Keep the
     scalar-handler rejection checks in sync when the diagnostic names the supported forms.
   - Learned on #2555.
+
+- **Anonymous union names need the same backing object.** An unqualified block name and a
+  qualified namespace name each designate a member of the unnamed union object. Giving variant
+  names separate storage would make an ordinary assignment and read pass, while breaking their
+  required address identity.
+  - Do: compare the addresses of two differently typed variants and verify that an inner union
+    shadows the outer name while using its own storage.
+  - Learned on #1755.
 
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
@@ -3195,14 +3284,29 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **The cached trace can move a front-end error to the build cell.** A cold trace points to
+  `TuFront`, and a repeated build can point to `Build` because its children did not run again.
+  Check the report at each selected origin in the stream, JSON, and the interactive pane.
+  Learned on #2992.
 - **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
+
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports. Compare the visible labels when deciding whether
+  to add ordinals. A raw filename byte and its written escape can display identically.
+  - Learned on #2926.
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
   the receipt stays valid when the declaration moves.
+
+- **A generator can fail while preparing a rule's inputs.** The action trace already knows which
+  required output failed. Preserve that diagnostic through staging and guard revalidation, and
+  use the failed action as the trace origin. An obsolete action must not become the final error
+  after the manifest has changed. Learned on #2975.
 
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
@@ -3211,6 +3315,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A failed manifest parse still belongs to the planning trace (#2613).** Carry its exact
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
+
+- **A library cycle closes at a dependency, away from the declaration header.** Keep the
+  traversed edges in order and carry their authored tokens to the planning report. Identify the
+  rule output for an edge whose authored token is uncertain.
+  - Learned on #2946.
 
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
@@ -3457,6 +3566,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each applicable surface before counting the path as verified.
   - Learned on #2556.
 
+- **A diagnostic can guide parsing without originating a report.** Tentative parsing and
+  substitution inspect records already produced by the compiler. Classify the predicate on its
+  pinned lines and keep the producers and presentation paths available for coverage.
+  - Learned on #2863.
+
 - **A public diagnostics example should be reproducible on main.** The compiler, editor, and
   engine trace develop at different rates.
   - Do: use verified reports in the guide, explain which view shows which evidence, and link
@@ -3474,6 +3588,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **An include's resolved name can differ from the operand the author can edit.** Say which header
+  the compiler searched for, underline the written name or macro invocation, and give advice that
+  fits the search form. A direct angle-bracket name is one preprocessing token.
+  - Do: keep the header spelling on the diagnostic. Interned name IDs can differ across warm
+    and cold sessions after unrelated edits.
+  - Learned on #2855.
 
 - **A compiler can fail before its first query starts.** Starting the worker pool can throw
   before there is an engine result to render.
@@ -3672,6 +3793,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     full cause across those lines and check the red label on the line naming the input object.
   - Learned on #2717.
 
+- **A runtime budget's minimum is part of the type constraint.** Verify the stated maximum
+  in the compiler report for a directly named invalid budget. The generic type requirement
+  should evaluate cleanly, and an empty static effect set remains available.
+  - Learned on #2546.
+
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
@@ -3707,6 +3833,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     its source evidence and the repair in the detail pane.
   - Learned on #2733.
 
+- **A variadic callee can disagree with its own compiler's callers.** GCC 16.2's callers omit a
+  24-byte class of empty classes through an ellipsis, but its variadic definition with such a
+  fixed parameter starts the ellipsis three words further on the stack. A probe that pairs only
+  a caller with a callee of the other compiler misses it.
+  - Do: run every caller–callee pairing of each compiler, itself included, with enough leading
+    arguments to exhaust the registers. Have the callee read the values back rather than
+    returning a pass flag, so a skipped slot shows which side moved.
+  - Learned on #641.
+
+- **A compatibility mode's trait and its call rule are separate facts.** Under `-fcompat=gcc`,
+  `__is_trivially_copyable` of a class with a volatile class member already matched GCC, so the
+  mode looked done. Its call rule still read the deleted copy, and x86-64 Linux refused the class
+  by value. A class holding such a class, which GCC also passes in registers, needed the rule
+  carried through its subobjects.
+  - Do: for an ABI divergence, probe the trait, the call (registers or address, by a callee
+    that reads the first argument register) and a class that contains the shape, in every mode.
+  - Learned on #641.
+
 - **A lambda coroutine does not copy its closure.** The closure is the call operator's object
   parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
   frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
@@ -3741,6 +3885,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the first reservation was released and that the groups have independent budgets.
   - Learned on #2747.
 
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
+
 - **A linker input can fail before a Link event exists.** A directory named like an object file
   once reached the ELF parser and produced a truncated-header error. A missing object failed the
   command while the compilation events all appeared successful.
@@ -3748,11 +3897,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     invocation. Put the same report in a failed trace event once the source files have compiled.
   - Learned on #2832.
 
+- **Explicit shared inputs go through format-specific readers.** Linux shared objects and Darwin
+  dylibs take different driver paths before a link starts.
+  - Do: choose the target explicitly, verify the failed input's report, then build the library
+    and link again with the same arguments.
+  - Learned on #2847.
+
 - **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
   paths can carry those bytes even if an invalid source span is omitted.
   - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
     show invalid bytes with visible hex escapes at the serialization boundary.
   - Learned on #2777.
+
+- **Overload candidates can bind the same template parameter differently.** For a failed
+  member template constraint, collect scalar bindings while resolving names in the written atom.
+  An inherited member uses its declaring class's arguments. Keep each binding with the atom
+  that used it so one candidate's evidence stays with that candidate.
+  - Learned on #2830.
 
 - **A class constraint diagnostic spans the use and the declaration.** Both locations can move
   while the editor keeps its buffers open.
@@ -3782,10 +3943,55 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   ownership after a schedule-only edit in cold and resident compilation.
   - Learned on #2752.
 
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.
+
 - **A parallel structured block can be a single statement.** Use distinct observable effects
   in an expression, a selection, and an iteration statement. Verify that associated statement
   parsing still rejects a transfer across the outlined boundary.
   - Learned on #2755.
+
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
+
+- **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
+  a complete `-E` diagnostic even while its trace viewer has no selectable event.
+  - Do: capture the placed errors as the driver renders them, then attach them to an event for
+    the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
+  - Learned on #2885.
+
+- **An unresolved C++ symbol needs its referring object and requested signature.** A link-time
+  failure may have no reliable source expression. Carry the raw symbol and referring object from
+  resolution, then render the demangled name, link output, and repair in the shared diagnostic.
+  - Do: link a mismatched declaration and definition, then repair the signature and link again.
+    Check the `Link` event and the reused `Build`, which owns the same report on a cache hit.
+  - Learned on #2873.
+
+- **A reused project failure can hide the query that reported it.** The final build summary
+  still has the link errors even when the trace contains only the reused workspace query.
+  - Do: keep the shared linker report on the failed workspace result. Let the trace select the
+    original linker when it ran and the reused workspace when it is the only event present.
+  - Learned on #2890.
+
+- **Carry individual linker diagnostics through project results.** Flattening them into the
+  build's text entries loses the terminal's severity styling and the roles of notes and repairs.
+  - Do: pass the shared records through the daemon and render them in the client. Preserve the
+    order and boundaries of the existing JSON entries, and keep tool output in its text stream.
+  - Learned on #2900.
+
+- **A successful tool can still leave an invalid project output.** A missing file, a directory,
+  and a file shared by two output names require different repairs.
+  - Do: retain the collection failure and earlier output's identity. Place the written filename
+    ranges against the manifest bytes used for planning and carry the same range into the trace.
+  - Learned on #2965.
 
 - **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
   a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
@@ -3797,3 +4003,77 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
   in the resulting libc fixture.
   - Learned on #1913.
+
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.
+
+- **Critical names are global and the locks are local to a contention group.** Separate
+  translation units must resolve the same spelling to the same group lock. An
+  independent pthread can enter a critical region under that spelling while the first
+  group holds its lock. Drop the group metadata mutex before waiting on any region lock.
+  - Learned on #2784.
+
+- **A floating atomic update can compute at a wider type than it stores.** Preserve
+  the ordinary C++ arithmetic conversions and narrow the result at the write.
+  Retry compare-and-exchange with the observed representation and keep the user
+  operand and address outside the loop.
+  - Learned on #2790.
+
+- **Lock syntax acceptance and runtime availability can differ.** Both reference
+  compilers accept the hinted initializer, while the installed GCC runtime lacks its
+  symbol. Check linking separately from syntax and keep a blocking-versus-testing
+  witness with another worker holding the lock.
+  - Learned on #2792.
+
+- **A conforming opaque handle can use a native pointer type.** A wrapper class can introduce
+  class-array allocation requirements even though the underlying object is allocated by the runtime.
+  Test the published array-based lock examples with the project's public header.
+  - Learned on #2792 and #2794.
+
+- **A combined OpenMP directive can apply data clauses to different constituents.**
+  Check which directives receive each clause before diagnosing a duplicate attribute.
+  Probe the equivalent nested spelling separately when an oracle rejects the combined
+  spelling.
+  - Learned on #2794.
+
+- **A rank filter does not add a synchronization point.** Use separate release/acquire
+  handshakes to show that a peer can reach the construct after the selected thread has
+  entered and can leave while the selected thread is still executing its body.
+  - Learned on #2797.
+
+- **A worksharing region must restore the enclosing item's storage at exit.** Use an
+  orphaned loop with task-local originals, then use a second worksharing loop to observe
+  the originals. This catches a leaked private binding without introducing a race if
+  the first loop accidentally accesses its original objects.
+  - Learned on #2798.
+
+- **A reduction clause alone can require an enclosing capture.** Include a case whose body
+  never names the reduction variable, and pair it with private originals initialized to
+  different values. The first test checks the clause's implicit reference. The second checks
+  that the common contribution is applied to every original once.
+  - Learned on #2803.
+
+- **An invariant bound expression can read more than one local.** Test direct writes to every
+  operand, and exercise a valid expression with a negative intermediate and positive inclusive
+  bound. The whole bound still uses native C++ expression semantics before the loop computes its
+  widened trip count.
+  - Learned on #2804.
+
+- **An OpenMP wall-clock origin can vary between threads.** Test elapsed time and positive
+  resolution independently within each participating thread. Use an interruptible short
+  sleep and handle interruptions so scheduler delays do not invalidate the test.
+  - Learned on #2806.

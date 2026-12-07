@@ -91,8 +91,19 @@ std::optional<DiagnosticSource> DiagnosticFile::range(std::uint32_t first, std::
     std::vector<lex::LexDiagnostic> ignored;
     const lex::Source source(text_, ignored);
     lex::Lexer lexer(source, tables, ignored);
-    for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof; token = lexer.next())
+    bool directive = false;
+    bool header_operand = false;
+    for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof;
+         token = header_operand ? lexer.next_header_name() : lexer.next()) {
       ends.emplace(source.physical(token.begin), source.physical(token.end - 1) + 1);
+      const bool starts_line = token.tok.has(lex::tok_flag::line_start);
+      header_operand = false;
+      if (directive && !starts_line && token.tok.kind == lex::Tk::identifier) {
+        const auto& name = tables.names[token.tok.payload];
+        header_operand = name == "include" || name == "include_next";
+      }
+      directive = starts_line && token.tok.kind == lex::Tk::hash;
+    }
   }
   const auto begin = token_ends_->find(first);
   const auto end = token_ends_->find(last);
@@ -127,6 +138,20 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::cond_float_out_of_range) {
     m.code = "pp.float_operand_overflow";
     m.help = "use an integer expression in this directive";
+  } else if (kind == lex::LexDiag::include_not_found) {
+    m.code = "pp.include_not_found";
+    m.clause = "cpp.include";
+    m.help = "check the header name and file permissions. If the build omits its directory, add it with -I";
+  } else if (kind == lex::LexDiag::include_absolute_not_readable) {
+    m.code = "pp.include_absolute_not_readable";
+    m.clause = "cpp.include";
+    m.help = "check that this absolute path names a readable file";
+  } else if (kind == lex::LexDiag::include_next_not_found) {
+    m.code = "pp.include_next_not_found";
+    m.help = "check the include directory order and make the next copy of the header available";
+  } else if (kind == lex::LexDiag::pragma_once_in_main) {
+    m.code = "pp.pragma_once_in_main";
+    m.help = "remove it if this file is never included. It takes effect when another file includes it";
   } else if (kind == lex::LexDiag::too_few_arguments || kind == lex::LexDiag::too_many_arguments) {
     m.code = "pp.macro_arity";
     m.clause = "cpp.replace.general";

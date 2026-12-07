@@ -421,6 +421,27 @@ struct Runtime {
     }
     return abort_;
   }
+  // The runtime supplies these fundamental and pointer descriptors (Itanium C++ ABI §2.9.2).
+  // Register the same types for throws and value handlers, including units that only catch.
+  std::map<QualType, EntityId> nonclass_exception_types() {
+    auto& types = world.types;
+    const auto character = types.builtin(sema::Builtin::char_);
+    const auto integer = int_();
+    const auto void_type = types.builtin(sema::Builtin::void_);
+    const std::pair<QualType, std::string_view> descriptors[] = {
+        {integer, "_ZTIi"},
+        {types.pointer(character), "_ZTIPc"},
+        {types.pointer(types.add_cv(character, sema::Cv::const_)), "_ZTIPKc"},
+        {types.pointer(integer), "_ZTIPi"},
+        {types.pointer(types.add_cv(integer, sema::Cv::const_)), "_ZTIPKi"},
+        {types.pointer(void_type), "_ZTIPv"},
+        {types.pointer(types.add_cv(void_type, sema::Cv::const_)), "_ZTIPKv"},
+    };
+    std::map<QualType, EntityId> result;
+    for (const auto& [type, symbol] : descriptors)
+      result.emplace(type, declared(symbol, character, false));
+    return result;
+  }
   ir::ThrowRuntime throw_runtime() {
     // Itanium EH ABI §2.4. The type information object is opaque to this pipeline.
     const QualType size = world.types.builtin(world.target.size_type);
@@ -429,16 +450,16 @@ struct Runtime {
     const auto lang = ast::LangLinkage::c;
     const QualType destroy = world.types.pointer(world.types.function(v, std::span(&p, 1), false, lang));
     const QualType params[] = {p, p, destroy};
-    return {int_(), declared("__cxa_allocate_exception", world.types.function(p, std::span(&size, 1), false, lang), true),
+    return {declared("__cxa_allocate_exception", world.types.function(p, std::span(&size, 1), false, lang), true),
             declared("__cxa_throw", world.types.function(v, params, false, lang), true),
-            declared("_ZTIi", world.types.builtin(sema::Builtin::char_), false),
-            declared("__cxa_free_exception", world.types.function(v, std::span(&p, 1), false, lang), true)};
+            declared("__cxa_free_exception", world.types.function(v, std::span(&p, 1), false, lang), true),
+            nonclass_exception_types()};
   }
   // `destructor` is the complete-object destructor of a class built in place, or none when it is
   // trivial or the object is staged. A `keyless` descriptor is the unit's own root one; any other
   // comes from the class's table or `plain_rtti`.
   void class_throw(TranslationUnit& tu, EntityId cls, EntityId destructor, bool keyless, ast::Loc at) {
-    auto& types = tu.throw_runtime->class_type_info;
+    auto& types = tu.throw_runtime->type_info;
     const QualType type = world.types.class_type(cls);
     if (destructor != EntityId::none) tu.throw_runtime->class_destructor.emplace(type, destructor);
     if (types.contains(type)) return;
@@ -453,7 +474,7 @@ struct Runtime {
   // The `type_info` a handler of class `cls` matches against, the class's table's or `plain_rtti`'s
   // (Itanium C++ ABI §2.9.5).
   void class_handler(TranslationUnit& tu, EntityId cls, ast::Loc at) {
-    auto& types = tu.catch_runtime->class_type_info;
+    auto& types = tu.catch_runtime->type_info;
     const QualType type = world.types.class_type(cls);
     if (types.contains(type)) return;
     ast::DeclSema d{};
@@ -477,9 +498,10 @@ struct Runtime {
     // Itanium EH ABI §2.5. The unwind header crosses the runtime boundary as a pointer.
     const auto lang = ast::LangLinkage::c;
     const QualType p = vp(), v = world.types.builtin(sema::Builtin::void_);
-    return {declared("__cxa_begin_catch", world.types.function(p, std::span(&p, 1), false, lang), true),
-            declared("__cxa_end_catch", world.types.function(v, {}, false, lang), true),
-            resume()};
+    return {.begin = declared("__cxa_begin_catch", world.types.function(p, std::span(&p, 1), false, lang), true),
+            .end = declared("__cxa_end_catch", world.types.function(v, {}, false, lang), true),
+            .resume = resume(),
+            .type_info = nonclass_exception_types()};
   }
   EntityId caught_object() {
     const QualType p = vp();
@@ -954,8 +976,36 @@ bool lower_derived_destructor_body(sema::World& world, FunctionDef& complete,
   return true;
 }
 
+// The deallocation function a virtual destructor's deleting entry calls ([class.dtor]/16): the
+// class's own usual one that sema recorded on the destructor's body, else the global sized one,
+// `global`. Whether it takes the size after the storage.
+struct DeletingRelease {
+  ast::DeclSema function;
+  bool sized = true;
+  bool global = true;
+};
+DeletingRelease deleting_release(const sema::World& world, const ast::BodySema& body, const ast::DeclSema& global) {
+  const auto& tree = world.ins.ast;
+  ast::NodeId root = body.tree;
+  // A function-try-block's protected region holds the destructor body ([except.pre]).
+  if (root != ast::NodeId::none && tree.is<ast::Compound>(root)) {
+    const auto statements = tree.children(tree.get<ast::Compound>(root).stmts);
+    if (statements.size() == 1 && tree.is<ast::TryBlock>(statements.front().id))
+      root = tree.get<ast::TryBlock>(statements.front().id).body.id;
+  }
+  if (root == ast::NodeId::none || !tree.is<ast::Destructor>(root)) return {global};
+  const auto destructor = tree.get<ast::Destructor>(root);
+  if (destructor.deallocation == EntityId::none) return {global};
+  ast::DeclSema own{};
+  own.kind = ast::DeclKind::function;
+  own.entity = destructor.deallocation;
+  own.type = world.entities.rec(destructor.deallocation).type;
+  return {own, destructor.deallocation_sized, false};
+}
+
 ast::BodySema deleting_destructor_body(sema::World& world, const FunctionDef& complete,
-                                      const ast::DeclSema& deallocator, std::uint64_t object_size) {
+                                      const DeletingRelease& deallocation, std::uint64_t object_size) {
+  const ast::DeclSema& deallocator = deallocation.function;
   ast::Builder b(world.ins);
   const auto prvalue = [](QualType type) { return ast::ExprInfo{type, ast::ValueCategory::prvalue, 0}; };
   const auto void_type = world.types.builtin(sema::Builtin::void_);
@@ -966,7 +1016,8 @@ ast::BodySema deleting_destructor_body(sema::World& world, const FunctionDef& co
       ast::ConversionKind::pointer, EntityId::none, receiver}, 0), 0};
   const ast::Child size{b.add(ast::Literal{prvalue(size_type), world.values.integer(size_type, object_size)}, 0), 0};
   const ast::Child callee{b.add(ast::DeclRef{{deallocator.type, ast::ValueCategory::lvalue, 0}, deallocator.entity}, 0), 0};
-  const ast::Child release{b.add(ast::Call{prvalue(void_type), deallocator.entity, callee, b.list({address, size})}, 0), 0};
+  const ast::Child release{b.add(ast::Call{prvalue(void_type), deallocator.entity, callee,
+                                           deallocation.sized ? b.list({address, size}) : b.list({address})}, 0), 0};
   const ast::Child statements[] = {{b.add(ast::ExprStmt{destroy}, 0), 0}, {b.add(ast::ExprStmt{release}, 0), 0}};
   ast::BodySema body = complete.body;  // the certified definition has no parameters, locals or closures
   body.tree = b.commit(ast::Child{b.add(ast::Compound{b.list(statements)}, 0), 0}).id;
@@ -1645,9 +1696,9 @@ EntityId handler_class(const sema::Types& types, const ast::Handler& handler) {
   return types.is_class(object) ? types.class_of(object) : EntityId::none;
 }
 
-// Certify the `type_info` of each class a function's handlers name, as `certify_throws` does for
-// the classes it throws: a described class's descriptor is the one its table or `plain_rtti`
-// names. A handler whose class is not certified has no type-table entry, and irgen refuses it.
+// Certify the type information named by a function's typed handlers. A described class's
+// descriptor is the one its table or `plain_rtti` names. The runtime already supplies the
+// supported nonclass descriptors for value handlers.
 template <class R>
 void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R& runtime,
                       const std::set<EntityId>& uncertain_layouts,
@@ -1658,17 +1709,20 @@ void certify_handlers(sema::World& world, TranslationUnit& tu, FunctionDef& f, R
       const EntityId cls = handler_class(world.types, handler);
       if (cls != EntityId::none && described_exception_classes.contains(cls) && !uncertain_layouts.contains(cls)) {
         runtime.class_handler(tu, cls, ast::Loc{f.item, node.offset()});
-        f.handler_classes.push_back(world.types.class_type(cls));
+        f.handler_types.push_back(world.types.class_type(cls));
         if (handler.parameter.id != ast::NodeId::none && tu.catch_runtime->object == EntityId::none)
           tu.catch_runtime->object = runtime.caught_object();
+      } else if (handler.kind == ast::HandlerKind::typed && !world.types.is_reference(handler.type)) {
+        const auto type = sema::Types::unqualified(world.types.canonical(handler.type));
+        if (tu.catch_runtime->type_info.contains(type)) f.handler_types.push_back(type);
       }
     }
     node.for_each_child(visit);
   };
   collect(ast::Red(world.ins.ast, f.body.tree, f.body_offset));
-  std::ranges::sort(f.handler_classes);
-  const auto [first, last] = std::ranges::unique(f.handler_classes);
-  f.handler_classes.erase(first, last);
+  std::ranges::sort(f.handler_types);
+  const auto [first, last] = std::ranges::unique(f.handler_types);
+  f.handler_types.erase(first, last);
 }
 
 // Whether a body has a try block or a rethrow ([except.pre], [expr.throw]/4).
@@ -2263,6 +2317,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (owner.body.tree == ast::NodeId::none) return;
     std::vector<FunctionDef> workers;
     const auto declare_runtime = [&](EntityId entity) {
+      if (entity == EntityId::none) return;
       ast::DeclSema d{};
       d.entity = entity;
       d.type = world.entities.rec(entity).type;
@@ -2272,7 +2327,18 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
-        for (const auto entity : {workshare.rank, workshare.threads, workshare.barrier}) declare_runtime(entity);
+        for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);
+      }
+      if (node.is<ast::OpenMpSingle>()) {
+        const auto single = node.get<ast::OpenMpSingle>();
+        declare_runtime(single.rank);
+        declare_runtime(single.barrier);
+      }
+      if (node.is<ast::OpenMpMasked>()) declare_runtime(node.get<ast::OpenMpMasked>().rank);
+      if (node.is<ast::OpenMpCritical>()) {
+        const auto critical = node.get<ast::OpenMpCritical>();
+        declare_runtime(critical.enter);
+        declare_runtime(critical.leave);
       }
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
@@ -2426,12 +2492,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       block_virtual_emission(tu, program, owner);
       return false;
     }
-    if (!root_deallocator) root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
+    const auto global = world.allocation_function(sema::AllocationFunction::deallocate_sized);
+    const DeletingRelease release = deleting_release(world, f.body, global);
+    if (release.global) root_deallocator = global;
     const ast::Loc location{f.item, f.body_offset};
     ast::DeclSema deleting = f.decl;
     deleting.entity = destructor_variant(world, f.entity, sema::EntityKind::deleting_destructor);
     declare(deleting, location);
-    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, *root_deallocator, *size),
+    FunctionDef d0{deleting.entity, deleting, deleting_destructor_body(world, f, release, *size),
                    f.item, f.body_offset, f.this_type};
     d0.body.locals = ins.intern_seq(std::span<const ast::LocalRec>{});
     d0.body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
@@ -2510,7 +2578,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       if (changed) {
         const ast::Child body{b.adopt(destructor.body.id), destructor.body.at};
-        tu.functions[index].body.tree = b.commit(ast::Child{b.add(ast::Destructor{body, b.list(members)}, 0), 0}).id;
+        tu.functions[index].body.tree = b.commit(ast::Child{b.add(ast::Destructor{body, b.list(members),
+            destructor.deallocation, destructor.deallocation_sized}, 0), 0}).id;
       }
     }
     if (!f.decl.is_virtual) return true;
@@ -2647,6 +2716,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         auto& complete = tu.functions.back();
         const ast::Loc location{complete.item, complete.body_offset};
         std::uint64_t object_size = world.target.pointer_size;
+        // Read before the body is lowered: the class's own deallocation function, if any.
+        const DeletingRelease release =
+            deleting_release(world, complete.body, world.allocation_function(sema::AllocationFunction::deallocate_sized));
         if (derived_producer) {
           const auto base_entry = destructor_variant(world, derived->base_destructor, sema::EntityKind::base_object_destructor);
           if (!lower_derived_destructor_body(world, complete, *derived, base_entry)) {
@@ -2663,21 +2735,23 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           block_virtual_emission(tu, program, classes.rec(entity.scope));
           return tu;
         }
-        root_deallocator = world.allocation_function(sema::AllocationFunction::deallocate_sized);
         // The peer can replace this ordinary implicit declaration. A written declaration in
         // the producer can instead carry ABI attributes erased by sema.
-        if (program.declaration(root_deallocator->entity, program.end()) ||
-            !program.asm_label(root_deallocator->entity).empty() ||
-            program.has_unapplied_declaration_attributes(root_deallocator->entity)) {
-          block_virtual_emission(tu, program, classes.rec(entity.scope));
-          return tu;
+        if (release.global) {
+          root_deallocator = release.function;
+          if (program.declaration(root_deallocator->entity, program.end()) ||
+              !program.asm_label(root_deallocator->entity).empty() ||
+              program.has_unapplied_declaration_attributes(root_deallocator->entity)) {
+            block_virtual_emission(tu, program, classes.rec(entity.scope));
+            return tu;
+          }
         }
         complete.destructor_table = sema::virtual_table_entity(world, entity.scope);
         tu.base_object_variants.insert(complete.entity);
         ast::DeclSema deleting = d;
         deleting.entity = destructor_variant(world, complete.entity, sema::EntityKind::deleting_destructor);
         declare(deleting, location);
-        tu.functions.push_back({deleting.entity, deleting, deleting_destructor_body(world, complete, *root_deallocator, object_size),
+        tu.functions.push_back({deleting.entity, deleting, deleting_destructor_body(world, complete, release, object_size),
                                 location.item, location.offset, complete.this_type});
         continue;
       }
@@ -3674,7 +3748,9 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     const pp::TokLoc at{f, 0, d.at.offset};
     Message m{d.at.offset, spec.severity == lex::Severity::error, pp::render_diagnostic(region, *kind, args),
               locations.at(at), 0, spec.warning};
-    m.source = locations.range(at, at, false);
+    pp::TokLoc last = at;
+    if (args.size() == 3) last.offset = static_cast<std::uint32_t>(args[2]);
+    m.source = locations.range(at, last, false);
     describe_lexical_diagnostic(m, *kind);
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);

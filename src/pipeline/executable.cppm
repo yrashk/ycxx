@@ -17,6 +17,7 @@ export module ycxx.pipeline:executable;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj.elf;
@@ -519,8 +520,8 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
     std::span<const obj::object> objects, const link::elf::dynamic_options* dynamic) {
   const bool aarch64 = !objects.empty() && objects.front().arch == obj::target::aarch64_linux;
   const auto link_elf = [&](std::string_view entry, std::optional<obj::object> startup = std::nullopt) {
-    return link::elf::link(objects, entry, dynamic, std::move(startup)).transform_error([](std::string message) {
-      return std::vector<link::error>{{std::move(message)}};
+    return link::elf::link_with_details(objects, entry, dynamic, std::move(startup)).transform_error([](link::error error) {
+      return std::vector<link::error>{std::move(error)};
     });
   };
   const obj::symbol* main = nullptr;
@@ -688,6 +689,29 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
   return std::nullopt;
 }
 
+namespace {
+
+Message describe_link_error(link::error error, std::string_view output) {
+  if (!error.missing_definition)
+    return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
+  const auto& symbol = *error.missing_definition;
+  const auto format = obj::is_elf(symbol.architecture) ? diagnostics::CxxSymbolFormat::elf
+                                                       : diagnostics::CxxSymbolFormat::macho;
+  const auto input = symbol.object.empty() ? "an unnamed object"
+                                          : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
+  const auto output_name = diagnostics::display_diagnostic_text(output);
+  return {.offset = std::nullopt,
+          .text = std::format("undefined symbol {}: no linked input provides a matching definition",
+                              diagnostics::linker_symbol_text(symbol.name, format)),
+          .where = {},
+          .notes = {{std::format("{} references this symbol while linking '{}'", input, output_name)}},
+          .code = "link.undefined_symbol",
+          .help = "Add the source or object file that defines this symbol. If you already linked its definition, "
+                  "check that its signature and language linkage match the declaration."};
+}
+
+}  // namespace
+
 engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   const ProgramInputs& in = cx.fetch<ProgramIn>(p);
   Linked out;
@@ -807,7 +831,8 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   if (in.dylib_install_name) {
     auto image = link::link(objects, {.identifier = in.identifier, .dylibs = {}, .install_name = in.dylib_install_name});
     if (image) out.image = std::move(*image);
-    else for (const link::error& error : image.error()) out.errors.push_back(error.message);
+    else for (link::error& error : image.error())
+      out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
   }
   if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
@@ -816,7 +841,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs);
   if (!image) {
-    for (const link::error& e : image.error()) out.errors.push_back(e.message);
+    for (link::error& error : image.error()) out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
   }
   if (!objects.empty() && obj::is_elf(objects.front().arch) &&

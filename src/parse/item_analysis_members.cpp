@@ -370,7 +370,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool linkage_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
-    if (!ds || ds->entity == EntityId::none || (ds->kind == ast::DeclKind::function) != fn) continue;
+    if (!ds || ds->entity == EntityId::none) continue;
+    if (ds->anonymous_union_object != EntityId::none) {
+      s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+      return false;
+    }
+    if ((ds->kind == ast::DeclKind::function) != fn) continue;
     const QualType prior_type = s_.types().canonical(ds->type);
     std::optional<std::string> target;
     if (fn && ((ds->flags | sem.flags) & sema::decl_flag::lang_c)) {
@@ -2052,6 +2057,8 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
     s_.diag(d.name_at, Diag::allocation_declaration, d.name);
     return false;
   };
+  // A class member's definition outside its class matches the member's declaration ([class.free]).
+  if (d.function && d.qualified && !d.scope.ns) return true;
   if (!d.function || d.qualified || ns_entity() != EntityId::none || lang != LangLinkage::cxx || template_ ||
       explicit_ || spec.is_static || spec.is_typedef || spec.is_consteval || deleted_body() || !d.asm_label.empty())
     return unsupported();
@@ -2079,6 +2086,61 @@ auto ItemAnalysis::allocation_declaration_ok(const DeclSpec& spec, const parse::
     }
   }
   return true;
+}
+
+// [class.free]/1, /3: a class's allocation and deallocation functions are static members even
+// when not declared so, with the signatures [basic.stc.dynamic.allocation]/1 and
+// [basic.stc.dynamic.deallocation]/2 give any allocation or deallocation function. A dependent
+// parameter or return type is checked by each specialization.
+auto ItemAnalysis::member_allocation_ok(const DeclSpec& spec, const parse::Declarator& d, std::string_view name) -> bool {
+  sema::Types& types = s_.types();
+  if (!d.function || !d.asm_label.empty() || spec.is_typedef || spec.is_consteval) {
+    s_.diag(d.name_at, Diag::allocation_declaration, d.name);
+    return false;
+  }
+  const sema::TypeRec fn = types.rec(d.type);
+  if (spec.virtual_at || d.explicit_object_at || fn.fn_cv != sema::Cv::none || fn.fn_ref != ast::RefQual::none) {
+    s_.diag(d.name_at, Diag::allocation_member_static, d.name);
+    return false;
+  }
+  if (member_template_ && fn.params.size() < 2) {
+    s_.diag(d.name_at, Diag::allocation_template_arity, d.name);
+    return false;
+  }
+  const bool allocating = sema::is_allocating_name(name);
+  const QualType void_type = s_.builtin(sema::Builtin::void_);
+  const QualType void_pointer = types.pointer(void_type);
+  const QualType result = allocating ? void_pointer : void_type;
+  // A destroying operator delete of class C takes a C* first ([basic.stc.dynamic.deallocation]/2).
+  const bool destroying = !allocating && fn.params.size() >= 2 && destroying_tag(fn.params[1]);
+  const QualType first = allocating    ? s_.builtin(s_.world().target.size_type)
+                         : destroying ? types.pointer(types.class_type(s_.current_class))
+                                      : void_pointer;
+  auto matches = [&](QualType written, QualType wanted) {
+    return types.is_dependent(written) || types.canonical(written) == types.canonical(wanted);
+  };
+  if (fn.params.empty() || !matches(fn.inner, result) || !matches(fn.params.front(), first)) {
+    s_.diag(d.name_at, Diag::allocation_signature, d.name, result, first);
+    return false;
+  }
+  // [basic.stc.dynamic.allocation]/1: the size parameter has no default argument.
+  if (allocating && (d.params.front().default_arg != NodeId::none || d.params.front().default_tokens)) {
+    s_.diag(d.params.front().at, Diag::default_arg_not_allowed);
+    return false;
+  }
+  return true;
+}
+
+// `std::destroying_delete_t` ([new.syn]), which marks a destroying operator delete.
+auto ItemAnalysis::destroying_tag(QualType t) -> bool {
+  sema::Types& types = s_.types();
+  const auto& world = s_.world();
+  t = types.canonical(t);
+  if (!types.is_class(t)) return false;
+  const sema::EntityRec& tag = world.entities.rec(types.class_of(t));
+  if (world.ins.names.spelling(tag.name) != "destroying_delete_t" || tag.scope == EntityId::none) return false;
+  const sema::EntityRec& ns = world.entities.rec(tag.scope);
+  return ns.kind == sema::EntityKind::namespace_ && ns.scope == EntityId::none && world.ins.names.spelling(ns.name) == "std";
 }
 
 auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkage lang, bool explicit_lang, bool is_function_def, bool ordinary_friend) -> bool {
@@ -2260,7 +2322,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::void_variable, d.name);
     return false;
   }
-  if (!fn && p_->world().ins.names.spelling(d.name) == "main") {
+  if (!fn && !spec.anonymous_union_variable && p_->world().ins.names.spelling(d.name) == "main") {
     s_.diag(d.name_at, Diag::main_not_function);  // [basic.start.main]/3
     return false;
   }
@@ -2333,7 +2395,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       for (const auto& o : s_.own)
         if (o.name == d.name && o.sema.kind != ast::DeclKind::class_) prior.push_back(o.sema);
-      if (clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
+      if (!spec.anonymous_union_variable &&
+          clashes_with_using(d.name, d.name_at, fn ? ast::DeclKind::function : ast::DeclKind::variable)) return false;
     }
     if (fn && !d.qualified && !operator_function_ok(d)) return false;
     if (fn) {
@@ -2554,7 +2617,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.settle_type_access(sem.entity);
     } else if (!prior.empty()) {
       const ast::DeclSema& p = prior.back();
-      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator) {
+      if ((p.kind == ast::DeclKind::function) != fn || p.kind == ast::DeclKind::type_alias || p.kind == ast::DeclKind::enumerator ||
+          p.anonymous_union_object != EntityId::none) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
@@ -2857,7 +2921,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       if (ordinary_reference) s_.diag(d.name_at, Diag::reference_uninitialized);
       else if (reference) s_.diag(open, Diag::not_supported, Tk::l_paren);
       else init = s_.value_init(d.type, open, ps_.pos());
-    } else if (args.size() == 1 && (!reference || ordinary_reference)) {
+    } else if (args.size() == 1 && ordinary_reference) {
+      init = s_.bind_reference(args[0], d.type, open, false, sema::ReferenceInit::direct);
+    } else if (args.size() == 1 && !reference) {
       init = s_.convert(args[0], d.type, open);
     } else {
       s_.diag(open, Diag::not_supported, Tk::l_paren);  // a list for a scalar or an array
@@ -2980,7 +3046,7 @@ auto ItemAnalysis::deduce_variable(parse::Declarator& d, std::unique_ptr<sema::B
     }
     auto in = ps_.deduced_initializer();
     if (!in.ok) return false;
-    auto t = s_.deduce_class_type(templ, in.args, in.list.get(), in.form, in.open);
+    auto t = s_.deduce_class_type(templ, in.args, in.list.get(), in.form, in.open, ps_.pos());
     if (!t) return false;
     if (pattern && types.is_dependent(*t)) return true;
     // Every declarator deduces the same type ([dcl.type.class.deduct]/1, [dcl.type.auto.deduct]/2).
@@ -3156,7 +3222,14 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
   const ast::ItemSema& is = p_->item_sema(k_).value;
   if (ins.seqs.size(is.decls) > 0) {
     ast::DeclSema d = ins.seqs.at(is.decls, 0);
-    if (ins.seqs.size(d.template_params) > 0) s_.template_scopes.push_back(ins.seqs.elements(d.template_params));
+    if (ins.seqs.size(d.template_params) > 0) {
+      s_.template_scopes.push_back(ins.seqs.elements(d.template_params));
+      const bool member_template = atom_.lookup_class != EntityId::none && d.kind == ast::DeclKind::function;
+      // Normalization places a named concept's atom in the concept's declaration, with
+      // the actual arguments supplied by the candidate being checked.
+      if ((member_template || d.kind == ast::DeclKind::concept_) && !explicit_specifier_)
+        s_.constraint_binding_notes = &binding_notes_;
+    }
     if (atom_.lookup_class != EntityId::none && p_->this_type(d)) {
       const auto cv = s_.types().rec(d.type).fn_cv;
       s_.this_type = s_.types().pointer(s_.types().add_cv(s_.types().class_type(atom_.lookup_class), cv));
@@ -3270,7 +3343,8 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     hard.push_back(sink_.back());
     return false;
   }
-  return p_->world().values.as_signed(*v.value) != 0;
+  evaluated_false_ = p_->world().values.as_signed(*v.value) == 0;
+  return !evaluated_false_;
 }
 
 auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
@@ -3464,7 +3538,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         root = constructor_body(std::move(inits), root, signature.fn_noexcept);
       }
     }
-    if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root);
+    if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root, templated_pattern());
     // [except.pre]: the protected region includes construction or destruction of subobjects.
     if (function_try && (ctor || dtor)) root = function_try_block(root);
   }

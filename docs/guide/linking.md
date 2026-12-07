@@ -43,6 +43,10 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   [#484](https://github.com/yrashk/ycxx/issues/484)
 - For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
   linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
+- A duplicate-symbol report identifies both defining objects or archive members, including
+  freestanding ELF links with `-nostdlib`. Check for a repeated link input or for a non-inline
+  function defined in both translation units.
+  [C++ one-definition rule](https://eel.is/c++draft/basic.def.odr)
 - Namespace-scope objects with destructors, and block-scope statics, work in freestanding
   (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
   hidden `__dso_handle` and single-threaded `__cxa_guard_*` functions when the objects reference
@@ -200,13 +204,15 @@ and calls through pointers. Supported records have:
 These records pass in GPRs and XMM registers. Trivially copyable records over 16 bytes pass on
 the stack and return through memory.
 
-- Fixed direct calls also support empty classes as parameters and results, including
-  captureless closure results. That covers classes whose bases and members are all empty classes,
-  such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
+- Calls also support empty classes as parameters and results, including captureless closure
+  results, through function pointers and in variadic functions too. That covers classes whose
+  bases and members are all empty classes, such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
   GCC and Clang, ycxx passes them in no register or stack slot up to 16 bytes, and empty bases
   beside data members add nothing. A larger one, such as `struct { E e[17]; }`, passes on the
   stack and returns through memory as with Clang; GCC passes nothing, and so does
-  `-fcompat=gcc`: build objects that exchange such classes with GCC in that mode.
+  `-fcompat=gcc`: build objects that exchange such classes with GCC in that mode. A variadic
+  function takes such a class, fixed or through `...`, only up to 16 bytes, and `va_arg` cannot
+  read a class yet ([#196](https://github.com/yrashk/ycxx/issues/196)).
   [#641](https://github.com/yrashk/ycxx/issues/641)
 - Supported classes that are not trivial for calls pass through memory, as on macOS. That
   includes classes made so by a member class, an array of them or a base class, for example
@@ -355,8 +361,11 @@ instantiations and lambdas. A `noexcept` function stops it and calls `std::termi
 
 ### Throwing and catching
 
-On x86-64 and AArch64 Linux, an eligible ycxx function can also throw an `int` to a hosted
-peer's handler. A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
+On x86-64 and AArch64 Linux, an eligible ycxx function can throw an `int` or a pointer to
+optionally const-qualified `char`, `int`, or `void` to a hosted peer's handler.
+[#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
 ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
 works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
 
@@ -375,7 +384,12 @@ exception still current. A by-value parameter is copied from the matched excepti
 base subobject. An exception from the copy calls `std::terminate` before the handler's body starts.
 [#2454](https://github.com/yrashk/ycxx/issues/2454) · [#2555](https://github.com/yrashk/ycxx/issues/2555)
 
-General pointer and scalar handlers and function `try` blocks are tracked in [#89](https://github.com/yrashk/ycxx/issues/89).
+A handler can also catch these integer and pointer types by value. The matching integer or
+converted pointer initializes a separate parameter. Reassigning that parameter leaves the
+original exception intact when `throw;` rethrows it. [#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+Further handler support and function `try` blocks are tracked in
+[#89](https://github.com/yrashk/ycxx/issues/89).
 
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one

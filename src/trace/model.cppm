@@ -748,17 +748,20 @@ class Tree {
     const auto entry = request_diagnostics_.find(id);
     return entry == request_diagnostics_.end() ? std::string_view{} : std::string_view(entry->second);
   }
-  // A request's end: its span, and its outcome: executed if anything under it ran. Live, the
-  // events whose parent never came go under it (`settle`).
+  // A request's end: executed if a child query ran, otherwise failed if a child rejected the
+  // request before yielding a value. Events whose parent never arrived go under it (`settle`).
   void close_group(std::uint64_t id, std::uint64_t end_ns) {
     settle(id);
     if (const auto it = by_id_.find(id); it != by_id_.end()) {
       Node& n = nodes_[it->second];
       n.ev.end_ns = std::max(n.ev.start_ns, end_ns);
       n.ev.outcome = n.executions > 0 ? Outcome::executed : Outcome::reused;
-      // Red too when its build's values hold errors (they are shown below it).
-      if (std::ranges::any_of(n.children, [&](std::int32_t c) { return !nodes_[c].ev.errors.empty(); }))
+      for (std::int32_t child : n.children) {
+        const Event& event = nodes_[child].ev;
+        if (event.errors.empty()) continue;
         n.ev.errors = "the build has errors";
+        if (n.executions == 0 && event.outcome == Outcome::failed) n.ev.outcome = Outcome::failed;
+      }
     }
     changed();
   }

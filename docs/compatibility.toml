@@ -35,6 +35,19 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "iterating-expansion-statements"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
+reference = "[stmt.expand]/4, /6, [stmt.ranged], #325"
+spec = "Evaluate the distance of supported class ranges at compile time and bind each expansion instance through its iterator."
+gcc = "Same as spec for the covered constant ranges."
+clang = "Diagnose iterating expansion statements as unsupported."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the pointer-backed member range and ADL sentinel cases. It rejects the pinned example using a local constexpr array."
+clang_observed = "Clang 23.1.6 on x86-64 Linux rejects the pointer-backed member range and diagnoses the ADL sentinel example as an unsupported iterating expansion."
+limits = "The pinned local constexpr std::array is tracked in #1906. Tuple-like destructuring is tracked in #325."
+evidence = ["tests/own/expansion-statements/iterating.run.cpp", "tests/own/expansion-statements/iterating-adl-sentinel.run.cpp", "tests/own/expansion-statements/iterating-runtime-distance.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "cplusplus"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -805,6 +818,21 @@ limits = "Runtime zero has undefined behavior. The fallback forms of __builtin_c
 evidence = ["tests/daemon/compatibility.py", "tests/daemon/builtin_ctz/zero-literal.cpp", "tests/daemon/builtin_ctz/zero-parameter.cpp", "tests/daemon/builtin_ctz/zero-ctzll.cpp", "tests/daemon/builtin_ctz/zero-generic.cpp", "tests/daemon/builtin_ctz/zero-generic-leading.cpp", "tests/own/builtins/builtin-ctzll-zero.reject.cpp", "tests/own/builtins/bit-generic-zero.reject.cpp"]
 
 [[divergence]]
+id = "convertvector-template-definition"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "GCC and Clang vector extensions (__builtin_convertvector), [temp.res.general]/6, [stmt.if]/2, #2785, #2800"
+prior = "__builtin_convertvector was an unknown name, so libycxx's <simd> failed to parse its discarded vector branches."
+spec = "ycxx has no GNU vector types (#2800), so a known operand or destination type is an error, also in a template's definition and in a discarded branch of if constexpr there. A use whose operand and destination types both depend on a template parameter is checked when instantiated."
+gcc = "Wait for an instantiation: a template's definition with a known non-vector operand or destination is accepted, and an instantiation is an error."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 accepts `template<class C> C f(C) { long w = 1; return __builtin_convertvector(w, C); }` and the destination form `__builtin_convertvector(x, long)` until they are instantiated, including inside a discarded if constexpr branch. Outside templates and when instantiated it reports that the first argument must be an integer or floating vector."
+clang_observed = "Clang 23.1.6 rejects both forms in the template's definition, including in a discarded if constexpr branch: the first argument must be a vector, or the second argument must be of vector type."
+limits = "Both compilers reject a non-vector operand or destination outside templates and in instantiations, as ycxx does in every mode. Conversions of real vectors wait for #2800."
+probe = 'template<class C> C f(C) { long w = 1; return __builtin_convertvector(w, C); }'
+evidence = ["tests/daemon/compatibility.py", "tests/own/builtins/convertvector-non-vector.reject.cpp", "tests/own/builtins/convertvector-discarded.run.cpp"]
+
+[[divergence]]
 id = "gnu-generic-bit-builtins"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
@@ -1299,6 +1327,40 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-list-explicit-conversion"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.list]/3, [over.match.ref]/1.1, #2694"
+spec = "Reject the list-initialization of int& from an unrelated class whose only conversion to int& is explicit. The result object is copy-list-initialized."
+gcc = "Same as spec. GCC 16.2 accepts the direct-list spelling with an explicit conversion function."
+clang = "Same as spec. Clang 23.1.6 rejects the direct-list spelling."
+evidence = ["tests/own/reference-binding/conversion-function-list-init.reject.cpp"]
+
+[[divergence]]
+id = "reference-conversion-unrelated-lvalue"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[dcl.init.ref]/5.4.1, /5.4.2, /5.4.4, #2694"
+spec = "An operator short&() result can initialize an int&& after a standard conversion to an int temporary. The source lvalue has an unrelated type."
+gcc = "Same as spec. GCC 16.2 accepts the conversion and binds a temporary."
+clang = "Same as spec. Clang 23.1.6 rejects the example."
+evidence = ["tests/own/reference-binding/conversion-function-unrelated-lvalue.run.cpp"]
+
+[[divergence]]
+id = "reference-conversion-result-qualifiers"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.init.ref]/4, /5.4.1, [over.ics.ref], #2957"
+prior = "A qualifier-dropping conversion result kept the reference overload viable in every mode."
+spec = "Discard a reference overload whose selected fallback conversion result has a related type and would drop top-level qualifiers from the referred-to object."
+gcc = "Same as spec."
+clang = "Keep the reference overload in the tested cases and diagnose the rejected binding when checking the call."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux selects the ellipsis for these scalar and base-class cases."
+clang_observed = "Clang 23.1.6 on x86-64 Linux diagnoses no viable conversion at the call. Its AST dump marks the reference overload used for the const int xvalue probe."
+limits = "The controls cover direct arguments, a same-qualified conversion result, and promotion from an unrelated prvalue. Clang's behavior for unrelated lvalue results is tracked in #2694."
+evidence = ["tests/own/reference-binding/conversion-result-qualified-viability.accept.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "reference-conversion-function-ranking"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }
@@ -1310,6 +1372,17 @@ clang = "Same as spec. Clang 23 reports both cases ambiguous."
 limits = "The draft example's verdicts are generated in tests/draft/DISAGREEMENTS.md. Both oracles agree with ycxx when a single candidate yields a reference-compatible lvalue."
 probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z& r1 = A();'
 evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
+
+[[divergence]]
+id = "reference-conversion-rvalue-candidate"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[dcl.init.ref]/5.3.2, [over.match.ref]/1.1, #2714"
+spec = "When a class offers both operator int&() and operator int(), binding an int&& selects operator int() and materializes its result."
+gcc = "Same as spec. GCC 16.2 reports the conversion to int ambiguous."
+clang = "Same as spec. Clang 23.1.6 accepts the binding."
+probe = 'struct A { operator int&(); operator int(); }; int&& r = A{};'
+evidence = ["tests/own/reference-binding/conversion-function-rvalue-candidate.accept.cpp"]
 
 [[divergence]]
 id = "embed-offset-parameter"
@@ -1840,6 +1913,19 @@ probe = 'template<class T> using X = typename T::M<int>;'
 evidence = ["STATUS.md", "tests/own/templates/member-alias-template-mangling.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "deleted-class-new-cleanup"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/30, [expr.delete]/10, [dcl.fct.def.delete]/2, #2719"
+prior = "Discarded deleted usual member deallocators before selection."
+spec = "Diagnose a deleted usual class deallocator selected for failed-initialization cleanup."
+gcc = "Accept the new-expression and omit the cleanup call. A delete-expression that selects the deleted function is ill-formed."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the new-expression with a deleted usual cleanup function and rejects the corresponding delete-expression."
+clang_observed = "Clang 23.1.6 on x86-64 Linux rejects both expressions."
+evidence = ["tests/own/class-allocation/deleted-cleanup-deallocator.reject.cpp", "tests/own/class-allocation/deleted-usual-deallocator.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "new-array-constant-unrepresentable-bound"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -1913,6 +1999,26 @@ template <class T> struct Assign { int x; Assign& operator=(const Assign&) requi
 static_assert(__is_trivially_copyable(Assign<long long>));  // spec, gcc; false under -fcompat=clang
 '''
 evidence = ["tests/daemon/compatibility.py", "tests/own/member-requires/overloaded-kind-traits.accept.cpp"]
+
+[[divergence]]
+id = "volatile-member-call-abi"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.copy.ctor]/10, [class.copy.assign]/7, [class.prop]/1, [class.temporary]/3, Itanium C++ ABI §3.1.2.3, AMD64 psABI §3.2.3, #641, #157"
+prior = "A volatile class member left the class's copy and move facts unknown: __is_trivially_copyable was unsupported for it, and x86-64 Linux refused it by value."
+spec = "No implicit copy or move operation of a member's class takes a volatile object, so when that class writes none of its own, the enclosing class's implicit copy and move constructors and assignment operators are deleted. The class is not trivially copyable and not trivial for calls: it passes and returns by address."
+gcc = "The member's operations are selected as if it were not volatile: the class is trivially copyable and trivial for calls, so on x86-64 Linux it passes in registers, as GCC 16 does, and so does a class whose implicit copy only such a subobject deletes. A class that declares its copy constructor defaulted, which is then deleted, still passes by address. Copying it is still ill-formed."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 passes `struct Implicit { volatile Aggregate p; int k; }` in two INTEGER registers and reports it trivially copyable, although its copy constructor is deleted. It passes `struct Outer { Implicit i; int d; }`, `struct Sub : Implicit { int d; }` and a volatile class array member in registers too, and by address a class with `Derived(const Derived&) = default;` over such a base or member, which it still reports trivially copyable."
+clang_observed = "Clang 23 passes it by address and reports it not trivially copyable, as the draft says."
+limits = "When the member's class writes a copy or move operation, or a constructor or assignment template, the facts stay unknown and the class stays refused by value on x86-64 Linux."
+example = '''
+struct Aggregate { int x; char y; };
+struct Implicit { volatile Aggregate p; int k; };
+static_assert(!__is_trivially_copyable(Implicit));  // spec, clang; true under -fcompat=gcc
+int take(Implicit);                                  // by address; in registers under -fcompat=gcc
+'''
+evidence = ["tests/own/classes/defaulted-special-members/volatile-class.run.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
 
 [[divergence]]
 id = "trivially-copyable-template-selection"
@@ -1991,15 +2097,15 @@ id = "empty-class-argument-transport"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "Apple arm64 calling convention, AAPCS64 §6.8.2, AMD64 psABI §3.2.3, Itanium C++ ABI §3.1.2.3, #116, #641"
-prior = "Omit only a naturally aligned one-byte empty class argument, as observed with Clang; reject other classes made of empty classes on x86-64 Linux, and omit empty classes larger than one byte on AArch64 Linux. The GCC Darwin mixed-object fixture is expected to fail."
-spec = "Omit the call-trivial empty argument per the Apple arm64 convention. On x86-64 Linux, a call-trivial class whose bases and members, through arrays and unions, are all such classes, and that has no nonzero unnamed bit-field, is NO_CLASS up to two eightbytes: no register, stack slot or result value. Past two eightbytes it is MEMORY by the psABI's post-merger rule (its first eightbyte is not SSE): a stack copy and a hidden result pointer. On AArch64 Linux, an empty class of any size passes as the composite of its bytes. An empty class not trivial for calls passes by address and returns through the hidden result pointer."
-gcc = "Pass the one-byte empty argument on arm64 Darwin, consuming a parameter register. On x86-64 Linux, keep a class of empty classes NO_CLASS at any size, as GCC 16.2 does: no stack copy and no hidden result pointer past two eightbytes. Otherwise the same as spec."
+prior = "Omit only a naturally aligned one-byte empty class argument, as observed with Clang; reject other classes made of empty classes on x86-64 Linux, and omit empty classes larger than one byte on AArch64 Linux. Then (#2707) accept classes of empty classes on x86-64 Linux in fixed direct calls only. The GCC Darwin mixed-object fixture is expected to fail."
+spec = "Omit the call-trivial empty argument per the Apple arm64 convention. On x86-64 Linux, a call-trivial class whose bases and members, through arrays and unions, are all such classes, and that has no nonzero unnamed bit-field, is NO_CLASS up to two eightbytes: no register, stack slot or result value. This holds in calls through pointers and in variadic functions too: as a fixed parameter or result of one, and as an argument its ellipsis matches. Past two eightbytes it is MEMORY by the psABI's post-merger rule (its first eightbyte is not SSE): a stack copy and a hidden result pointer, which a variadic signature does not take. On AArch64 Linux, an empty class of any size passes as the composite of its bytes. An empty class not trivial for calls passes by address and returns through the hidden result pointer."
+gcc = "Pass the one-byte empty argument on arm64 Darwin, consuming a parameter register. On x86-64 Linux, keep a class of empty classes NO_CLASS at any size, as GCC 16.2 does: no stack copy and no hidden result pointer past two eightbytes, except in a variadic signature or through an ellipsis, which reject it as spec does. Otherwise the same as spec."
 clang = "Same as spec."
-gcc_observed = "GCC 16.2 on x86-64 Linux: `struct Big { E e[17]; }` takes no slot as an argument and no hidden pointer as a result; up to two eightbytes it agrees with Clang."
-clang_observed = "Clang 23 on x86-64 Linux: `struct Big { E e[17]; }` passes as a three-word stack copy and returns through the hidden pointer; on AArch64 Linux it passes a 2-byte class of empty classes in a register."
-limits = "Fixed direct calls only: indirect and variadic calls reject a class of empty classes. A class whose only content is a nonzero unnamed bit-field stays rejected (unnamed-bit-field-sysv-class). Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin, and on AArch64 Linux under qemu against Clang."
+gcc_observed = "GCC 16.2 on x86-64 Linux: `struct Big { E e[17]; }` takes no slot as an argument and no hidden pointer as a result; up to two eightbytes it agrees with Clang, through pointers and ellipses too. Its callers omit Big through an ellipsis or as a fixed parameter of a variadic function, and its `va_arg(ap, Big)` reads nothing, but its variadic definition with a fixed Big starts the ellipsis three words further on the stack, as if Big were a stack copy, so GCC objects disagree with each other there."
+clang_observed = "Clang 23 on x86-64 Linux: `struct Big { E e[17]; }` passes as a three-word stack copy and returns through the hidden pointer, through pointers and ellipses too; on AArch64 Linux it passes a 2-byte class of empty classes in a register, and an empty class in a register or stack slot of its own through pointers and ellipses as well. It rejects `va_arg` of a class that is not standard-layout, such as one with two empty bases."
+limits = "A variadic signature or ellipsis argument takes a class of empty classes of at most 16 bytes only, in every mode. `va_arg` of a class type is unsupported (#196). A class whose only content is a nonzero unnamed bit-field stays rejected (unnamed-bit-field-sysv-class). Cold and resident objects agree. Mixed-object tests verify both call directions on x86-64 Linux and arm64 Darwin, and on AArch64 Linux under qemu against Clang."
 probe = 'struct E {}; struct Big { E e[17]; }; long take(long, long, long, long, long, long, Big, long g) { return g; }'
-evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/own/abi/empty-bases.run.cpp", "tests/own/abi/empty-members.run.cpp", "tests/own/abi/empty-memory.run.cpp", "tests/own/abi/empty-nontrivial.run.cpp", "tests/unit/pipeline/linux_empty_parameters", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
+evidence = ["tests/own/abi/empty-classes.run.cpp", "tests/own/abi/empty-bases.run.cpp", "tests/own/abi/empty-members.run.cpp", "tests/own/abi/empty-memory.run.cpp", "tests/own/abi/empty-nontrivial.run.cpp", "tests/own/abi/empty-variadic.run.cpp", "tests/unit/pipeline/linux_empty_parameters", "tests/daemon/compatibility.py", "https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms", "https://github.com/yrashk/ycxx/commit/41b46a11c2aa34dc5fb6daebf1812b93a01e8955", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657", "GCC 16.2 and Clang 23 x86-64 Linux mixed-object and mismatched-prototype probes (#641)"]
 
 [[divergence]]
 id = "c-linkage-cross-namespace-duplicate-definition"
@@ -2803,6 +2909,48 @@ int main() { S s; s.a = 1; return s.a - 1; }
 evidence = ["tests/daemon/compatibility.py", "tests/own/unions/anonymous-nested-type.reject.cpp"]
 
 [[divergence]]
+id = "anonymous-union-unnamed-namespace-static"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Require written static in namespaces with external linkage."
+gcc = "Require written static for anonymous unions in every namespace."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 rejects a plain anonymous union in an unnamed namespace and accepts it with static."
+clang_observed = "Clang 23.1.6 accepts either form in an unnamed namespace."
+probe = 'namespace { union { int x; }; } int main() { x = 3; return x - 3; }'
+evidence = ["tests/own/unions/anonymous-unnamed-namespace.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-using-conflict"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/10 and [class.union.anon]/1, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "Diagnose the conflict between a using-declaration and an anonymous union's introduced name at the union declaration."
+gcc = "Same as spec."
+clang = "Accept the declarations and diagnose an ambiguous use of the name."
+gcc_observed = "GCC 16.2.0 rejects the variant that conflicts with the using-declaration."
+clang_observed = "Clang 23.1.6 accepts the variant declaration until the conflicting name is used."
+probe = 'namespace A { int x; } namespace B { using A::x; static union { int y; int x; }; }'
+evidence = ["tests/own/unions/anonymous-namespace-using-conflict.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "anonymous-union-standalone-unnamed-bit-field"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.union.anon]/1 and [class.bit]/2, #1755"
+prior = "Reject namespace-scope anonymous unions."
+spec = "A bit-field with no name can accompany a named variant in the same declaration. Reject a declaration consisting only of unnamed bit-fields."
+gcc = "Accept a separate declaration of unnamed bit-fields without introducing a variant name."
+clang = "Same as GCC."
+gcc_observed = "GCC 16.2.0 accepts a standalone unnamed bit-field followed by a separate named variant declaration."
+clang_observed = "Clang 23.1.6 accepts the same declaration."
+probe = 'namespace N { static union { unsigned : 3; int x; }; }'
+evidence = ["tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "dependent-operator-decltype-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3531,3 +3679,156 @@ clang = "Same as spec."
 clang_observed = "Clang 23.1 with -fopenmp accepts repeated variables with an identical attribute and rejects conflicting attributes."
 limits = "The experimental subset applies in all compatibility modes."
 evidence = ["tests/own/openmp/data-clauses.run.cpp", "tests/own/openmp/data-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-acq-rel-read-write"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2761"
+prior = "OpenMP atomic read and write were unsupported."
+spec = "Accept acq_rel on atomic read and write. Read with acquire semantics and write with release semantics."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts both acq_rel forms."
+clang = "Diagnose acq_rel on atomic read and write."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both acq_rel forms."
+limits = "The experimental host atomic read and write subset covers supported integral scalar widths."
+evidence = ["tests/own/openmp/atomic-acq-rel.run.cpp", "tests/own/openmp/atomic-acq-rel-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-acquire-update"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2773"
+prior = "OpenMP atomic update was unsupported."
+spec = "Accept acquire and acq_rel on explicit and implicit atomic update."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts acquire and acq_rel on implicit and explicit update."
+clang = "Diagnose acquire and acq_rel on implicit and explicit atomic update."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 diagnoses both memory orders on implicit and explicit update."
+limits = "The experimental host update subset supports native integral operations and addition or subtraction on float and double objects."
+evidence = ["tests/own/openmp/atomic-update.run.cpp", "tests/own/openmp/atomic-update-order-clang.reject.cpp", "tests/own/openmp/atomic-floating-update.run.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-remainder-update"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "OpenMP 6.1 §6.3.3, https://www.openmp.org/spec-html/6.1/openmpsu47.html, #2773"
+spec = "Diagnose remainder assignment in an atomic update."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp diagnoses the remainder assignment."
+clang = "Accept remainder assignment in an atomic update."
+clang_observed = "Clang 23.1 with -fopenmp -fopenmp-version=61 accepts the remainder assignment."
+limits = "Clang-mode support for this extension requires a compare-and-exchange loop for a remainder update."
+evidence = ["tests/own/openmp/atomic-update.reject.cpp"]
+
+[[divergence]]
+id = "openmp-atomic-hint-bits"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§23.1 and 26.9.5, https://www.openmp.org/spec-html/6.1/openmpsu186.html, #2773"
+prior = "Atomic hints were unsupported."
+spec = "Accept standard synchronization hints and diagnose conflicting standard pairs or undefined bits."
+gcc = "Accept nonnegative constant hint values, including conflicting standard pairs and undefined bits."
+gcc_observed = "GCC 16.2 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts 0x1024, 3 and 12 as atomic hints and rejects -1 and 1.0."
+limits = "The supported expressions consist of integer literals and named integral constants joined by addition or bitwise OR."
+evidence = ["tests/own/openmp/atomic-hint.run.cpp", "tests/own/openmp/atomic-hint.reject.cpp", "tests/5.0/atomic/test_atomic_num_hint.c (OpenMP VV)"]
+
+[[divergence]]
+id = "openmp-shared-combined-loop-index"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.1.1, https://www.openmp.org/spec-html/6.1/openmpsu56.html, #2775"
+prior = "A combined worksharing loop required a declaration in its initializer."
+spec = "Privatize the predetermined loop index and diagnose an explicit shared or reduction clause naming it."
+gcc = "Accept an explicit shared clause naming the loop index and still privatize the index. Diagnose a reduction naming the index."
+gcc_observed = "GCC 16.2 with -fopenmp runs a loop with an explicitly shared index and preserves the original object. It diagnoses a reduction on the index at code generation."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp diagnoses both a shared clause and a reduction on the index."
+limits = "The experimental combined loop covers predeclared automatic int objects in the supported canonical form."
+evidence = ["tests/own/openmp/combined-index.run.cpp", "tests/own/openmp/combined-index.reject.cpp", "tests/own/openmp/combined-index-gcc.run.cpp"]
+
+[[divergence]]
+id = "openmp-unnamed-critical-hint"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §23.2, https://www.openmp.org/spec-html/6.1/openmpse145.html, #2784"
+prior = "Critical regions were unsupported."
+spec = "An unnamed critical may specify the none hint. Diagnose a nonzero hint on an unnamed critical."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 with -fopenmp accepts omp_sync_hint_none on an unnamed critical and diagnoses a nonzero hint."
+clang = "Require a name on a critical with any hint."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses omp_sync_hint_none on an unnamed critical."
+limits = "The experimental host parser supports the integer and named forms used by atomic hints."
+evidence = ["tests/own/openmp/critical-hint-zero.run.cpp", "tests/own/openmp/critical-hint-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-critical-contention-group"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§1.2 and 23.2, https://www.openmp.org/spec-html/6.1/openmpse145.html, #2784"
+prior = "Critical regions were unsupported."
+spec = "Each initial pthread has an independent contention group for named and unnamed critical locks."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 times out when two initial pthreads rendezvous inside the same named critical."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 times out on the same independent-group probe."
+limits = "All modes bind locks to the contention group."
+evidence = ["tests/own/openmp/critical-contention-groups.run.cpp"]
+
+[[divergence]]
+id = "openmp-simple-lock-hint-runtime"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §26.9.3 and Chapter 35, https://www.openmp.org/spec-html/6.1/openmpch35.html, #2792"
+prior = "The hosted runtime did not provide simple locks."
+spec = "Use an implementation-defined opaque lock handle and accept advisory hints at initialization."
+gcc = "Same as spec."
+gcc_observed = "The installed GCC 16.2 headers accept hinted initialization. Ordinary lock routines link and run, but that libgomp build leaves omp_init_lock_with_hint undefined at link."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 links and runs the hinted lifecycle fixture."
+limits = "The tested native subset executes tied implicit tasks on host pthreads."
+evidence = ["tests/own/openmp/simple-locks.run.cpp", "synchronization/sources/init_lock_with_hint.1.cpp (OpenMP ARB Examples)"]
+
+[[divergence]]
+id = "openmp-combined-split-private"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §25.2, https://www.openmp.org/spec-html/6.1/openmpse159.html, #2794"
+prior = "Combined loops did not accept an explicit private clause."
+spec = "A shared and private ordinary temporary can name the same object on parallel for because the clauses apply to different constituents."
+gcc = "Diagnose both attributes on the same item."
+gcc_observed = "GCC 16.2 with -fopenmp diagnoses a repeated item across shared and private on parallel for."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 diagnoses a repeated item across shared and private on parallel for."
+limits = "This support covers the experimental combined loop and unqualified automatic int, float, and double private variables."
+evidence = ["tests/own/openmp/combined-private.run.cpp", "tests/own/openmp/combined-shared-private.run.cpp"]
+
+[[divergence]]
+id = "openmp-masked-worksharing-nesting"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6 and Appendix C, https://www.openmp.org/spec-html/6.1/openmpap3.html, #2797"
+prior = "The masked directive was unsupported."
+spec = "Permit masked inside a worksharing loop. Masked selects threads and is not a team-executed construct."
+gcc = "Diagnose a masked region closely nested in a worksharing region."
+gcc_observed = "GCC 16.2 accepts both loop forms at syntax checking and rejects both during object compilation."
+clang = "Same as GCC."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 rejects both loop forms at syntax checking."
+limits = "The experimental host subset supports signed decimal int filters. Team-executed directives inside masked are unsupported."
+evidence = ["tests/own/openmp/masked.run.cpp", "tests/own/openmp/masked-worksharing.run.cpp"]
+
+[[divergence]]
+id = "openmp-worksharing-reduction-private-original"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.10, https://www.openmp.org/spec-html/6.1/openmpse48.html, #2803"
+prior = "Standalone worksharing loops had no reduction clause."
+spec = "Add the combined task contributions to a shared original once or independently to each private original."
+gcc = "Require a shared original in the enclosing context."
+gcc_observed = "GCC 16.2 accepts the shared original and rejects orphan-local, lexical-local, and explicitly private originals during object compilation."
+clang = "Same as spec."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts shared and private originals and preserves each tested initial value."
+limits = "One mutable automatic int with an addition reduction and an implied barrier."
+evidence = ["tests/own/openmp/worksharing-reduction-shared.run.cpp", "tests/own/openmp/worksharing-reduction-private.run.cpp", "tests/own/openmp/worksharing-reduction-private-gcc.reject.cpp", "data_environment/sources/priv_reduction.1.c (OpenMP ARB Examples)"]

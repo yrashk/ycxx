@@ -309,7 +309,7 @@ system_leaf:
                                 'final-byval-calls', 'final-byval-main')
         empty_parameters = source_dir / 'linux_empty_parameters'
         for case, client in (('constructor', 'consumer'), ('addressed', 'caller'), ('mixed-records', 'caller'),
-                             ('nontrivial', 'caller')):
+                             ('nontrivial', 'caller'), ('variadic', 'caller')):
             integer_aggregate_calls(compile, target, empty_parameters / case, scope, cold, cc, 'provider', client)
         # Past two eightbytes GCC keeps a class of empty classes NO_CLASS, and -fcompat=gcc does too;
         # the other modes make it MEMORY, as Clang does (tests/own/abi/empty-memory.run.cpp, #641).
@@ -373,8 +373,12 @@ system_leaf:
         aggregate_parameter = 'unsupported aggregate parameter layout'
         aggregate_result = 'unsupported aggregate result layout'
         cases = (
-            ('struct X {}; int f(int (*g)(X)) { return g(X{}); }', f'call: {aggregate_parameter}'),
-            ('struct X {}; int f(X (*g)()) { X x = g(); return sizeof(x); }', f'call: {aggregate_result}'),
+            # Past 16 bytes Clang passes a class of empty classes in memory, which a variadic
+            # signature does not take, and GCC's callers omit it while its variadic callees skip it
+            # (empty-class-argument-transport, #641).
+            ('struct E {}; struct X { E e[17]; }; int g(int, ...); int f() { return g(1, X{}); }',
+             'call: only double, 32- and 64-bit integer, and pointer ellipsis arguments'),
+            ('struct E {}; struct X { E e[17]; }; int f(X, ...) { return 1; }', parameters),
             ('struct __attribute__((packed)) X { char a; int b; }; int f(X x) { return x.b; }',
              aggregate_parameter),
             ('struct X [[gnu::packed]];\nstruct X { char a; int b; }; int f(X x) { return x.b; }',
@@ -436,6 +440,16 @@ system_leaf:
             (scope / 'unsupported.cpp').write_text(source + '\n')
             compile(target, '-fsyntax-only', 'unsupported.cpp')
             compile(target, '-c', 'unsupported.cpp', error=f'x86-64 System V ABI: {error}')
+            assert not (scope / 'unsupported.o').exists()
+        # -fcompat=gcc keeps that class NO_CLASS, but outside variadic signatures only.
+        for source, error in (
+                ('struct E {}; struct X { E e[17]; }; int g(int, ...); int f() { return g(1, X{}); }',
+                 'call: only double, 32- and 64-bit integer, and pointer ellipsis arguments'),
+                ('struct E {}; struct X { E e[17]; }; int f(X, ...) { return 1; }', parameters),
+                ('struct E {}; struct X { E e[17]; }; X f(int, ...) { return {}; }',
+                 'only void, bool, integer, pointer and reference results')):
+            (scope / 'unsupported.cpp').write_text(source + '\n')
+            compile(target, '-fcompat=gcc', '-c', 'unsupported.cpp', error=f'x86-64 System V ABI: {error}')
             assert not (scope / 'unsupported.o').exists()
         # x87 long double values, parameters, results and objects (#645); unit.linux_x87 runs them.
         for source in ('long double f(long double x) { return x; }', 'int f(long double, ...) { return 1; }',
