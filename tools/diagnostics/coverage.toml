@@ -1194,7 +1194,7 @@ assertions = [
     "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
     "assert result == {'exit_status': 1, 'diagnostics': report}, result",
 ]
-surfaces = ["terminal", "json"]
+surfaces = ["json"]
 
 [[route.verification]]
 commit = "78bea2451af098e07ca89885492e24abecda516f"
@@ -1203,8 +1203,22 @@ assertions = [
     "unsupported option '-fcheck-policy'",
     "use '-fcheck-policies'",
     "'DriverQuery' in [row.strip() for row in plain_lines(pane)]",
+    "check(t.read_until(driver_query_is_visible, timeout=15),",
+    "and any('\\x1b[1;31m' in row and \"unsupported option '-fcheck-policy'\" in row for row in pane)",
+    "and any('\\x1b[1;32m' in row and \"use '-fcheck-policies'\" in row for row in pane)",
 ]
 surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "8a5d3a4c74ef3ca56aeeb0d06731f572ea13bc71"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "colored = terminal_query(ycxx, scope, env, flag)",
+    "assert b'\\x1b[1;31merror\\x1b[0m' in colored and b'\\x1b[1;32mhelp\\x1b[0m' in colored",
+    "assert plain == report.encode()",
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "driver.query.unsupported_target"
@@ -1219,7 +1233,18 @@ assertions = [
     "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
     "assert result == {'exit_status': 1, 'diagnostics': report}, result",
 ]
-surfaces = ["terminal", "json"]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "8a5d3a4c74ef3ca56aeeb0d06731f572ea13bc71"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported target 'invalid'",
+    "colored = terminal_query(ycxx, scope, env, flag)",
+    "assert b'\\x1b[1;31merror\\x1b[0m' in colored and b'\\x1b[1;32mhelp\\x1b[0m' in colored",
+    "assert plain == report.encode()",
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "driver.query.other_option_failures"
@@ -1231,30 +1256,10 @@ name = "driver.query.resource_directory_missing"
 anchors = ["src/client/compile.cppm:630:7 driver-failure"]
 inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
 
-[[route.verification]]
-commit = "78bea2451af098e07ca89885492e24abecda516f"
-regression = "tests/unit/driver_resource_query.cpp"
-assertions = [
-    "missing registered resource directory explains the filesystem cause and colors the report",
-    "std::errc::no_such_file_or_directory",
-    "missing->done.err.contains(include_path)",
-]
-surfaces = ["terminal"]
-
 [[route]]
 name = "driver.query.resource_path_is_file"
 anchors = ["src/client/compile.cppm:630:7 driver-failure"]
 inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
-
-[[route.verification]]
-commit = "78bea2451af098e07ca89885492e24abecda516f"
-regression = "tests/unit/driver_resource_query.cpp"
-assertions = [
-    "a file at the resource directory path gives the cause, target and repair in unstyled output",
-    "expected a directory at this path",
-    "configured for target 'x86_64-pc-linux-gnu'",
-]
-surfaces = ["terminal"]
 
 [[route]]
 name = "driver.query.resource_directory_other_filesystem_error"
