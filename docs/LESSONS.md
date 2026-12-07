@@ -3608,6 +3608,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     control-flow keyword and give help specific to the reason the check stopped.
   - Learned on #2590.
 
+- **A checked call can fail for different reasons before its effect budget is checked.** A callee
+  may lack a contract, or its contract may allow an effect the caller excludes.
+  - Do: show the call and the declarations that establish the obligation. Explain the repair for
+    each case and link to the project documentation through the shared diagnostic.
+  - Learned on #3064.
+
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
   - Do: verify the source range and related locations at the earliest failing query in JSON
