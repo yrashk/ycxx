@@ -55,7 +55,7 @@ struct OwnershipVariantFinding {
   std::string other_alternative{};
   bool possibly_taken;
   bool possibly_unavailable;
-  std::optional<ast::u32> extracted_at;
+  std::optional<OwnershipSpan> extracted_at;
 };
 
 struct OwnershipFinding {
@@ -1256,7 +1256,7 @@ class OwnershipAnalysis {
           const auto merged = static_cast<Bits>(slot.possible | state[i].possible);
           changed = changed || slot.possible != merged;
           slot.possible = merged;
-          if (!slot.spent_at && state[i].spent_at) {
+          if (!slot.spent_at && (state[i].possible & spent) && state[i].spent_at) {
             slot.spent_at = state[i].spent_at;
             slot.transferred = state[i].transferred;
           }
@@ -1275,11 +1275,12 @@ class OwnershipAnalysis {
       if (step.observer != EntityId::none) observers.insert(step.observer);
       if (step.event == Event::branch && step.alternative != VariantSide::none) {
         auto& selected = state[step.local];
-        const auto previous = selected.possible;
+        const auto previous = selected;
         const auto active = live_state(step.alternative);
-        selected.possible &= active;
+        selected = {static_cast<Bits>(previous.possible & active)};
         if (selected.possible != 0) propagate(step.next, state);
-        selected.possible = static_cast<Bits>(previous & ~active);
+        selected = previous;
+        selected.possible = static_cast<Bits>(previous.possible & ~active);
         if (selected.possible != 0) propagate(step.other, state);
       } else {
         propagate(step.next, state);
@@ -1294,7 +1295,7 @@ class OwnershipAnalysis {
   static constexpr Bits absent = 1, live = 2, spent = 4, first = 8, second = 16;
   struct Slot {
     Bits possible;
-    std::optional<ast::u32> spent_at{};
+    std::optional<OwnershipSpan> spent_at{};
     bool transferred = false;
   };
   using State = std::vector<Slot>;
@@ -1400,7 +1401,7 @@ class OwnershipAnalysis {
     if (side != VariantSide::none) return wrong_alternative(step, local, slot, side);
     if (slot.spent_at) {
       const auto end = slot.transferred ? " may already have transferred its obligation" : " may already have been consumed";
-      return OwnershipFinding{step.offset, description(local) + end, slot.spent_at,
+      return OwnershipFinding{step.offset, description(local) + end, slot.spent_at->offset,
                               slot.transferred ? Event::transfer : Event::consume};
     }
     return OwnershipFinding{step.offset, description(local) + " may be unavailable"};
@@ -1497,12 +1498,12 @@ class OwnershipAnalysis {
     case Event::consume:
       if (auto problem = require_live(step, step.local, slot, step.alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.local, state)) return problem;
-      slot = {spent, step.offset};
+      slot = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1})};
       break;
     case Event::transfer:
       if (auto problem = require_live(step, step.source, state[step.source], step.source_alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.source, state)) return problem;
-      state[step.source] = {spent, step.offset, true};
+      state[step.source] = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1}), true};
       [[fallthrough]];
     case Event::initialize:
       if (live_linear(flow_.locals[step.local], slot))
@@ -2693,14 +2694,15 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       if (variant->possibly_taken) {
         constexpr std::string_view note = "the active alternative may already have been taken";
         if (const auto prior = variant->extracted_at)
-          message.notes.push_back(related(locations, {def.item, def.body_offset + *prior}, width(*prior), std::string(note) + " here"));
+          message.notes.push_back(related(locations, {def.item, def.body_offset + prior->offset}, std::max(1u, prior->width),
+                                          std::string(note) + " here"));
         else
           message.notes.push_back({std::string(note)});
       }
       if (variant->possibly_unavailable)
         message.notes.push_back({"the variant may be unavailable on a path to this use"});
       message.help = variant->possibly_taken
-          ? "extract the value once along each path and use the transferred owner while it is live"
+          ? "take the active value at most once on each path and handle it as part of that extraction"
           : std::format("guard this use with '{}()' or handle the active alternative",
                         requires_first ? "holds_first" : "holds_second");
     }

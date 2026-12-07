@@ -241,6 +241,7 @@ def ownership_variant_cases():
     wrong = valid.replace('choice.first()', 'choice.second()').replace('    read(view);', '    read_permit(view);')
     wrong_direct = valid.replace('    const auto& view = choice.first();\n    read(view);', '    read_permit(choice.second());')
     close = '    close(static_cast<Receipt&&>(receipt));'
+    initial_take = '    auto receipt = choice.take_first();'
     cases = [OwnershipVariantCase(name, source, line, 'choice.second()',
                 "'second()' requires the second alternative 'Permit' to be active in owner variant 'choice'",
                 "the first alternative 'Receipt' may be active on this path",
@@ -250,14 +251,29 @@ def ownership_variant_cases():
                  ('wrong-borrow', wrong, '    const auto& view = choice.second();'),
                  ('wrong-direct-observation', wrong_direct, '    read_permit(choice.second());'),
              )]
-    cases.extend(OwnershipVariantCase(name, valid.replace(close, close + '\n' + line), line, 'choice.take_first()',
-                    "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
-                    '', '    auto receipt = choice.take_first();', 'the active alternative may already have been taken here',
-                    'extract the value once along each path and use the transferred owner while it is live')
-                 for name, line in (
-                     ('repeated-extraction', '    auto again = choice.take_first();'),
-                     ('repeated-direct-extraction', '    close(choice.take_first());'),
-                 ))
+    def taken_case(name, source, line, related_line):
+        return OwnershipVariantCase(name, source, line, 'choice.take_first()',
+            "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+            '', related_line, 'the active alternative may already have been taken here',
+            'take the active value at most once on each path and handle it as part of that extraction')
+
+    repeat = '    auto again = choice.take_first();'
+    consume = '    close(choice.take_first());'
+    cases.append(taken_case('repeated-extraction', valid.replace(close, close + '\n' + repeat), repeat, initial_take))
+    cases.append(taken_case('repeated-direct-extraction', valid.replace(close, close + '\n' + consume), consume, initial_take))
+    direct_first = valid.replace(initial_take + '\n' + close, f'    close(\n        choice.take_first());\n{repeat}')
+    cases.append(taken_case('direct-first-extraction', direct_first, repeat, '        choice.take_first());'))
+    prior_on_this_path = '      if (again) close(choice.take_first());'
+    take_on_join = '      auto receipt = choice.take_first();'
+    narrowed = valid.replace('bool must_close', 'bool must_close, bool early, bool again').replace(
+        'handle(argc == 1)', 'handle(argc == 1, argc == 2, argc == 3)').replace(initial_take + '\n' + close,
+        f'''    if (early) close(choice.take_first());
+    if (choice.holds_first()) {{
+{prior_on_this_path}
+{take_on_join}
+  {close}
+    }}''')
+    cases.append(taken_case('narrowed-extraction', narrowed, take_on_join, prior_on_this_path))
     return valid, cases
 
 

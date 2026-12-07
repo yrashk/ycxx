@@ -159,7 +159,7 @@ using Choice = own::variant<Receipt, Permit>;
           "    close(static_cast<Receipt&&>(receipt));\n    auto again = choice.take_first();"),
         "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'")
     assert "note: the active alternative may already have been taken here" in taken, taken
-    assert "help: extract the value once" in taken, taken
+    assert "help: take the active value at most once" in taken, taken
     check("borrowed", source.replace("    read(view);\n", "").replace(
         "    auto receipt = choice.take_first();", "    auto receipt = choice.take_first();\n    read(view);"),
           "owner variant 'choice' may still have a live shared borrow 'view'")
