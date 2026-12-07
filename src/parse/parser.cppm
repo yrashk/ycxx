@@ -7173,10 +7173,7 @@ public:
     }
     auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
-    if (list) {
-      Ex r = s_->list_init(*t, *list);
-      return {r.id, begin, pos(), r.info};
-    }
+    if (list) return s_->list_conversion_extent(s_->list_init(*t, *list), begin, pos());
     Ex r = s_->functional_cast(*t, std::move(args), begin, pos());
     return {r.id, begin, pos(), r.info};
   }
@@ -7188,6 +7185,7 @@ public:
       if (!s_->unevaluated && !s_->check_destructor_access(t, begin)) return {NodeId::none, begin, pos()};
       Ex r = s_->list_init(t, *b);
       if (!written_expansion) s_->note_explicit_aggregate_prvalue(t, *b, r, begin);
+      r = s_->list_conversion_extent(r, begin, pos());
       if (writing_constraint_atom_ && !written_expansion) {
         std::vector<ConstId> operands{written_type(t)};
         for (const auto& clause : b->clauses)
@@ -7199,7 +7197,7 @@ public:
         for (const auto& clause : b->clauses) args.push_back(clause.expr);
         record_dependent_construction(r, t, args, ast::DepOp::op_construct_list);
       }
-      return {r.id, begin, pos(), r.info};
+      return r;
     }
     if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
     std::vector<Ex> args;
@@ -8594,8 +8592,12 @@ public:
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
     } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
-      if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
-      else s_->diag(begin, Diag::static_assert_failed_message, message);
+      const auto at = s_->diagnostic_location(e.begin);
+      const auto kind = message == sema::ConstId::none ? Diag::static_assert_failed : Diag::static_assert_failed_message;
+      engine::Diagnostic diagnostic{at, sema::diag_id(kind), {}};
+      if (e.width()) diagnostic.range = engine::DiagnosticRange{at, e.width()};
+      if (message != sema::ConstId::none) diagnostic.args.push_back(s_->arg(message));
+      s_->emit_diagnostic(std::move(diagnostic));
     }
     return s_->node(ast::StaticAssert{sema::Sema::at(cond, begin), message}, begin, pos());
   }

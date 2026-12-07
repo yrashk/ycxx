@@ -1493,14 +1493,17 @@ def portable_variant_transfer_reports(env):
         message = f'static assertion failed: {explanation}'
         [line] = [index for index, text in enumerate(declarations.splitlines()) if explanation in text]
         assertion = declarations.splitlines()[line - 1]
-        column = assertion.index('static_assert')
-        marker = '     | ' + ' ' * column + '^' + '~' * (len('static_assert') - 1)
+        predicate = assertion.partition('static_assert(')[2].removesuffix(',')
+        assert predicate and assertion.endswith(','), assertion
+        column = assertion.index(predicate)
+        caret = '^' + '~' * (len(predicate) - 1)
+        marker = '     | ' + ' ' * column + caret
         status, _, report = env.cxx(flags, scope, env.cold)
         assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
         assert report.count(b': error:') == 1 and f'variant.hpp:{line}:{column + 1}: error: {message}'.encode() in report, report
         assert assertion.encode() in report and marker.encode() in report, report
         status, styled = terminal(env, flags)
-        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^~~~~~~~~~~~~' in styled, styled
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m' + caret.encode() in styled, styled
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
 
         for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
@@ -1523,8 +1526,10 @@ def portable_variant_transfer_reports(env):
             assert published is not None
             [error] = published['params']['diagnostics']
             assert error['message'] == message and error['severity'] == 1, error
+            assert error['code'] == 'constant.static_assert_failed', error
+            assert error['codeDescription']['href'].endswith('/dcl.pre'), error
             assert error['range'] == {'start': {'line': line - 1, 'character': column},
-                                      'end': {'line': line - 1, 'character': column + len('static_assert')}}, error
+                                      'end': {'line': line - 1, 'character': column + len(predicate)}}, error
         finally:
             assert editor.finish() == 0
 
