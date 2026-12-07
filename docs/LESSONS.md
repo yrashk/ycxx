@@ -4372,3 +4372,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   about its child's order as an oracle. Preserve both observed exit statuses
   of the pinned V&V cases and keep crashes and timeouts visible.
   - Learned on #3379.
+
+- **Large automatic zero fills need bounded lowering.** Keep the zero fill as
+  a stateful region operation through instruction selection so frame storage
+  scales with the actual arrays. Check uneven byte tails and replay the original
+  V&V case with both arrays at their full size.
+  - Learned on #2925.
