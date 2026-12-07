@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 81%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.6% to 80.6% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 80.8% to 80.8% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -640,7 +640,7 @@
 <text x="607.7" y="796.4" font-size="10" fill="#ffffff">instan…</text>
 <text x="607.7" y="807.4" font-size="10" fill="#ffffff">and …</text>
 </g>
-<text x="656.9" y="86.0" font-size="11" font-weight="600" fill="#f0f6fc">Lexical conventions and literals<tspan dx="5" font-weight="400" fill="#9198a1">96%</tspan></text>
+<text x="656.9" y="86.0" font-size="11" font-weight="600" fill="#f0f6fc">Lexical conventions and literals<tspan dx="5" font-weight="400" fill="#9198a1">98%</tspan></text>
 <g><title>#11 Tokens, identifiers, keywords, integer, character and string literals: done, coverage 100% (draft examples 3/3), core</title>
 <rect x="656.9" y="91.0" width="76.5" height="101.0" rx="2" fill="#3987e5"/>
 <text x="659.9" y="106.0" font-size="13.0" font-weight="600" fill="#ffffff">11</text>
@@ -665,8 +665,8 @@
 <text x="738.4" y="129.0" font-size="10" fill="#ffffff">string</text>
 <text x="738.4" y="140.0" font-size="10" fill="#ffffff">literals</text>
 </g>
-<g><title>#57 User-defined literals: partial, coverage 67% (draft examples 2/3), usage 4.20</title>
-<rect x="735.4" y="187.2" width="61.8" height="92.9" rx="2" fill="#495f79"/>
+<g><title>#57 User-defined literals: partial, coverage 90% (draft examples 3/3), usage 4.20</title>
+<rect x="735.4" y="187.2" width="61.8" height="92.9" rx="2" fill="#407bc4"/>
 <text x="738.4" y="202.2" font-size="13.0" font-weight="600" fill="#ffffff">57</text>
 <text x="738.4" y="214.2" font-size="10" fill="#ffffff">User-def…</text>
 <text x="738.4" y="225.2" font-size="10" fill="#ffffff">literals</text>
