@@ -9020,6 +9020,7 @@ public:
                                                      OpenMpDataConstruct construct);
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
                               std::vector<ast::OpenMpDependence>& dependences);
+  bool openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
   std::optional<ast::OpenMpTaskReductionItem> openmp_task_reduction_item(
       u32 begin, std::span<const pp::OpenMpToken>& tokens);
@@ -9029,6 +9030,7 @@ public:
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections,
                                std::function_ref<Ex()> parse_body);
   Ex openmp_statement(bool immediate_substatement);
+  Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

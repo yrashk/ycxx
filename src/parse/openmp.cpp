@@ -418,6 +418,47 @@ bool Parser::openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>&
   return take(")") || invalid();
 }
 
+bool Parser::openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses) {
+  const auto take = [&](Tk token) {
+    if (clauses.empty() || clauses.front().kind != token) return false;
+    clauses = clauses.subspan(1);
+    return true;
+  };
+  const auto before = s_->diag_count();
+  const auto invalid = [&] {
+    if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_task_affinity);
+    return false;
+  };
+  const auto name = [&]() -> Ex {
+    if (clauses.empty() || clauses.front().kind != Tk::identifier) return {};
+    const auto spelling = clauses.front().spelling;
+    clauses = clauses.subspan(1);
+    return s_->name_expr(s_->ins().names.intern(spelling), begin, begin + 1);
+  };
+  const auto bound = [&] {
+    if (clauses.empty()) return false;
+    const auto spelling = clauses.front().spelling;
+    if (spelling == "0" || positive_decimal(spelling)) {
+      clauses = clauses.subspan(1);
+      return true;
+    }
+    const auto value = name();
+    return value.ok() && s_->types().is_integral(value.type());
+  };
+  if (!take(Tk::l_paren)) return invalid();
+  do {
+    const auto item = name();
+    if (!item.ok() || !item.glvalue() || !s_->types().is_object(item.type())) return invalid();
+    if (take(Tk::l_square)) {
+      const auto type = s_->types().canonical(item.type());
+      if (!s_->types().is_array(type) &&
+          (!s_->types().is_pointer(type) || !s_->types().is_object(s_->types().pointee(type)))) return invalid();
+      if (!bound() || (take(Tk::colon) && !bound()) || !take(Tk::r_square)) return invalid();
+    }
+  } while (take(Tk::comma));
+  return take(Tk::r_paren) || invalid();
+}
+
 Ex Parser::openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens) {
   const auto operand = [&](const pp::OpenMpToken& token) -> Ex {
     if (token.spelling == "true" || token.spelling == "false")
@@ -551,6 +592,10 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (explicit_task && take("depend")) {
       if (!openmp_task_dependence(begin, clauses, result.dependences)) return std::nullopt;
+      continue;
+    }
+    if (explicit_task && take("affinity")) {
+      if (!openmp_task_affinity(begin, clauses)) return std::nullopt;
       continue;
     }
     const bool taskloop_if = taskloop && take("if");
@@ -1866,6 +1911,62 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                   begin, pos());
 }
 
+Ex Parser::openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto mode = s_->compatibility();
+  const auto before = s_->diag_count();
+  const bool valid = [&] {
+    if (clauses.empty()) return false;
+    constexpr std::string_view supported[] = {"no_openmp_constructs", "no_openmp_routines", "no_openmp", "no_parallelism"};
+    std::set<std::string_view> seen;
+    while (!clauses.empty()) {
+      const auto name = clauses.front().spelling;
+      if (!std::ranges::contains(supported, name) || !seen.insert(name).second) return false;
+      clauses = clauses.subspan(1);
+      if (!clauses.empty() && clauses.front().kind == Tk::l_paren) {
+        if (mode == ast::Compatibility::clang) {
+          s_->diag(begin, Diag::openmp_assume_extra_tokens);
+          return true;
+        }
+        const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);
+        if (close == clauses.end()) return false;
+        const auto end = static_cast<std::size_t>(close - clauses.begin());
+        const auto condition = openmp_scalar_condition(begin, clauses.subspan(1, end - 1));
+        if (!condition.ok() || (mode == ast::Compatibility::spec && !s_->constant_probe_value(condition))) {
+          if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_assume_condition);
+          return false;
+        }
+        clauses = clauses.subspan(end + 1);
+      }
+      if (!clauses.empty() && clauses.front().kind == Tk::comma) {
+        clauses = clauses.subspan(1);
+        if (clauses.empty()) return false;
+      }
+    }
+    return true;
+  }();
+  if (!valid && !s_->has_error_since(before)) s_->diag(begin, Diag::openmp_assume_clause);
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_assume_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto body = substatement();
+  if (!body.ok() || mode == ast::Compatibility::clang) return body;
+  const auto root = s_->builder().commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_assume_body);
+    return body;
+  }
+  const auto reject_returns = [&](this auto&& walk, const ast::Red& node) -> void {
+    if (node.is<ast::Return>() || node.is<ast::CoReturn>()) {
+      s_->diag(node.offset(), Diag::openmp_assume_exit);
+      return;
+    }
+    if (!node.is<ast::Lambda>()) node.for_each_child(walk);
+  };
+  reject_returns(ast::Red(s_->ins().ast, root, body.begin));
+  return body;
+}
+
 Ex Parser::openmp_statement(bool immediate_substatement) {
   const u32 begin = pos();
   const auto& pragma = r_->openmp_directives[tok().payload];
@@ -1897,6 +1998,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     ++next;
     return true;
   };
+  if (word("assume")) return openmp_assume_statement(begin, std::span(directive).subspan(next));
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("simd")) return openmp_simd_statement(begin, std::span(directive).subspan(next));
