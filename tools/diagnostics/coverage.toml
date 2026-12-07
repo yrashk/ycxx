@@ -878,6 +878,75 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "project.plan.invalid_path.authored_source"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan the workspace sources list." }
+
+[[route.verification]]
+commit = "75f4f670c8a3a1a0dd33fc1e2fcc63c4ec02adc9"
+regression = "tests/daemon/project_source_path.py"
+assertions = [
+    '''            check_authored(ycxx, scope, env)''',
+    '''assert (plan['kind'], plan['outcome'], plan['errors']) == ('ProjectPlan', 'failed', report), plan''',
+    '''assert plan['span'] == dict(file='build.ycxx', line=line, column=column,''',
+    '''check_terminal_and_trace(ycxx, scope, env, report,''',
+    '''json.loads(shown.stderr) == {'error': report}''',
+    '''assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == published, watched''',
+    '''assert not summary['diagnostics'] and executable.read_bytes() == published, summary''',
+    '''manifest(PARENT).replace('\n', '\r')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.invalid_path.generated_source"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not run a workspace rule to generate sources." }
+
+[[route.verification]]
+commit = "75f4f670c8a3a1a0dd33fc1e2fcc63c4ec02adc9"
+regression = "tests/daemon/project_source_path.py"
+assertions = [
+    '''            check_generated(ycxx, scope, env, compiler)''',
+    '''the rule emitted the invalid source path here''',
+    '''check_report(summary, events, report, 2, 1, len(invocation) + 1)''',
+    '''assert ('app' in action_keys(events, 'RuleWorker')) == executes, events''',
+    '''('31', headline), ('31', caret), ('36', note), ('36', generated_caret), ('32', help_line),''',
+    ''''the rule copies the authored sources list'''',
+    ''''repair the path emitted by the rule'''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.invalid_path.workspace_package_reference"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not resolve workspace rule package references." }
+
+[[route]]
+name = "project.plan.invalid_path.rule_read"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan a workspace rule read set." }
+
+[[route]]
+name = "project.plan.invalid_path.toolchain_probe_input"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not plan a toolchain probe." }
+
+[[route]]
+name = "project.plan.invalid_path.staged_rule_or_generator_input"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not stage files for rule or generator actions." }
+
+[[route]]
+name = "project.plan.invalid_path.include_directory"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not resolve include directories from the project manifest." }
+
+[[route]]
+name = "project.plan.invalid_path.workspace_package_target"
+anchors = ["src/project_build/plan.cppm:264:5 build-manifest", "src/project_build/plan.cppm:267:5 build-manifest"]
+inapplicable = { lsp = "The C++ editor does not locate and build a workspace rule package target." }
+
+[[route]]
 name = "project.plan.generated_library_cycle"
 anchors = ["src/project_build/plan.cppm:1482:7 build-manifest"]
 inapplicable = { lsp = "The editor does not run rule packages or plan the build's library dependencies." }
