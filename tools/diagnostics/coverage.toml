@@ -1969,7 +1969,7 @@ anchors = [
     "src/ir/text.cppm:517:24 error-result",
     "src/ir/text.cppm:518:54 error-result",
 ]
-reason = "These errors belong to the L1 text parser. Its callers in the pinned source and current main are interpreter, IR generation, and code generation unit tests."
+reason = "These errors belong to the L1 text parser. The tracked callers in the pinned source and current main are all unit tests."
 
 [[inapplicable]]
 anchors = [
