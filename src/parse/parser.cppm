@@ -3071,6 +3071,7 @@ public:
         explicit_object = true;
         s.explicit_object_at = at;
       }
+      s_->begin_pattern();
       parameter_specifiers_ = true;
       DeclSpec spec = decl_specifiers(false, nullptr, false, false, (placeholder_params && in_params_ == 1) || inventing());
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
@@ -3080,6 +3081,9 @@ public:
       bool saved = std::exchange(packs_in_declarators_, true);
       Declarator d = declarator(spec.type, true);
       packs_in_declarators_ = saved;
+      // A function parameter pack owns its expansion even inside a template argument.
+      // Ordinary parameters still contribute their packs to the enclosing pattern.
+      s_->end_pattern(d.pack, at, pos(), /*record=*/false);
       ok = ok && spec.ok && d.ok;
       QualType t = d.type;
       // [dcl.fct]/5: arrays and functions decay; top-level cv is dropped.
