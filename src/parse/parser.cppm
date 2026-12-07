@@ -6409,8 +6409,10 @@ public:
         Unangle u{angle_};
         std::vector<Ex> args;
         bool written_expansion = false;
+        std::size_t written_arguments = 0;
         if (!is(Tk::r_square)) {
           do {
+            ++written_arguments;
             if (is(Tk::l_brace)) {
               args.push_back(s_->braced_argument(braced_init_list()));
               continue;
@@ -6425,7 +6427,10 @@ public:
           operands.push_back(written_atom(e));
           for (Ex arg : args) operands.push_back(written_atom(arg));
         }
-        e = s_->subscript(e, std::move(args), pos(), at, written_expansion);
+        using SubscriptList = sema::Sema::SubscriptList;
+        auto form = SubscriptList::plain;
+        if (written_expansion) form = written_arguments == 1 ? SubscriptList::single_pack : SubscriptList::mixed_pack;
+        e = s_->subscript(e, std::move(args), pos(), at, form);
         if (writing_constraint_atom_) record_written_operator(e, Tk::l_square, operands);
         break;
       }

@@ -1354,6 +1354,7 @@ def builtin_subscript_reports(env):
     promoted = ['-Werror', *gcc]
     status, _, error = env.cxx(promoted, scope, env.daemon)
     assert status == 1 and error == warning.replace(b': warning: ', b': error: '), error
+    assert env.cxx(['-w', *promoted], scope, env.daemon) == (0, b'', b'')
     for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
         status, _, stderr = env.cxx(['--trace-engine=json', *promoted], scope, execution)
         records = [json.loads(line) for line in stderr.splitlines()]
@@ -1393,9 +1394,12 @@ def builtin_subscript_reports(env):
          'use one expression inside the brackets'),
         ('template<class... I> int pack(int* table, I... i) { return table[i...]; }', 'i...',
          'sema.subscript_arity', 'this supplies 2', 'make the pack supply one index'),
+        ('template<class... I> int mixed(int* table, I... i) { return table[0, i...]; }', '0, i...',
+         'sema.subscript_arity', 'this supplies 2', 'compute one index from the entire list'),
     )
     pack_call = 'int instantiate(int* table) { return pack(table, 1, 2); }\n'
-    broken_source = ''.join(problem[0] + '\n' for problem in problems) + pack_call
+    mixed_call = 'int instantiate_mixed(int* table) { return mixed(table, 2); }\n'
+    broken_source = ''.join(problem[0] + '\n' for problem in problems) + pack_call + mixed_call
     broken.write_text(broken_source)
     spec = ['-ffreestanding', '-fcompat=spec', '-fsyntax-only', broken.name]
     status, _, report = env.cxx(spec, scope, env.cold)
@@ -1409,10 +1413,19 @@ def builtin_subscript_reports(env):
     assert report.count(b'[expr.sub]') == len(problems), report
 
     pack = scope / 'index-pack.cpp'
-    pack.write_text(problems[-1][0] + '\n' + pack_call)
+    pack_source = problems[3][0] + '\n' + pack_call
+    pack.write_text(pack_source)
     status, _, report = env.cxx([*gcc[:-1], pack.name], scope, env.daemon)
     assert status == 0 and b'help: use an explicit left fold with the comma operator' in report, report
     assert help_text.encode() not in report, report
+    pack.write_text(pack_source.replace('table[i...]', 'table[(..., i)]'))
+    assert env.cxx([*spec[:-1], pack.name], scope, env.daemon) == (0, b'', b'')
+
+    mixed = scope / 'index-mixed-pack.cpp'
+    mixed.write_text(problems[-1][0] + '\n' + mixed_call)
+    status, _, report = env.cxx([*gcc[:-1], mixed.name], scope, env.daemon)
+    assert status == 0 and b'help: compute one index from the entire list' in report, report
+    assert b'explicit left fold' not in report and help_text.encode() not in report, report
 
     overload = scope / 'overloaded-comma.cpp'
     overload.write_text('struct Index { int n; };\n'

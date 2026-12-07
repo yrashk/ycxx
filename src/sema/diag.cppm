@@ -698,6 +698,7 @@ enum class Diag : std::uint32_t {
   subscript_arity_help [[=message{Severity::error, "use one expression inside the brackets. For a multidimensional array, use brackets for each index"}]],
   subscript_pack_arity_help [[=message{Severity::error, "make the pack supply one index, or compute one index from its elements before subscripting"}]],
   subscript_braced_help [[=message{Severity::error, "use an integer or unscoped enumeration expression inside the brackets"}]],
+  subscript_mixed_pack_help [[=message{Severity::error, "compute one index from the entire list before subscripting"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {

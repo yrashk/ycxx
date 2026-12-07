@@ -3707,7 +3707,7 @@ auto Sema::incomplete_class_member(NameId name, u32 begin, u32 end, u32 name_at,
 // built-in operator takes exactly one initializer-clause that is not a braced-init-list
 // ([expr.sub]/2). GCC reads further operands of the built-in operator as a comma expression.
 // Built-in candidates for a class with a conversion to a pointer are not considered yet.
-Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, bool written_expansion) {
+Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, SubscriptList form) {
   const u32 begin = base.begin;
   if (!base.ok() || !std::ranges::all_of(args, &Ex::ok)) return {NodeId::none, begin, end};
   if (dependent(base) || any_dependent(args)) {
@@ -3752,8 +3752,10 @@ Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, bool written
       const QualType t = types().referee(a.type());
       return types().is_class(t) || types().is_enum(t);
     });
-    report_index(Diag::comma_subscript, at_ + 1, end - 1,
-                 written_expansion ? Diag::subscript_pack_comma_help : Diag::subscript_comma_help,
+    Diag help = Diag::subscript_comma_help;
+    if (form == SubscriptList::single_pack) help = Diag::subscript_pack_comma_help;
+    if (form == SubscriptList::mixed_pack) help = Diag::subscript_mixed_pack_help;
+    report_index(Diag::comma_subscript, at_ + 1, end - 1, help,
                  {}, builtin_comma ? std::optional(Diag::subscript_comma_evaluation) : std::nullopt);
     Ex index = args.front();
     for (const Ex& next : std::span(args).subspan(1)) {
@@ -3764,8 +3766,9 @@ Ex Sema::subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, bool written
   }
   if (args.size() != 1) {
     const bool empty = at_ + 2 == end;
-    const Diag help = written_expansion ? Diag::subscript_pack_arity_help
-                                       : empty ? Diag::subscript_empty_help : Diag::subscript_arity_help;
+    Diag help = empty ? Diag::subscript_empty_help : Diag::subscript_arity_help;
+    if (form == SubscriptList::single_pack) help = Diag::subscript_pack_arity_help;
+    if (form == SubscriptList::mixed_pack) help = Diag::subscript_mixed_pack_help;
     report_index(Diag::subscript_arguments, empty ? at_ : at_ + 1, empty ? end : end - 1, help,
                  {arg(base.type()), arg(u64(args.size()))});
     return {NodeId::none, begin, end};
