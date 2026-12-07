@@ -64,7 +64,7 @@ def main():
         source = sources / 'throwing_destructor.cpp'
         run([*target, '-fsyntax-only', source], scope, cold)
         run([*target, '-c', source, '-o', 'rejected.o'], scope, cold,
-            error='throwing_destructor.cpp:10:5: error: function_ir: a potentially throwing call with an unsupported local unwind cleanup')
+            error='throwing_destructor.cpp:10:5: error: this operation may throw while a local object still needs cleanup')
         assert not (Path(scope) / 'rejected.o').exists()
 
 
