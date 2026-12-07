@@ -702,8 +702,8 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
-def execute(test, ctx, *, named_results=None):
-    tr = Transcript()
+def execute(test, ctx, *, named_results=None, report_details=None):
+    tr = Transcript(ctx.cut.exe if ctx.cut.name == 'ycxx' else None)
     work = ctx.work / test.id
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -757,12 +757,21 @@ def execute(test, ctx, *, named_results=None):
     except (OSError, ValueError) as e:
         code = 'UNRESOLVED'
         tr.note(f'UNRESOLVED: {type(e).__name__}: {e}')
-    why = (xfail_reason(test, ctx.cut.name, ctx.host) or ctx.cut.xfail.get(test.id)) if code in ('PASS', 'FAIL') else None
     if code == 'CRASH':
         code = 'FAIL'
-    if why:
-        code = 'XFAIL' if code == 'FAIL' else 'XPASS'
-        tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    elif code in ('PASS', 'FAIL'):
+        why = xfail_reason(test, ctx.cut.name, ctx.host)
+        expected = ''
+        if not why:
+            why, _, expected = ctx.cut.xfail.get(test.id, '').partition(toolchain.XFAIL_DIAGNOSTIC)
+        if code == 'FAIL' and expected and tr.first_error != expected:
+            found = repr(tr.first_error) if tr.first_error is not None else 'no compiler error'
+            tr.note(f'FAIL: failed for another reason: expected first error {expected!r}, found {found}')
+        elif why:
+            code = 'XFAIL' if code == 'FAIL' else 'XPASS'
+            tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    if report_details is not None and tr.first_error is not None:
+        report_details['first_error'] = tr.first_error
     if named_results:
         for check, verdict in named_results.items():
             if verdict == 'NOTRUN':

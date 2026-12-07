@@ -254,15 +254,16 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
         futs = {}
         for t in tests:
             named_results = {}
-            f = pool.submit(lambda t=t, named_results=named_results:
+            report_details = {}
+            f = pool.submit(lambda t=t, named_results=named_results, report_details=report_details:
                             (running.__setitem__(t.id, time.monotonic()),
-                             kinds.execute(t, ctx, named_results=named_results))[1])
-            futs[f] = t, named_results
+                             kinds.execute(t, ctx, named_results=named_results, report_details=report_details))[1])
+            futs[f] = t, named_results, report_details
         pending = set(futs)
         while pending:
             finished, pending = cf.wait(pending, timeout=0.2, return_when=cf.FIRST_COMPLETED)
             for f in finished:
-                t, named_results = futs[f]
+                t, named_results, report_details = futs[f]
                 started = running.pop(t.id, time.monotonic())
                 secs = time.monotonic() - started
                 try:
@@ -275,7 +276,8 @@ def run_tests(ui, args, stage, tests, ctx, results, shown_failures, interrupted,
                     steps = steps[:3] + [f'+{len(steps) - 3} more steps']
                 err = summary_error(code, output)
                 results[t.id] = {'name': t.id, 'code': code, 'secs': round(secs, 3), 'steps': steps,
-                                 'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': ''}
+                                 'error': err, 'output': output, 'stage': stage, 'kind': t.kind, 'link': '',
+                                 **report_details}
                 if named_results:
                     results[t.id]['checks'] = named_results
                 good = code in accepted(args)
