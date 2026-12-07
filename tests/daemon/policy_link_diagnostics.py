@@ -241,11 +241,38 @@ def check_native_link(world, target, link_options, prefix):
             for name, source in ((escaped, 'first.o'), (raw_name, 'second.o')):
                 (scope / name).write_bytes((scope / source).read_bytes())
             expected = f"ycxx: error: duplicate symbol {c_symbol} in {escaped} (input #1) and {escaped} (input #2)\n"
-            for left, right in ((escaped, raw_name), (raw_name, escaped)):
+            for left, right in ((raw_name, escaped), (escaped, raw_name)):
                 byte_names = [*link_options, left, right, '-o', 'app']
+                raw_report = subprocess.run([ycxx, *options, *byte_names], cwd=scope, env=env,
+                                            capture_output=True, timeout=30)
+                second_spelling = os.fsencode(right)
+                assert raw_report.returncode == 1 and not raw_report.stdout, raw_report
+                assert (f'in {escaped} (input #1) and '.encode() + second_spelling + b' (input #2)') in raw_report.stderr, raw_report
                 check_json(expected, *byte_names)
                 check_json(expected, *byte_names, resident=True)
                 check_json(expected, *byte_names, resident=True, kind='Build')
+
+            byte_names = [*link_options, escaped, raw_name, '-o', 'app']
+            for kind, settings in (('Link', env), ('Build', resident_terminal)):
+                terminal = Tui(ycxx, scope, settings, size=(42, 380),
+                               command=[*options, *byte_names, '--trace-engine=interactive'])
+
+                def identifies_both_inputs(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = [line.strip() for line in plain_lines(pane)]
+                    return (kind in rows and (kind != 'Build' or '○ reused' in rows)
+                            and any('\x1b[1;31m' in row and 'duplicate symbol' in row
+                                    and '(input #1)' in row and '(input #2)' in row for row in pane))
+
+                try:
+                    assert terminal.read_until(lambda out: b'the build has ended' in out and out.endswith(b'\x1b[?25l'), timeout=15)
+                    terminal.send(b'x')
+                    assert terminal.read_until(identifies_both_inputs, timeout=15), plain_lines(terminal.last_frame())
+                finally:
+                    terminal.send(b'q')
+                    status, cooked = terminal.wait()
+                    os.close(terminal.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
     (scope / 'missing.cpp').write_text('namespace outbound { int publish(int) noexcept; }\n'
                                       'extern "C" int use() { return outbound::publish(1); }\n'

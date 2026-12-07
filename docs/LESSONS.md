@@ -3290,7 +3290,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 - **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
   share a name. Use their input order to distinguish them and verify the name of each defining
-  object in the cold and reused linker reports.
+  object in the cold and reused linker reports. Compare the visible labels when deciding whether
+  to add ordinals. A raw filename byte and its written escape can display identically.
   - Learned on #2926.
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
