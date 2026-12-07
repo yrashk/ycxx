@@ -201,15 +201,16 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
                                        std::optional<OpenMpLoopLocals> loop, std::span<const u32> private_locals,
                                        OpenMpRegion region, std::optional<NameId> critical) {
   std::set<u32> captures;
-  const bool simd = region == OpenMpRegion::simd || region == OpenMpRegion::concurrent_simd;
-  const bool worksharing = (loop && !simd && region != OpenMpRegion::unroll && region != OpenMpRegion::task) ||
+  const bool standalone_simd = region == OpenMpRegion::simd || region == OpenMpRegion::concurrent_simd;
+  const bool worksharing = (loop && !standalone_simd && region != OpenMpRegion::unroll &&
+                            region != OpenMpRegion::task) ||
                             region == OpenMpRegion::sections;
   const bool restrict_team = worksharing || region == OpenMpRegion::single || critical;
   const bool restrict_masked = (worksharing || region == OpenMpRegion::single) &&
                                s_->compatibility() != ast::Compatibility::spec;
   const bool check_concurrent_api = region == OpenMpRegion::concurrent_simd ||
                                    (region == OpenMpRegion::concurrent_loop &&
-                                    s_->compatibility() != ast::Compatibility::clang);
+                                    (openmp_simd_region_ || s_->compatibility() != ast::Compatibility::clang));
   const auto writes_loop_input = [&](NodeId operand) {
     if (!loop) return false;
     const auto index = openmp_local_ref(operand);
@@ -267,14 +268,14 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     if (node.is<ast::Call>()) {
       const auto function = node.get<ast::Call>().function;
       unsupported |= function == ast::EntityId::none;
-      if ((simd || check_concurrent_api) && function != ast::EntityId::none) {
+      if ((openmp_simd_region_ || check_concurrent_api) && function != ast::EntityId::none) {
         const auto& declaration = s_->world().entities.rec(function);
         const auto spelling = s_->ins().names.spelling(declaration.name);
         if (check_concurrent_api && declaration.lang == ast::LangLinkage::c && spelling.starts_with("omp_")) {
           s_->diag(node.offset(), Diag::openmp_concurrent_api);
           return;
         }
-        unsupported |= simd && declaration.lang == ast::LangLinkage::c &&
+        unsupported |= openmp_simd_region_ && declaration.lang == ast::LangLinkage::c &&
                        (spelling == "setjmp" || spelling == "longjmp");
       }
     }
@@ -1710,7 +1711,7 @@ bool Parser::openmp_unroll_budget(const ast::Red& node, u32 copies) {
 }
 
 Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
-                                std::span<const std::string_view> lastprivate_names) {
+                                std::span<const std::string_view> lastprivate_names, bool concurrent) {
   const auto shared_original = [&](u32 local) {
     const auto* context = openmp_parallel_context_;
     return context && local < context->first_local &&
@@ -1736,7 +1737,7 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
     }
     lastprivate.push_back(local->local);
   }
-  const auto statement = for_statement(std::span<const u32>(data.private_locals), true);
+  const auto statement = for_statement(std::span<const u32>(data.private_locals), concurrent);
   if (!statement.ok()) return statement;
   auto& builder = s_->builder();
   const auto& tree = s_->ins().ast;
@@ -1767,6 +1768,15 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
     const auto other = lastprivate.front() == outer->induction ? inner->induction : outer->induction;
     if (shared_original(other) && !std::ranges::binary_search(data.private_locals, other)) lastprivate.push_back(other);
   }
+  if (openmp_simd_region_) {
+    const auto include_simd_index = [&](NodeId id, u32 index) {
+      if (tree.is<ast::ExprStmt>(tree.get<ast::For>(id).init.id) &&
+          !std::ranges::binary_search(data.private_locals, index) &&
+          !std::ranges::contains(lastprivate, index)) lastprivate.push_back(index);
+    };
+    include_simd_index(root, outer->induction);
+    include_simd_index(nested.id, inner->induction);
+  }
   std::vector<u32> controls = outer->inputs;
   controls.insert(controls.end(), inner->inputs.begin(), inner->inputs.end());
   if (std::ranges::any_of(controls, [&](u32 local) {
@@ -1782,7 +1792,7 @@ Ex Parser::openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
   const auto body_begin = inner_begin + body.at;
   openmp_captures(body.id, body_begin, std::nullopt,
                   OpenMpLoopLocals{outer->induction, std::nullopt, controls, inner->induction},
-                  private_locals, OpenMpRegion::concurrent_loop);
+                  private_locals, concurrent ? OpenMpRegion::concurrent_loop : OpenMpRegion::ordinary);
   const auto mode = s_->compatibility() == ast::Compatibility::spec ? ast::OpenMpLastprivateIndex::including_empty
                                                                   : ast::OpenMpLastprivateIndex::nonempty;
   const auto dimension = [&](const OpenMpCanonicalControl& control, u32 axis_begin, u32 axis_end) {
@@ -1871,6 +1881,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(begin, Diag::openmp_directive);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
+  const bool simd = !serial_unroll && !generic && word("simd");
+  const OpenMpSimdScope simd_scope{openmp_simd_region_};
+  openmp_simd_region_ |= simd;
   std::optional<std::string_view> reduction_name;
   const OpenMpIntegralReduction* reduction_operator = nullptr;
   std::vector<std::string_view> lastprivate_names;
@@ -1903,7 +1916,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
         if (clauses_ok) s_->diag(begin, Diag::openmp_order_modifier_colon);
       }
       order_concurrent = clauses_ok = clauses_ok && word("concurrent") && word(")");
-    } else if (generic && !collapse && word("collapse")) {
+    } else if ((generic || (simd && !combined)) && !collapse && word("collapse")) {
       clauses_ok = word("(");
       if (clauses_ok && word("1")) collapse = 1;
       else if (clauses_ok && word("2")) collapse = 2;
@@ -2011,11 +2024,11 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
                                                               : OpenMpDataConstruct::worksharing_loop);
   if (!data) return for_statement();
   if (collapse == 2) {
-    if (reduction_name || has_unroll) {
+    if (reduction_name || has_unroll || schedule || nowait) {
       s_->diag(begin, Diag::openmp_collapse_combination);
       return for_statement();
     }
-    return openmp_collapsed_loop(begin, *data, lastprivate_names);
+    return openmp_collapsed_loop(begin, *data, lastprivate_names, generic || order_concurrent);
   }
   if (lastprivate_names.size() > 1) {
     s_->diag(begin, Diag::openmp_lastprivate_index);
@@ -2123,6 +2136,10 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const auto initial_info = s_->expression_info(initializer);
   if (s_->types().canonical(initial_info.type) != int_type) return canonical_error();
   auto lastprivate_index = ast::OpenMpLastprivateIndex::none;
+  if (simd && tree.is<ast::ExprStmt>(f.init.id) &&
+      !std::ranges::binary_search(data->private_locals, *induction))
+    lastprivate_index = s_->compatibility() == ast::Compatibility::spec ? ast::OpenMpLastprivateIndex::including_empty
+                                                                        : ast::OpenMpLastprivateIndex::nonempty;
   if (lastprivate) {
     if (lastprivate != induction || std::ranges::binary_search(data->private_locals, *lastprivate)) {
       s_->diag(begin, Diag::openmp_lastprivate_index);

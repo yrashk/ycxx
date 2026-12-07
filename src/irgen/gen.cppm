@@ -2562,6 +2562,22 @@ class Gen {
     } else {
       openmp_launch(a, environment, directive.worker, directive.threads);
     }
+    if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
+      const auto original = slots_[loop.induction];
+      if (!original) unsupported(a, "an OpenMP lastprivate index without original storage");
+      const auto range = openmp_range(load(first), load(bound), loop);
+      if (loop.lastprivate_index == ast::OpenMpLastprivateIndex::including_empty) {
+        openmp_store_final_index(*original, range);
+      } else {
+        const auto copy = new_block(), done = new_block();
+        const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+        cond_br(openmp_less(zero, range.count), edge(copy), edge(done));
+        enter(copy);
+        openmp_store_final_index(*original, range);
+        br(done);
+        enter(done);
+      }
+    }
     pop_scope();
   }
 
