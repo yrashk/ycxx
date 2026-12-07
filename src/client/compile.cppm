@@ -1276,7 +1276,9 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   if (!opts) {
     const auto& problem = opts.error();
     fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
-    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx options", problem.message);
+    const bool query = problem.query != Options::Query::none;
+    trace_driver_failure(session, tracer, query ? "DriverQuery" : "Invocation",
+                         query ? "ycxx cxx query" : "ycxx cxx options", problem.message);
     return d;
   }
   if (opts->query != Options::Query::none) {

@@ -75,7 +75,12 @@ def main():
             assert result == {'exit_status': 1, 'diagnostics': report}, result
             assert summary['summary']['executed'] == 0 and summary['summary']['events'] == 1, summary
             streamed = malformed(flag, '--trace-engine=stream')
-            assert 'DriverQuery' in streamed and '1 failed' in streamed and report in streamed, streamed
+            rows = streamed.splitlines()
+            [origin] = [i for i, row in enumerate(rows) if 'DriverQuery(ycxx cxx query) failed' in row]
+            assert rows[origin].endswith('← error here'), streamed
+            detail = ['    ' + line for line in report.splitlines()]
+            assert rows[origin + 1:origin + 1 + len(detail)] == detail, streamed
+            assert '1 failed' in streamed and report in streamed, streamed
 
         assert query('--trace-engine=json', f'--target={LINUX}', DUMP_MACHINE, '-fcheck-policies') == LINUX
         assert directories[LINUX] != directories[DARWIN], directories

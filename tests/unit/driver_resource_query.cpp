@@ -2,7 +2,9 @@
 
 import std;
 import ycxx.compile;
+import ycxx.engine;
 import ycxx.pipeline;
+import ycxx.pp;
 import ycxx.unit;
 
 extern "C" void ycxx_pp_register_sdk_paths(const char* resource_dir, const char* target_include_dir) noexcept;
@@ -51,5 +53,25 @@ int main() {
             file->done.err.contains("configured for target 'x86_64-pc-linux-gnu'") &&
             file->done.err.contains("repair the YCXX installation") && !file->done.err.contains('\x1b'),
         "a file at the resource directory path gives the cause, target and repair in unstyled output");
+
+  struct Trace : ycxx::engine::Tracer {
+    unsigned count = 0;
+    ycxx::engine::TraceEvent last;
+    void event(ycxx::engine::TraceEvent report) noexcept override {
+      ++count;
+      last = std::move(report);
+    }
+  } trace;
+  ycxx::engine::Pool pool(1);
+  ycxx::pipeline::Session session(pool);
+  ycxx::pp::DiskHost host;
+  bool stopped = false;
+  const ycxx::compile::Request request{{"-dumpmachine", "-fcheck-policy"}, directory.path.native(), {}, 0};
+  const auto rejected = ycxx::compile::run(request, host, session, {}, stopped, {}, &trace);
+  check(rejected.exit_status == 1 && !stopped && trace.count == 1 && trace.last.kind == "DriverQuery" &&
+            trace.last.key == "ycxx cxx query" && trace.last.outcome == ycxx::engine::Outcome::failed &&
+            trace.last.span.file.empty() && trace.last.errors == rejected.err &&
+            rejected.err.contains("use '-fcheck-policies'"),
+        "a traced compiler request attributes the rejected query and repair to the early query event");
   return ycxx::unit::result("unit.driver_resource_query");
 }
