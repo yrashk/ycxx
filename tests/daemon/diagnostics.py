@@ -1466,6 +1466,12 @@ def floating_literal_reports(env):
         warm = env.cxx([*options, *args], scope, env.daemon)
         assert warm == cold and warm[0] == 0, (mode, cold, warm)
         report = warm[2].decode()
+        for execution in (env.cold, env.daemon):
+            status, stdout, trace = env.cxx(['--trace-engine=json', *options, *args], scope, execution)
+            records = [json.loads(line) for line in trace.splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report, final
+            assert not any(record.get('error_here') for record in records), records
         for number, (ty, line, token, cause, _) in enumerate(use, 1):
             column = line.index(token)
             assert f"{unit.name}:{number}:{column + 1}: warning: floating-point literal {cause} '{ty}'" in report, report
@@ -1503,7 +1509,7 @@ def floating_literal_reports(env):
             assert headline + b"'" + kind + b"' and becomes infinity" in warm[2], warm
             assert b' ' + spelling + b';\n    | ' + b' ' * 14 + b'^' + b'~' * (len(spelling) - 1) in warm[2], warm
 
-    for mode in ('gcc', 'clang'):
+    for mode in ('spec', 'gcc', 'clang'):
         trace_args = ['-fcompat=' + mode, '-Werror', '--trace-engine=json', *args]
         for execution in (env.cold, env.daemon, env.daemon):
             status, _, trace = env.cxx(trace_args, scope, execution)
@@ -1512,32 +1518,43 @@ def floating_literal_reports(env):
             [build] = [record for record in records if record.get('kind') == 'Build']
             report = final['diagnostics']
             assert status == 1 and build['errors'] == report and '\x1b' not in report, records
-            assert report.count(': error: floating-point literal') == 4 and report.count('[lex.fcon]') == 4, report
+            expected = len(examples) - int(mode == 'spec')
+            assert report.count(': error: floating-point literal') == expected and report.count('[lex.fcon]') == expected, report
 
-    editor_units = [(mode, scope / f'floating-range-{mode}.cpp') for mode in ('gcc', 'clang')]
+    editor_units = [
+        (mode, promoted, scope / f'floating-range-{mode}-{int(promoted)}.cpp')
+        for mode in ('spec', 'gcc', 'clang') for promoted in (False, True)
+    ]
     (scope / 'compile_commands.json').write_text(json.dumps([
-        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', '-fcompat=' + mode, '-c', unit.name]}
-        for mode, unit in editor_units
+        {'directory': str(scope), 'file': unit.name,
+         'arguments': ['c++', '-fcompat=' + mode, *(['-Werror'] if promoted else []), '-c', unit.name]}
+        for mode, promoted, unit in editor_units
     ]))
     editor = Editor(env, scope)
-    for mode, unit in editor_units:
+    repaired = (source.replace('0x1p128f', '0x1p100f').replace('1e309', '1e300')
+                .replace('1e5000L', '1e30L').replace('0x1p-150f', '0x1p-120f'))
+    for mode, promoted, unit in editor_units:
         unit.write_text(source, encoding='utf-8')
         editor.open(unit, source)
         published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
-                                and m['params']['uri'] == unit.as_uri(), f'{mode} floating-point range reports')
+                                and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                f'{mode} floating-point range reports')
         assert published is not None
         warnings = published['params']['diagnostics']
-        assert len(warnings) == len(examples), (mode, warnings)
-        for number, (ty, line, token, cause, code) in enumerate(examples):
+        expected = examples[:-1] if mode == 'spec' else examples
+        assert len(warnings) == len(expected), (mode, promoted, warnings)
+        for number, (ty, line, token, cause, code) in enumerate(expected):
             warning = warnings[number]
             column = line.index(token)
             assert warning['range'] == {
                 'start': {'line': number, 'character': column},
                 'end': {'line': number, 'character': column + len(token)},
             }, warning
-            assert warning['severity'] == 2 and warning['code'] == f'literal.{code}', warning
+            assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}', warning
             assert warning['codeDescription']['href'].endswith('/lex.fcon'), warning
             assert f"{cause} '{ty}'" in warning['message'] and 'help:' in warning['message'], warning
+        editor.change(unit, repaired, 2)
+        assert editor.diagnostics(unit, 2, 'floating literals within range') == []
     assert editor.finish() == 0
 
 
