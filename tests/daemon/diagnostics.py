@@ -140,6 +140,18 @@ void finish() {
 ''', '  Audit marker{};', '{}', "ownership checking cannot verify this default member initializer while linear resource 'tx' is live",
         'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
         ('  auto tx = begin();\n  Audit marker{};', '  Audit marker{};\n  auto tx = begin();'), 'class.mem.general'),
+    OwnershipExitCase('nested-default-member-initializer', '''\
+int measure(int, int);
+struct Audit { int value = measure(1, 2); };
+struct Outer { Audit member; };
+void finish() {
+  auto tx = begin();
+  Outer marker{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Outer marker{};', '{}', "ownership checking cannot verify this default member initializer while linear resource 'tx' is live",
+        'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  Outer marker{};', '  Outer marker{};\n  auto tx = begin();'), 'class.mem.general'),
     OwnershipExitCase('throw-expression', '''\
 void finish() {
   auto tx = begin();

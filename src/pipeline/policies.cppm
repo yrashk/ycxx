@@ -1193,8 +1193,9 @@ class OwnershipFlowBuilder {
       site = OwnershipUnwind{{node.offset(), 1}, node.is<ast::DefaultArg>() ? OwnershipExit::default_argument
                                                                           : OwnershipExit::default_member_initializer,
                              true};
-    } else if (site->needs_written_context && (node.is<ast::Call>() || node.is<ast::MemberCall>() ||
-               node.is<ast::VirtualMemberCall>() || node.is<ast::CtorCall>() || node.is<ast::InitList>())) {
+    } else if (site->needs_written_context && node.width() != 0 &&
+               (node.is<ast::Call>() || node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() ||
+                node.is<ast::ImmediateVirtualCall>() || node.is<ast::CtorCall>() || node.is<ast::InitList>())) {
       site->span = {node.offset(), node.width()};
       site->needs_written_context = false;
     }
