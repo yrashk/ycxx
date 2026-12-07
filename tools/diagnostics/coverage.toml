@@ -4691,7 +4691,7 @@ commit = "6b39f81aee0d98004183fc45c88b6116d44180d9"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "changed = run(proposal, '--check', 'rewrite-valid.cpp')",
-    "changed.stderr == b'rewrite-valid.cpp: would be rewritten\n'",
+    "changed.stderr == b'rewrite-valid.cpp: would be rewritten\\n'",
     "unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr",
 ]
 surfaces = ["terminal"]
