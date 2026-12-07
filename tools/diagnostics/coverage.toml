@@ -3536,5 +3536,6 @@ assertions = [
     "check_json(expected, *byte_names, resident=True, kind='Build')",
     "def identifies_both_inputs(output):",
     "and '(input #1)' in row and '(input #2)' in row for row in pane)",
+    "assert terminal.read_until(identifies_both_inputs, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
