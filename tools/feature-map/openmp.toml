@@ -199,6 +199,7 @@ coverage_tests = [
     "own/openmp/atomic-hint.run.cpp",
     "own/openmp/atomic-read-write.run.cpp",
     "own/openmp/atomic-update.run.cpp",
+    "own/openmp/atomic-default-namespace.run.cpp",
 ]
 
 [[feature]]
