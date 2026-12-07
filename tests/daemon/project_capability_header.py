@@ -6,7 +6,9 @@ import shlex
 import sys
 import tempfile
 
-from project_build import action_keys, check_program, env_for, run_client, traced_build, tu_outcomes
+from project_build import (
+    action_keys, check_program, check_workspace_directory_trace, env_for, run_client, traced_build, tu_outcomes,
+)
 from project_build_watch import Watch, check_imported_manifest_watch, replace_source
 from project_toolchain_probe import probe_actions, show
 from runtime_dir import runtime_root
@@ -215,6 +217,35 @@ def check_rejected(summary, events, spelling, executable, previous):
     assert executable.read_bytes() == previous, 'invalid header declaration replaced the executable'
 
 
+def check_blocked_capability_package(ycxx, scope, env, wrapper, log, executable):
+    jobs = scope / '.ycxx' / 'jobs'
+    saved = jobs.with_name('saved-capability-jobs')
+    compiler = wrapper.read_bytes()
+    journal = log.read_bytes()
+    program = executable.read_bytes()
+    marker = b'preserve this file\n'
+
+    wrapper.write_bytes(compiler + b'\n# change the capability compiler fingerprint\n')
+    jobs.rename(saved)
+    jobs.write_bytes(marker)
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'workspace blocks the capability compiler', succeeds=False)
+        [origin] = [event for event in events if event.get('error_here')]
+        headline = f'ycxx: error: build directory "{jobs}" is occupied by a regular file'
+        note = 'note: while preparing to run tools for build target "app"'
+        help_line = 'help: move the existing entry aside so ycxx can create the directory, then retry the build'
+        assert origin['kind'] == 'BuildDirectory' and origin['outcome'] == 'failed', origin
+        assert origin['errors'] == f'{headline}\n{note}\n{help_line}\n', origin
+        assert summary['diagnostics'] == [origin['errors']] and summary['actions_executed'] == 0, summary
+        check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)
+        assert log.read_bytes() == journal and executable.read_bytes() == program
+        assert jobs.read_bytes() == marker
+    finally:
+        jobs.unlink()
+        saved.rename(jobs)
+        wrapper.write_bytes(compiler)
+
+
 def check_header(ycxx, scope, env, compiler):
     wrapper, log = scope / 'pinned-cxx', scope / 'compiler-commands'
     prepare(scope, compiler, wrapper, log)
@@ -232,6 +263,7 @@ def check_header(ycxx, scope, env, compiler):
     assert log.read_bytes() == recorded, 'inspection ran compiler probes'
     original_program = executable.read_bytes()
     installed_at = executable.stat().st_mtime_ns
+    check_blocked_capability_package(ycxx, scope, env, wrapper, log, executable)
 
     (scope / PACKAGE_MANIFEST).write_text(package_definition(wrapper, EQUIVALENT_FLAG), encoding='utf-8')
     _, events = traced_build(ycxx, scope, env, 'reprobe with equivalent capabilities')

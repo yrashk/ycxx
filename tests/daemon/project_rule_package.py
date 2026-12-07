@@ -796,6 +796,33 @@ def check_fallback_watch(ycxx, scope, env, compiler, tools, early, log):
         watch.close()
 
 
+def check_blocked_fallback_reuses_receipt(ycxx, scope, env, tools, log, executable, warm_events):
+    first = tools / 'c++'
+    compiler_bytes = first.read_bytes()
+    journal = log.read_bytes()
+    output = executable.read_bytes()
+    jobs = scope / '.ycxx' / 'jobs'
+    saved = jobs.with_name('saved-jobs-directory')
+    marker = b'preserve the blocking file\n'
+
+    compiler_wrapper(first, log, label='a changed preferred candidate')
+    jobs.rename(saved)
+    jobs.write_bytes(marker)
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'reuse a later compiler while job setup is blocked')
+        warm = {event['key'] for event in warm_events if event.get('kind') == 'RulePackageResult'}
+        current = {event['key'] for event in events if event.get('kind') == 'RulePackageResult'}
+        assert warm and current - warm, (warm, current)
+        assert summary['actions_executed'] == 0 and not summary['diagnostics'], summary
+        assert not any(event.get('kind') == 'BuildDirectory' for event in events), events
+        assert executable.read_bytes() == output and log.read_bytes() == journal
+        assert jobs.read_bytes() == marker
+    finally:
+        jobs.unlink()
+        saved.rename(jobs)
+        first.write_bytes(compiler_bytes)
+
+
 def check_fallback(ycxx, scope, env, compiler):
     package = scope / PACKAGE
     package_ref = f'{PACKAGE}/rules'
@@ -826,6 +853,7 @@ def check_fallback(ycxx, scope, env, compiler):
     check_actions(summary, events)
     assert log.read_text(encoding='utf-8').splitlines() == ['c++', 'clang++'], 'warm build launched a compiler'
     assert executable.read_bytes() == previous, 'warm fallback build changed the output'
+    check_blocked_fallback_reuses_receipt(ycxx, scope, build_env, tools, log, executable, events)
     check_fallback_watch(ycxx, scope, build_env, compiler, tools, early, log)
 
     failing_tools = scope / 'failing-compilers'
