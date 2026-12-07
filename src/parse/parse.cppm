@@ -5761,9 +5761,14 @@ private:
       s_.diag(at, Diag::virtual_union_member);
       return false;
     }
-    const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
+    const auto& definition = p_->items().items[it_->parent];
+    const bool specialized = !s_.template_scopes.empty() || inst_ || definition.specialization;
+    const bool outside_member_template = definition.template_depth == 1 && !definition.specialization &&
+                                         definition.qualifier_begin < definition.qualifier_end;
+    const EntityId scope = specialized && !outside_member_template ? s_.world().entities.rec(cls).scope
+                                                                   : p_->outermost_class_scope(cls);
     // Its bases' layouts are checked where it is laid out (#1154).
-    if (!p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
+    if (!p_->is_namespace(scope)) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
     }
