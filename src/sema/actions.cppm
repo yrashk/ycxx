@@ -9075,7 +9075,8 @@ public:
 
   // [expr.sub], [over.sub]: `E1[E2...]` as written. A class object's `operator[]` takes the
   // expression-list as its arguments; the built-in operator takes one initializer-clause.
-  Ex subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_);
+  enum class SubscriptList { plain, single_pack, mixed_pack };
+  Ex subscript(Ex base, std::vector<Ex> args, u32 end, u32 at_, SubscriptList form);
 
   // [expr.sub]: the built-in `E1[E2]` is `*(E1 + E2)`. The α subset takes the pointer on the left only.
   Ex subscript(Ex base, Ex index, u32 end, u32 at_) {
