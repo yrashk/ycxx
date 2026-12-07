@@ -34,7 +34,10 @@ struct OwnershipBody {
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
 enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
-enum class OwnershipExit { none, scope, operation, explicit_throw, destructor };
+enum class OwnershipExit {
+  none, scope, operation, explicit_throw, destructor, indirect_call, allocation, deallocation,
+  default_argument, default_member_initializer,
+};
 
 struct OwnershipSpan {
   ast::u32 offset;
@@ -44,6 +47,7 @@ struct OwnershipSpan {
 struct OwnershipUnwind {
   OwnershipSpan span;
   OwnershipExit kind;
+  bool needs_written_context = false;
 };
 
 struct OwnershipFinding {
@@ -1160,25 +1164,40 @@ class OwnershipFlowBuilder {
   }
 
   std::optional<OwnershipUnwind> throwing_site(const ast::Red& node) const {
-    const bool here = ast::dispatch<ast::Nodes>(node.kind(), [&]<class T>(std::type_identity<T>) {
+    const auto kind = ast::dispatch<ast::Nodes>(node.kind(), [&]<class T>(std::type_identity<T>) {
       const auto expr = node.get<T>();
-      if constexpr (std::is_same_v<T, ast::Call> || std::is_same_v<T, ast::MemberCall> || std::is_same_v<T, ast::AssignmentCall>)
-        return !nonthrowing(expr.function);
-      else if constexpr (std::is_same_v<T, ast::VirtualMemberCall>) return !nonthrowing_type(expr.callee);
-      else if constexpr (std::is_same_v<T, ast::CtorCall>) return !nonthrowing(expr.ctor);
+      if constexpr (std::is_same_v<T, ast::Call> || std::is_same_v<T, ast::MemberCall> || std::is_same_v<T, ast::AssignmentCall>) {
+        if (expr.function == EntityId::none) return OwnershipExit::indirect_call;
+        return nonthrowing(expr.function) ? OwnershipExit::none : OwnershipExit::operation;
+      } else if constexpr (std::is_same_v<T, ast::VirtualMemberCall>)
+        return nonthrowing_type(expr.callee) ? OwnershipExit::none : OwnershipExit::operation;
+      else if constexpr (std::is_same_v<T, ast::CtorCall>)
+        return nonthrowing(expr.ctor) ? OwnershipExit::none : OwnershipExit::operation;
       else if constexpr (std::is_same_v<T, ast::ImplicitConversion>)
-        return expr.conversion == ast::ConversionKind::user_defined && !nonthrowing(expr.function);
-      else if constexpr (std::is_same_v<T, ast::Materialize>) return throwing_destructor(expr.destructor);
-      else return std::is_same_v<T, ast::Throw> || std::is_same_v<T, ast::NewObject> || std::is_same_v<T, ast::NewArray> ||
-                  std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::DeleteArray>;
+        return expr.conversion == ast::ConversionKind::user_defined && !nonthrowing(expr.function)
+            ? OwnershipExit::operation : OwnershipExit::none;
+      else if constexpr (std::is_same_v<T, ast::Materialize>)
+        return throwing_destructor(expr.destructor) ? OwnershipExit::destructor : OwnershipExit::none;
+      else if constexpr (std::is_same_v<T, ast::Throw>) return OwnershipExit::explicit_throw;
+      else if constexpr (std::is_same_v<T, ast::NewObject> || std::is_same_v<T, ast::NewArray>) return OwnershipExit::allocation;
+      else if constexpr (std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::DeleteArray>) return OwnershipExit::deallocation;
+      else return OwnershipExit::none;
     });
-    if (here) {
-      const auto kind = node.is<ast::Throw>() ? OwnershipExit::explicit_throw :
-                        node.is<ast::Materialize>() ? OwnershipExit::destructor : OwnershipExit::operation;
-      return OwnershipUnwind{{node.offset(), node.width()}, kind};
-    }
+    if (kind != OwnershipExit::none) return OwnershipUnwind{{node.offset(), node.width()}, kind};
     std::optional<OwnershipUnwind> site;
     node.for_each_child([&](const ast::Red& child) { if (!site) site = throwing_site(child); });
+    if (!site) return std::nullopt;
+    // The child of a default argument or member initializer was analyzed at its declaration.
+    // Only the enclosing use has a written expression at the current source location.
+    if (node.is<ast::DefaultArg>() || node.is<ast::DefaultMemberInit>()) {
+      site = OwnershipUnwind{{node.offset(), 1}, node.is<ast::DefaultArg>() ? OwnershipExit::default_argument
+                                                                          : OwnershipExit::default_member_initializer,
+                             true};
+    } else if (site->needs_written_context && (node.is<ast::Call>() || node.is<ast::MemberCall>() ||
+               node.is<ast::VirtualMemberCall>() || node.is<ast::CtorCall>() || node.is<ast::InitList>())) {
+      site->span = {node.offset(), node.width()};
+      site->needs_written_context = false;
+    }
     return site;
   }
 
@@ -1360,14 +1379,32 @@ class OwnershipAnalysis {
       auto owner = description(i);
       if (flow_.locals[i].variant) owner = "a linear alternative of " + owner;
       std::string message;
-      if (site.kind == OwnershipExit::explicit_throw)
+      switch (site.kind) {
+      case OwnershipExit::explicit_throw:
         message = std::format("throwing here can leave {} live", owner);
-      else if (site.kind == OwnershipExit::destructor && !destroyed.empty())
-        message = std::format("destroying '{}' can throw while {} is still live", destroyed, owner);
-      else if (site.kind == OwnershipExit::destructor)
-        message = std::format("a destructor can throw while {} is still live", owner);
-      else
+        break;
+      case OwnershipExit::destructor:
+        message = destroyed.empty() ? std::format("a destructor can throw while {} is still live", owner)
+                                   : std::format("destroying '{}' can throw while {} is still live", destroyed, owner);
+        break;
+      case OwnershipExit::indirect_call:
+        message = std::format("ownership checking cannot establish that this indirect call is non-throwing while {} is live", owner);
+        break;
+      case OwnershipExit::allocation:
+      case OwnershipExit::deallocation:
+        message = std::format("ownership checking cannot verify this {} while {} is live",
+                              site.kind == OwnershipExit::allocation ? "allocation" : "deallocation", owner);
+        break;
+      case OwnershipExit::default_argument:
+      case OwnershipExit::default_member_initializer:
+        message = std::format("ownership checking cannot verify this {} while {} is live",
+                              site.kind == OwnershipExit::default_argument ? "call's default argument" : "default member initializer",
+                              owner);
+        break;
+      default:
         message = std::format("this operation can throw while {} is still live", owner);
+        break;
+      }
       return unfinished(site.span, site.kind, i, std::move(message));
     }
     return std::nullopt;
@@ -2581,6 +2618,23 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       case OwnershipExit::destructor:
         message.clause = "except.spec";
         message.help = "end the object's lifetime before acquiring or after consuming the resource, or use a non-throwing destructor";
+        break;
+      case OwnershipExit::indirect_call:
+        message.clause = "except.spec";
+        message.help = "call a known non-throwing function directly, or move the call before acquiring or after consuming the resource";
+        break;
+      case OwnershipExit::allocation:
+      case OwnershipExit::deallocation:
+        message.clause = finding.exit == OwnershipExit::allocation ? "expr.new" : "expr.delete";
+        message.help = "move this operation before acquiring or after consuming the resource";
+        break;
+      case OwnershipExit::default_argument:
+        message.clause = "dcl.fct.default";
+        message.help = "pass an equivalent non-throwing argument, or move the call before acquiring or after consuming the resource";
+        break;
+      case OwnershipExit::default_member_initializer:
+        message.clause = "class.mem.general";
+        message.help = "supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource";
         break;
       }
     }

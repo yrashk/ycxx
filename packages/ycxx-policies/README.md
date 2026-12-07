@@ -141,6 +141,11 @@ to the operation or scope exit and shows where the local owner was initialized. 
 before acquiring the resource or after consuming it. For a transaction that ends on an error
 path, call its registered rollback operation before returning or throwing.
 
+The checker also treats indirect calls, allocation, and deallocation conservatively. A report
+can point to one of these operations even when the C++ expression is non-throwing.
+Move it before acquisition or after consumption if possible. When a default argument or
+default member initializer is involved, check the defaults used at the marked call or initializer.
+
 ### Declare the receipt policy with reflection
 
 Keep the includes, namespace alias, and `main` from `receipt.cpp`. Replace the resource and

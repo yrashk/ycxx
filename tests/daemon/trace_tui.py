@@ -694,9 +694,10 @@ def main(ycxx):
     for case in OWNERSHIP_EXIT_CASES:
         unit = scope / 'linear-ownership.cpp'
         unit.write_text(case.source)
-        t = Tui(ycxx, scope, env, unit.name, size=(46, 260), options=OWNERSHIP_CONTROL_FLAGS)
+        # The detail pane starts at 60% of the screen. Keep report lines intact for range assertions.
+        t = Tui(ycxx, scope, env, unit.name, size=(46, 384), options=OWNERSHIP_CONTROL_FLAGS)
         try:
-            check(t.read_until(lambda out: b'the build has ended' in out),
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
                   f'{case.name} finishes checking ownership')
             t.send(b'x')
 
@@ -707,7 +708,8 @@ def main(ycxx):
                 line, column = start['line'] + 1, start['character']
                 marker = '^' + '~' * (len(case.span) - 1)
                 owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
-                return (any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
                         and any(lines[i] == f'{line} | {case.line}'
                                 and lines[i + 1] == f'| {" " * column}{marker}'
                                 and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
@@ -717,7 +719,7 @@ def main(ycxx):
                                 and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))
                         and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
 
-            check(t.read_until(ownership_exit_is_visible),
+            check(t.read_until(ownership_exit_is_visible, timeout=15),
                   f'{case.name} shows the operation, live owner, and repair in color: {plain_lines(t.last_frame())}')
         finally:
             t.send(b'q')

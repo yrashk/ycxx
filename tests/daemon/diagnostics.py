@@ -89,6 +89,7 @@ OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without bei
 OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
 OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
                              'or use a non-throwing destructor')
+OWNERSHIP_ALLOCATION_HELP = 'move this operation before acquiring or after consuming the resource'
 OWNERSHIP_EXIT_CASES = (
     OwnershipExitCase('early-return', '''\
 void finish(bool cancel) {
@@ -117,6 +118,28 @@ void finish() {
 ''', '  record(measure());', 'measure()', "this operation can throw while linear resource 'tx' is still live",
         'move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation',
         ('  auto tx = begin();\n  record(measure());', '  record(measure());\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('default-argument', '''\
+int measure(int, int);
+void record(int = measure(1, 2)) noexcept;
+void finish() {
+  auto tx = begin();
+  record();
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record();', 'record()', "ownership checking cannot verify this call's default argument while linear resource 'tx' is live",
+        'pass an equivalent non-throwing argument, or move the call before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  record();', '  record();\n  auto tx = begin();'), 'dcl.fct.default'),
+    OwnershipExitCase('default-member-initializer', '''\
+int measure(int, int);
+struct Audit { int value = measure(1, 2); };
+void finish() {
+  auto tx = begin();
+  Audit marker{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Audit marker{};', '{}', "ownership checking cannot verify this default member initializer while linear resource 'tx' is live",
+        'supply an equivalent non-throwing initializer, or construct the object before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  Audit marker{};', '  Audit marker{};\n  auto tx = begin();'), 'class.mem.general'),
     OwnershipExitCase('throw-expression', '''\
 void finish() {
   auto tx = begin();
@@ -146,6 +169,35 @@ void finish() {
 }
 ''', '  Audit{};', 'Audit{}', "a destructor can throw while linear resource 'tx' is still live", OWNERSHIP_DESTRUCTOR_HELP,
         ('  auto tx = begin();\n  Audit{};', '  Audit{};\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('indirect-call', '''\
+void finish(void (*record)() noexcept) {
+  auto tx = begin();
+  record();
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record();', 'record()',
+        "ownership checking cannot establish that this indirect call is non-throwing while linear resource 'tx' is live",
+        'call a known non-throwing function directly, or move the call before acquiring or after consuming the resource',
+        ('  auto tx = begin();\n  record();', '  record();\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('allocation', '''\
+void finish() {
+  auto tx = begin();
+  auto p = new int;
+  commit(static_cast<Transaction&&>(tx));
+  delete p;
+}
+''', '  auto p = new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  auto p = new int;', '  auto p = new int;\n  auto tx = begin();'),
+        'expr.new'),
+    OwnershipExitCase('deallocation', '''\
+static_assert(noexcept(delete static_cast<int*>(nullptr)));
+void finish(int* p) {
+  auto tx = begin();
+  delete p;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  delete p;', 'delete p', "ownership checking cannot verify this deallocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  delete p;', '  delete p;\n  auto tx = begin();'), 'expr.delete'),
 )
 
 
@@ -1229,7 +1281,10 @@ def policy_ownership_exit(env):
     editor = Editor(env, scope)
 
     def diagnostics(version):
-        return editor.diagnostics(unit, version, f'linear ownership diagnostic at version {version}')
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'linear ownership diagnostic at version {version}')
+        return report['params']['diagnostics']
 
     for index, case in enumerate(OWNERSHIP_EXIT_CASES):
         version = 2 * index + 1
@@ -1239,8 +1294,8 @@ def policy_ownership_exit(env):
         owner_line = case.source.splitlines().index(f'  {OWNERSHIP_INITIALIZATION};')
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
-        [build] = [event for event in map(json.loads, stderr.splitlines())
-                   if event.get('kind') == 'Build' and event.get('errors')]
+        [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
+        assert build['kind'] == 'Build' and build['outcome'] == 'executed', build
         report = build['errors']
         marker = '^' + '~' * (len(case.span) - 1)
         owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
