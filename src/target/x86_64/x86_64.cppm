@@ -173,6 +173,7 @@ struct Frame {
   std::vector<std::int32_t> slots;
   std::vector<std::int32_t> objects;
   std::uint64_t size = 0;
+  std::uint64_t dynamic_scratch = 0;
   std::int32_t variadic_save = 0;  // RBP-relative, present only for an executing va_start
 };
 
@@ -246,6 +247,7 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
   }
 
   std::uint64_t scratch_words = 0;
+  bool dynamic_stack = false;
   for (BlockId b : body.block_ids()) {
     if constexpr (Poll)
       if (stop.stop_requested()) return std::unexpected("model cancelled");
@@ -272,6 +274,7 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
           [&](std::uint32_t i) { return is_float(body.result(n, i)); });
       if (!supports_float(nd.op) && (uses_float_result || std::ranges::any_of(operands, is_float)))
         return at_node(n, nd.op, "floating-point operation is unsupported");
+      if (nd.op == Op::stack_alloc) dynamic_stack = true;
       if (nd.op == Op::alloca) {
         auto size = imms[0], align = imms[1];
         if (!std::has_single_bit(align) || align > 16)
@@ -314,8 +317,11 @@ std::expected<Frame, std::string> layout(const l2::Function& body, ycxx::exec::i
     }
   }
 
-  // Share the bottom of the frame between the outgoing stack arguments and parallel edge copies.
-  frame.size = align_up(frame.size + 8 * scratch_words, 16);
+  // The bottom holds outgoing stack arguments and edge copies. A dynamic allocation
+  // moves that same area below the allocation and returns the aligned address above it.
+  const auto scratch = 8 * scratch_words;
+  if (dynamic_stack) frame.dynamic_scratch = align_up(scratch, 16);
+  frame.size = align_up(frame.size + (dynamic_stack ? frame.dynamic_scratch : scratch), 16);
   if (frame.size > max_frame) return std::unexpected("a frame larger than 16 MiB is not supported");
   return frame;
 }
@@ -435,6 +441,36 @@ class Emitter {
       e_.emit({0x75, std::uint8_t(std::int8_t(loop - (e_.offset() + 2)))});  // jnz loop
     }
     if (const auto rest = size >= page ? size % page : size) lower(rest);
+  }
+
+  // Keep the fixed objects RBP-relative and the call scratch area at the current RSP.
+  bool allocate_dynamic_frame(ValueId size) {
+    constexpr std::uint32_t page = 4096;
+    read(size);
+    e_.reg({0x83}, 0, rax);  // add rax, 15, rounding the byte count up to the ABI alignment
+    e_.immediate(15, 1);
+    e_.emit({0x73, 0x02});  // jnc past UD2, since a wrapped size cannot describe the allocation
+    e_.emit({0x0f, 0x0b});
+    e_.reg({0x83}, 4, rax);  // and rax, -16
+    e_.immediate(0xf0, 1);
+
+    const auto loop = e_.offset();
+    e_.reg({0x81}, 7, rax);  // cmp rax, page
+    e_.immediate(page, 4);
+    e_.emit({0x0f, 0x82});  // jb remainder
+    const auto remainder = e_.displacement();
+    e_.reg({0x81}, 5, rsp);  // sub rsp, page
+    e_.immediate(page, 4);
+    e_.emit({0x48, 0x83, 0x0c, 0x24, 0x00});  // or qword [rsp], 0: touch the new page
+    e_.reg({0x81}, 5, rax);  // sub rax, page
+    e_.immediate(page, 4);
+    e_.emit({0xe9});  // jmp loop
+    if (!e_.patch_relative(e_.displacement(), loop) || !e_.patch_relative(remainder, e_.offset()))
+      return false;
+
+    e_.reg({0x29}, rax, rsp);  // sub rsp, rax
+    e_.address(rax, rsp, std::int32_t(frame_.dynamic_scratch));
+    return true;
   }
 
   void frame_row(FrameState state) {
@@ -775,6 +811,11 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       break;
     }
     case Op::alloca: e_.address(rax, rbp, frame_.objects[raw(n)]); break;
+    case Op::stack_alloc:
+      if (!allocate_dynamic_frame(ops[1]))
+        return at_node(n, op, "stack allocation branch displacement out of range");
+      write(body_.result(n, 1));
+      return {};
     case Op::ptradd: case Op::add: two({0x01}); break;
     case Op::sub: two({0x29}); break;
     case Op::and_: two({0x21}); break;

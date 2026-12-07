@@ -81,6 +81,7 @@ enum class Reason : std::uint8_t {
   unreleased_allocation [[=says{"allocated storage was not deallocated within the constant evaluation"}]],
   // A GNU frame query, not a core constant expression ([expr.const]).
   frame_query [[=says{"a call to __builtin_return_address or __builtin_frame_address"}]],
+  runtime_stack_allocation [[=says{"a call to __builtin_alloca"}]],
 };
 
 consteval auto reason_enumerators() { return std::define_static_array(std::meta::enumerators_of(^^Reason)); }

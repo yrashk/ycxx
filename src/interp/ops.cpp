@@ -809,6 +809,7 @@ struct Ops {
   static Flow va_end(M& m, Frame&, N n) { return m.unsupported(n); }
   static Flow asm_(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::asm_) : m.unsupported(n); }
   static Flow compiler_memory_barrier(M& m, Frame& f, N n) { return asm_(m, f, n); }
+  static Flow stack_alloc(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::runtime_stack_allocation) : m.unsupported(n); }
   static Flow frame_address(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::frame_query) : m.unsupported(n); }
   static Flow return_address(M& m, Frame&, N n) { return constant(m) ? m.fail(Reason::frame_query) : m.unsupported(n); }
 

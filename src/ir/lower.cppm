@@ -2055,6 +2055,14 @@ class Lowering {
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
         return {};
+      case Op::stack_alloc: {
+        const T results[] = {T::state, T::ptr};
+        const ValueId operands[] = {in(n, 0), in(n, 1)};
+        const NodeId allocated = b_.emit(Op2::stack_alloc, results, operands, {}, 0, {}, origin());
+        out(n, 0, b_.peek().result(allocated, 0));
+        out(n, 1, b_.peek().result(allocated, 1));
+        return {};
+      }
       case Op::frame_address:
         out(n, 0, emit1(Op2::frame_address, T::ptr, {in(n, 0)}, {imms[0]}));
         return {};

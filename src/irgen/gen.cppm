@@ -3325,6 +3325,11 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::stack_alloc: {
+          const ir::Ty result[] = {vty(t)};
+          const ValueId size[] = {rvalue(child(a, args[0]))};
+          return b_.result(stateful(ir::Op::stack_alloc, result, size), 1);
+        }
         case ast::BuiltinOp::return_address:
         case ast::BuiltinOp::frame_address: {
           // Sema gave the level as an `unsigned int` literal.

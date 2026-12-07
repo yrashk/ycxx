@@ -129,6 +129,7 @@ export enum class Op : std::uint16_t {
   const_ [[=pure({}, {V}).imms({i64})]],
   symbol [[=pure({}, {V}).imms({entity})]],         // the address of a function or variable
   alloca [[=pure({}, {V}).imms({u32, u32, u32})]],  // a frame object: size, alignment, ordinal
+  stack_alloc [[=state({S, V}, {S, V})]],          // a runtime-sized allocation in the current frame
 
   // Integer arithmetic; `nsw`/`nuw`/`exact` make a violating result poison (§6.1).
   add [[=pure({V, V}, {V}).accepts({nsw, nuw})]],
@@ -596,6 +597,10 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
+          break;
+        case Op::stack_alloc:
+          if (t(1) != Type::i64 || f.type(res[1]) != Type::ptr)
+            return at("stack allocation takes an i64 size and yields a ptr");
           break;
         case Op::load: case Op::store:
           if (t(1) != Type::ptr) return at("the address must be a ptr");
