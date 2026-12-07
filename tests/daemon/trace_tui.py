@@ -19,7 +19,7 @@ under a pseudo-terminal.
 
 The model behind the frames is unit-tested (`unit.trace`); this checks the terminal around it.
 """
-import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, json, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
 from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
@@ -175,8 +175,67 @@ def plain_lines(frame):
     return [SGR.sub('', l) for l in frame]
 
 
+def required_daemon_failure_pane(ycxx):
+    from diagnostics import terminal
+
+    world = Env(ycxx)
+    try:
+        scope = world.scope.resolve()
+        (scope / 'daemon.cpp').write_text('int value;\n')
+        runtime = scope / 'runtime-\nfile'
+        runtime.write_text('this path is occupied\n')
+        settings = dict(YCXX_RUNTIME_DIR=str(runtime), YCXX_DAEMON='on')
+        invalid = dict(world.base, **settings)
+        flags = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'daemon.cpp']
+        required = ['--daemon=require', *flags]
+        shown_runtime = str(runtime).replace('\n', r'\u{a}')
+        cause = f'cannot use the required compilation daemon ({shown_runtime} is not a directory)'
+        note = 'requiring the daemon disables the local compiler fallback'
+        help_text = 'fix the daemon setup or pass --no-daemon if local compilation is acceptable'
+        expected = f'ycxx: error: {cause}\nnote: {note}\nhelp: {help_text}\n'.encode()
+
+        assert world.cxx(required, scope, invalid) == (2, b'', expected)
+        assert world.cxx(['-fdiagnostics-plain-output', *required], scope, invalid) == (
+            2, b'', f'ycxx: error: {cause}\n'.encode())
+        status, out, data = world.cxx(['--trace-engine=json', *required], scope, invalid)
+        assert status == 2 and not out and json.loads(data) == {'error': expected.decode()}, data
+        assert world.cxx(flags, scope, invalid) == (0, b'', b'')
+        assert world.cxx(['--no-daemon', *required], scope, invalid) == (0, b'', b'')
+
+        status, styled = terminal(world, required, **settings)
+        assert status == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == expected, styled
+        browser = Tui(ycxx, scope, dict(invalid, TERM='xterm-256color', NO_COLOR=''), size=(33, 360),
+                      command=['cxx', '--trace-engine=interactive', *required])
+
+        def selected_failure(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            if 'DaemonConnection' not in [row.strip() for row in plain_lines(pane)]:
+                return False
+            for color, text in ((31, cause), (36, note), (32, help_text)):
+                painted = re.compile(rf'^(?:\x1b\[0m)? \x1b\[1;{color}m([^\x1b]*)\x1b\[0m')
+                combined = ''.join(match.group(1) if (match := painted.match(row)) else '\n' for row in pane)
+                if text not in combined:
+                    return False
+            return True
+
+        try:
+            assert browser.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            browser.send(b'x')
+            assert browser.read_until(selected_failure, timeout=15), plain_lines(browser.last_frame())
+        finally:
+            browser.send(b'q')
+            status, cooked = browser.wait()
+            os.close(browser.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)
+        _, separator, tail = browser.out.rpartition(b'\x1b[?1049l')
+        assert separator and tail.count(styled.replace(b'\n', b'\r\n')) == 1, tail
+    finally:
+        world.close()
+
+
 def main(ycxx):
     resident_failure_summary(ycxx)
+    required_daemon_failure_pane(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
     env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'YCXX_DAEMON')}
