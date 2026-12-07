@@ -3438,6 +3438,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: try `select_conversion` before any `rvalue(e)`. If nothing is viable on the real operand,
     report the failure from there and do not fall through to a path that copies it.
   - Learned on #340.
+- **A qualified conversion-function-id starts a definition.**
+  Recognize `C::operator T` with the other qualified member definitions that omit a return
+  type, then use the ordinary qualified member declarator. Test a class-local alias in the
+  conversion-type-id and rejection of a different target.
+  - Learned on #3306.
 - **A trial built on `convert` inherits every gap `convert` reports as `no_conversion`.** #1772
   ran each trait's operation (`T t(declval<Args>()...)`, `declval<T>() = declval<U>()`,
   `To test() { return declval<From>(); }`) as an unevaluated trial, and read immediate-context
