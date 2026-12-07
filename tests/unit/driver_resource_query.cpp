@@ -1,0 +1,55 @@
+#include <stdlib.h>
+
+import std;
+import ycxx.compile;
+import ycxx.pipeline;
+import ycxx.unit;
+
+extern "C" void ycxx_pp_register_sdk_paths(const char* resource_dir, const char* target_include_dir) noexcept;
+
+int main() {
+  namespace fs = std::filesystem;
+  using ycxx::unit::check;
+
+  auto path = (fs::temp_directory_path() / "ycxx-resource-query-XXXXXX").native();
+  if (!::mkdtemp(path.data())) return 1;
+  struct TemporaryDirectory {
+    fs::path path;
+    ~TemporaryDirectory() {
+      std::error_code ignored;
+      fs::remove_all(path, ignored);
+    }
+  } directory{path};
+  const auto resources = directory.path / "resources";
+  const auto linux_headers = resources / "linux/include";
+  const auto common_headers = resources / "common/include";
+  fs::create_directories(linux_headers);
+  fs::create_directories(common_headers);
+  std::ofstream(linux_headers / "stddef.h").put('\n');
+  std::ofstream(common_headers / "stdarg.h").put('\n');
+  ycxx_pp_register_sdk_paths(resources.c_str(), "");
+
+  const std::array<std::string, 2> argv{"--target=x86_64-linux-gnu", "-print-file-name=include"};
+  const auto installed = ycxx::compile::driver_query(argv, false, false);
+  check(installed && !installed->problem && installed->done.exit_status == 0 && installed->done.err.empty() &&
+            installed->done.out == linux_headers.generic_string() + '\n',
+        "resource query uses the registered SDK and writes its include directory");
+  fs::remove_all(linux_headers);
+  const auto missing = ycxx::compile::driver_query(argv, true, false);
+  check(missing && missing->problem && missing->problem->code == "driver.resource_headers" &&
+            missing->done.exit_status == 1 && missing->done.out.empty() &&
+            missing->done.err.contains(linux_headers.generic_string()) &&
+            missing->done.err.contains(std::make_error_code(std::errc::no_such_file_or_directory).message()) &&
+            missing->done.err.contains("\x1b[1;31merror") && missing->done.err.contains("\x1b[1;36mnote") &&
+            missing->done.err.contains("\x1b[1;32mhelp"),
+        "missing registered resource directory explains the filesystem cause and colors the report");
+
+  std::ofstream(linux_headers).put('\n');
+  const auto file = ycxx::compile::driver_query(argv, true, true);
+  check(file && file->problem && file->done.exit_status == 1 && file->done.out.empty() &&
+            file->done.err.contains("expected a directory at this path") &&
+            file->done.err.contains("configured for target 'x86_64-pc-linux-gnu'") &&
+            file->done.err.contains("repair the YCXX installation") && !file->done.err.contains('\x1b'),
+        "a file at the resource directory path gives the cause, target and repair in unstyled output");
+  return ycxx::unit::result("unit.driver_resource_query");
+}
