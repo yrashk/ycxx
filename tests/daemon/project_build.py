@@ -1,6 +1,5 @@
 """Cold and resident project builds agree across source and generator edits (#1255)."""
 
-import errno
 import json
 import os
 from pathlib import Path
@@ -49,29 +48,32 @@ def run_client(ycxx, cwd, env, *args):
 def terminal_command(ycxx, scope, env, *args):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen([ycxx, *args], cwd=scope, env=env, stderr=slave,
-                              stdout=subprocess.PIPE) as client:
-            os.close(slave)
-            slave = None
+        # Keep the slave until the master is drained. A short-lived child can close its
+        # descriptor before the first read. Capture stdout separately so it cannot stall stderr.
+        with tempfile.TemporaryFile() as output, subprocess.Popen(
+                [ycxx, *args], cwd=scope, env=env, stdout=output, stderr=slave) as client:
             deadline = time.monotonic() + 30
             pieces = []
-            while select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
-                try:
+            while True:
+                running = client.poll() is None
+                remaining = deadline - time.monotonic()
+                if running and remaining <= 0:
+                    client.kill()
+                    client.wait(timeout=5)
+                    running = False
+                delay = min(0.05, remaining) if running else 0
+                if select.select([master], [], [], delay)[0]:
                     piece = os.read(master, 4096)
-                except OSError as error:
-                    if error.errno != errno.EIO:
-                        raise
-                    break  # Linux reports a hangup this way.
-                if not piece:
+                    if not piece:
+                        break
+                    pieces.append(piece)
+                elif not running:
                     break
-                pieces.append(piece)
-            if client.poll() is None and time.monotonic() >= deadline:
-                client.kill()
-            stdout, _ = client.communicate(timeout=5)
-            return client.returncode, stdout, b''.join(pieces)
+            status = client.wait(timeout=5)
+            output.seek(0)
+            return status, output.read(), b''.join(pieces)
     finally:
-        if slave is not None:
-            os.close(slave)
+        os.close(slave)
         os.close(master)
 
 
