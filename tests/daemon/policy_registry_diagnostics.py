@@ -69,6 +69,7 @@ using Denied = fx::set<>;
 
 OWNERSHIP_HEADER = '#include <ycxx/ownership.hpp>\nnamespace own = ycxx::ownership;\n'
 AFFINE = 'struct [[=own::resource_mode::affine]] Receipt {};\n'
+AFFINE_MOVE = 'struct [[=own::resource_mode::affine, =own::move_constructor::transfers]] Receipt {};\n'
 ANNOTATION_GUIDE = 'https://ycxx.org/guides/editors/#declare-ownership-with-annotations'
 
 
@@ -82,17 +83,17 @@ def ownership_annotation_case(filename, body, written, code, cause, help_text, r
 
 OWNERSHIP_ANNOTATION_CASES = (
     ownership_annotation_case(
-        'resource-placement.cpp', '[[=own::resource_mode::affine]] int inspect() noexcept;\n',
+        'resource-placement.cpp', 'struct Receipt {};\n[[=own::resource_mode::affine]] Receipt open() noexcept;\n',
         'own::resource_mode::affine', 'ownership_resource_placement',
         'an ownership resource annotation applies to a class declaration',
         "attach 'resource_mode::affine' or 'resource_mode::linear' to the class that owns the resource",
-        'int inspect() noexcept;\n'),
+        AFFINE + 'Receipt open() noexcept;\n'),
     ownership_annotation_case(
-        'move-placement.cpp', '[[=own::move_constructor::transfers]] int inspect() noexcept;\n',
+        'move-placement.cpp', AFFINE + '[[=own::move_constructor::transfers]] int inspect(const Receipt&) noexcept;\n',
         'own::move_constructor::transfers', 'ownership_move_placement',
         'a move-transfer annotation applies to a class declaration',
-        "attach 'move_constructor::transfers' to the class whose move constructor transfers ownership",
-        'int inspect() noexcept;\n'),
+        "attach 'move_constructor::transfers' to the affine or linear class whose move constructor transfers ownership",
+        AFFINE_MOVE + 'int inspect(const Receipt&) noexcept;\n'),
     ownership_annotation_case(
         'resource-value.cpp', 'struct [[=static_cast<own::resource_mode>(42)]] Receipt {};\n',
         'static_cast<own::resource_mode>(42)', 'ownership_resource_value',
@@ -104,8 +105,8 @@ OWNERSHIP_ANNOTATION_CASES = (
         'move-value.cpp', 'struct [[=own::resource_mode::affine, =static_cast<own::move_constructor>(0)]] Receipt {};\n',
         'static_cast<own::move_constructor>(0)', 'ownership_move_value',
         'unsupported value for a move-constructor annotation',
-        "use 'move_constructor::transfers' on a class whose move constructor transfers ownership",
-        'struct [[=own::resource_mode::affine, =own::move_constructor::transfers]] Receipt {};\n'),
+        "use 'move_constructor::transfers' on an affine or linear class whose move constructor transfers ownership",
+        AFFINE_MOVE),
     ownership_annotation_case(
         'operation-value.cpp', AFFINE + '[[=static_cast<own::operation>(12)]] int inspect(const Receipt&) noexcept;\n',
         'static_cast<own::operation>(12)', 'ownership_operation_value',
@@ -130,7 +131,8 @@ def check_cli(env, scope, case, flags):
         records = [json.loads(line) for line in stderr.splitlines()]
         [build] = [r for r in records if r.get('kind') == 'Build' and r.get('errors')]
         [final] = [r for r in records if 'exit_status' in r]
-        assert build['outcome'] == outcome and build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)
+        assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)
+        assert build['outcome'] == outcome, build
         reports.append(build['errors'])
     report = reports[0]
     assert all(repeated == report for repeated in reports[1:]), reports

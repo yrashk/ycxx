@@ -65,6 +65,7 @@ Applications can compose typed C++ declarations and reflection annotations. Plac
 An affine resource can be consumed at most once. A linear resource must be consumed or
 transferred along every checked path.
 
-Place `move_constructor::transfers` on a class whose move constructor transfers ownership.
+Place `move_constructor::transfers` on an affine or linear class whose move constructor
+transfers ownership.
 For functions, choose `operation::creates`, `operation::observes`, `operation::consumes`,
 `operation::transfers`, or `operation::verified_observes` to match the function's contract.

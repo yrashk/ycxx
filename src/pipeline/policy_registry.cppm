@@ -655,12 +655,12 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
         else
           report_annotation(annotation, "a move-transfer annotation applies to a class declaration",
                             "policy.ownership_move_placement",
-                            "attach 'move_constructor::transfers' to the class whose move constructor transfers ownership");
+                            "attach 'move_constructor::transfers' to the affine or linear class whose move constructor transfers ownership");
       } else if (kind == AnnotationKind::move_constructor) {
         if (value.hi != 0 || value.lo != 1)
           report_annotation(annotation, "unsupported value for a move-constructor annotation",
                             "policy.ownership_move_value",
-                            "use 'move_constructor::transfers' on a class whose move constructor transfers ownership");
+                            "use 'move_constructor::transfers' on an affine or linear class whose move constructor transfers ownership");
         else out.move_transfers.emplace_back(type, PolicyOrigin{unit, annotation.at});
       } else if (value.hi != 0 || (value.lo != 1 && value.lo != 2)) {
         report_annotation(annotation, "unsupported value for an ownership resource annotation",
