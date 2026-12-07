@@ -642,6 +642,12 @@ iterations. Partial tiles keep the original endpoint and empty axes perform
 no visits. Host worksharing can distribute the outer grid, and supported
 stacked directives tile the generated grid again.
 
+The supported `stripe` forms group canonical iterations according to the
+selected compatibility traversal. `fuse` interleaves matching iterations
+across explicitly selected loops and preserves remaining iterations of
+longer loops. Standalone rectangular `flatten` enumerates the product of its
+axes in nested-loop order and can apply partial unroll to that sequence.
+
 ## Arithmetic loop starts and bounds
 
 [#2837](https://github.com/yrashk/ycxx/issues/2837) accepts invariant signed `int`

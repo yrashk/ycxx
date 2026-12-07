@@ -2630,11 +2630,11 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
         bump();
       } else if (serial_unroll) {
         bump();
-        if (unroll->mode == OpenMpUnrollMode::full) {
+        if (unroll.mode == OpenMpUnrollMode::full) {
           s_->diag(begin, Diag::openmp_flatten_full_unroll);
           return openmp_flatten_statement(begin, std::span(associated).subspan(1));
         }
-        const auto factor = unroll->mode == OpenMpUnrollMode::partial ? static_cast<u16>(unroll->factor) : u16{1};
+        const auto factor = unroll.mode == OpenMpUnrollMode::partial ? static_cast<u16>(unroll.factor) : u16{1};
         return openmp_flatten_statement(begin, std::span(associated).subspan(1), factor);
       }
     }
