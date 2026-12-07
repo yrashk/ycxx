@@ -97,6 +97,27 @@ class OpenMpExternalOracles(unittest.TestCase):
                 if outcome == 'output-mismatch':
                     self.assertEqual([cap['matches'] for cap in checks.values()], [20, 19, 20])
                     self.assertEqual(result['exit_status']['run'], 0)
+            steps = [Run(0, '', '', 0)] * 2 + [positive] * 20
+            with mock.patch.object(Transcript, 'run', side_effect=steps) as run:
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None, thread_limit=2)
+                self.assertEqual(run.call_count, len(steps))
+                settings = [call.kwargs['env'] for call in run.call_args_list[2:]]
+                self.assertTrue(all(env['OMP_THREAD_LIMIT'] == env['OMP_NUM_THREADS'] == '2' for env in settings))
+            self.assertEqual(result['verdict'], 'pass')
+            self.assertEqual(result['stdout_checks'], {2: {'matches': 20, 'exit_statuses': [0] * 20}})
+
+    def test_explicit_thread_limit_keeps_case_settings_and_can_lower_a_safety_cap(self):
+        example = openmp_oracles.Example(Path('example.c'), '', 'C', 'run', 'success', '6.1',
+                                         ('OMP_NUM_THREADS=2,4 OMP_THREAD_LIMIT=8',), False)
+        with mock.patch.dict(os.environ, {'OMP_THREAD_LIMIT': '126', 'KMP_HW_SUBSET': '1c'}):
+            uncapped = openmp_oracles.environment(example)
+            self.assertEqual(uncapped['OMP_THREAD_LIMIT'], '8')
+            self.assertNotIn('KMP_HW_SUBSET', uncapped)
+            for requested, effective in ((1, '1'), (2, '2'), (16, '8')):
+                with self.subTest(requested=requested):
+                    settings = openmp_oracles.environment(example, requested)
+                    self.assertEqual(settings['OMP_THREAD_LIMIT'], effective)
+                    self.assertEqual(settings['OMP_NUM_THREADS'], '2,4')
 
     def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
         host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
@@ -167,6 +188,8 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
             with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
                 openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
+            with self.assertRaisesRegex(ValueError, 'different OpenMP thread limit'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, thread_limit=2)
             with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
                 openmp_oracles.select_cases(cases, ['missing.cpp'])
             with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
