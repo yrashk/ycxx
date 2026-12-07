@@ -109,6 +109,7 @@ enum class Diag : std::uint32_t {
   openmp_atomic_compare_braces [[=message{Severity::error, "GCC compatibility requires braces around the OpenMP atomic comparison assignment"}]],
   openmp_atomic_order [[=message{Severity::error, "the memory-order clause is invalid for this OpenMP atomic operation"}]],
   openmp_atomic_hint [[=message{Severity::error, "expected one OpenMP atomic hint with a valid constant synchronization hint"}]],
+  openmp_flush_clause [[=message{Severity::error, "expected OpenMP flush without a list and with at most one of seq_cst, acquire, release, or acq_rel"}]],
   openmp_critical_clause [[=message{Severity::error, "expected an optional OpenMP critical name and one hint clause"}]],
   openmp_critical_hint [[=message{Severity::error, "expected a valid constant OpenMP critical hint"}]],
   openmp_critical_hint_name [[=message{Severity::error, "this OpenMP critical hint requires a region name"}]],

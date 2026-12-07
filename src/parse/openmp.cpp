@@ -19,6 +19,16 @@ std::optional<u32> positive_decimal(std::string_view text) {
   return static_cast<u32>(value);
 }
 
+std::optional<ir::MemOrder> openmp_memory_order(std::string_view spelling) {
+  using ir::MemOrder;
+  if (spelling == "relaxed") return MemOrder::relaxed;
+  if (spelling == "acquire") return MemOrder::acquire;
+  if (spelling == "release") return MemOrder::release;
+  if (spelling == "acq_rel") return MemOrder::acq_rel;
+  if (spelling == "seq_cst") return MemOrder::seq_cst;
+  return std::nullopt;
+}
+
 std::optional<int> masked_filter(std::span<const pp::OpenMpToken> clauses) {
   if (clauses.empty()) return 0;
   if ((clauses.size() != 4 && clauses.size() != 5) || clauses.front().spelling != "filter" ||
@@ -356,6 +366,20 @@ Ex Parser::openmp_barrier_statement(u32 begin, bool has_operands) {
   return s_->node(ast::OpenMpBarrier{runtime}, begin, pos());
 }
 
+Ex Parser::openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  using ir::MemOrder;
+  auto order = std::optional(MemOrder::seq_cst);
+  if (!clauses.empty()) {
+    if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
+    order = clauses.size() == 1 ? openmp_memory_order(clauses.front().spelling) : std::nullopt;
+  }
+  if (!order || *order == MemOrder::relaxed || !s_->openmp_function()) {
+    s_->diag(begin, !order || *order == MemOrder::relaxed ? Diag::openmp_flush_clause : Diag::openmp_context);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  return s_->openmp_flush(*order, begin, pos());
+}
+
 Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   if (is(Tk::r_brace) || is(Tk::eof)) {
     s_->diag(begin, Diag::openmp_single_body);
@@ -460,14 +484,6 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   bool compare = false;
   bool hint_seen = false;
   bool valid = true;
-  const auto memory_order_of = [](std::string_view spelling) -> std::optional<MemOrder> {
-    if (spelling == "relaxed") return MemOrder::relaxed;
-    if (spelling == "acquire") return MemOrder::acquire;
-    if (spelling == "release") return MemOrder::release;
-    if (spelling == "acq_rel") return MemOrder::acq_rel;
-    if (spelling == "seq_cst") return MemOrder::seq_cst;
-    return std::nullopt;
-  };
   while (!clauses.empty()) {
     const auto spelling = clauses.front().spelling;
     clauses = clauses.subspan(1);
@@ -499,7 +515,7 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
     }
     if (!failure_order && spelling == "fail") {
       if (clauses.size() >= 3 && clauses[0].kind == Tk::l_paren && clauses[2].kind == Tk::r_paren)
-        failure_order = memory_order_of(clauses[1].spelling);
+        failure_order = openmp_memory_order(clauses[1].spelling);
       if (!failure_order || !ir::atomic_load_order(*failure_order)) {
         valid = false;
         break;
@@ -511,7 +527,7 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
       valid = false;
       break;
     }
-    order = memory_order_of(spelling);
+    order = openmp_memory_order(spelling);
     if (!order) {
       valid = false;
       break;
@@ -614,6 +630,7 @@ Ex Parser::openmp_statement() {
     return true;
   };
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
+  if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("single")) return openmp_single_statement(begin, std::span(directive).subspan(next));
   if (word("masked")) return openmp_masked_statement(begin, std::span(directive).subspan(next));
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next));

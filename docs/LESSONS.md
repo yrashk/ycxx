@@ -4130,3 +4130,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   private addresses while their lifetimes overlap and check the enclosing values through
   aliases established before the region.
   - Learned on #2826.
+
+- **A list-free OpenMP flush has the corresponding C++ thread-fence order.** Use
+  relaxed atomic publication between the writer's release-side fence and the reader's
+  acquire-side fence. Check code generation separately for the full x86-64 fence
+  because native ordering can otherwise let the publication test pass.
+  - Learned on #2828.

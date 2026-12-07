@@ -429,3 +429,13 @@ The design witness used a hand-written callback and an independently built proto
 GCC 16.2 and Clang 23.1 both ran the logical and physical worker check. A ycxx-compiled caller
 linked the prototype through the native Linux linker and ran its two-worker reduction. This
 checks the linker and callback ABI before integrating pragma lowering.
+
+## List-free host flush
+
+[#2828](https://github.com/yrashk/ycxx/issues/2828) accepts standalone `flush`
+with no order or with `seq_cst`, `acquire`, `release`, or `acq_rel`. It uses the
+existing native thread fence with the same order. The default is sequentially
+consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
+and release orders retain compiler memory ordering and use the ordering the
+CPU already provides.
+[Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
