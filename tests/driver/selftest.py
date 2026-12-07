@@ -45,17 +45,55 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(enabled, disabled | {host: ''})
             self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
 
-    def test_baseline_only_counts_unconditional_passes_from_the_same_sources(self):
+    def test_vv_taskloop_scheduling_policy_is_limited_to_the_reviewed_source(self):
+        path = openmp_oracles.VV_TASKLOOP_IF
+        text = 'int main() {}'
+        digest = openmp_oracles.VV_TASKLOOP_IF_DIGEST
+        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+            matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
+        self.assertTrue(matched.scheduler_dependent)
+        self.assertFalse(other_digest.scheduler_dependent)
+        self.assertFalse(other_path.scheduler_dependent)
+        self.assertEqual(openmp_oracles.environment(matched)['OMP_THREAD_LIMIT'], '8')
+        self.assertEqual(openmp_oracles.environment(matched)['OMP_DYNAMIC'], 'FALSE')
+
+    def test_vv_taskloop_replays_keep_raw_exit_statuses_and_process_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_text('int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'success', '4.5', (), False,
+                                            scheduler_dependent=True)
+            compiler = toolchain.Compiler('gcc', 'g++')
+            for statuses, verdict, attempts in (
+                    ((0, 0, 0, 1, 0, 1, 0), 'scheduler-dependent', [0, 1, 0, 1, 0]),
+                    ((0, 0, 1, 1, 1, 1, 1), 'scheduler-dependent', [1, 1, 1, 1, 1]),
+                    ((0, 0, 0, -11), 'process-error', [0, -11]),
+                    ((0, 0, None), 'timeout', [None]),
+                    ((0, 1), 'link-fail', None),
+                    ((1,), 'compile-fail', None)):
+                with self.subTest(statuses=statuses), mock.patch.object(
+                        Transcript, 'run', side_effect=[Run(status, '', '', 0) for status in statuses]) as run:
+                    result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+                    self.assertEqual(run.call_count, len(statuses))
+                self.assertEqual(result['verdict'], verdict)
+                self.assertEqual(result.get('run_exit_statuses'), attempts)
+
+    def test_baseline_retains_completed_cases_from_the_same_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             baseline = Path(tmp) / 'baseline.json'
             cases = [openmp_oracles.Example(Path(name), 'hash', 'C++', 'run', 'success', '6.1', (), False)
-                     for name in ('first.cpp', 'conditional.cpp')]
+                     for name in ('first.cpp', 'conditional.cpp', 'observed.cpp')]
             rows = [{'path': name, 'sha256': 'hash', 'compilers': {'ycxx': {'verdict': outcome}}}
-                    for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'))]
+                    for name, outcome in (('first.cpp', 'pass'), ('conditional.cpp', 'conditional-pass'),
+                                          ('observed.cpp', 'scheduler-dependent'))]
             baseline.write_text(json.dumps({'suite': 'arb', 'upstream_pin': 'pin', 'examples': rows}))
-            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp'})
+            self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases), {'first.cpp', 'observed.cpp'})
             selected = openmp_oracles.select_cases(cases, ['conditional.cpp', 'conditional.cpp'])
-            self.assertEqual(selected, cases[1:])
+            self.assertEqual(selected, cases[1:2])
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
             with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
                 openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
