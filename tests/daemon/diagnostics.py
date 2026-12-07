@@ -29,6 +29,8 @@ AMBIGUOUS = 'void choose(int, long);\nvoid choose(long, int);\nvoid f() { choose
 SYNTAX = "auto tag() { return 'az'; }\nstruct Record { int value; }\n"
 MISSING_CLASS_SEMICOLON = 'struct Record { int value; }\n'
 MISSING_MACRO_SEMICOLON = '#define RECORD struct Record { int value; }\nRECORD\n'
+EXPLICIT_TEMPLATE_DECLARATION = 'template<class T, int Count>\ninline constexpr int cells = Count;\n'
+EXPLICIT_TEMPLATE_USE = 'int value = cells<long, char>;\n'
 MEMBER_CONSTRAINT_HEADER = '''\
 template<unsigned Granted, unsigned Required>
 concept Fits = (Granted & Required) == Required;
@@ -237,6 +239,81 @@ void finish(int* p) {
 
 def ownership_source_range(line, column, span):
     return {'start': {'line': line, 'character': column}, 'end': {'line': line, 'character': column + len(span)}}
+
+
+class OwnershipVariantCase(NamedTuple):
+    name: str
+    source: str
+    line: str
+    expression: str
+    headline: str
+    evidence: str
+    related_line: str
+    related: str
+    help: str
+
+    @property
+    def source_range(self):
+        line = self.source.splitlines().index(self.line)
+        return ownership_source_range(line, self.line.index(self.expression), self.expression)
+
+    @property
+    def related_start(self):
+        if not self.related_line:
+            return None
+        line = self.source.splitlines().index(self.related_line)
+        column = self.related_line.index('choice' if self.evidence else self.expression)
+        return line, column
+
+
+def ownership_variant_cases():
+    fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variants.cpp'
+    selection = 'using Choice = own::variant<Receipt, Permit>;'
+    valid = fixture.read_text().replace(selection, selection + '\nusing VariantPolicy = own::use_policy<own::tracks_variant<Choice>>;')
+    wrong = valid.replace('choice.first()', 'choice.second()').replace('    read(view);', '    read_permit(view);')
+    wrong_direct = valid.replace('    const auto& view = choice.first();\n    read(view);', '    read_permit(choice.second());')
+    close = '    close(static_cast<Receipt&&>(receipt));'
+    initial_take = '    auto receipt = choice.take_first();'
+    cases = [OwnershipVariantCase(name, source, line, 'choice.second()',
+                "'second()' requires the second alternative 'Permit' to be active in owner variant 'choice'",
+                "the first alternative 'Receipt' may be active on this path",
+                '  auto choice = must_close ? Choice(own::first_t{}, issue_receipt())',
+                'the owner variant is initialized here', "guard this use with 'holds_second()' or handle the active alternative")
+             for name, source, line in (
+                 ('wrong-borrow', wrong, '    const auto& view = choice.second();'),
+                 ('wrong-direct-observation', wrong_direct, '    read_permit(choice.second());'),
+             )]
+    def taken_case(name, source, line, related_line):
+        return OwnershipVariantCase(name, source, line, 'choice.take_first()',
+            "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+            '', related_line, 'the active alternative may already have been taken here',
+            'take the active value at most once on each path and handle it as part of that extraction')
+
+    repeat = '    auto again = choice.take_first();'
+    consume = '    close(choice.take_first());'
+    cases.append(taken_case('repeated-extraction', valid.replace(close, close + '\n' + repeat), repeat, initial_take))
+    cases.append(taken_case('repeated-direct-extraction', valid.replace(close, close + '\n' + consume), consume, initial_take))
+    direct_first = valid.replace(initial_take + '\n' + close, f'    close(\n        choice.take_first());\n{repeat}')
+    cases.append(taken_case('direct-first-extraction', direct_first, repeat, '        choice.take_first());'))
+    prior_on_this_path = '      if (again) close(choice.take_first());'
+    take_on_join = '      auto receipt = choice.take_first();'
+    narrowed = valid.replace('bool must_close', 'bool must_close, bool early, bool again').replace(
+        'handle(argc == 1)', 'handle(argc == 1, argc == 2, argc == 3)').replace(initial_take + '\n' + close,
+        f'''    if (early) close(choice.take_first());
+    if (choice.holds_first()) {{
+{prior_on_this_path}
+{take_on_join}
+  {close}
+    }}''')
+    cases.append(taken_case('narrowed-extraction', narrowed, take_on_join, prior_on_this_path))
+    uninitialized_line = '  Choice choice(own::first_t{}, choice.take_first());'
+    uninitialized = valid.replace('  auto choice = must_close ? Choice(own::first_t{}, issue_receipt())\n'
+                                  '                           : Choice(own::second_t{}, issue_permit());', uninitialized_line)
+    cases.append(OwnershipVariantCase('uninitialized-selection', uninitialized, uninitialized_line, 'choice.take_first()',
+        "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+        'the variant may be unavailable on a path to this use', '', '',
+        'initialize the variant on every reaching path before selecting an alternative'))
+    return valid, cases
 
 
 POLICY_BUDGET = '''\
@@ -1291,6 +1368,111 @@ def policy_runtime_budget_constraint(env):
         assert editor.finish() == 0
 
 
+def explicit_template_argument(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'template-parameters.hpp'
+    source = scope / 'explicit-template-argument.cpp'
+    declaration = EXPLICIT_TEMPLATE_DECLARATION
+    include = '#include "template-parameters.hpp"\n'
+    call = EXPLICIT_TEMPLATE_USE
+    column = call.index('char')
+    header.write_text(declaration)
+    source.write_text(include + call)
+    flags = ['-ffreestanding', '-fsyntax-only', source.name]
+
+    cold = env.cxx(flags, scope, env.cold)
+    warm = env.cxx(flags, scope, env.daemon)
+    assert cold == warm and cold[0] == 1, (cold, warm)
+    report = cold[2].decode()
+    headline = f"{source.name}:2:{column + 1}: error: argument 2 to template 'cells' must be a constant value"
+    repair = "supply a constant template argument for parameter type 'int'"
+    assert report.startswith(headline + '\n'), report
+    assert '| ' + ' ' * column + '^~~~\n' in report, report
+    assert "note: template 'cells' is declared here" in report and f'{header.name}:2:' in report, report
+    assert "names parameter 2 'Count'" in report and '[temp.arg.nontype]' in report, report
+    assert f'help: {repair}' in report, report
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, out, traced = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        assert status == 1 and not out, (status, out, traced)
+        events = [json.loads(line) for line in traced.splitlines()]
+        [origin] = [event for event in events if event.get('kind') == kind and event.get('error_here')]
+        [final] = [event for event in events if 'exit_status' in event]
+        assert origin['outcome'] == outcome and origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31m^~~~' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode() in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+    def visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        lines = [row.strip() for row in plain_lines(pane)]
+        source_row = f'2 | {call.rstrip()}'
+        caret_row = '| ' + ' ' * column + '^~~~'
+        return ('TuFront' in lines
+                and any(lines[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                        for i in range(len(lines) - 1))
+                and any("template 'cells' is declared here" in row and '\x1b[1;36m' in row for row in pane)
+                and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 400),
+                command=['cxx', '--trace-engine=interactive', *flags])
+    try:
+        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(visible, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        def check_report(version, source_line, declaration_line):
+            published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics' and
+                                    message['params']['uri'] == source.as_uri() and message['params']['version'] == version,
+                                    'wrong explicit template argument')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'template.argument_kind', diagnostic
+            assert f'help: {repair}' in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {
+                'start': {'line': source_line, 'character': column},
+                'end': {'line': source_line, 'character': column + len('char')},
+            }, diagnostic
+            [note] = [entry for entry in diagnostic['relatedInformation'] if entry['location']['uri'] == header.as_uri()]
+            name_column = declaration.splitlines()[1].index('cells')
+            assert note['location']['range'] == {
+                'start': {'line': declaration_line, 'character': name_column},
+                'end': {'line': declaration_line, 'character': name_column + len('cells')},
+            }, note
+
+        editor.open(header, declaration)
+        editor.open(source, include + call)
+        check_report(1, 1, 1)
+        editor.change(header, '\n\n' + declaration, 2)
+        editor.change(source, include + '\n' + call, 2)
+        check_report(2, 2, 3)
+        editor.change(source, include + call.replace('char', '3'), 3)
+        assert editor.diagnostics(source, 3, 'corrected explicit template argument') == []
+    finally:
+        assert editor.finish() == 0
+
+    fallback = "help: replace this argument with a constant expression that satisfies the parameter's declaration"
+    for header_source, arguments in (('template<auto Count> constexpr auto slots = Count;\n', 'char'),
+                                     ('template<class T, T Count> constexpr T slots = Count;\n', 'int, char')):
+        header.write_text(header_source)
+        bad = f'int result = slots<{arguments}>;\n'
+        source.write_text(include + bad)
+        status, _, stderr = env.cxx(flags, scope, env.cold)
+        assert status == 1 and fallback.encode() in stderr, stderr
+        source.write_text(include + bad.replace('char', '3'))
+        assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
+
+
 def editor_snapshot(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -1493,14 +1675,17 @@ def portable_variant_transfer_reports(env):
         message = f'static assertion failed: {explanation}'
         [line] = [index for index, text in enumerate(declarations.splitlines()) if explanation in text]
         assertion = declarations.splitlines()[line - 1]
-        column = assertion.index('static_assert')
-        marker = '     | ' + ' ' * column + '^' + '~' * (len('static_assert') - 1)
+        predicate = assertion.partition('static_assert(')[2].removesuffix(',')
+        assert predicate and assertion.endswith(','), assertion
+        column = assertion.index(predicate)
+        caret = '^' + '~' * (len(predicate) - 1)
+        marker = '     | ' + ' ' * column + caret
         status, _, report = env.cxx(flags, scope, env.cold)
         assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
         assert report.count(b': error:') == 1 and f'variant.hpp:{line}:{column + 1}: error: {message}'.encode() in report, report
         assert assertion.encode() in report and marker.encode() in report, report
         status, styled = terminal(env, flags)
-        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^~~~~~~~~~~~~' in styled, styled
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m' + caret.encode() in styled, styled
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
 
         for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
@@ -1523,8 +1708,10 @@ def portable_variant_transfer_reports(env):
             assert published is not None
             [error] = published['params']['diagnostics']
             assert error['message'] == message and error['severity'] == 1, error
+            assert error['code'] == 'constant.static_assert_failed', error
+            assert error['codeDescription']['href'].endswith('/dcl.pre'), error
             assert error['range'] == {'start': {'line': line - 1, 'character': column},
-                                      'end': {'line': line - 1, 'character': column + len('static_assert')}}, error
+                                      'end': {'line': line - 1, 'character': column + len(predicate)}}, error
         finally:
             assert editor.finish() == 0
 
@@ -1709,6 +1896,131 @@ def policy_effect_call_contracts(env):
     assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_scoped_effect_handlers(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'scoped-effect-types.hpp'
+    header.write_text('''#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+namespace net { struct Send; struct Read; }
+using Empty = fx::set<>;
+using Send = fx::set<net::Send>;
+''', encoding='utf-8')
+    source = '''#include "scoped-effect-types.hpp"
+#include <ycxx/effects/handler.hpp>
+@CONTRACT@int publish(int n) noexcept { return n; }
+[[=fx::contract<Empty>{}]] int quiet(int n) noexcept { return n; }
+using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
+[[=fx::contract<Empty>{}]] int forward(int n) {
+  Scope outer(quiet);
+  int result = outer.perform(n);
+  {
+    Scope selected(publish);
+    result += selected.perform(n);
+  }
+  return result + outer.perform(n);
+}
+'''
+    cases = (
+        ('handler-forbidden.cpp', '[[=fx::trusted_contract<Send>{}]] ',
+         "scoped handler implementation 'publish' may use effect 'net::Send', which the caller's contract does not allow",
+         "bind an implementation within the declared effects, or allow this effect in the caller's contract",
+         'this contract lists the effects the caller permits'),
+        ('handler-unverified.cpp', '',
+         "cannot verify scoped handler implementation 'publish' because it has no effect contract",
+         "declare the implementation's effects, or bind a function with a known effect contract",
+         "this contract requires each call's effects to be known"),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]), encoding='utf-8')
+    binding_note = "this argument binds the handler to 'publish'"
+    call = 'selected.perform(n)'
+    binding = 'publish'
+
+    for name, contract, cause, repair, obligation in cases:
+        unit = scope / name
+        contents = source.replace('@CONTRACT@', contract)
+        unit.write_text(contents, encoding='utf-8')
+        args = [*flags, name]
+        headline = f'{name}:11:15: error: {cause}'
+        bound = f'{name}:10:20: note: {binding_note}'
+        help_line = 'help: ' + repair
+        call_caret = '^' + '~' * (len(call) - 1)
+        binding_caret = '^' + '~' * (len(binding) - 1)
+        status, stdout, stderr = env.cxx(args, scope, env.cold)
+        report = stderr.decode()
+        assert status == 1 and not stdout and report.count('error:') == 1, report
+        assert f'{headline}\n  11 |     result += {call};\n     | {" " * 14}{call_caret}\n' in report, report
+        assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report
+        assert f'{name}:6:3: note: {obligation}' in report and help_line in report, report
+        assert f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
+        callee_note = "the called function's contract permits 'net::Send'"
+        assert (f'{name}:3:3: note: {callee_note}' in report) == bool(contract), report
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, encoded = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and result['diagnostics'] == report, result
+            assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin
+
+        status, ansi = terminal(env, args)
+        assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi
+        assert b'\x1b[1;31m' + call_caret.encode() in ansi and b'\x1b[1;36m' + binding_caret.encode() in ansi, ansi
+        assert b'\x1b[1;32mhelp' in ansi, ansi
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 420),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def shows_binding(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            visible = [row.strip() for row in plain_lines(pane)]
+            return ('Build' in visible and '10 |     Scope selected(publish);' in visible
+                    and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                    and any(bound in row and '\x1b[1;36m' in row for row in pane)
+                    and any(call_caret in row and '\x1b[1;31m' in row for row in pane)
+                    and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)
+                    and any(help_line in row and '\x1b[1;32m' in row for row in pane))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        fixed = contents.replace('Scope selected(publish)', 'Scope selected(quiet)')
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, contents)
+            packet = editor.wait(lambda row: row.get('method') == 'textDocument/publishDiagnostics'
+                                 and row['params']['uri'] == unit.as_uri() and row['params'].get('version') == 1,
+                                 'the scoped-handler implementation failure')
+            assert packet is not None
+            [diagnostic] = packet['params']['diagnostics']
+            assert diagnostic['code'] == 'policy.effect_call' and diagnostic['severity'] == 1, diagnostic
+            assert diagnostic['codeDescription'] == {'href': POLICY_EFFECT_CALL_GUIDE}, diagnostic
+            assert cause in diagnostic['message'] and help_line in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': 10, 'character': 14},
+                                           'end': {'line': 10, 'character': 14 + len(call)}}, diagnostic
+            [note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]
+            assert note['location'] == {'uri': unit.as_uri(), 'range': {
+                'start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},
+            }}, note
+            editor.change(unit, fixed, 2)
+            assert editor.diagnostics(unit, 2, 'bind a verified implementation') == []
+        finally:
+            assert editor.finish() == 0
+        unit.write_text(fixed, encoding='utf-8')
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+
 def policy_ownership_control(env):
     scope = env.scope.resolve()
     unit = scope / 'ownership-control.cpp'
@@ -1839,6 +2151,71 @@ def policy_ownership_exit(env):
         assert repaired != case.source
         editor.change(unit, repaired, version + 1)
         assert diagnostics(version + 1) == []
+    assert editor.finish() == 0
+
+
+def policy_variant_selection(env):
+    scope = env.scope.resolve()
+    unit = scope / 'owner-variant.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'variant selection diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    repaired, cases = ownership_variant_cases()
+    for version, case in enumerate(cases, 1):
+        unit.write_text(case.source)
+        status, _, trace = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, trace
+        [origin] = [event for event in map(json.loads, trace.splitlines()) if event.get('error_here')]
+        assert origin['kind'] == 'Build' and origin['outcome'] == 'executed', origin
+        report = origin['errors']
+        start = case.source_range['start']
+        line, column = start['line'], start['character']
+        marker = '^' + '~' * (len(case.expression) - 1)
+        related_start = case.related_start
+        assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
+        assert f'| {" " * column}{marker}\n' in report and f'help: {case.help}' in report, report
+        if case.evidence:
+            assert f'note: {case.evidence}' in report, report
+        if related_start:
+            previous_line, previous_column = related_start
+            assert f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}' in report, report
+        else:
+            assert 'help: guard this use' not in report, report
+
+        status, styled = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in styled, styled
+        assert b'\x1b[1;36mnote' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == report, (styled, report)
+
+        if version == 1:
+            editor.open(unit, case.source)
+        else:
+            editor.change(unit, case.source, version)
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and finding['range'] == case.source_range, finding
+        assert case.headline in finding['message'] and case.help in finding['message'], finding
+        if case.evidence:
+            assert case.evidence in finding['message'], finding
+        if related_start:
+            [note] = finding['relatedInformation']
+            assert note['message'] == case.related and note['location']['uri'] == unit.as_uri(), note
+            assert note['location']['range']['start'] == {'line': previous_line, 'character': previous_column}, note
+            if not case.evidence:
+                assert note['location']['range'] == ownership_source_range(previous_line, previous_column, case.expression), note
+        else:
+            assert not finding.get('relatedInformation'), finding
+
+    editor.change(unit, repaired, len(cases) + 1)
+    assert diagnostics(len(cases) + 1) == []
     assert editor.finish() == 0
 
 
@@ -2353,6 +2730,7 @@ def main():
             class_semicolon_trace(env)
             member_constraint_arguments(env)
             named_class_constraints(env)
+            explicit_template_argument(env)
             driver_invocations(env)
             unreadable_link_inputs(env)
             archive_invocation(env)
@@ -2362,8 +2740,10 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_effect_call_contracts(env)
+            policy_scoped_effect_handlers(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
+            policy_variant_selection(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)

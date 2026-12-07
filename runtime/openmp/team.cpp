@@ -63,6 +63,7 @@ struct Task {
   void* environment = nullptr;
   Dependences dependences{};
   bool final = false;
+  bool explicit_context = false;
   size_t children = 0;
   size_t references = 1;
 };
@@ -106,7 +107,7 @@ struct Participant {
   Team* team;
   unsigned rank;
   int partial;
-  int* reduction_original;
+  void* reduction_original;
   Task implicit_task;
 };
 
@@ -401,13 +402,13 @@ static void* thread_entry(void* data) noexcept {
 }
 
 void run_team(void* environment, Worker* worker, unsigned requested, int* original,
-              bool preserve_serial_final = false) noexcept {
+              bool clang_compat = false) noexcept {
   const int active_level = omp_get_active_level();
   const Controls parent = current_controls();
   unsigned size = active_level >= parent.max_active_level ? 1u : requested != 0 ? requested : parent.threads.first;
   if (parent.dynamic && size > online_threads) size = online_threads;
   // Clang preserves final state for an explicit one-thread clause and a global limit of one.
-  const bool serial_final = preserve_serial_final && (requested == 1 || parent.thread_limit == 1) &&
+  const bool serial_final = clang_compat && (requested == 1 || parent.thread_limit == 1) &&
                             current_task && current_task->final;
   ContentionGroup& group = current_group();
   size = reserve_workers(group, size, parent.thread_limit);
@@ -420,6 +421,9 @@ void run_team(void* environment, Worker* worker, unsigned requested, int* origin
   participants[0].team = &team;
   participants[0].implicit_task.controls = child;
   participants[0].implicit_task.final = serial_final;
+  // Clang preserves the explicit inquiry in a serialized subregion of an inactive team.
+  participants[0].implicit_task.explicit_context =
+      clang_compat && current_participant && active_level == 0 && size == 1 && omp_in_explicit_task();
   unsigned started = 1;
   for (; started < team.size; ++started) {
     auto& participant = participants[started];
@@ -473,6 +477,10 @@ extern "C" int omp_get_active_level() noexcept {
 
 extern "C" int omp_in_parallel() noexcept {
   return omp_get_active_level() != 0;
+}
+
+extern "C" int omp_in_explicit_task() noexcept {
+  return current_task && current_task->explicit_context;
 }
 
 extern "C" int omp_in_final() noexcept {
@@ -583,7 +591,7 @@ void submit_task(TaskExecution execution, void* environment, size_t bytes, Worke
   const bool inherited_final = current_task && current_task->final;
   if (inherited_final) execution = TaskExecution::immediate;
   Task submitted{.controls = current_controls(), .parent = current_task, .group = current_taskgroup,
-                 .worker = worker, .final = requested_final || inherited_final};
+                 .worker = worker, .final = requested_final || inherited_final, .explicit_context = true};
   if (bytes != 0) {
     submitted.environment = malloc(bytes);
     if (!submitted.environment) fail("allocating task captures");
@@ -677,6 +685,14 @@ extern "C" void __ycxx_omp_taskwait_depend_v1(void** reads, size_t read_count, v
   free(dependences.locations);
 }
 
+extern "C" void __ycxx_omp_taskyield_v1() noexcept {
+  if (!current_participant) return;
+  Team& team = *current_participant->team;
+  check(pthread_mutex_lock(&team.mutex), "locking the team for taskyield");
+  if (auto* task = take_task(team, current_task)) run_team_task(team, *task);
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskyield");
+}
+
 extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {
   auto* group = static_cast<Taskgroup*>(malloc(sizeof(Taskgroup)));
   if (!group) fail("allocating a taskgroup");
@@ -703,31 +719,87 @@ extern "C" void __ycxx_omp_taskgroup_end_v1(void* handle) noexcept {
   free(group);
 }
 
-extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+namespace {
+
+template <class T>
+void finish_worksharing_reduction(T* original, T partial, T (*combine)(T, T) noexcept) noexcept {
   auto* participant = current_participant;
   if (!participant) {
-    *original += partial;
+    *original = combine(*original, partial);
     return;
   }
 
   const Team& team = *participant->team;
-  participant->partial = partial;
+  // All supported result types fit in the integer slot, including every unsigned bit pattern.
+  participant->partial = static_cast<int>(partial);
   participant->reduction_original = original;
   __ycxx_omp_barrier_v1();
   if (participant->rank == 0) {
-    int sum = 0;
+    T result = static_cast<T>(team.participants[0].partial);
     bool shared = true;
-    for (unsigned rank = 0; rank < team.size; ++rank) {
-      sum += team.participants[rank].partial;
+    for (unsigned rank = 1; rank < team.size; ++rank) {
+      result = combine(result, static_cast<T>(team.participants[rank].partial));
       shared &= team.participants[rank].reduction_original == original;
     }
     if (shared) {
-      *original += sum;
+      *original = combine(*original, result);
     } else {
-      for (unsigned rank = 0; rank < team.size; ++rank) *team.participants[rank].reduction_original += sum;
+      for (unsigned rank = 0; rank < team.size; ++rank) {
+        auto* item = static_cast<T*>(team.participants[rank].reduction_original);
+        *item = combine(*item, result);
+      }
     }
   }
   __ycxx_omp_barrier_v1();
+}
+
+}  // namespace
+
+extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left + right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_multiply_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left * right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_minimum_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left < right ? left : right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_maximum_int_v1(int* original, int partial) noexcept {
+  finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left > right ? left : right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_and_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left & right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_or_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left | right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_bit_xor_uint_v1(unsigned* original, unsigned partial) noexcept {
+  finish_worksharing_reduction<unsigned>(original, partial,
+      [](unsigned left, unsigned right) noexcept { return left ^ right; });
+}
+
+extern "C" void __ycxx_omp_for_reduce_logical_and_char_v1(char* original, char partial, bool combine_original) noexcept {
+  if (combine_original)
+    finish_worksharing_reduction<char>(original, partial,
+        [](char left, char right) noexcept -> char { return left && right; });
+  else
+    __ycxx_omp_barrier_v1();
+}
+
+extern "C" void __ycxx_omp_for_reduce_logical_or_char_v1(char* original, char partial, bool combine_original) noexcept {
+  if (combine_original)
+    finish_worksharing_reduction<char>(original, partial,
+        [](char left, char right) noexcept -> char { return left || right; });
+  else
+    __ycxx_omp_barrier_v1();
 }
 
 extern "C" void* __ycxx_omp_critical_enter_v1(const char* name) noexcept {

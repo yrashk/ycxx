@@ -246,6 +246,41 @@ It returns after joining every worker. A loop with an addition reduction still c
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Parallel-bound standalone loop
+
+[#2859](https://github.com/yrashk/ycxx/issues/2859) lowers `omp loop` with
+`bind(parallel)` through the current team's static worksharing path. A loop
+closely nested in a plain `parallel` construct inherits that binding. The
+binding team completes all iterations at the implied worksharing barrier. The
+supported subset reuses private scalar data, induction `lastprivate`, and integer addition reduction.
+Explicit `order(concurrent)` follows the same execution rules as the default order.
+Spec and GCC modes diagnose direct calls to the OpenMP runtime inside this loop.
+[Loop construct](https://www.openmp.org/spec-html/6.1/openmpse120.html) ·
+[Bind clause](https://www.openmp.org/spec-html/6.1/openmpsu128.html)
+
+The supported `for` and `parallel for` also accept `order(concurrent)`, including the
+`reproducible` and `unconstrained` modifiers. They retain the selected static partition
+and enforce the same body restrictions as the parallel-bound `loop`. The compatibility
+setting controls the observed direct runtime calls, nested atomics, and a missing
+modifier colon.
+[Order clause](https://www.openmp.org/spec-html/6.1/openmpse110.html)
+
+## Integer worksharing reduction operators
+
+[#2871](https://github.com/yrashk/ycxx/issues/2871) extends a standalone
+worksharing reduction on `int` with multiplication, minimum, and maximum. The
+private accumulator starts at one for multiplication, the largest representable
+integer for minimum, and the smallest representable integer for maximum. The
+binding team's worksharing barrier combines each partial with the original value.
+[Implicit reduction identifiers](https://www.openmp.org/spec-html/6.1/openmpse41.html)
+
+[#2875](https://github.com/yrashk/ycxx/issues/2875) uses the same team completion
+for unsigned bitwise reductions and `char` logical reductions. The private
+identities are all one bits for `&`, zero for `|` and `^`, one for `&&`, and zero
+for `||`. Spec and GCC modes apply the character combiner on an empty range.
+Clang mode preserves the original character when the range is empty and still
+synchronizes the team.
+
 ## Predeclared combined-loop indices
 
 [#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
@@ -315,11 +350,21 @@ adding the start. Standalone `for nowait` omits the implied team barrier.
 [#2761](https://github.com/yrashk/ycxx/issues/2761) translates `atomic read` and `atomic write`
 assignments to the existing native atomic access operations. Ordinary assignment conversion
 still applies, and the addressed object must have a supported integral width and alignment.
-The default order is relaxed. A read can use acquire or sequentially consistent ordering,
+The fallback order is relaxed. A read can use acquire or sequentially consistent ordering,
 and a write can use release or sequentially consistent ordering. For `acq_rel`, spec and
 GCC modes use the acquire half of a read and the release half of a write. Clang mode
 diagnoses that spelling on both forms, matching the reference probe.
 [OpenMP atomic construct](https://www.openmp.org/spec-html/6.1/openmpsu148.html)
+
+At file or namespace scope, `omp requires atomic_default_mem_order` supplies the order
+for supported atomic operations that omit an explicit order. Preprocessing tracks the
+requirement across expanded directives and includes. Affected atomic tokens carry the
+default in their semantic fingerprint so editing a requirement invalidates their cached
+bodies. An `acq_rel` default supplies acquire on reads and release on writes. Spec mode
+uses relaxed when the selected form cannot accept the configured `acquire` or `release`
+order. Compatibility mode controls accepted orders, repeated requirements, and lexical
+placement after explicit atomic orders.
+[Atomic default memory order](https://www.openmp.org/spec-html/6.1/openmpsu104.html)
 
 ## Host atomic integer updates
 
@@ -438,6 +483,11 @@ existing native thread fence with the same order. The default is sequentially
 consistent. On x86-64, a sequentially consistent fence emits `mfence`. Acquire
 and release orders retain compiler memory ordering and use the ordering the
 CPU already provides.
+[#2866](https://github.com/yrashk/ycxx/issues/2866) also recognizes a nonempty list
+of named objects. The parser resolves the names. The implementation uses the
+sequentially consistent fence for this strong flush, as OpenMP permits. GCC and
+Clang modes accept a named function in the list. Clang mode warns about and
+ignores a parenthesized suffix that follows a memory-order clause.
 [Flush construct](https://www.openmp.org/spec-html/6.1/openmpsu149.html)
 
 ## Tied tasks and taskwait
@@ -512,6 +562,14 @@ serialized by the active-level limit, the task's default thread request, or a bu
 contention group starts fresh implicit state.
 [Final clause](https://www.openmp.org/spec-html/6.1/openmpsu127.html)
 
+## Task yield
+
+[#2856](https://github.com/yrashk/ycxx/issues/2856) adds `taskyield` as a scheduling
+point. The current worker can run one ready descendant of its current tied task.
+The scheduler checks scalar dependences before selecting it and then resumes the
+encountering task. Clang mode warns about and ignores parenthesis-led trailing
+tokens. [Taskyield construct](https://www.openmp.org/spec-html/6.1/openmpsu135.html)
+
 ## Adjacent parallel directives
 
 [#2839](https://github.com/yrashk/ycxx/issues/2839) allows a standalone `parallel` pragma
@@ -548,3 +606,77 @@ modes also recognizes a constant difference between runtime endpoints with a com
 invariant base. Clang compatibility mode requires independently constant endpoints
 for this subset.
 [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
+
+### Sections
+
+A standalone `sections` region assigns its structured block sequences to the current
+team in lexical round-robin order. The optional unmarked first sequence participates in
+that assignment. Each worker reads the actual rank and team size once. A rotating owner
+counter dispatches every sequence once without a runtime work queue. A host call outside
+an active parallel region uses the initial thread. An orphaned call in a team uses its
+current team.
+
+The ordinary sections barrier runs inside the worker. Standalone `nowait` omits that
+barrier. A combined `parallel sections` outlines the existing parallel constituent and
+uses its body to execute sections. Its sections barrier precedes worker return and the
+parallel join. The parallel constituent accepts literal `num_threads`, `shared`, and
+`default(shared)`.
+
+Standalone sections accept `private` and `firstprivate` for named automatic `int`,
+`float`, and `double` variables. Each implicit task uses one copy across its assigned
+sequences. The firstprivate copy starts with the value in the encountering implicit
+task, and a nested task's default capture sees that copy. Restore the surrounding
+bindings after the sections region. GCC and Clang compatibility require firstprivate
+items in the supported subset to be shared in an enclosing lexical parallel region.
+[OpenMP 6.1 sections](https://www.openmp.org/spec-html/6.1/openmpse115.html) · [Firstprivate](https://www.openmp.org/spec-html/6.1/openmpsu60.html)
+
+### Taskloop
+
+A host `taskloop` partitions a canonical declared `int` loop with a unit step into
+consecutive tied tasks. Literal `num_tasks` requests up to one task per iteration. The
+default requests up to the actual team size. Divide the widened iteration count among
+the selected tasks, giving one extra iteration to each of the first tasks when there is
+a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
+copies.
+
+Evaluate both bounds at encounter, including bounds used only in the generating frame.
+Store two widened absolute endpoints followed by the ordinary shared and firstprivate
+captures. Each invocation of the task submission ABI copies the endpoints and captures
+before publishing the task. The worker binds private storage once and executes its
+whole interval. The existing taskgroup encloses the submissions and waits for the
+generated tasks and their descendants.
+
+Taskloop `if` and `final` accept Boolean values, signed decimal integer literals in
+the `int` range, automatic integral variables, and built-in equality and inequality
+between these operands. Evaluate the conditions once in the encountering task. A
+false `if` makes the generated tasks undeferred. A true `final` makes the generated
+tasks final, and the existing task runtime includes their descendants as required.
+
+For scalar `lastprivate`, also capture the whole loop's exclusive end and the
+addresses of the original variables. Only the task whose chunk reaches that end
+publishes its final values. Its copyout precedes task completion so the encounterer
+can read the results after the implicit taskgroup. An empty iteration space leaves
+the originals intact. A variable listed in both `firstprivate` and `lastprivate`
+starts with the encounterer's value in every task. Clang mode follows the observed
+preservation of the original value for this mixed form.
+
+A signed integer addition reduction gives each generated task a zero accumulator.
+The task adds its partial result into a separate group accumulator with a relaxed
+atomic update. The encounterer adds the group result to the original after the
+taskgroup completes. The bounds and task conditions still read the original
+binding. The standard leaves the number of task reduction copies unspecified.
+[Task reduction](https://www.openmp.org/spec-html/6.1/openmpse49.html)
+
+### Rectangular collapse
+
+A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.
+For `collapse(2)`, associate two perfectly nested rectangular `int` loops with a unit
+step. Evaluate each axis's invariant bounds, check the widened product, and divide the
+flattened space with the existing contiguous team partition. Quotient and remainder
+recover the original outer and inner indices. Any loop within the innermost associated
+body retains ordinary serial lowering.
+
+The owner of the last logical iteration publishes the selected induction values before
+the worksharing barrier. When the logical iteration space is empty, spec mode uses the
+sequential post-loop values and preserves an inner index that would never be assigned.
+Compatibility modes follow the stable reference behaviors recorded in the ledger.

@@ -1,10 +1,12 @@
 """A project watch rebuilds on native, planning, and generator changes (#1263)."""
 
 from collections import deque
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import signal
 import subprocess
 import sys
@@ -102,6 +104,126 @@ def replace_source(scope, relative, text):
     temporary = scope / '.ycxx' / 'watch-test-input'
     temporary.write_text(text, encoding='utf-8')
     temporary.replace(scope / relative)
+
+
+def check_imported_manifest_watch(ycxx, scope, env, manifest, invalid, duplicate_line, context):
+    valid = (scope / manifest).read_text(encoding='utf-8')
+    executable = scope / '.ycxx' / 'out' / 'app'
+    previous = executable.read_bytes()
+    options = dict(env, TERM='xterm-256color', NO_COLOR='')
+    headline = f"{manifest}:{duplicate_line}:5: error: duplicate field 'outputs'"
+    earlier = 'first assignment of this field'
+    earlier_note = f'{manifest}:{duplicate_line - 1}:5: note: {earlier}'
+    repair = 'keep one assignment for this field and combine the values if needed'
+    assignments = invalid.splitlines()
+
+    def has_excerpt(styled_rows, number, color, margin=''):
+        source = assignments[number - 1]
+        source_row = f'  {number} | {source}'
+        offset = source.index('outputs')
+        caret_row = ' ' * (len(str(number)) + 3) + '| ' + ' ' * offset + '^~~~~~~'
+        caret_color = re.compile(rf'\x1b\[1;{color}m[^\x1b]*\^~~~~~~\x1b\[0m')
+        rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled_rows)]
+        return any(before == source_row and marker == caret_row and caret_color.search(styled)
+                   for before, marker, styled in zip(rows, rows[1:], styled_rows[1:]))
+
+    terminal = Tui(str(ycxx), scope, options, command=['build', 'app', '--watch'])
+    try:
+        assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
+        replace_source(scope, manifest, invalid)
+        assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
+        colored = [b"\x1b[1;31merror\x1b[0m: duplicate field 'outputs'",
+                   b'\x1b[1;36mnote\x1b[0m: ' + earlier.encode(), b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode()]
+        assert all(piece in terminal.out for piece in colored), terminal.out
+        styled_rows = terminal.out.decode().splitlines()
+        output = '\n'.join(plain_lines(styled_rows))
+        assert headline in output and earlier_note in output and context in output, output
+        assert has_excerpt(styled_rows, duplicate_line, '31'), output
+        assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output
+        assert executable.read_bytes() == previous, output
+        start = len(terminal.out)
+        replace_source(scope, manifest, valid)
+        assert terminal.read_until(lambda out: b'app is up to date' in out[start:] or b'Built app' in out[start:],
+                                   timeout=15), terminal.out
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(terminal.pid, signal.SIGINT)
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+        if (scope / manifest).read_text(encoding='utf-8') != valid:
+            replace_source(scope, manifest, valid)
+    interrupted = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT
+    exited = os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 1)
+    assert cooked and (interrupted or exited), (status, cooked)
+
+    browser = Tui(str(ycxx), scope, options, size=(46, 360),
+                  command=['build', 'app', '--watch', '--trace-engine=interactive'])
+
+    def request_ready(out, build):
+        return out.endswith(b'\x1b[?25l') and any(
+            f'request({build}' in row and any(state in row for state in (') executed', ') reused', ') failed'))
+            for row in plain_lines(Tui.frame_of(out)))
+
+    def detail_rows(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return [row.strip() for row in plain_lines(pane)]
+
+    def request_succeeded(out, build):
+        rows = detail_rows(out)
+        return (out.endswith(b'\x1b[?25l') and 'request' in rows and any(row.startswith(build) for row in rows)
+                and any(row.startswith(('Built app (', 'app is up to date (')) for row in rows))
+
+    def watch_ready(out):
+        return request_succeeded(out, 'build 1') and any(re.fullmatch(r'watching [1-9]\d* files:', row)
+                                                       for row in detail_rows(out))
+
+    def detail_page(out):
+        if out.endswith(b'\x1b[?25l'):
+            for row in detail_rows(out):
+                if match := re.match(r'(\d+)–(\d+) of (\d+)\s+J/K', row):
+                    return tuple(map(int, match.groups()))
+        return None
+
+    def request_report(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return (out.endswith(b'\x1b[?25l') and 'request' in rows and any(row.startswith('build 2,') for row in rows)
+                and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                and has_excerpt(pane, duplicate_line, '31', ' ')
+                and has_excerpt(pane, duplicate_line - 1, '36', ' ')
+                and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)
+                and any(repair in row and '\x1b[1;32m' in row for row in pane)
+                and any(context in row for row in rows))
+
+    try:
+        assert browser.read_until(lambda out: request_ready(out, 'build 1)'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(watch_ready, timeout=15), plain_lines(browser.last_frame())
+        # The toolchain search paths can put the manifest past the first page of the watch list.
+        while not any(row.endswith(manifest) for row in detail_rows(browser.out)):
+            window = detail_page(browser.out)
+            assert window is not None and window[1] < window[2], plain_lines(browser.last_frame())
+            browser.send(b']')
+            assert browser.read_until(lambda out: (page := detail_page(out)) is not None and page[0] > window[0],
+                                      timeout=5), plain_lines(browser.last_frame())
+        browser.send(b'{')
+        assert browser.read_until(watch_ready, timeout=5), plain_lines(browser.last_frame())
+        replace_source(scope, manifest, invalid)
+        assert browser.read_until(lambda out: request_ready(out, 'build 2,'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())
+        assert executable.read_bytes() == previous
+        replace_source(scope, manifest, valid)
+        assert browser.read_until(lambda out: request_ready(out, 'build 3,'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15), plain_lines(browser.last_frame())
+    finally:
+        browser.send(b'q')
+        status, cooked = browser.wait()
+        os.close(browser.fd)
+        if (scope / manifest).read_text(encoding='utf-8') != valid:
+            replace_source(scope, manifest, valid)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
 
 
 def check_watch(scope, watch):

@@ -50,6 +50,14 @@ struct OwnershipUnwind {
   bool needs_written_context = false;
 };
 
+struct OwnershipVariantFinding {
+  VariantSide required;
+  std::string other_alternative{};
+  bool possibly_taken;
+  bool possibly_unavailable;
+  std::optional<OwnershipSpan> extracted_at;
+};
+
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
@@ -62,6 +70,7 @@ struct OwnershipFinding {
   ast::u32 width = 1;
   std::optional<OwnershipSpan> owner_initialization{};
   bool owner_parameter = false;
+  std::optional<OwnershipVariantFinding> variant{};
 };
 
 struct OwnershipBodyCheck {
@@ -133,6 +142,7 @@ struct OwnershipFlow {
     OwnershipControl control = OwnershipControl::none;
     OwnershipExit unwind_kind = OwnershipExit::none;
     ast::u32 width = 1;
+    std::optional<OwnershipSpan> variant_use{};
   };
 
   std::vector<Local> locals;
@@ -719,9 +729,10 @@ class OwnershipFlowBuilder {
   }
 
   Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next,
-                       VariantSide alternative = VariantSide::none) {
+                       VariantSide alternative = VariantSide::none, std::optional<OwnershipSpan> variant_use = {}) {
     flow_.locals[local].borrow = Flow::Borrow{source, offset, alternative};
-    const Point point = add({.event = Event::borrow, .offset = offset, .next = next, .local = local, .source = source});
+    const Point point = add({.event = Event::borrow, .offset = offset, .next = next, .local = local,
+                             .source = source, .variant_use = variant_use});
     borrow_bindings_.push_back(point);
     return point;
   }
@@ -964,9 +975,11 @@ class OwnershipFlowBuilder {
     }
     if (alternative == VariantSide::none && flow_.locals[slot].variant)
       return initialize_variant(slot, initializer, next, context);
-    const auto transfer = [&](ast::u32 source, VariantSide source_alternative = VariantSide::none) {
+    const auto transfer = [&](ast::u32 source, VariantSide source_alternative = VariantSide::none,
+                              std::optional<OwnershipSpan> variant_use = {}) {
       return add({.event = Event::transfer, .offset = initializer.offset(), .next = next, .local = slot,
-                  .source = source, .alternative = alternative, .source_alternative = source_alternative});
+                  .source = source, .alternative = alternative, .source_alternative = source_alternative,
+                  .variant_use = variant_use});
     };
     if (initializer.is<ast::CtorCall>()) {
       if (const auto source = move_construction_source(initializer)) {
@@ -977,7 +990,7 @@ class OwnershipFlowBuilder {
       }
     }
     if (const auto use = variant_member(initializer); use && use->operation == VariantOperation::take)
-      return transfer(use->slot, use->side);
+      return transfer(use->slot, use->side, OwnershipSpan{initializer.offset(), initializer.width()});
     if (initializer.is<ast::Call>()) {
       const auto call = initializer.get<ast::Call>();
       const auto operation = direct_effect(initializer, call);
@@ -1019,7 +1032,8 @@ class OwnershipFlowBuilder {
       if (var.init.id != ast::NodeId::none) {
         const auto init = unparenthesized(at(node, var.init));
         if (const auto use = variant_member(init); use && use->operation == VariantOperation::access)
-          return bind_reference(var.local, use->slot, node.offset(), next, use->side);
+          return bind_reference(var.local, use->slot, node.offset(), next, use->side,
+                                OwnershipSpan{init.offset(), init.width()});
         if (const auto source = named_local(init, false); source &&
             (flow_.locals[*source].ownership != Ownership::ordinary ||
              (flow_.locals[*source].shared_reference && !flow_.locals[*source].parameter)))
@@ -1119,7 +1133,8 @@ class OwnershipFlowBuilder {
           const auto expected = consumes ? VariantOperation::take : VariantOperation::access;
           if (const auto use = variant_member(argument); use && use->operation == expected)
             return add({.event = consumes ? Event::consume : Event::observe, .offset = node.offset(),
-                        .next = next, .local = use->slot, .observer = observer, .alternative = use->side});
+                        .next = next, .local = use->slot, .observer = observer, .alternative = use->side,
+                        .variant_use = OwnershipSpan{argument.offset(), argument.width()}});
         }
         return unsupported(node.offset(), "an ownership protocol operation requires a named owner");
       }
@@ -1217,8 +1232,8 @@ class OwnershipFlowBuilder {
 
 class OwnershipAnalysis {
  public:
-  OwnershipAnalysis(const ast::Interners& in, const Flow& flow)
-      : in_(in), flow_(flow), borrow_conflicts_(find_borrow_conflicts()) {}
+  OwnershipAnalysis(const sema::World& world, const Flow& flow)
+      : world_(world), flow_(flow), borrow_conflicts_(find_borrow_conflicts()) {}
 
   OwnershipBodyCheck run() const {
     if (flow_.entry == Flow::exit) return {std::nullopt, flow_.forwarded_observers};
@@ -1241,7 +1256,7 @@ class OwnershipAnalysis {
           const auto merged = static_cast<Bits>(slot.possible | state[i].possible);
           changed = changed || slot.possible != merged;
           slot.possible = merged;
-          if (!slot.spent_at && state[i].spent_at) {
+          if (!slot.spent_at && (state[i].possible & spent) && state[i].spent_at) {
             slot.spent_at = state[i].spent_at;
             slot.transferred = state[i].transferred;
           }
@@ -1260,11 +1275,12 @@ class OwnershipAnalysis {
       if (step.observer != EntityId::none) observers.insert(step.observer);
       if (step.event == Event::branch && step.alternative != VariantSide::none) {
         auto& selected = state[step.local];
-        const auto previous = selected.possible;
+        const auto previous = selected;
         const auto active = live_state(step.alternative);
-        selected.possible &= active;
+        selected = {static_cast<Bits>(previous.possible & active)};
         if (selected.possible != 0) propagate(step.next, state);
-        selected.possible = static_cast<Bits>(previous & ~active);
+        selected = previous;
+        selected.possible = static_cast<Bits>(previous.possible & ~active);
         if (selected.possible != 0) propagate(step.other, state);
       } else {
         propagate(step.next, state);
@@ -1279,7 +1295,7 @@ class OwnershipAnalysis {
   static constexpr Bits absent = 1, live = 2, spent = 4, first = 8, second = 16;
   struct Slot {
     Bits possible;
-    std::optional<ast::u32> spent_at{};
+    std::optional<OwnershipSpan> spent_at{};
     bool transferred = false;
   };
   using State = std::vector<Slot>;
@@ -1344,7 +1360,7 @@ class OwnershipAnalysis {
 
   std::string description(ast::u32 local) const {
     const auto& owner = flow_.locals[local];
-    const auto name = in_.names.spelling(owner.name);
+    const auto name = world_.ins.names.spelling(owner.name);
     const auto kind = owner.variant ? "owner variant" : owner.shared_reference ? "shared borrow" :
                       owner.ownership == Ownership::linear ? "linear resource" : "affine resource";
     if (!owner.field.empty())
@@ -1352,15 +1368,40 @@ class OwnershipAnalysis {
     return std::format("{} '{}'", kind, name.empty() ? "<unnamed>" : name);
   }
 
+  OwnershipFinding wrong_alternative(const Flow::Step& step, ast::u32 local, const Slot& slot, VariantSide required) const {
+    const bool requires_first = required == VariantSide::first;
+    const bool take = step.event == Event::consume || step.event == Event::transfer;
+    const auto& variant = *flow_.locals[local].variant;
+    const auto required_type = requires_first ? variant.first : variant.second;
+    const auto other_type = requires_first ? variant.second : variant.first;
+    const auto operation = take ? (requires_first ? "take_first()" : "take_second()")
+                                : (requires_first ? "first()" : "second()");
+    const auto span = step.variant_use.value_or(OwnershipSpan{step.offset, 1});
+    const auto requiring_operation = step.variant_use ? std::format("'{}'", operation) : "this borrow";
+    const bool possibly_taken = (slot.possible & spent) != 0;
+    OwnershipVariantFinding variant_finding{
+        .required = required,
+        .possibly_taken = possibly_taken,
+        .possibly_unavailable = (slot.possible & absent) != 0,
+        .extracted_at = possibly_taken ? slot.spent_at : std::nullopt,
+    };
+    if (slot.possible & (requires_first ? second : first))
+      variant_finding.other_alternative = world_.types.spell(other_type);
+    return {.offset = span.offset,
+            .message = std::format("{} requires the {} alternative '{}' to be active in {}",
+                                   requiring_operation, requires_first ? "first" : "second", world_.types.spell(required_type),
+                                   description(local)),
+            .width = std::max(1u, span.width), .owner_initialization = flow_.locals[local].initialization,
+            .variant = std::move(variant_finding)};
+  }
+
   std::optional<OwnershipFinding> require_live(const Flow::Step& step, ast::u32 local, const Slot& slot,
                                                VariantSide side = VariantSide::none) const {
     if (slot.possible == live_state(side)) return std::nullopt;
-    if (side != VariantSide::none)
-      return OwnershipFinding{step.offset, std::format("{} may not hold its {} alternative",
-                              description(local), side == VariantSide::first ? "first" : "second")};
+    if (side != VariantSide::none) return wrong_alternative(step, local, slot, side);
     if (slot.spent_at) {
       const auto end = slot.transferred ? " may already have transferred its obligation" : " may already have been consumed";
-      return OwnershipFinding{step.offset, description(local) + end, slot.spent_at,
+      return OwnershipFinding{step.offset, description(local) + end, slot.spent_at->offset,
                               slot.transferred ? Event::transfer : Event::consume};
     }
     return OwnershipFinding{step.offset, description(local) + " may be unavailable"};
@@ -1457,12 +1498,12 @@ class OwnershipAnalysis {
     case Event::consume:
       if (auto problem = require_live(step, step.local, slot, step.alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.local, state)) return problem;
-      slot = {spent, step.offset};
+      slot = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1})};
       break;
     case Event::transfer:
       if (auto problem = require_live(step, step.source, state[step.source], step.source_alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.source, state)) return problem;
-      state[step.source] = {spent, step.offset, true};
+      state[step.source] = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1}), true};
       [[fallthrough]];
     case Event::initialize:
       if (live_linear(flow_.locals[step.local], slot))
@@ -1476,7 +1517,7 @@ class OwnershipAnalysis {
                           description(step.local) + " may leave its scope without being consumed or transferred");
       if (step.throwing_destructor && (slot.possible & live))
         if (auto problem = may_unwind({{step.offset, 1}, OwnershipExit::destructor}, state,
-                                     in_.names.spelling(flow_.locals[step.local].name))) return problem;
+                                     world_.ins.names.spelling(flow_.locals[step.local].name))) return problem;
       slot = {absent};
       break;
     default: break;
@@ -1484,7 +1525,7 @@ class OwnershipAnalysis {
     return std::nullopt;
   }
 
-  const ast::Interners& in_;
+  const sema::World& world_;
   const Flow& flow_;
   std::vector<std::vector<ast::u32>> borrow_conflicts_;
 };
@@ -1701,7 +1742,7 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
-    co_return OwnershipAnalysis(*universe().in, flow).run();
+    co_return OwnershipAnalysis(*universe().world_for(source_target(body.target)), flow).run();
   }
 };
 
@@ -1730,10 +1771,17 @@ struct EffectBudgetDetails {
   EntityId callee = EntityId::none;
 };
 
+struct EffectHandlerSite {
+  // The implementation argument in the handler's local declaration, relative to the body.
+  ast::u32 offset;
+  ast::u32 width;
+};
+
 struct EffectCallContractDetails {
   EntityId callee;
   std::optional<std::string> forbidden_effect;
   bool default_argument;
+  std::optional<EffectHandlerSite> handler = std::nullopt;
 };
 
 struct EffectFinding {
@@ -1747,6 +1795,7 @@ struct EffectFinding {
 struct EffectHandlerBinding {
   EntityId constructor;
   EntityId implementation;
+  EffectHandlerSite source;
 };
 
 static ast::Red effect_child(const ast::Red& node, ast::Child child) {
@@ -1877,7 +1926,7 @@ static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::Wo
   if (!target || target->kind != sema::EntityKind::function || function.reference ||
       world.types.canonical(target->type) != world.types.canonical(handler.args[1].type))
     return std::nullopt;
-  return EffectHandlerBinding{constructor.ctor, function.entity};
+  return EffectHandlerBinding{constructor.ctor, function.entity, {argument.offset(), argument.width()}};
 }
 
 static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast::MemberCall call) {
@@ -1899,6 +1948,7 @@ struct EffectCalls {
     ast::u32 offset;
     ast::u32 width;
     std::optional<CallSite> default_at;
+    std::optional<EffectHandlerSite> handler;
   };
   struct Jump {
     ast::u32 offset;
@@ -1937,8 +1987,9 @@ struct EffectCallsFor {
       const auto current_call = [&] {
         return default_at.value_or(EffectCalls::CallSite{node.offset(), node.width()});
       };
-      const auto record_call = [&](EntityId target) {
-        if (seen.insert(target).second) result.calls.push_back({target, node.offset(), node.width(), default_at});
+      const auto record_call = [&](EntityId target, std::optional<EffectHandlerSite> handler = std::nullopt) {
+        if (seen.insert(target).second)
+          result.calls.push_back({target, node.offset(), node.width(), default_at, handler});
       };
       if (node.is<ast::LocalVar>()) {
         const auto local = node.get<ast::LocalVar>().local;
@@ -1959,7 +2010,7 @@ struct EffectCallsFor {
           const auto* method = world.entities.find(call.function);
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
-            record_call(binding->second.implementation);
+            record_call(binding->second.implementation, binding->second.source);
             result.handler_operations.emplace_back(call.function, node.offset());
             result.handler_calls.emplace(node.id(), binding->second.implementation);
             const auto site = current_call();
@@ -2348,25 +2399,27 @@ struct CheckEffectBody {
       const auto name = world.ins.names.spelling(world.entities.rec(call.target).name);
       const auto site = call.default_at.value_or(EffectCalls::CallSite{call.offset, call.width});
       if (!callee) {
-        const auto message = std::format("cannot verify the effects of '{}' because it has no effect contract", name);
+        const auto message = call.handler
+            ? std::format("cannot verify scoped handler implementation '{}' because it has no effect contract", name)
+            : std::format("cannot verify the effects of '{}' because it has no effect contract", name);
         co_return Value{EffectFinding{.offset = site.offset,
                                       .message = message,
                                       .width = site.width,
                                       .call_contract = EffectCallContractDetails{call.target, std::nullopt,
-                                                                                 site.default_argument}}, {}};
+                                                                                 site.default_argument, call.handler}}, {}};
       }
       const auto missing = std::ranges::find_if(callee->tags, [&](QualType tag) {
         return !std::ranges::binary_search(caller->tags, tag);
       });
       if (missing != callee->tags.end()) {
         const auto effect = effect_name(world, *missing);
-        const auto message = std::format("'{}' may use effect '{}', which the caller's contract does not allow",
-                                         name, effect);
+        const auto message = std::format("{}'{}' may use effect '{}', which the caller's contract does not allow",
+                                         call.handler ? "scoped handler implementation " : "", name, effect);
         co_return Value{EffectFinding{.offset = site.offset,
                                       .message = message,
                                       .width = site.width,
                                       .call_contract = EffectCallContractDetails{call.target, effect,
-                                                                                 site.default_argument}}, {}};
+                                                                                 site.default_argument, call.handler}}, {}};
       }
       if (!caller->grades.empty()) bounds.emplace(call.target, &*callee);
       if (!policy_operation(world, call.target, key.tu.n).second) out.callees.push_back(call.target);
@@ -2618,8 +2671,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       break;
     }
     auto message = construct.empty()
-        ? body_message(def, finding.offset, finding.exit == OwnershipExit::none ? width(finding.offset) : finding.width,
-                       finding.message)
+        ? body_message(def, finding.offset, finding.exit != OwnershipExit::none || finding.variant
+                                                  ? finding.width : width(finding.offset), finding.message)
         : body_message(def, finding.offset, control_width,
                        std::format("ownership checking cannot verify resource lifetimes across {}", construct));
     message.code = "policy.ownership";
@@ -2678,6 +2731,36 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         break;
       }
     }
+    if (const auto& variant = finding.variant) {
+      const bool requires_first = variant->required == VariantSide::first;
+      if (!variant->other_alternative.empty()) {
+        message.notes.push_back({std::format("the {} alternative '{}' may be active on this path",
+                                            requires_first ? "second" : "first", variant->other_alternative)});
+        if (finding.owner_initialization) {
+          const auto origin = *finding.owner_initialization;
+          message.notes.push_back(related(locations, {def.item, def.body_offset + origin.offset}, std::max(1u, origin.width),
+                                          "the owner variant is initialized here"));
+        }
+      }
+      if (variant->possibly_taken) {
+        constexpr std::string_view note = "the active alternative may already have been taken";
+        if (const auto prior = variant->extracted_at)
+          message.notes.push_back(related(locations, {def.item, def.body_offset + prior->offset}, std::max(1u, prior->width),
+                                          std::string(note) + " here"));
+        else
+          message.notes.push_back({std::string(note)});
+      }
+      if (variant->possibly_unavailable) {
+        message.notes.push_back({"the variant may be unavailable on a path to this use"});
+        message.help = "initialize the variant on every reaching path before selecting an alternative";
+        if (variant->possibly_taken) message.help += " and take the active value at most once per path";
+      } else if (variant->possibly_taken) {
+        message.help = "take the active value at most once on each path and handle it as part of that extraction";
+      } else {
+        message.help = std::format("guard this use with '{}()' or handle the active alternative",
+                                   requires_first ? "holds_first" : "holds_second");
+      }
+    }
     if (const auto previous = finding.previous) {
       const auto note = [&] {
         if (finding.previous_event == Event::transfer) return "the resource may have been transferred here";
@@ -2715,10 +2798,14 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (const auto& call = finding->call_contract) {
       message.code = "policy.effect_call";
       message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      const auto callee_name = world.ins.names.spelling(world.entities.rec(call->callee).name);
       if (call->default_argument) {
-        const auto callee_name = world.ins.names.spelling(world.entities.rec(call->callee).name);
         message.notes.push_back({std::format("this call evaluates a default argument that calls '{}'", callee_name),
                                  message.source});
+      }
+      if (const auto& handler = call->handler) {
+        message.notes.push_back(related(locations, {def.item, def.body_offset + handler->offset}, handler->width,
+                                        std::format("this argument binds the handler to '{}'", callee_name)));
       }
       const auto caller = effect_origin(def.entity);
       if (const auto& effect = call->forbidden_effect) {
@@ -2727,11 +2814,15 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         const auto callee = effect_origin(call->callee);
         message.notes.push_back(related(origin_locations(callee), callee.at, 1,
                                         std::format("the called function's contract permits '{}'", *effect)));
-        message.help = "use a call within the declared effects, or allow the effect named by the callee's contract";
+        message.help = call->handler
+            ? "bind an implementation within the declared effects, or allow this effect in the caller's contract"
+            : "use a call within the declared effects, or allow the effect named by the callee's contract";
       } else {
         message.notes.push_back(related(origin_locations(caller), caller.at, 1,
                                         "this contract requires each call's effects to be known"));
-        message.help = "declare the called function's effects, or call a function with a known effect contract";
+        message.help = call->handler
+            ? "declare the implementation's effects, or bind a function with a known effect contract"
+            : "declare the called function's effects, or call a function with a known effect contract";
       }
     }
     messages.push_back(std::move(message));

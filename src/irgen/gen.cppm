@@ -104,6 +104,7 @@ struct FunctionInput {
   std::span<const ast::QualType> handler_types{};
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
+  ast::Compatibility compatibility = ast::Compatibility::spec;
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId openmp_runtime = ast::EntityId::none;
   ast::EntityId openmp_parallel_runtime = ast::EntityId::none;
@@ -457,6 +458,25 @@ class Gen {
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
     bool end_catch = false;
   };
+  // A try block protects the scope and full-expression levels opened inside it.
+  struct Try {
+    ir::BlockId dispatch;
+    std::size_t scopes = 0, temps = 0;
+  };
+  using CleanupStack = std::span<const std::vector<Ending>>;
+  // The stacks of a normal exit end at the level being destroyed. Only entries before
+  // `index` at that level remain live if the current destructor throws.
+  struct CleanupCursor {
+    CleanupStack scopes, temps;
+    std::span<const Try> tries;
+    std::size_t index;
+    bool temporary = false;
+  };
+  struct NormalDestruction {
+    const CleanupCursor& cursor;
+    std::optional<Ending> storage;
+    std::span<const Ending> subobjects{};
+  };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
     std::uint64_t imms[] = {word(ty(p.type))};
@@ -467,17 +487,25 @@ class Gen {
     begin_lifetime(p);
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
-  void end_lifetime(const Ending& e) {
+  void end_lifetime(const Ending& e, const CleanupCursor* cursor = nullptr) {
     if (e.end_catch) {
       const ValueId exception[] = {e.place.ptr};
       stateful(ir::Op::catch__end, {}, exception);
       return;
     }
-    Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
       if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
-    if (e.destructor != ast::EntityId::none) destroy(p, e.destructor);
+    if (e.destructor != ast::EntityId::none) {
+      if (cursor) {
+        const NormalDestruction destruction{*cursor, Ending{p, ast::EntityId::none, e.storage}};
+        Cleaning cleaning(*this, &destruction);
+        destroy(p, e.destructor);
+      } else {
+        Cleaning cleaning(*this);
+        destroy(p, e.destructor);
+      }
+    }
     ValueId ops[] = {p.ptr};
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(e.storage)};
@@ -498,6 +526,16 @@ class Gen {
   void destroy(const Place& p, ast::EntityId destructor) {
     if (cls(p.type) == TypeClass::array) {
       ast::QualType e = facts_.element(p.type);
+      if (normal_destruction_ && (unwinding_ || !normal_destruction_->cursor.tries.empty()) &&
+          !std::ranges::binary_search(fn_.nonthrowing_functions, destructor)) {
+        const NormalDestruction& destruction = *normal_destruction_;
+        std::vector<Ending> pending(destruction.subobjects.begin(), destruction.subobjects.end());
+        const auto outer = pending.size();
+        for (std::uint64_t i = 0; i < facts_.bound(p.type); ++i)
+          pending.push_back(subobject_ending(subobject(p, ir::Step::elem, uint32_t(i), e), destructor));
+        destroy_subobjects(pending, outer, destruction);
+        return;
+      }
       for (std::uint64_t i = facts_.bound(p.type); i-- > 0;) destroy(subobject(p, ir::Step::elem, uint32_t(i), e), destructor);
       return;
     }
@@ -509,11 +547,31 @@ class Gen {
     ValueId self[] = {p.ptr};
     call_fn(destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
   }
+  Ending subobject_ending(Place place, ast::EntityId destructor) {
+    Ending ending{place, destructor};
+    ending.obligation = ++obligations_;
+    return ending;
+  }
+  // End only the subobjects at and after `first`. The older prefix belongs to enclosing
+  // arrays. It remains pending if a destructor in this level throws.
+  void destroy_subobjects(std::span<const Ending> pending, std::size_t first, const NormalDestruction& parent) {
+    for (std::size_t i = pending.size(); i-- > first;) {
+      const Ending& member = pending[i];
+      const NormalDestruction destruction{parent.cursor, parent.storage, pending.first(i)};
+      Cleaning cleaning(*this, &destruction);
+      destroy(member.place, member.destructor);
+    }
+  }
   // Ends the objects of the scopes above `depth`, innermost first; the scopes stay open.
   void exit_scopes(std::size_t depth) {
     for (std::size_t i = scopes_.size(); i-- > depth;)
-      for (auto p = scopes_[i].rbegin(); p != scopes_[i].rend(); ++p)
-        if (!p->obligation) end_lifetime(*p);
+      for (std::size_t j = scopes_[i].size(); j-- > 0;)
+        if (!scopes_[i][j].obligation) end_scope_object(scopes_, temps_, tries_, i, j);
+  }
+  void end_scope_object(CleanupStack scopes, CleanupStack temps, std::span<const Try> tries,
+                        std::size_t level, std::size_t entry) {
+    const CleanupCursor cursor{scopes.first(level + 1), temps, tries, entry};
+    end_lifetime(scopes[level][entry], &cursor);
   }
 
   // Full-expressions ([intro.execution]): the temporaries one materializes are destroyed at its
@@ -522,13 +580,14 @@ class Gen {
   auto full_expression(Body&& f) {
     temps_.emplace_back();
     auto r = f();
-    std::vector<Ending> ts = std::move(temps_.back());
-    temps_.pop_back();
-    for (auto t = ts.rbegin(); t != ts.rend(); ++t) {
-      if (t->obligation) continue;  // its `Obligation` has ended
-      if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
-      else end_lifetime(*t);
+    for (std::size_t j = temps_.back().size(); j-- > 0;) {
+      const Ending& temporary = temps_.back()[j];
+      if (temporary.obligation) continue;  // its `Obligation` has ended
+      const CleanupCursor cursor{scopes_, temps_, tries_, j, true};
+      if (temporary.conditional) if_nonnull(temporary.place.ptr, [&] { end_lifetime(temporary, &cursor); });
+      else end_lifetime(temporary, &cursor);
     }
+    temps_.pop_back();
     return r;
   }
   void push_scope() {
@@ -912,11 +971,15 @@ class Gen {
 
   void ret_(std::optional<ValueId> v) {
     exit_scopes(0);
-    // A destructor's members are destroyed after its body, on every way out ([class.dtor]/13).
-    // A member's destructor that throws leaves the others to destroy in an order no landing pad
-    // here expresses (`Cleaning`).
-    Cleaning cleaning(*this);
-    for (At m : epilogue_) destroy(destroyed_member(m), member_destructor(m));
+    // The destructor body already ended its locals and try blocks. Only the still-live
+    // members and bases remain for the epilogue ([class.dtor]/13, [except.ctor]/3).
+    if (!epilogue_.empty()) {
+      std::vector<Ending> pending;
+      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m)
+        pending.push_back(subobject_ending(destroyed_member(*m), member_destructor(*m)));
+      const CleanupCursor cursor{{}, {}, {}, 0};
+      destroy_subobjects(pending, 0, NormalDestruction{cursor, std::nullopt});
+    }
     std::vector<ValueId> ops{state_};
     if (v) ops.push_back(*v);
     emit(ir::Op::ret, {}, ops);
@@ -1446,12 +1509,17 @@ class Gen {
           initialize(*result_, value, false, selection || sequence);
           // The selected arm's temporaries join the condition's in this full-expression.
           if (selection) begin_lifetime(*result_);
+          if (fn_.compatibility != ast::Compatibility::clang && recording()) {
+            const auto destructor = destructor_of(result_->type);
+            if (destructor != ast::EntityId::none) abandoned_result_ = subobject_ending(*result_, destructor);
+          }
           return 0;
         });
       } else if (r.value.id != NodeId::none) {
         v = full_expression([&] { return is_lvalue(value) ? std::optional(address(value)) : rvalue_or_void(value); });
       }
       ret_(v);
+      abandoned_result_.reset();
       selecting_initializer_ = was_selecting;
       selecting_return_ = was_selecting_return;
     } else if (is<ast::CoReturn>(a)) {
@@ -1500,6 +1568,8 @@ class Gen {
     } else if (is<ast::OpenMpTaskwait>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskwait(a);
       else unsupported(a, "an OpenMP taskwait outside native compilation");
+    } else if (is<ast::OpenMpTaskyield>(a)) {
+      call_fn(get<ast::OpenMpTaskyield>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
     } else if (is<ast::OpenMpTaskgroup>(a)) {
       if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
       else unsupported(a, "an OpenMP taskgroup outside native compilation");
@@ -1512,6 +1582,9 @@ class Gen {
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpSections>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_sections(a);
+      else unsupported(a, "an OpenMP sections region outside native compilation");
     } else if (is<ast::OpenMpMasked>(a)) {
       if constexpr (!F::evaluating_constants) {
         const auto masked = get<ast::OpenMpMasked>(a);
@@ -1595,6 +1668,7 @@ class Gen {
     // object whose lifetime has not begun.
     slots_[v.local] = Place{p.ptr, p.type};
     if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
+    bool lifetime_started = false;
     if (has_init && !peer_root) {
       selecting_initializer_ = selection;
       full_expression([&] {
@@ -1604,13 +1678,20 @@ class Gen {
         if (record_array && (ordered_elements || !F::evaluating_constants))
           destination.subobject_init = SubobjectInit::record_array;
         initialize(destination, initializer, zeroed, selection);
-        if (selection) begin_lifetime(p);
+        const bool pending_cleanup = recording() && !temps_.back().empty() &&
+                                     v.destructor != ast::EntityId::none && fn_.compatibility != ast::Compatibility::clang;
+        if (selection || pending_cleanup) {
+          begin_lifetime(p);
+          lifetime_started = true;
+        }
+        if (pending_cleanup) completed_local_ = Ending{p, v.destructor};
         return 0;
       });
+      completed_local_.reset();
       selecting_initializer_ = false;
     }
     bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
-    if (selection) scopes_.back().push_back({p, v.destructor});
+    if (lifetime_started) scopes_.back().push_back({p, v.destructor});
     else start_lifetime(p, v.destructor, vacuous ? std::optional(v.local) : std::nullopt);
   }
 
@@ -2444,14 +2525,16 @@ class Gen {
     const auto directive = get<ast::OpenMpFor>(a);
     const At control = child(a, directive.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto integer = facts_.int_type();
     push_scope();
     const auto controls = begin_object(facts_.array_type(integer, 2), ir::Init::indeterminate);
     start_lifetime(controls);
     const auto first = subobject(controls, ir::Step::elem, 0, integer);
     const auto bound = subobject(controls, ir::Step::elem, 1, integer);
-    store(first, full_expression([&] { return rvalue(child(control, loop.initial)); }));
-    store(bound, full_expression([&] { return rvalue(child(control, loop.bound)); }));
+    store(first, full_expression([&] { return rvalue(child(bounds, endpoints.initial)); }));
+    store(bound, full_expression([&] { return rvalue(child(bounds, endpoints.bound)); }));
     const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), controls);
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
@@ -2512,22 +2595,50 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_task(At a) {
+  void openmp_task(At a, std::optional<Place> reduction = std::nullopt) {
     const auto task = get<ast::OpenMpTask>(a);
     const auto body = child(a, task.body);
     const auto final_body = is<ast::OpenMpTaskFinalBody>(body) ? std::optional(get<ast::OpenMpTaskFinalBody>(body))
                                                              : std::nullopt;
+    const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
+                                                          : std::nullopt;
+    std::optional<OpenMpRange> range;
+    std::optional<ir::BlockId> done;
+    std::optional<ValueId> loop_immediate, loop_final;
+    std::optional<ast::OpenMpTaskloopControl> taskloop_control;
+    if (taskloop) {
+      const auto controls = child(body, taskloop->control);
+      taskloop_control = get<ast::OpenMpTaskloopControl>(controls);
+      if (taskloop_control->immediate.id != ast::NodeId::none)
+        loop_immediate = full_expression([&] { return rvalue(child(controls, taskloop_control->immediate)); });
+      if (taskloop_control->final.id != ast::NodeId::none)
+        loop_final = full_expression([&] { return rvalue(child(controls, taskloop_control->final)); });
+      const auto control = child(controls, taskloop_control->loop);
+      const auto loop = get<ast::OpenMpLoop>(control);
+      const auto bounds = child(control, loop.bounds);
+      const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+      const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+      const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
+      range = openmp_range(initial, bound, loop);
+      const auto submit = new_block();
+      done = new_block();
+      cond_br(openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count), edge(submit), edge(*done));
+      enter(submit);
+    }
     const auto shared = in_.seqs.elements(task.shared);
     const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
+    const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                      : std::vector<std::uint32_t>{};
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
-    const auto count = shared.size() + firstprivate.size();
+    const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
+    const auto count = prefix + shared.size() + firstprivate.size() + lastprivate.size() + reduction.has_value();
     push_scope();
     const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
                                       ir::Init::indeterminate);
     start_lifetime(storage);
     const auto environment = subobject(storage, ir::Step::elem, 0, opaque);
-    std::uint32_t i = 0;
+    std::uint32_t i = prefix;
     for (const auto local : shared) {
       if (!slots_[local]) unsupported(a, "an OpenMP task shared variable without storage");
       store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
@@ -2538,21 +2649,42 @@ class Gen {
       const auto original = *slots_[local];
       store(openmp_task_slot(environment, i++, original.type), load(original));
     }
+    if (!lastprivate.empty()) {
+      const auto wide = facts_.ptrdiff_type();
+      const auto end = arith(ast::BinaryOp::add, wide, range->first, range->count);
+      store(openmp_task_slot(environment, 2, wide), end);
+      for (const auto local : lastprivate) {
+        if (!slots_[local]) unsupported(a, "an OpenMP taskloop lastprivate variable without original storage");
+        store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+      }
+    }
+    if (reduction)
+      store(openmp_task_slot(environment, i, opaque), openmp_pointer(reduction->ptr, opaque_pointee));
     std::array<ValueId, 9> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
     std::size_t argument_count = 3;
-    if (final_body || in_.seqs.size(task.dependences) != 0) {
+    if (final_body || loop_immediate || loop_final || in_.seqs.size(task.dependences) != 0) {
       std::ranges::copy(openmp_dependence_arguments(a, task.dependences), args.begin() + argument_count);
       argument_count += 4;
     }
     if (final_body) {
       args[argument_count++] = full_expression([&] { return rvalue(child(body, final_body->condition)); });
       args[argument_count++] = int_constant(facts_.bool_type(), final_body->immediate);
+    } else if (loop_immediate || loop_final) {
+      const auto disabled = int_constant(facts_.bool_type(), 0);
+      args[argument_count++] = loop_final.value_or(disabled);
+      args[argument_count++] = loop_immediate.value_or(disabled);
     }
-    call_fn(task.submit, facts_.int_type(), std::span(args).first(argument_count), ImplicitObject::none, true);
+    const auto arguments = std::span(args).first(argument_count);
+    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, *range, environment, task.submit, arguments);
+    else call_fn(task.submit, facts_.int_type(), arguments, ImplicitObject::none, true);
     pop_scope();
+    if (done) {
+      br(*done);
+      enter(*done);
+    }
   }
 
   Place openmp_capture(Place environment, std::uint32_t index, ast::QualType type) {
@@ -2578,15 +2710,24 @@ class Gen {
     ValueId count;
   };
 
+  struct OpenMpInterval {
+    ValueId begin;
+    ValueId end;
+  };
+
+  void openmp_iteration_body(At statement, ir::BlockId next, ir::BlockId exit) {
+    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
+    substmt(statement);
+    loops_.pop_back();
+    if (live_) br(next);
+  }
+
   void openmp_iteration(At statement, Place index, ValueId iteration, ValueId first,
                         ir::BlockId next, ir::BlockId exit) {
     const auto wide = facts_.ptrdiff_type();
     const auto induction = arith(ast::BinaryOp::add, wide, first, iteration);
     store(index, pure(ir::Op::iconv, facts_.int_type(), {induction}));
-    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
-    substmt(statement);
-    loops_.pop_back();
-    if (live_) br(next);
+    openmp_iteration_body(statement, next, exit);
   }
 
   void openmp_iterations(At statement, Place index, ValueId begin, ValueId end, ValueId first) {
@@ -2667,6 +2808,56 @@ class Gen {
     return {first, pure(ir::Op::select, wide, {openmp_less(count, zero), zero, count})};
   }
 
+  OpenMpRange openmp_range(At control) {
+    const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+    const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
+    return openmp_range(initial, bound, loop);
+  }
+
+  void openmp_submit_taskloop(const ast::OpenMpTaskloopControl& control, OpenMpRange range,
+                              Place environment, ast::EntityId submit, std::span<const ValueId> arguments) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto request = control.requested_tasks ? int_constant(wide, control.requested_tasks)
+        : pure(ir::Op::iconv, wide, {*call_fn(control.threads, integer, {})});
+    const auto count = pure(ir::Op::select, wide, {openmp_less(range.count, request), range.count, request});
+    const auto length = arith(ast::BinaryOp::div, wide, range.count, count);
+    const auto remainder = arith(ast::BinaryOp::rem, wide, range.count, count);
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    const auto head = new_block({wide, wide});
+    const auto body = new_block();
+    const auto exit = new_block();
+    br(head, {zero, range.first});
+    enter(head);
+    const auto task_index = b_.param(head, 1);
+    const auto begin = b_.param(head, 2);
+    cond_br(openmp_less(task_index, count), edge(body), edge(exit));
+    enter(body);
+    const auto extra = pure(ir::Op::iconv, wide, {openmp_less(task_index, remainder)});
+    const auto chunk_length = arith(ast::BinaryOp::add, wide, length, extra);
+    const auto end = arith(ast::BinaryOp::add, wide, begin, chunk_length);
+    store(openmp_task_slot(environment, 0, wide), begin);
+    store(openmp_task_slot(environment, 1, wide), end);
+    call_fn(submit, integer, arguments, ImplicitObject::none, true);
+    br(head, {arith(ast::BinaryOp::add, wide, task_index, one), end});
+    enter(exit);
+  }
+
+  OpenMpInterval openmp_static_interval(ValueId groups, ValueId rank, ValueId threads) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto quotient = arith(ast::BinaryOp::div, wide, groups, threads);
+    const auto remainder = arith(ast::BinaryOp::rem, wide, groups, threads);
+    const auto extra = openmp_less(rank, remainder);
+    const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
+    const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
+    const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
+    return {begin, arith(ast::BinaryOp::add, wide, begin, length)};
+  }
+
   void openmp_partition(At body, Place index, OpenMpRange range, ValueId rank, ValueId threads,
                         const ast::OpenMpLoop& loop) {
     const auto wide = facts_.ptrdiff_type();
@@ -2677,25 +2868,22 @@ class Gen {
       openmp_cyclic_chunks(body, index, range, groups, rank, threads, loop);
       return;
     }
-    const auto quotient = arith(ast::BinaryOp::div, wide, groups, threads);
-    const auto remainder = arith(ast::BinaryOp::rem, wide, groups, threads);
-    const auto extra = openmp_less(rank, remainder);
-    const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
-    const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
-    const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
-    openmp_iteration_groups(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length), range, loop);
+    const auto interval = openmp_static_interval(groups, rank, threads);
+    openmp_iteration_groups(body, index, interval.begin, interval.end, range, loop);
   }
 
   void openmp_unroll(At a) {
     const auto unroll = get<ast::OpenMpUnroll>(a);
     const auto control = child(a, unroll.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto body = child(a, unroll.body);
     const auto wide = facts_.ptrdiff_type();
     push_scope();
-    const auto initial = full_expression([&] { return rvalue(child(control, loop.initial)); });
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
     const auto previous = slots_[loop.induction];
-    const auto index = openmp_int_slot(loop.induction);
+    const auto index = openmp_scalar_slot(loop.induction, facts_.int_type());
     if (unroll.full) {
       if (unroll.full_count != 0) {
         const auto first = pure(ir::Op::iconv, wide, {initial});
@@ -2707,7 +2895,7 @@ class Gen {
         }
       }
     } else {
-      const auto bound = full_expression([&] { return rvalue(child(control, loop.bound)); });
+      const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
       const auto range = openmp_range(initial, bound, loop);
       openmp_iteration_groups(body, index, int_constant(wide, 0), openmp_group_count(range.count, loop), range, loop);
     }
@@ -2715,45 +2903,152 @@ class Gen {
     pop_scope();
   }
 
-  void openmp_publish_lastprivate_index(Place original, OpenMpRange range, ValueId rank, ValueId threads,
-                                        const ast::OpenMpLoop& loop) {
+  ValueId openmp_lastprivate_selected(ValueId count, ValueId rank, ValueId threads, std::uint32_t chunk,
+                                      ast::OpenMpLastprivateIndex mode) {
     const auto wide = facts_.ptrdiff_type();
-    const auto count = range.count;
     rank = pure(ir::Op::iconv, wide, {rank});
     threads = pure(ir::Op::iconv, wide, {threads});
     const auto zero = int_constant(wide, 0);
     const auto one = int_constant(wide, 1);
     ValueId owner;
-    if (loop.chunk != 0) {
+    if (chunk != 0) {
       const auto last_iteration = arith(ast::BinaryOp::sub, wide, count, one);
-      const auto last_chunk = arith(ast::BinaryOp::div, wide, last_iteration, int_constant(wide, loop.chunk));
+      const auto last_chunk = arith(ast::BinaryOp::div, wide, last_iteration, int_constant(wide, chunk));
       owner = arith(ast::BinaryOp::rem, wide, last_chunk, threads);
     } else {
       const auto participating = pure(ir::Op::select, wide, {openmp_less(count, threads), count, threads});
       owner = arith(ast::BinaryOp::sub, wide, participating, one);
     }
-    const auto empty_owner = loop.lastprivate_index == ast::OpenMpLastprivateIndex::including_empty
+    const auto empty_owner = mode == ast::OpenMpLastprivateIndex::including_empty
                                  ? zero : int_constant(wide, -1);
     owner = pure(ir::Op::select, wide, {openmp_less(zero, count), owner, empty_owner});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner}, {std::to_underlying(ir::Pred::eq)});
+    return pure(ir::Op::icmp, facts_.bool_type(), {rank, owner}, {std::to_underlying(ir::Pred::eq)});
+  }
+
+  void openmp_store_final_index(Place original, OpenMpRange range) {
+    const auto final = arith(ast::BinaryOp::add, facts_.ptrdiff_type(), range.first, range.count);
+    store(original, pure(ir::Op::iconv, facts_.int_type(), {final}));
+  }
+
+  void openmp_publish_lastprivate_index(Place original, OpenMpRange range, ValueId rank, ValueId threads,
+                                        const ast::OpenMpLoop& loop) {
+    const auto selected = openmp_lastprivate_selected(range.count, rank, threads, loop.chunk, loop.lastprivate_index);
     const auto copy = new_block(), join = new_block();
     cond_br(selected, edge(copy), edge(join));
     enter(copy);
-    const auto final = arith(ast::BinaryOp::add, wide, range.first, count);
-    store(original, pure(ir::Op::iconv, facts_.int_type(), {final}));
+    openmp_store_final_index(original, range);
     br(join);
     enter(join);
+  }
+
+  ValueId openmp_collapsed_count(ValueId outer, ValueId inner) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    const auto divisor = pure(ir::Op::select, wide, {openmp_less(zero, outer), outer, one});
+    const auto limit = arith(ast::BinaryOp::div, wide, int_constant(wide, std::numeric_limits<std::int64_t>::max()),
+                             divisor);
+    const auto overflow = new_block(), valid = new_block();
+    cond_br(openmp_less(limit, inner), edge(overflow), edge(valid));
+    enter(overflow);
+    emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::explicit_trap));
+    live_ = false;
+    enter(valid);
+    return arith(ast::BinaryOp::mul, wide, outer, inner);
+  }
+
+  void openmp_collapsed_iterations(At statement, OpenMpInterval interval, OpenMpRange outer, OpenMpRange inner,
+                                   Place outer_index, Place inner_index) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
+    br(head, {interval.begin});
+    enter(head);
+    const auto iteration = b_.param(head, 1);
+    cond_br(openmp_less(iteration, interval.end), edge(body), edge(exit));
+    enter(body);
+    const auto row = arith(ast::BinaryOp::div, wide, iteration, inner.count);
+    const auto column = arith(ast::BinaryOp::rem, wide, iteration, inner.count);
+    const auto outer_value = arith(ast::BinaryOp::add, wide, outer.first, row);
+    const auto inner_value = arith(ast::BinaryOp::add, wide, inner.first, column);
+    store(outer_index, pure(ir::Op::iconv, integer, {outer_value}));
+    store(inner_index, pure(ir::Op::iconv, integer, {inner_value}));
+    openmp_iteration_body(statement, next, exit);
+    enter(next);
+    br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  void openmp_collapsed_copyout(ValueId selected, std::optional<Place> outer, OpenMpRange outer_range,
+                                std::optional<Place> inner, OpenMpRange inner_range) {
+    const auto copy = new_block(), join = new_block();
+    cond_br(selected, edge(copy), edge(join));
+    enter(copy);
+    if (outer) openmp_store_final_index(*outer, outer_range);
+    if (inner) {
+      // An empty outer loop never initializes the inner index in sequential execution.
+      const auto inner_copy = new_block();
+      cond_br(openmp_less(int_constant(facts_.ptrdiff_type(), 0), outer_range.count), edge(inner_copy), edge(join));
+      enter(inner_copy);
+      openmp_store_final_index(*inner, inner_range);
+    }
+    br(join);
+    enter(join);
+  }
+
+  void openmp_collapsed_workshare(At a, const ast::OpenMpWorkshare& directive, At control) {
+    const auto loops = get<ast::OpenMpCollapsedLoop>(control);
+    const auto outer_control = child(control, loops.outer);
+    const auto inner_control = child(control, loops.inner);
+    const auto outer_loop = get<ast::OpenMpLoop>(outer_control);
+    const auto inner_loop = get<ast::OpenMpLoop>(inner_control);
+    const auto integer = facts_.int_type();
+    const auto wide = facts_.ptrdiff_type();
+    push_scope();
+    const auto outer_range = openmp_range(outer_control);
+    const auto inner_range = openmp_range(inner_control);
+    const auto count = openmp_collapsed_count(outer_range.count, inner_range.count);
+    const auto rank = *call_fn(directive.rank, integer, {});
+    const auto threads = *call_fn(directive.threads, integer, {});
+    const auto outer_original = slots_[outer_loop.induction], inner_original = slots_[inner_loop.induction];
+    const auto outer_index = openmp_scalar_slot(outer_loop.induction, integer);
+    const auto inner_index = openmp_scalar_slot(inner_loop.induction, integer);
+    const auto private_locals = in_.seqs.elements(directive.private_locals);
+    std::vector<std::optional<Place>> enclosing;
+    enclosing.reserve(private_locals.size());
+    for (const auto local : private_locals) enclosing.push_back(slots_[local]);
+    openmp_bind_private(directive.private_locals);
+    const auto interval = openmp_static_interval(count, pure(ir::Op::iconv, wide, {rank}),
+                                                  pure(ir::Op::iconv, wide, {threads}));
+    openmp_collapsed_iterations(child(a, directive.body), interval, outer_range, inner_range, outer_index, inner_index);
+    const bool copy_outer = outer_loop.lastprivate_index != ast::OpenMpLastprivateIndex::none;
+    const bool copy_inner = inner_loop.lastprivate_index != ast::OpenMpLastprivateIndex::none;
+    if (copy_outer || copy_inner) {
+      if ((copy_outer && !outer_original) || (copy_inner && !inner_original))
+        unsupported(a, "an OpenMP lastprivate index without original storage");
+      const auto mode = copy_outer ? outer_loop.lastprivate_index : inner_loop.lastprivate_index;
+      const auto selected = openmp_lastprivate_selected(count, rank, threads, 0, mode);
+      openmp_collapsed_copyout(selected, copy_outer ? outer_original : std::nullopt, outer_range,
+                              copy_inner ? inner_original : std::nullopt, inner_range);
+    }
+    for (std::size_t i = 0; i < private_locals.size(); ++i) slots_[private_locals[i]] = enclosing[i];
+    slots_[outer_loop.induction] = outer_original;
+    slots_[inner_loop.induction] = inner_original;
+    pop_scope();
+    call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
   }
 
   void openmp_workshare(At a) {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
+    if (is<ast::OpenMpCollapsedLoop>(control)) {
+      openmp_collapsed_workshare(a, directive, control);
+      return;
+    }
     const auto loop = get<ast::OpenMpLoop>(control);
     const auto integer = facts_.int_type();
     push_scope();
-    const auto initial = full_expression([&] { return rvalue(child(control, loop.initial)); });
-    const auto bound = full_expression([&] { return rvalue(child(control, loop.bound)); });
-    const auto range = openmp_range(initial, bound, loop);
+    const auto range = openmp_range(control);
     const auto rank = *call_fn(directive.rank, integer, {});
     const auto threads = *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
@@ -2770,7 +3065,7 @@ class Gen {
     if (loop.has_reduction()) {
       original = slots_[loop.reduction];
       if (!original) unsupported(a, "an OpenMP reduction without original storage");
-      accumulator = openmp_int_slot(loop.reduction);
+      accumulator = openmp_scalar_slot(loop.reduction, original->type, loop.reduction_identity);
     }
     openmp_partition(child(a, directive.body), index, range, rank, threads, loop);
 
@@ -2788,17 +3083,21 @@ class Gen {
     slots_[loop.induction] = enclosing_index;
     pop_scope();
     if (partial) {
-      const ValueId args[] = {original->ptr, *partial};
-      call_fn(directive.completion, integer, args, ImplicitObject::none, true);
+      std::array<ValueId, 3> args{original->ptr, *partial};
+      const bool logical = loop.logical_reduction != ast::OpenMpLogicalReduction::none;
+      if (logical) {
+        const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+        args[2] = loop.logical_reduction == ast::OpenMpLogicalReduction::preserve_empty
+            ? openmp_less(zero, range.count) : int_constant(facts_.bool_type(), 1);
+      }
+      call_fn(directive.completion, integer, std::span(args).first(logical ? 3 : 2), ImplicitObject::none, true);
     } else if (directive.completion != ast::EntityId::none) {
       call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
     }
   }
 
-  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
-    const auto integer = facts_.int_type();
-    const auto rank = *call_fn(rank_query, integer, {});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, filter)},
+  void openmp_rank_body(At statement, ValueId rank, ValueId owner) {
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner},
                                {std::to_underlying(ir::Pred::eq)});
     const auto body = new_block(), join = new_block();
     cond_br(selected, edge(body), edge(join));
@@ -2808,11 +3107,57 @@ class Gen {
     enter(join);
   }
 
+  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(rank_query, integer, {});
+    openmp_rank_body(statement, rank, int_constant(integer, filter));
+  }
+
   void openmp_single(At a) {
     const auto single = get<ast::OpenMpSingle>(a);
     openmp_selected_thread(child(a, single.body), single.rank, 0);
     if (single.barrier != ast::EntityId::none)
       call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
+  }
+
+  void openmp_sections(At a) {
+    const auto sections = get<ast::OpenMpSections>(a);
+    const auto sequences = ast_.children(sections.sequences);
+    const auto integer = facts_.int_type();
+    push_scope();
+    const auto private_locals = in_.seqs.elements(sections.private_locals);
+    const auto firstprivate_locals = in_.seqs.elements(sections.firstprivate_locals);
+    std::vector<std::pair<std::uint32_t, std::optional<Place>>> enclosing;
+    enclosing.reserve(private_locals.size() + firstprivate_locals.size());
+    for (const auto local : private_locals) enclosing.emplace_back(local, slots_[local]);
+    openmp_bind_private(sections.private_locals);
+    for (const auto local : firstprivate_locals) {
+      const auto original = slots_[local];
+      if (!original) unsupported(a, "an OpenMP sections firstprivate item without original storage");
+      enclosing.emplace_back(local, original);
+      const auto object = begin_object(original->type, ir::Init::indeterminate);
+      store(object, load(*original));
+      start_lifetime(object);
+      slots_[local] = object;
+    }
+    if (!sequences.empty()) {
+      const auto rank = *call_fn(sections.rank, integer, {});
+      const auto threads = *call_fn(sections.threads, integer, {});
+      const auto zero = int_constant(integer, 0);
+      const auto one = int_constant(integer, 1);
+      ValueId owner = zero;
+      for (const auto sequence : sequences) {
+        openmp_rank_body(child(a, sequence), rank, owner);
+        const auto next = pure(ir::Op::add, integer, {owner, one});
+        const auto wrap = pure(ir::Op::icmp, facts_.bool_type(), {next, threads},
+                               {std::to_underlying(ir::Pred::eq)});
+        owner = pure(ir::Op::select, integer, {wrap, zero, next});
+      }
+    }
+    if (sections.barrier != ast::EntityId::none)
+      call_fn(sections.barrier, integer, {}, ImplicitObject::none, true);
+    for (const auto& [local, original] : enclosing) slots_[local] = original;
+    pop_scope();
   }
 
   void openmp_critical(At a) {
@@ -2828,10 +3173,28 @@ class Gen {
   void openmp_taskgroup(At a) {
     const auto group = get<ast::OpenMpTaskgroup>(a);
     const auto handle = *call_fn(group.enter, facts_.void_pointer_type(), {});
-    substmt(child(a, group.body));
-    if (!live_) return;
-    const ValueId argument[] = {handle};
-    call_fn(group.leave, facts_.int_type(), argument, ImplicitObject::none, true);
+    const auto integer = facts_.int_type();
+    std::optional<Place> accumulator;
+    if (group.reduction == ast::OpenMpLoop::no_reduction) {
+      substmt(child(a, group.body));
+    } else {
+      if (!slots_[group.reduction]) unsupported(a, "an OpenMP taskloop reduction without original storage");
+      push_scope();
+      accumulator = begin_object(integer, ir::Init::zero);
+      start_lifetime(*accumulator);
+      openmp_task(child(a, group.body), accumulator);
+    }
+    if (live_) {
+      const ValueId argument[] = {handle};
+      call_fn(group.leave, integer, argument, ImplicitObject::none, true);
+      if (accumulator) {
+        const auto original = *slots_[group.reduction];
+        const auto initial = load(original);
+        const auto contribution = load(*accumulator);
+        store(original, arith(ast::BinaryOp::add, integer, initial, contribution));
+      }
+    }
+    if (accumulator) pop_scope();
   }
 
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
@@ -2843,13 +3206,29 @@ class Gen {
     }
   }
 
-  Place openmp_int_slot(std::uint32_t local) {
-    const auto integer = facts_.int_type();
-    const auto place = begin_object(integer, ir::Init::indeterminate);
-    store(place, int_constant(integer, 0));
+  Place openmp_scalar_slot(std::uint32_t local, ast::QualType type, std::int32_t initial = 0) {
+    const auto place = begin_object(type, ir::Init::indeterminate);
+    store(place, int_constant(type, initial));
     start_lifetime(place);
     slots_[local] = place;
     return place;
+  }
+
+  void openmp_copy_taskloop_lastprivate(Place environment, std::uint32_t offset,
+                                       std::span<const std::uint32_t> locals,
+                                       ValueId end) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto last_end = load(openmp_task_slot(environment, 2, wide));
+    const auto is_last = pure(ir::Op::icmp, facts_.bool_type(), {end, last_end}, {std::to_underlying(ir::Pred::eq)});
+    const auto copy = new_block(), done = new_block();
+    cond_br(is_last, edge(copy), edge(done));
+    enter(copy);
+    for (const auto local : locals) {
+      const auto value = *slots_[local];
+      store(openmp_capture(environment, offset++, value.type), load(value));
+    }
+    br(done);
+    enter(done);
   }
 
   void openmp_worker(At a, std::uint32_t first) {
@@ -2859,9 +3238,15 @@ class Gen {
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
     if (is<ast::OpenMpTask>(region)) {
       const auto task = get<ast::OpenMpTask>(region);
-      openmp_bind_shared(environment, task.shared, 0);
+      auto body = child(region, task.body);
+      const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
+                                                            : std::nullopt;
+      const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                        : std::vector<std::uint32_t>{};
+      const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
+      openmp_bind_shared(environment, task.shared, prefix);
       openmp_bind_private(task.private_locals);
-      auto index = static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
+      auto index = prefix + static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
       for (const auto local : in_.seqs.elements(task.firstprivate_locals)) {
         const auto type = in_.seqs.at(fn_.body.locals, local).type;
         const auto object = begin_object(type, ir::Init::indeterminate);
@@ -2869,9 +3254,31 @@ class Gen {
         start_lifetime(object);
         slots_[local] = object;
       }
-      auto body = child(region, task.body);
-      if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
-      substmt(body);
+      if (taskloop) {
+        const auto controls = child(body, taskloop->control);
+        const auto loop = get<ast::OpenMpLoop>(child(controls, get<ast::OpenMpTaskloopControl>(controls).loop));
+        const auto wide = facts_.ptrdiff_type();
+        const auto induction = openmp_scalar_slot(loop.induction, integer);
+        std::optional<Place> partial;
+        if (taskloop->reduction != ast::OpenMpLoop::no_reduction)
+          partial = openmp_scalar_slot(taskloop->reduction, integer);
+        const auto begin = load(openmp_task_slot(environment, 0, wide));
+        const auto end = load(openmp_task_slot(environment, 1, wide));
+        openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
+        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, end);
+        if (partial) {
+          const auto accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()),
+                                                  integer);
+          const ValueId values[] = {accumulator.ptr, load(*partial)};
+          const ir::Ty result[] = {vty(integer)};
+          const std::uint64_t update[] = {word(integer), std::to_underlying(ir::Rmw::add),
+                                          std::to_underlying(ir::MemOrder::relaxed)};
+          stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator.type));
+        }
+      } else {
+        if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
+        substmt(body);
+      }
       if (live_) ret_(int_constant(integer, 0));
       return;
     }
@@ -2902,8 +3309,8 @@ class Gen {
     openmp_bind_shared(environment, directive.shared, 1);
     openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
-    if (loop.has_reduction()) reduction = openmp_int_slot(loop.reduction);
-    const auto index = openmp_int_slot(loop.induction);
+    if (loop.has_reduction()) reduction = openmp_scalar_slot(loop.reduction, integer);
+    const auto index = openmp_scalar_slot(loop.induction, integer);
     openmp_partition(child(region, directive.body), index, range, rank, threads, loop);
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }
@@ -3063,6 +3470,7 @@ class Gen {
     ir::BlockId from;
     std::vector<std::uint32_t> path;
     std::vector<std::vector<Ending>> scopes;
+    std::vector<Try> tries;
     uint32_t loc;
   };
   LabelInfo& label_info(ast::NameId n) {
@@ -3070,12 +3478,13 @@ class Gen {
     if (fresh) it->second.block = new_block();
     return it->second;
   }
-  void jump_scopes(At a, std::span<const std::uint32_t> path, std::span<const std::vector<Ending>> scopes, const LabelInfo& l) {
+  void jump_scopes(At a, std::span<const std::uint32_t> path, CleanupStack scopes,
+                   std::span<const Try> tries, const LabelInfo& l) {
     std::size_t k = 0;
     while (k < path.size() && k < l.path.size() && path[k] == l.path[k]) ++k;
     for (std::size_t i = scopes.size(); i-- > 0;)
       for (std::size_t j = scopes[i].size(); j-- > (i < k ? l.scopes[i].size() : 0);)
-        if (!scopes[i][j].obligation) end_lifetime(scopes[i][j]);
+        if (!scopes[i][j].obligation) end_scope_object(scopes, {}, tries, i, j);
     for (std::size_t i = 0; i < l.scopes.size(); ++i)
       for (std::size_t j = i < k ? scopes[i].size() : 0; j < l.scopes[i].size(); ++j)
         if (!l.scopes[i][j].obligation) begin_bypassed(a, l.scopes[i][j]);
@@ -3084,13 +3493,13 @@ class Gen {
     auto g = get<ast::Goto>(a);
     LabelInfo& l = label_info(g.label);
     if (l.placed) {
-      jump_scopes(a, scope_ids_, scopes_, l);
+      jump_scopes(a, scope_ids_, scopes_, tries_, l);
       br(l.block, {}, ir::bit(ir::Flag::not_constexpr));  // a goto is never constant ([expr.const])
       return;
     }
     ir::BlockId from = new_block();
     br(from, {}, ir::bit(ir::Flag::not_constexpr));
-    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, loc_});
+    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, tries_, loc_});
   }
   void label(At a) {
     auto s = get<ast::Label>(a);
@@ -3108,7 +3517,7 @@ class Gen {
       }
       enter(g->from);
       Position at(*this, g->loc);
-      jump_scopes(g->at, g->path, g->scopes, l);
+      jump_scopes(g->at, g->path, g->scopes, g->tries, l);
       br(l.block);
       g = gotos_.erase(g);
     }
@@ -4625,12 +5034,20 @@ class Gen {
   bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
   bool coroutine_function_ = false;
 
-  // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
-  // destructor would leave the others in an order no landing pad here expresses.
+  // A normal destructor can unwind to the earlier objects the closing level still owns.
+  // Without a cursor, this destruction has no model for that exceptional path yet.
   struct Cleaning {
     Gen& gen;
-    explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
-    ~Cleaning() { --gen.cleaning_; }
+    const NormalDestruction* previous;
+    bool unmodeled;
+    explicit Cleaning(Gen& g, const NormalDestruction* destruction = nullptr)
+        : gen(g), previous(std::exchange(g.normal_destruction_, destruction)), unmodeled(!destruction) {
+      gen.cleaning_ += unmodeled;
+    }
+    ~Cleaning() {
+      gen.cleaning_ -= unmodeled;
+      gen.normal_destruction_ = previous;
+    }
   };
   // Code whose partially built objects an exception would also have to destroy or release, and
   // that records no `Obligation` for them: a class array initialized element by element in a
@@ -4704,16 +5121,20 @@ class Gen {
   // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
   // [class.temporary]).
   // From a try block's: the levels opened inside it (`Try`).
+  static void append_pending(std::vector<Ending>& out, CleanupStack stack, std::size_t from,
+                             std::optional<std::size_t> last_count = {}) {
+    for (std::size_t i = from; i < stack.size(); ++i) {
+      std::span<const Ending> level = stack[i];
+      if (last_count && i + 1 == stack.size()) level = level.first(*last_count);
+      for (const Ending& e : level)
+        if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
+          out.push_back(e);
+    }
+  }
   std::vector<Ending> pending_cleanups(std::size_t scopes = 0, std::size_t temps = 0) const {
     std::vector<Ending> out;
-    auto add = [&](const std::vector<std::vector<Ending>>& stack, std::size_t from) {
-      for (std::size_t i = from; i < stack.size(); ++i)
-        for (const Ending& e : stack[i])
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
-            out.push_back(e);
-    };
-    add(scopes_, scopes);
-    add(temps_, temps);
+    append_pending(out, scopes_, scopes);
+    append_pending(out, temps_, temps);
     return out;
   }
   // Whether exceptional obligations are recorded: the frame has landing pads, or a try block's
@@ -4724,7 +5145,10 @@ class Gen {
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
-    if (may_throw && !tries_.empty()) {
+    if (!may_throw) return std::nullopt;
+    if (in_unwind_cleanup_) return terminate_pad(/*match_all=*/true);
+    if (normal_destruction_) return destruction_unwind(*normal_destruction_);
+    if (!tries_.empty()) {
       const Try& t = tries_.back();
       if (handler_init_terminate_pad_ == t.dispatch) {
         // In particular, leave any temporary used as a constructor argument alive.
@@ -4738,7 +5162,7 @@ class Gen {
       handled_ = true;
       return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
     }
-    if (!unwinding_ || !may_throw) return std::nullopt;
+    if (!unwinding_) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
       return std::nullopt;
@@ -4746,6 +5170,40 @@ class Gen {
     const auto pending = pending_cleanups();
     if (pending.empty()) return std::nullopt;
     return landing_pad(pending, resume_pad());
+  }
+
+  std::optional<ir::BlockId> destruction_unwind(const NormalDestruction& destruction) {
+    const CleanupCursor& cursor = destruction.cursor;
+    const Try* target = nullptr;
+    for (const Try& t : cursor.tries | std::views::reverse) {
+      if (cursor.temporary ? cursor.temps.size() > t.temps : cursor.scopes.size() > t.scopes) {
+        target = &t;
+        break;
+      }
+    }
+    if (!target && !unwinding_) return std::nullopt;
+    if (cleaning_ || unmodeled_) {
+      if (target)
+        throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
+      unwind_incomplete_ = true;
+      return std::nullopt;
+    }
+    if (target) handled_ = true;
+    if (target && handler_init_terminate_pad_ == target->dispatch) return target->dispatch;
+    std::vector<Ending> pending;
+    // GCC destroys the abandoned result after the remaining objects. The draft destroys it
+    // first, following reverse order of construction ([except.ctor]/2).
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::gcc) pending.push_back(*abandoned_result_);
+    const std::optional<std::size_t> last = cursor.index;
+    append_pending(pending, cursor.scopes, target ? target->scopes : 0, cursor.temporary ? std::nullopt : last);
+    append_pending(pending, cursor.temps, target ? target->temps : 0, cursor.temporary ? last : std::nullopt);
+    if (!target && pending.empty() && destruction.subobjects.empty() && !abandoned_result_ && !completed_local_)
+      return std::nullopt;
+    if (destruction.storage) pending.push_back(*destruction.storage);
+    pending.insert(pending.end(), destruction.subobjects.begin(), destruction.subobjects.end());
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::spec) pending.push_back(*abandoned_result_);
+    if (completed_local_) pending.push_back(*completed_local_);
+    return landing_pad(pending, target ? target->dispatch : resume_pad());
   }
 
   // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
@@ -4771,6 +5229,7 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
+    const bool saved_unwind_cleanup = std::exchange(in_unwind_cleanup_, true);
     if (newest.free_exception) {
       const ValueId storage[] = {newest.place.ptr};
       stateful(ir::Op::exc__free, {}, storage);
@@ -4780,6 +5239,7 @@ class Gen {
       destroy(newest.place, newest.destructor);
     } else if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
     else end_lifetime(newest);
+    in_unwind_cleanup_ = saved_unwind_cleanup;
     br(rest, {exception});
     block_ = saved_block;
     state_ = saved_state;
@@ -5469,6 +5929,8 @@ class Gen {
   std::optional<Coroutine> coroutine_;
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
+  std::optional<Ending> abandoned_result_;  // a completed result while its return still cleans up
+  std::optional<Ending> completed_local_;    // completed just before its initializer's temporary cleanup
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
   bool selecting_initializer_ = false;      // class initializer selection and its cleanup
@@ -5484,15 +5946,12 @@ class Gen {
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
   bool catching_ = false;                    // try blocks get handlers (`FunctionInput::catches`)
   bool handled_ = false;                     // and a call or throw unwinds to one
-  // An open try block: its handler's block, and the scope and temporary levels opened inside it.
-  struct Try {
-    ir::BlockId dispatch;
-    std::size_t scopes = 0, temps = 0;
-  };
   std::vector<Try> tries_;
   bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
+  const NormalDestruction* normal_destruction_ = nullptr;
+  bool in_unwind_cleanup_ = false;
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
   std::uint32_t obligations_ = 0;            // the last `Obligation` entry's id
   std::map<std::vector<PadKey>, ir::BlockId> pads_;

@@ -2326,6 +2326,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const auto visit = [&](this auto&& self, const ast::Red& node) -> void {
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
+      if (node.is<ast::OpenMpTaskyield>()) declare_runtime(node.get<ast::OpenMpTaskyield>().runtime);
+      if (node.is<ast::OpenMpTaskloopControl>()) declare_runtime(node.get<ast::OpenMpTaskloopControl>().threads);
       if (node.is<ast::OpenMpTaskgroup>()) {
         const auto taskgroup = node.get<ast::OpenMpTaskgroup>();
         declare_runtime(taskgroup.enter);
@@ -2339,6 +2341,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
+      }
+      if (node.is<ast::OpenMpSections>()) {
+        const auto sections = node.get<ast::OpenMpSections>();
+        for (const auto entity : {sections.rank, sections.threads, sections.barrier}) declare_runtime(entity);
       }
       if (node.is<ast::OpenMpMasked>()) declare_runtime(node.get<ast::OpenMpMasked>().rank);
       if (node.is<ast::OpenMpCritical>()) {
@@ -3693,16 +3699,18 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
       // Its throw-expressions unwind to its landing pads (#2162).
-      if (f.unwind_cleanups)
+      if (f.unwind_cleanups) {
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
                                          described_exception_classes);
+        // A second exception from a cleanup terminates even without a written handler.
+        if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
+        if (tu.catch_runtime->terminate == EntityId::none) tu.catch_runtime->terminate = runtime.terminate();
+        f.terminate = tu.catch_runtime->terminate;
+      }
       // Its try blocks' handlers and its `throw;` use the handler runtime (#2184).
       if (f.unwind_cleanups && handles_exceptions(ins, f)) {
         f.catches = true;
-        if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
         if (tu.catch_runtime->rethrow == EntityId::none) tu.catch_runtime->rethrow = runtime.rethrow();
-        if (tu.catch_runtime->terminate == EntityId::none) tu.catch_runtime->terminate = runtime.terminate();
-        f.terminate = tu.catch_runtime->terminate;
         certify_handlers(world, tu, f, runtime, uncertain_layouts, described_exception_classes);
       }
     }

@@ -1737,8 +1737,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads. A throwing destructor while other objects end is
-  refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
+  could throw is generated without pads. When a destructor throws on a normal exit, its pad
+  ends the objects still live in the protected region, including array elements and subobjects.
+  If a destructor throws during unwinding, its pad calls `std::terminate` (#2162).
+  The draft return-cleanup test observes the completed result's destruction separately from its
+  surrounding locals and temporaries, with GCC and Clang behavior recorded in `docs/compatibility.toml`.
+  A rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
   described is below (#1931). arm64 Darwin has the same pads, throw-expressions, class
@@ -3470,20 +3474,21 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   implicit object, including in a lambda that captures `this`. [#219](https://github.com/yrashk/ycxx/issues/219)
 - Tests: `tests/own/operators` and `tests/own/headers`.
 
-## Cooked user-defined literals (#289, #2202)
+## User-defined literals (#289, #2202, #3227)
 
 - A literal operator name has its own lookup spelling derived from the suffix identifier
   ([over.literal]). Compact and deprecated separated spellings name the same function.
-- An integer user-defined literal uses ordinary unqualified lookup at its point of use. When
-  the visible set contains an operator with an `unsigned long long` parameter, the existing
-  integer conversion rules build the argument and ordinary overload resolution builds the
-  call ([lex.ext], [lex.icon]). The call can run or be evaluated as a constant expression.
+- A numeric user-defined literal uses ordinary unqualified lookup at its point of use.
+  A matching `unsigned long long` or `long double` operator takes the cooked argument.
+  The raw `const char*` form receives the original numeric spelling up to the suffix,
+  including digit separators and exponent signs. The call can run or be evaluated as a
+  constant expression ([lex.ext], #3227).
 - A cooked string literal uses ordinary unqualified lookup at the literal and supplies its
   decoded array and the target's `size_t` code-unit count. The count excludes the final null
   terminator and includes embedded nulls. The operator can return a record in constant
   evaluation, including as an element's initializer in a namespace-scope array (#2202).
 - The Itanium mangler emits the `li` operator code followed by the suffix's source-name.
-  Tests in `tests/own/cooked-literals` cover lookup, integer forms, rejection, and a peer object.
+  Tests in `tests/own/cooked-literals` cover lookup, numeric and string forms, rejection, and a peer object.
 - #289 tracks the remaining literal call forms, including string literal operator template selection.
 
 ## Object model, step 1: classes by value (#116, 2026-11-18)

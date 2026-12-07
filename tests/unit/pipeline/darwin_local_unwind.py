@@ -142,7 +142,8 @@ def main():
         # The local cleanups' landing pads, throw-expressions and handlers (#1930): the Linux
         # scenarios, linked with the same native peers. The peer compiler's own build of each part
         # is the oracle for the destruction order.
-        parts = (('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
+        parts = (('throwing_destructor', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'),
+                 ('obligations', 'obligations_peer.cpp'),
                  ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'), ('frames', 'frames_peer.cpp'),
                  ('class_throws', 'class_throws_peer.cpp'))
         for part, _ in parts:
@@ -169,6 +170,25 @@ def main():
             run(*native, '-O2', sources / 'terminating_peer.cpp', 'terminating.o', '-o', 'terminating')
             result = subprocess.run(['./terminating'], cwd=scope, env=env, capture_output=True, timeout=30)
             assert result.returncode == -signal.SIGABRT, result
+
+        tests = sources.parents[2]
+        cleanup_fixtures = (
+            'draft/except/except.ctor-1.run.cpp',
+            'draft/except/except.pre-2.run.cpp',
+            'draft/expr/expr.call-3.run.cpp',
+            'own/block-try-catch/destructor-during-unwind.run.cpp',
+            'own/block-try-catch/destructor-scope-exit.run.cpp',
+        )
+        for fixture in cleanup_fixtures:
+            obj = f'{Path(fixture).stem}.o'
+            compile(tests / fixture, obj)
+            image = Image(scope / obj, kind=1)
+            assert (b'__TEXT', b'__gcc_except_tab') in image.sections, fixture
+            assert '___cxa_begin_catch' in {name for name, _, _, _ in image.symbols}, fixture
+            # PARITY: #72. Test the handler's runtime semantics through the system linker.
+            if host:
+                run(host[0], obj, '-o', 'cleanup-fixture')
+                run('./cleanup-fixture')
 
 
 if __name__ == '__main__':

@@ -538,17 +538,29 @@ struct For {
 };
 
 enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty };
+
+struct OpenMpLoopBounds {
+  Child initial;
+  Child bound;
+};
+
+struct OpenMpCollapsedLoop {
+  Child outer;
+  Child inner;
+};
 
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
-  Child initial;
-  Child bound;
+  Child bounds;
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  std::int32_t reduction_identity;
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
@@ -581,6 +593,15 @@ struct OpenMpUnroll {
 struct OpenMpSingle {
   Child body;
   EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpSections {
+  ChildList sequences;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId rank;
+  EntityId threads;
   EntityId barrier = EntityId::none;
 };
 
@@ -638,10 +659,30 @@ struct OpenMpTaskwait {
   SeqId<OpenMpDependence> dependences;
 };
 
+struct OpenMpTaskyield {
+  EntityId runtime;
+};
+
+struct OpenMpTaskloopControl {
+  Child loop;
+  Child immediate;
+  Child final;
+  EntityId threads;
+  u32 requested_tasks;
+};
+
+struct OpenMpTaskloopBody {
+  Child control;
+  Child body;
+  SeqId<u32> lastprivate_locals;
+  u32 reduction = OpenMpLoop::no_reduction;
+};
+
 struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
+  u32 reduction = OpenMpLoop::no_reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -948,7 +989,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody>;
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
+                          OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

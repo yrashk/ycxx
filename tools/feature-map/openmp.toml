@@ -58,6 +58,28 @@ coverage_tests = [
     "own/openmp/standalone-worksharing.run.cpp",
     "own/openmp/static-chunks.run.cpp",
     "own/openmp/worksharing-no-reduction.run.cpp",
+    "own/openmp/loop-default-parallel.run.cpp",
+    "own/openmp/loop-order-atomic.run.cpp",
+    "own/openmp/loop-orphan-bind-parallel.run.cpp",
+    "own/openmp/sections-empty-spec.run.cpp",
+    "own/openmp/sections-leading-alias-clang.run.cpp",
+    "own/openmp/sections-nowait.run.cpp",
+    "own/openmp/sections-structured.run.cpp",
+    "own/openmp/sections-unbraced-gcc.run.cpp",
+    "own/openmp/sections-unbraced-spec.run.cpp",
+    "own/openmp/loop-collapse-empty-clang.run.cpp",
+    "own/openmp/loop-collapse-empty-gcc.run.cpp",
+    "own/openmp/loop-collapse-empty-spec.run.cpp",
+    "own/openmp/loop-collapse-lastprivate-duplicates-clang.run.cpp",
+    "own/openmp/loop-collapse-parentheses-and-clauses.run.cpp",
+    "own/openmp/loop-collapse-rectangular.run.cpp",
+    "own/openmp/loop-collapse-single-index-clang.run.cpp",
+    "own/openmp/loop-collapse-single-index-gcc.run.cpp",
+    "own/openmp/loop-collapse-single-index-spec.run.cpp",
+    "own/openmp/for-order-concurrent.run.cpp",
+    "own/openmp/for-order-atomic.run.cpp",
+    "own/openmp/for-order-atomic-clang.run.cpp",
+    "own/openmp/for-order-runtime-call-clang.run.cpp",
 ]
 
 [[feature]]
@@ -67,7 +89,7 @@ group = "execution"
 status = "partial"
 note = "Tied explicit tasks, scalar captures, direct-child taskwait, and team-barrier completion."
 issues = [2829, 2840, 2842, 3128]
-coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp", "own/openmp/taskgroup-descendants.run.cpp", "own/openmp/taskgroup-nested.run.cpp", "own/openmp/task-depend-chain.run.cpp", "own/openmp/task-depend-locators.run.cpp", "own/openmp/taskwait-depend-lists.run.cpp", "own/openmp/taskwait-depend-orders.run.cpp", "own/openmp/task-if-depend.run.cpp", "own/openmp/task-if-literals.run.cpp", "own/openmp/task-final-bare.run.cpp", "own/openmp/task-final-condition-capture.run.cpp", "own/openmp/task-final-included.run.cpp", "own/openmp/task-final-parallel.run.cpp", "own/openmp/task-final-state.run.cpp", "own/openmp/task-final-serialized-clang.run.cpp", "own/openmp/task-final-serialized-gcc.run.cpp", "own/openmp/task-final-serialized-spec.run.cpp"]
+coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp", "own/openmp/taskgroup-descendants.run.cpp", "own/openmp/taskgroup-nested.run.cpp", "own/openmp/task-depend-chain.run.cpp", "own/openmp/task-depend-locators.run.cpp", "own/openmp/taskwait-depend-lists.run.cpp", "own/openmp/taskwait-depend-orders.run.cpp", "own/openmp/task-if-depend.run.cpp", "own/openmp/task-if-literals.run.cpp", "own/openmp/task-final-bare.run.cpp", "own/openmp/task-final-condition-capture.run.cpp", "own/openmp/task-final-included.run.cpp", "own/openmp/task-final-parallel.run.cpp", "own/openmp/task-final-state.run.cpp", "own/openmp/task-final-serialized-clang.run.cpp", "own/openmp/task-final-serialized-gcc.run.cpp", "own/openmp/task-final-serialized-spec.run.cpp", "own/openmp/taskyield.run.cpp", "own/openmp/taskloop-canonical-bound-captures.run.cpp", "own/openmp/taskloop-initial-thread.run.cpp", "own/openmp/taskloop-parallel-snapshots.run.cpp", "own/openmp/taskloop-signed-endpoints.run.cpp", "own/openmp/taskloop-condition.run.cpp", "own/openmp/taskloop-condition-bare-final-spec.run.cpp", "own/openmp/taskloop-reduction-add.run.cpp"]
 
 [[feature]]
 id = "simd"
@@ -112,6 +134,14 @@ coverage_tests = [
     "own/openmp/parallel-firstprivate.run.cpp",
     "own/openmp/parallel-floating-private.run.cpp",
     "own/openmp/worksharing-private.run.cpp",
+    "own/openmp/sections-data.run.cpp",
+    "own/openmp/sections-firstprivate-bound-spec.run.cpp",
+    "own/openmp/sections-firstprivate-duplicate-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-duplicate-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-gcc.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-spec.run.cpp",
+    "own/openmp/taskloop-lastprivate.run.cpp",
 ]
 
 [[feature]]
@@ -129,6 +159,15 @@ coverage_tests = [
     "own/openmp/worksharing-reduction-private.run.cpp",
     "own/openmp/worksharing-reduction-reference.run.cpp",
     "own/openmp/worksharing-reduction-shared.run.cpp",
+    "own/openmp/for-signed-int-reductions.run.cpp",
+    "own/openmp/loop-signed-int-reductions.run.cpp",
+    "own/openmp/empty-char-logical-clang.run.cpp",
+    "own/openmp/empty-char-logical-gcc.run.cpp",
+    "own/openmp/empty-char-logical-spec.run.cpp",
+    "own/openmp/for-alternative-reduction-tokens.run.cpp",
+    "own/openmp/for-bit-logical-reductions.run.cpp",
+    "own/openmp/loop-bit-logical-reductions.run.cpp",
+    "own/openmp/legacy-subtract-gcc.run.cpp",
 ]
 
 [[feature]]
@@ -146,7 +185,7 @@ group = "synchronization"
 status = "partial"
 note = "Binding-team barriers and list-free memory fences."
 issues = [2748, 2828, 2866]
-coverage_tests = ["own/openmp/barrier.run.cpp", "own/openmp/flush-publication.run.cpp"]
+coverage_tests = ["own/openmp/barrier.run.cpp", "own/openmp/flush-publication.run.cpp", "own/openmp/flush-list-publication.run.cpp"]
 
 [[feature]]
 id = "atomics"
@@ -164,6 +203,7 @@ coverage_tests = [
     "own/openmp/atomic-hint.run.cpp",
     "own/openmp/atomic-read-write.run.cpp",
     "own/openmp/atomic-update.run.cpp",
+    "own/openmp/atomic-default-namespace.run.cpp",
 ]
 
 [[feature]]
@@ -196,7 +236,7 @@ group = "runtime"
 status = "partial"
 note = "Team inquiries, thread limits, dynamic adjustment, and wall-clock timing."
 issues = [2741, 2747, 2806, 3124]
-coverage_tests = ["own/openmp/team-controls.run.cpp", "own/openmp/team-dynamic.run.cpp", "own/openmp/wall-clock.run.cpp"]
+coverage_tests = ["own/openmp/team-controls.run.cpp", "own/openmp/team-dynamic.run.cpp", "own/openmp/wall-clock.run.cpp", "own/openmp/in-explicit-task-serialized-clang.run.cpp", "own/openmp/in-explicit-task-serialized-gcc.run.cpp", "own/openmp/in-explicit-task-serialized-spec.run.cpp", "own/openmp/in-explicit-task.run.cpp"]
 
 [[feature]]
 id = "tools"
