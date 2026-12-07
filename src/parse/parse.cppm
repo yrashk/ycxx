@@ -107,12 +107,12 @@ class Program {
 public:
   struct Index;
   // The source configuration supplies the instantiation limit and language modes.
-  // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
+  // `index`, when given, describes the same inputs and compatibility mode (#947).
   Program(sema::World& w, const pp::Region& r, const items::Items& its, const pp::Config& config = {},
           std::shared_ptr<const Index> index = nullptr)
       : instantiation_limit(config.template_depth), exceptions_enabled_(config.exceptions_enabled),
         rtti_enabled_(config.rtti_enabled), compatibility_(config.compatibility), w_(&w), r_(&r),
-        view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its)) {
+        view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its, config.compatibility)) {
     w.install_builtin_classes(classes_);
     may_have_virtual_layouts_ = classes_.has_virtual_layouts() || ix_->says_virtual;
   }
@@ -187,6 +187,7 @@ public:
     // A namespace definition's components' namespaces, as declared and for lookup, by name
     // (`namespace a::b` declares `a` in the enclosing namespace and `b` in `a`).
     std::map<u32, std::vector<std::pair<std::string, std::string>>> name_scopes;
+    std::set<std::pair<u32, u32>> ambiguous_namespace_names;  // item and name indices
     std::vector<std::string> inner_of;  // by namespace definition item: the namespace
     std::vector<bool> in_class;         // by item
     std::map<std::string, std::vector<InlineNamespace>> inline_namespaces;  // by enclosing namespace
@@ -214,7 +215,8 @@ public:
   // Each item's namespace, from the namespace definitions that enclose it; and the using-
   // directives and aliases at namespace scope, whose targets are resolved when their items are
   // analysed.
-  static std::shared_ptr<const Index> make_index(sema::World& w, const pp::Region& r, const items::Items& items) {
+  static std::shared_ptr<const Index> make_index(sema::World& w, const pp::Region& r, const items::Items& items,
+                                                  ast::Compatibility compatibility) {
     auto out = std::make_shared<Index>();
     Index& x = *out;
     for (const items::Item& it : items.items) {
@@ -233,6 +235,31 @@ public:
     x.in_class.assign(its.size(), false);
     x.inner_of.assign(its.size(), "");
     x.namespace_visibility.assign(its.size(), ast::GnuVisibility::none);
+    const auto child_path = [](const std::string& parent, const std::string& name) {
+      return parent.empty() ? name : parent + "::" + name;
+    };
+    // [namespace.def.general]/2, /7: extend the existing namespace in the transitive inline
+    // namespace set. Only definitions already entered in the index participate in this search.
+    const auto extension = [&](const std::string& parent, const std::string& name) -> std::optional<std::string> {
+      if (!x.inline_namespaces.contains(parent)) return child_path(parent, name);
+      std::vector<const std::string*> scopes{&parent};
+      std::string found;
+      for (std::size_t i = 0; i < scopes.size(); ++i) {
+        auto path = child_path(*scopes[i], name);
+        if (x.first_definitions.contains(path)) {
+          if (!found.empty()) {
+            // Clang handles multiple matches as a direct definition in the enclosing scope (#3126).
+            if (compatibility == ast::Compatibility::clang) return child_path(parent, name);
+            return std::nullopt;
+          }
+          found = std::move(path);
+        }
+        if (auto children = x.inline_namespaces.find(*scopes[i]); children != x.inline_namespaces.end())
+          for (const InlineNamespace& child : children->second) scopes.push_back(&child.path);
+      }
+      if (found.empty()) return child_path(parent, name);
+      return found;
+    };
     for (u32 k = 0; k < its.size(); ++k) {  // preorder: a parent comes first
       u32 p = its[k].parent;
       if (p != items::none) {
@@ -287,10 +314,17 @@ public:
       bool anonymous = names.empty();
       if (anonymous) names.push_back({"(anonymous)", true});
       x.inner_of[k] = x.ns_of[k];
-      for (const auto& [n, inl] : names) {
-        const std::string parent = x.inner_of[k];
+      for (u32 i = 0; i < names.size(); ++i) {
+        const auto& [n, inl] = names[i];
+        const std::string enclosing = x.inner_of[k];
+        auto path = anonymous ? std::optional(child_path(enclosing, n)) : extension(enclosing, n);
+        if (!path) {
+          x.ambiguous_namespace_names.emplace(k, i);
+          path = child_path(enclosing, n);
+        }
+        const std::string parent = parent_of(*path);
         if (!anonymous) x.name_scopes[k].push_back({parent, ""});  // its lookup scope is set below
-        x.inner_of[k] += (x.inner_of[k].empty() ? "" : "::") + n;
+        x.inner_of[k] = std::move(*path);
         if (!anonymous) x.first_definitions.try_emplace(x.inner_of[k], k);
         // An unnamed namespace is transparent to ordinary lookup even without `inline`.
         // Only explicitly inline namespaces form the set used by ADL.

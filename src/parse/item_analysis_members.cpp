@@ -719,17 +719,21 @@ auto ItemAnalysis::namespace_definition() -> void {
       s_.diag(it_->names.front().offset, Diag::conflicting_declaration, name);
       return bad();
     }
-  // `namespace a::b`: one declaration of each namespace it names ([namespace.def]/2); a later
-  // component names nothing else in the namespace before it either.
-  std::string path = p_->ns_of(k_);
-  for (const items::DeclName& n : it_->names) {
-    if (&n != &it_->names.front())
-      for (DeclId p : p_->declared_in(n.name, path, k_, false, true))
+  // Each component declares or extends a namespace in its indexed target scope.
+  for (u32 i = 0; i < it_->names.size(); ++i) {
+    const items::DeclName& n = it_->names[i];
+    if (p_->ix_->ambiguous_namespace_names.contains({k_, i})) {
+      s_.diag(n.offset, Diag::ambiguous_name, p_->world().ins.names.intern(n.name));
+      return bad();
+    }
+    const auto& parent = p_->name_ns(k_, i);
+    if (i != 0)
+      for (DeclId p : p_->declared_in(n.name, parent, k_, false, true))
         if (auto ds = p_->decl_sema(p); ds && ds->entity != EntityId::none && ds->kind != ast::DeclKind::namespace_) {
           s_.diag(n.offset, Diag::conflicting_declaration, p_->world().ins.names.intern(n.name));
           return bad();
         }
-    path += (path.empty() ? "" : "::") + n.name;
+    const std::string path = parent.empty() ? n.name : parent + "::" + n.name;
     if (p_->reopened_as_inline(path, k_)) {
       s_.diag(n.offset, Diag::namespace_reopened_inline, p_->world().ins.names.intern(n.name));
       return bad();

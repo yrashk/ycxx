@@ -1,0 +1,18 @@
+// Removing inline changes the target scope of the later namespace definition.
+--- main.cpp
+#include "declarations.hpp"
+namespace api { namespace detail { using api::detail::value; } }
+--- declarations.hpp
+namespace api { inline namespace version { namespace detail { inline constexpr int value = 42; } } }
+=== edit
+--- main.cpp
+#include "declarations.hpp"
+namespace api { namespace detail { using api::detail::value; } } //! error
+--- declarations.hpp
+namespace api { namespace version { namespace detail { inline constexpr int value = 42; } } }
+=== edit
+--- main.cpp
+#include "declarations.hpp"
+namespace api { namespace detail { using api::detail::value; } }
+--- declarations.hpp
+namespace api { inline namespace version { namespace detail { inline constexpr int value = 42; } } }
