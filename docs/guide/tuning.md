@@ -132,7 +132,8 @@ application, rejection, ambiguity, shadowing, and exhausted match budgets. Each 
 reports its `loadStatuses`, including `eligible`, `stale_compiler`, `target_mismatch`,
 `unsupported_target`, `baseline_mismatch`, and `compiler_unavailable`. Request-level
 statuses appear in `profileStatuses`. The coverage command accepts `-` to read
-standard input. For the decision, reason, and byte counts on individual units, read the
+standard input. For combined traces, each rule's `byTarget` counts show where it
+loaded and applied. For the decision, reason, and byte counts on individual units, read the
 `tuning_result=` JSON payload in the `TuningDecision` event's `value`.
 
 Coverage counts events present in the trace. Use `YCXX_NO_DAEMON=1` when measuring a whole

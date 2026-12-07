@@ -949,6 +949,7 @@ struct TuningDecision {
     std::uint32_t saved_bytes = 0;
     std::uint32_t rewritten_nodes = 0;
     std::optional<Fp128> rewritten_unit = std::nullopt;
+    obj::target target = obj::target::x86_64_linux;
   };
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
   static std::string show(const Value& value);
@@ -1976,6 +1977,7 @@ std::string TuningDecision::show(const Value& v) {
   auto result = json::dump(json::Object{
       {"decision", std::string(contract.decision)}, {"strategy", std::string(contract.strategy_name)},
       {"phase", std::string(contract.phase)}, {"input", std::string(contract.input)},
+      {"target", std::string(source_target(v.target).triple)},
       {"outcome", std::string(outcome)}, {"reason", v.reason}, {"rules", json::to_json(v.matches)},
       {"shadowed", json::to_json(v.shadowed)}, {"budgetExhausted", json::to_json(v.budget_exhausted)},
       {"fusedPairs", v.fused_pairs}, {"shortenedConstants", v.shortened_constants},
@@ -2732,6 +2734,7 @@ engine::query_task<TuningDecision::Value> TuningDecision::run(engine::Ctx& cx, K
   const auto& function = universe().units->at(key.unit).body.f;
   const auto& rules = universe().tuning->at(key.profile);
   Value out;
+  out.target = key.target;
   out.contract = std::ranges::find(tuning_contracts, key.point, &TuningContract::point) - tuning_contracts.begin();
   std::vector<std::string> exact, patterns;
   auto exact_contract = out.contract, pattern_contract = out.contract;

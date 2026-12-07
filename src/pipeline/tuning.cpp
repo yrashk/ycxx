@@ -43,8 +43,8 @@ bool integer(const Json& v, double lo, double hi) {
   return n && *n >= lo && *n <= hi && std::floor(*n) == *n;
 }
 
-bool identifier(std::string_view id) {
-  return !id.empty() && id.size() <= 96 &&
+bool identifier(std::string_view id, std::size_t max_length = 96) {
+  return !id.empty() && id.size() <= max_length &&
          id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == id.npos;
 }
 
@@ -158,6 +158,13 @@ std::expected<std::string, TuningError> normalize_graph(Json graph) {
           return integer(filter, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max());
         })) return bad;
   if (!std::ranges::all_of(*graph["typeTable"]->array(), &Json::is_null)) return bad;
+  if (const auto index = static_cast<std::uint32_t>(*graph["indirectResult"]->number()); index != 0) {
+    const auto* args = (*graph["blocks"]->array())[0]["args"];
+    const auto* entry = args ? args->array() : nullptr;
+    if (!entry || index >= entry->size() || string((*entry)[index]["type"]) != "ptr")
+      return error("the indirect result must name a pointer parameter of the entry block",
+                   "/indirectResult", *graph["indirectResult"]);
+  }
 
   Names blocks, values;
   std::vector<std::pair<Json*, std::string>> nodes;
@@ -552,7 +559,16 @@ std::expected<std::string, std::string> summarize_tuning_trace(std::istream& tra
     std::uint32_t applied = 0, rejected = 0, ambiguous = 0, shadowed = 0, exhausted = 0;
     std::map<std::string, std::uint32_t> loads;
   };
-  std::map<std::string, Counts> rules;
+  struct RuleCounts {
+    Counts all;
+    std::map<std::string, Counts> by_target;
+  };
+  std::map<std::string, RuleCounts> rules;
+  const auto record = [&](std::string_view id, std::string_view target, auto update) {
+    auto& count = rules[std::string(id)];
+    update(count.all);
+    if (!target.empty()) update(count.by_target[std::string(target)]);
+  };
   std::map<std::string, std::uint32_t> profile_statuses;
   std::uint32_t decisions = 0, no_match = 0;
   std::string line;
@@ -581,12 +597,14 @@ std::expected<std::string, std::string> summarize_tuning_trace(std::istream& tra
     const auto data = json::parse_strict(value.substr(0, value.find('\n')));
     const auto bad = std::unexpected(std::format("invalid tuning trace payload at line {}", position));
     if (!data) return bad;
+    const auto target = kind == "CompilerTuning" ? string((*event)["key"]) : string((*data)["target"]);
+    if (!target.empty() && !identifier(target, 128)) return bad;
     const auto read_rules = [&](const Json* items, auto note) {
       if (!items || !items->array()) return false;
       for (const auto& item : *items->array()) {
         const auto id = string(&item);
         if (!identifier(id)) return false;
-        note(rules[std::string(id)]);
+        record(id, target, note);
       }
       return true;
     };
@@ -596,7 +614,7 @@ std::expected<std::string, std::string> summarize_tuning_trace(std::istream& tra
         const auto id = string(item["id"]);
         const auto status = string(item["status"]);
         if (!identifier(id) || !identifier(status)) return bad;
-        ++rules[std::string(id)].loads[std::string(status)];
+        record(id, target, [&](Counts& count) { ++count.loads[std::string(status)]; });
       }
       continue;
     }
@@ -614,15 +632,23 @@ std::expected<std::string, std::string> summarize_tuning_trace(std::istream& tra
   }
   if (trace.bad()) return std::unexpected("could not read engine trace");
   if (json_format) {
+    const auto counters = [](const Counts& count) {
+      Object loads;
+      for (const auto& [status, total] : count.loads) loads.emplace_back(status, total);
+      return Object{{"applied", count.applied}, {"rejected", count.rejected},
+                    {"ambiguous", count.ambiguous}, {"shadowed", count.shadowed},
+                    {"budgetExhausted", count.exhausted}, {"loadStatuses", std::move(loads)}};
+    };
     Array totals;
     Object statuses;
     for (const auto& [status, count] : profile_statuses) statuses.emplace_back(status, count);
     for (const auto& [id, count] : rules) {
-      Object loads;
-      for (const auto& [status, total] : count.loads) loads.emplace_back(status, total);
-      totals.emplace_back(Object{{"id", id}, {"applied", count.applied}, {"rejected", count.rejected},
-                                 {"ambiguous", count.ambiguous}, {"shadowed", count.shadowed},
-                                 {"budgetExhausted", count.exhausted}, {"loadStatuses", std::move(loads)}});
+      auto entry = counters(count.all);
+      entry.emplace_back("id", id);
+      Object targets;
+      for (const auto& [target, current] : count.by_target) targets.emplace_back(target, counters(current));
+      entry.emplace_back("byTarget", std::move(targets));
+      totals.emplace_back(std::move(entry));
     }
     return json::dump(Object{{"decisions", decisions}, {"noMatch", no_match}, {"profileStatuses", std::move(statuses)},
                              {"rules", std::move(totals)}}) + '\n';
@@ -630,11 +656,20 @@ std::expected<std::string, std::string> summarize_tuning_trace(std::istream& tra
   std::string out = std::format("{} tuning decision(s) observed, {} without a match\n", decisions, no_match);
   for (const auto& [status, count] : profile_statuses)
     out += std::format("  Profile {}  {} request(s)\n", status, count);
-  for (const auto& [id, count] : rules) {
-    out += std::format("  {}  applied {}  rejected {}  ambiguous {}  shadowed {}  budget exhausted {}",
-                       id, count.applied, count.rejected, count.ambiguous, count.shadowed, count.exhausted);
+  const auto print_counts = [&](const Counts& count) {
+    out += std::format("  applied {}  rejected {}  ambiguous {}  shadowed {}  budget exhausted {}",
+                       count.applied, count.rejected, count.ambiguous, count.shadowed, count.exhausted);
     for (const auto& [status, total] : count.loads) out += std::format("  {} {}", status, total);
     out += '\n';
+  };
+  for (const auto& [id, count] : rules) {
+    out += "  " + id;
+    print_counts(count.all);
+    if (count.by_target.size() > 1)
+      for (const auto& [target, current] : count.by_target) {
+        out += "    " + target;
+        print_counts(current);
+      }
   }
   return out;
 }

@@ -127,14 +127,15 @@ its candidates. `tuning_contracts=` on `CompilerTuning` lists the decision, phas
 encoding, and action that the exporter can use for the request's target and baseline.
 
 An active profile adds a `TuningDecision` below `Codegen`. Its visible detail names the
-outcome and rules. The `tuning_result=` line is a JSON object with `decision`, `phase`, `input`, `strategy`,
+outcome and rules. The `tuning_result=` line is a JSON object with `decision`, `phase`, `input`, `target`, `strategy`,
 `outcome`, `reason`, `rules`, `shadowed`, `budgetExhausted`, `fusedPairs`,
 `shortenedConstants`, `rewrittenNodes` and `savedBytes`. A unit can have multiple decisions.
 The `tuning_loads=` line at `CompilerTuning` records each supplied rule's load status.
 `ycxx tuning coverage`
 counts the decision events present in the trace, including cache hits that carry their
 values. The JSON report counts observed profile load statuses under `profileStatuses`
-and per-rule statuses under each rule's `loadStatuses`. A reused parent query can omit its child events.
+and per-rule statuses under each rule's `loadStatuses`. Each rule also has a `byTarget`
+breakdown for combined traces. A reused parent query can omit its child events.
 
 [Compiler tuning guide](guide/tuning.md)
 

@@ -340,6 +340,8 @@ Word split_pair(Word x, Word d) {
     bad_type = copy.deepcopy(rule(compiler))
     block = bad_type['match']['graph']['blocks'][0]
     block['terminator']['inputs'][-1] = block['args'][0]['id']
+    bad_result = copy.deepcopy(rule(compiler))
+    bad_result['match']['graph']['indirectResult'] = 999999
     old_format = (f'ycxx-tuning-v1\ncompiler={compiler}\ntarget=x86_64-pc-linux-gnu\n'
                   f'unit={selected["tuning_fingerprint"]}\nstrategy=unsigned-divrem-fusion\n')
     malformed_profiles = (
@@ -349,6 +351,7 @@ Word split_pair(Word x, Word d) {
         (profile(rule(compiler), rule(compiler)), b"duplicate tuning rule ID 'fuse-wide-pair'"),
         (profile(broken), b"unknown graph value 'undefined-value'"),
         (profile(bad_type), b'invalid L2 graph'),
+        (profile(bad_result), b'the indirect result must name a pointer parameter'),
         (profile(pattern('bad-arity', [{'op': 'udiv', 'inputs': ['x']}])), b'operand count does not match'),
         (profile({**rule(compiler), 'phase': 'l2-optimize'}), b'expected "codegen"'),
         (valid.replace('select-strategy', 'unknown-action'), b'expected "select-strategy"'),
@@ -438,8 +441,10 @@ int main() { return portable(0xfedcba987654321fULL) == 0x0fedcba98765432eULL ? 0
     native_only['requires'].update(targets=[targets[0]], baseline='heuristic')
     shared['rules'].append(native_only)
     profile.write_text(json.dumps(shared))
+    cold_traces = []
     for target in targets:
         tuned, trace = compile(target, world.cold, flag)
+        cold_traces.append(trace)
         assert tuned != baselines[target]
         assert_rewritten(trace)
         result = subprocess.run([world.ycxx, 'tuning', 'coverage', '--format=json', '-'],
@@ -448,6 +453,16 @@ int main() { return portable(0xfedcba987654321fULL) == 0x0fedcba98765432eULL ? 0
         expected = 'baseline_mismatch' if target == targets[0] else 'target_mismatch'
         assert loads == {rule['id']: {'eligible': 1}, 'intel-fusion': {expected: 1}}
         assert compile(target, world.daemon, flag)[0] == tuned
+    combined = subprocess.run([world.ycxx, 'tuning', 'coverage', '--format=json', '-'],
+                              input=b''.join(cold_traces), check=True, capture_output=True)
+    per_rule = {entry['id']: entry for entry in json.loads(combined.stdout)['rules']}
+    shared_counts = per_rule[rule['id']]
+    assert shared_counts['applied'] == len(targets)
+    for target in targets:
+        assert shared_counts['byTarget'][target]['applied'] == 1
+        assert shared_counts['byTarget'][target]['loadStatuses'] == {'eligible': 1}
+        expected = 'baseline_mismatch' if target == targets[0] else 'target_mismatch'
+        assert per_rule['intel-fusion']['byTarget'][target]['loadStatuses'] == {expected: 1}
 
     if NATIVE_LINUX:
         status, _, stderr = world.cxx([LINUX, '-O0', '-nostdlib', flag, source.name, '-o', 'portable-program'],
