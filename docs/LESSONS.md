@@ -4077,3 +4077,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   resolution independently within each participating thread. Use an interruptible short
   sleep and handle interruptions so scheduler delays do not invalidate the test.
   - Learned on #2806.
+
+- **Shared JSON readers can have different duplicate-member policies.** Preserve the wire
+  parser's behavior when extracting it from the language server. Validate configuration
+  documents through the strict entry point and test both against the same upstream fixtures.
+  - Learned on #3054.
