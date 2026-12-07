@@ -4515,6 +4515,31 @@ name = "policy.ownership.scope.incoming_parameter"
 anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
 
 [[route.verification]]
+commit = "a7ebaa1a24161472f8ee9717cf216f241a71829a"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "owner_span='void finish(Transaction tx)'",
+    "linear resource 'tx' enters this function as a live parameter",
+    "assert build['kind'] == 'Build' and build['outcome'] == 'executed'",
+    "reused['kind'] == 'Build' and reused['outcome'] == 'reused'",
+    "ownership_source_range(owner_line, owner_column, case.owner_span)",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "a7ebaa1a24161472f8ee9717cf216f241a71829a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "for case in OWNERSHIP_EXIT_CASES:",
+    "owner_column = case.owner_line.index(case.owner_span)",
+    "'● executed' in lines",
+    "lines[i].endswith(f'| {case.owner_line}')",
+    "and lines[i + 1] == f'| {\" \" * owner_column}{owner_marker}'",
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
 commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
 regression = "tests/unit/pipeline/policies_ownership.py"
 assertions = ["parameter = source(\"parameter_exit\",", "enters this function as a live parameter"]
