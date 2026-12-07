@@ -1415,6 +1415,21 @@ name = "driver.interactive_required_daemon.failure"
 anchors = ["src/client/client.cppm:538:11 queued-client-note"]
 inapplicable = { lsp = "The branch is part of the interactive browser's daemon requests.", json = "The JSON trace has a separate daemon failure route." }
 
+[[route.verification]]
+commit = "2f3e83c6fe99f41904a9cd51b4af9ba3759f3117"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    '''    required_daemon_failure_pane(ycxx)''',
+    '''assert world.cxx(required, scope, invalid) == (2, b'', expected)''',
+    '''assert status == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == expected, styled''',
+    '''if 'DaemonConnection' not in [row.strip() for row in plain_lines(pane)]:''',
+    '''for color, text in ((31, cause), (36, note), (32, help_text)):''',
+    '''assert browser.read_until(selected_failure, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)''',
+    '''assert separator and tail.count(styled.replace(b'\n', b'\r\n')) == 1, tail''',
+]
+surfaces = ["terminal", "interactive"]
+
 [[route]]
 name = "project.action.output_read.failure"
 anchors = ["src/project_build/action/action.cppm:356:61 direct-error-buffer", "src/project_build/action/action.cppm:357:7 direct-error-buffer"]
