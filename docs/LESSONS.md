@@ -206,6 +206,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
 
+- **Use the numeric prefix scan for raw literal calls.** The operator receives the original
+  spelling up to the suffix, including digit separators and exponent signs. Use the same
+  prefix boundary that classifies the token ([lex.ext], #3227).
+
 - **Supply the declarations a draft example assumes.** The literal concatenation example
   omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
   harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
