@@ -1,14 +1,15 @@
 """Check target and resource queries outside any project (#970)."""
-import errno
 import json
 import os
 from pathlib import Path
 import platform
 import pty
 import re
+import select
 import subprocess
 import sys
 import tempfile
+import time
 
 
 LINUX = 'x86_64-pc-linux-gnu'
@@ -20,24 +21,25 @@ PRINT_INCLUDE = '-print-file-name=include'
 def terminal_query(ycxx, scope, env, flag):
     master, slave = pty.openpty()
     try:
-        with os.fdopen(slave, 'wb') as terminal:
-            result = subprocess.run([ycxx, 'cxx', DUMP_MACHINE, flag], cwd=scope,
-                                    env=dict(env, TERM='xterm-256color', NO_COLOR=''),
-                                    stdout=subprocess.PIPE, stderr=terminal, timeout=30)
-        assert result.returncode == 1 and not result.stdout, result
-        output = bytearray()
-        while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    break  # Linux reports terminal hangup as EIO.
-                raise
-            if not chunk:
-                break
-            output.extend(chunk)
-        return bytes(output)
+        with subprocess.Popen([ycxx, 'cxx', DUMP_MACHINE, flag], cwd=scope,
+                              env=dict(env, TERM='xterm-256color', NO_COLOR=''),
+                              stdout=subprocess.PIPE, stderr=slave) as child:
+            # Keep the slave open while reading. Darwin can drop output queued at its close.
+            chunks = []
+            deadline = time.monotonic() + 30
+            while child.poll() is None:
+                if time.monotonic() >= deadline:
+                    child.kill()
+                    raise subprocess.TimeoutExpired(child.args, 30)
+                if select.select([master], [], [], 0.1)[0]:
+                    chunks.append(os.read(master, 4096))
+            while select.select([master], [], [], 0)[0]:
+                chunks.append(os.read(master, 4096))
+            stdout, _ = child.communicate()
+            assert child.returncode == 1 and not stdout, (child.returncode, stdout)
+            return b''.join(chunks)
     finally:
+        os.close(slave)
         os.close(master)
 
 
