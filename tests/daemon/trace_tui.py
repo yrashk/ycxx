@@ -551,6 +551,7 @@ def main(ycxx):
 
     floating_ranges = (
         ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('double-overflow.cpp', 'double high = 1e309;', "overflows 'double'", '-fcompat=spec'),
         ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
         ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
         ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
@@ -578,6 +579,19 @@ def main(ycxx):
             status, cooked = t.wait()
             os.close(t.fd)
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
+
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode,))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, filename)
+        _, restored, report = t.out.rpartition(b'\x1b[?1049l')
+        check(restored and b'\x1b[1;33mwarning\x1b[0m' in report and cause.encode() in report
+              and source.encode() in report and b'\x1b[1;33m^' in report and b'\x1b[1;32mhelp\x1b[0m' in report,
+              (filename, 'ordinary floating warning after restoring the terminal', report))
 
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')
