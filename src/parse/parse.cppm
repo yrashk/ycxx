@@ -5395,7 +5395,7 @@ private:
     return e.head == head_fp(s_.template_scopes.back()) && e.constraints == associated_constraints_fp();
   }
   // A constructor or destructor defined outside its class: `N::C::C(…)`, `C::~C()`.
-  void out_of_class_special(QualType cls, u32 next, u16 flags);
+  void out_of_class_special(QualType cls, u32 next, u16 flags, const DeclAttributes& attributes = {});
 
   bool check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member,
                                        Parser::Suffix& suffix, u32 name_at, bool definition);
@@ -5495,7 +5495,13 @@ private:
 
   // The declarator's tokens end at the body.
   bool finish_member_definition_declarator() {
-    ps_.skip_attributes();
+    const u32 at = ps_.pos();
+    DeclAttributes trailing;
+    ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+    if (trailing.has_any_init_priority()) {
+      s_.diag(at, Diag::attributes_not_allowed);
+      return false;
+    }
     if (ps_.at_end()) return true;
     ps_.unsupported(ps_.pos());
     return false;

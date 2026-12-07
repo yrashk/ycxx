@@ -1075,6 +1075,56 @@ struct R2 {
 R2 g_second __attribute__((init_priority(200)))(20);
 """
 
+INIT_PRIORITY_TEMPLATE_SRC = r"""
+extern "C" void __wasm_call_ctors();
+static int g_log[16];
+static int g_n = 0;
+struct R {
+  int id;
+  R(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+};
+using Alias = R;
+union U {
+  int id;
+  U(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+};
+struct Self {
+  int id;
+  static Self m __attribute__((init_priority(140)));
+  Self(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+};
+Self Self::m(140);
+extern R g_ext __attribute__((init_priority(120)));
+R g_ext(120);
+R r_def(999);
+template<int N> R vt __attribute__((init_priority(150))) (N);
+Alias g_alias __attribute__((init_priority(160))) (160);
+U g_union __attribute__((init_priority(170))) (170);
+R g_arr[2] __attribute__((init_priority(180))) = { R(181), R(182) };
+R g_mat[2][1] __attribute__((init_priority(185))) = { { R(185) }, { R(186) } };
+template<class T> T dep_vt __attribute__((init_priority(190))) (190);
+template<int N> struct InCls { static R m __attribute__((init_priority(200))); };
+template<int N> R InCls<N>::m(200);
+template<int N> R exp_vt(N);
+template<> R exp_vt<210> __attribute__((init_priority(210))) (210);
+template<int N> struct Box { static R m; };
+template<int N> R Box<N>::m __attribute__((init_priority(250))) (N);
+
+int use_templates() {
+  return vt<150>.id + dep_vt<R>.id + InCls<1>::m.id + exp_vt<210>.id + Box<250>::m.id;
+}
+
+extern "C" __attribute__((export_name("run_tmpl_prio"))) int run_tmpl_prio() {
+  __wasm_call_ctors();
+  (void)use_templates();
+  const int expected[] = {120, 140, 150, 160, 170, 181, 182, 185, 186, 190, 200, 210, 250, 999};
+  if (g_n != 14) return 1000 + g_n;
+  for (int i = 0; i < 14; ++i)
+    if (g_log[i] != expected[i]) return (i + 1) * 1000 + g_log[i];
+  return 0;
+}
+"""
+
 STATIC_LOCAL_TSS_SRC = r"""
 static int g_calls = 0;
 static int make_val(int base) { ++g_calls; return base + 17; }
@@ -1543,6 +1593,9 @@ def main():
         tss_src = tmp / "static_tss.cpp"
         tss_src.write_text(STATIC_LOCAL_TSS_SRC)
 
+        ip_tmpl_src = tmp / "init_prio_tmpl.cpp"
+        ip_tmpl_src.write_text(INIT_PRIORITY_TEMPLATE_SRC)
+
         for triple, is_64 in [("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)]:
             tag = "wasm64" if is_64 else "wasm32"
             ip_o = tmp / f"init_prio_{tag}.o"
@@ -1562,6 +1615,30 @@ def main():
             ])
             validate(args.wasm_validate, ip_wasm, is_64)
             assert invoke(args.wasmtime, ip_wasm, "run_init_prio") == "0", f"{triple}: single-TU init_priority order failed"
+
+            # Verify variable templates, class-template static data members (in-class and out-of-line),
+            # arrays of class, typedef/alias, union, extern, and self-type static member priorities.
+            tmpl_o = tmp / f"init_prio_tmpl_{tag}.o"
+            tmpl_wasm = tmp / f"init_prio_tmpl_{tag}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(ip_tmpl_src), "-o", str(tmpl_o),
+            ])
+            validate(args.wasm_validate, tmpl_o, is_64)
+            tmpl_prios = read_wasm_init_funcs(tmpl_o)
+            assert tmpl_prios == [120, 140, 150, 160, 170, 180, 185, 190, 200, 210, 250, 65535], (
+                f"{triple}: unexpected template init_funcs priorities {tmpl_prios}"
+            )
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,--export=run_tmpl_prio",
+                str(tmpl_o), "-o", str(tmpl_wasm),
+            ])
+            validate(args.wasm_validate, tmpl_wasm, is_64)
+            assert invoke(args.wasmtime, tmpl_wasm, "run_tmpl_prio") == "0", (
+                f"{triple}: template init_priority runtime order failed"
+            )
 
             tu1_o = tmp / f"init_prio_tu1_{tag}.o"
             tu2_o = tmp / f"init_prio_tu2_{tag}.o"
@@ -1613,13 +1690,38 @@ def main():
                 validate(args.wasm_validate, tss_wasm, is_64)
                 assert invoke(args.wasmtime, tss_wasm, "run_tss") == "42", (triple, tss_flag)
 
-        # Out-of-range or misplaced init_priority must be diagnosed, never silently accepted.
+        # Out-of-range, misplaced, or non-class init_priority must be diagnosed cleanly (rc > 0).
         for bad_idx, bad_code in enumerate((
             "struct S { S(); }; S g __attribute__((init_priority(0)));\n",
             "struct S { S(); }; S g __attribute__((init_priority(100)));\n",
             "struct S { S(); }; S g __attribute__((init_priority(65536)));\n",
             "struct S { S(); }; S g __attribute__((init_priority()));\n",
             "void f() __attribute__((init_priority(200))) {}\n",
+            "template<int N> void f() __attribute__((init_priority(200))) {}\n",
+            "struct C { template<int N> void f() __attribute__((init_priority(200))); };\n",
+            "struct S { S(); }; void f() { static S x __attribute__((init_priority(200))); }\n",
+            "struct S { S(); }; void f() { static S x __attribute__((init_priority(50))); }\n",
+            "struct S { S(); }; void f() { [[gnu::init_priority(200)]] static S x; }\n",
+            "struct S { S(); }; void f() { S x __attribute__((init_priority(200))); }\n",
+            "struct S { S(); }; void f() { [[gnu::init_priority(200)]] S x; }\n",
+            "struct S { S(); }; struct A { S x __attribute__((init_priority(200))); };\n",
+            "struct S { S(); }; struct A { [[gnu::init_priority(200)]] S x; };\n",
+            "struct S { S(); }; struct A { S x __attribute__((init_priority(0))); };\n",
+            "struct C { __attribute__((init_priority(200))) C(); };\n",
+            "struct C { __attribute__((init_priority(50))) C(); };\n",
+            "struct C { C() __attribute__((init_priority(200))) {} };\n",
+            "struct D { __attribute__((init_priority(200))) ~D(); };\n",
+            "struct D { ~D() __attribute__((init_priority(200))) {} };\n",
+            "struct C { C(); }; __attribute__((init_priority(200))) C::C() {}\n",
+            "struct C { ~C(); }; __attribute__((init_priority(200))) C::~C() {}\n",
+            "struct S { S(); }; void f(S x __attribute__((init_priority(200))));\n",
+            "int mk(); int g __attribute__((init_priority(200))) = mk();\n",
+            "struct S { S(); }; S* p __attribute__((init_priority(200))) = nullptr;\n",
+            "struct S { S(); }; extern S s; S& r __attribute__((init_priority(200))) = s;\n",
+            "int a[2] __attribute__((init_priority(200)));\n",
+            "template<class T> T vt __attribute__((init_priority(150))); int* p = &vt<int>;\n",
+            "struct S { S(); }; template<int N> S vt __attribute__((init_priority(50)));\n",
+            "struct S { S(); }; template<int N> S vt __attribute__((init_priority(0))); S* p = &vt<1>;\n",
         )):
             bad_p = tmp / f"bad_init_prio_{bad_idx}.cpp"
             bad_p.write_text(bad_code)
@@ -1627,7 +1729,9 @@ def main():
                 [args.ycxx, "cxx", "--no-daemon", "--target=wasm32-unknown-unknown", "-fsyntax-only", str(bad_p)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
-            assert p_bad.returncode != 0, f"expected bad init_priority case {bad_idx} to fail: {bad_code}"
+            assert p_bad.returncode > 0, (
+                f"expected bad init_priority case {bad_idx} to fail cleanly (rc={p_bad.returncode}): {bad_code}"
+            )
 
         # Verify -fno-threadsafe-statics on threaded x86-64 emits inline guards with zero __cxa_guard_* references.
         x86_tss_src = tmp / "x86_tss.cpp"

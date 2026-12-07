@@ -62,6 +62,7 @@ struct DeclAttributes {
     if (!later.import_name.empty()) import_name = later.import_name;
     if (later.alignas_bytes > alignas_bytes) alignas_bytes = later.alignas_bytes;
   }
+  bool has_any_init_priority() const { return init_priority.has_value() || bad_init_priority; }
   u32 alignas_bytes = 0;
 };
 
@@ -3207,6 +3208,8 @@ public:
         break;
       }
       u32 at = pos();
+      DeclAttributes param_attrs;
+      skip_attributes(&param_attrs, attr_std | attr_gnu);
       // [dcl.fct]/3: `this` begins an explicit object parameter, only the first one; whether
       // the declarator may have one is its declaration's to check ([dcl.fct]/6).
       bool explicit_object = false;
@@ -3228,6 +3231,11 @@ public:
       bool saved = std::exchange(packs_in_declarators_, true);
       Declarator d = declarator(spec.type, true);
       packs_in_declarators_ = saved;
+      if (param_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+          d.attributes.has_any_init_priority()) {
+        s_->diag(d.named ? d.name_at : at, Diag::attributes_not_allowed);
+        ok = false;
+      }
       ok = ok && spec.ok && d.ok;
       QualType t = d.type;
       // [dcl.fct]/5: arrays and functions decay; top-level cv is dropped.
@@ -7988,7 +7996,7 @@ public:
     return s;
   }
 
-  Ex statement(bool prefix_attributes = false) {
+  Ex statement(bool prefix_attributes = false, const DeclAttributes& prefix_attrs = {}) {
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
@@ -8100,8 +8108,9 @@ public:
     if (past_attributes(0) != 0) {
       // An attribute-specifier-seq appertaining to the statement ([stmt.pre]/1), or GNU
       // attributes (docs/EXTENSIONS.md).
-      skip_attributes();
-      return statement(/*prefix_attributes=*/true);
+      DeclAttributes merged = prefix_attrs;
+      skip_attributes(&merged, attr_std | attr_gnu);
+      return statement(/*prefix_attributes=*/true, merged);
     }
     if (is(Tk::identifier) && kind(1) == Tk::colon) {
       // [stmt.label]: an identifier label.
@@ -8112,7 +8121,7 @@ public:
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
-    if (starts_declaration(true)) return declaration_statement(!prefix_attributes);
+    if (starts_declaration(true)) return declaration_statement(!prefix_attributes, prefix_attrs);
     Ex e = expression();
     if (!expect(Tk::semi)) skip_to_semi();
     e = s_->discarded(e);
@@ -8606,7 +8615,8 @@ public:
   // ([stmt.pre]/4–/6), whose value is the variable's.
   Ex condition_operand(CondKind k, Ex& value) {
     auto converted = [&](Ex e, u32 at) { return k == CondKind::boolean ? s_->to_bool(e, at) : s_->switch_condition(e, at); };
-    skip_attributes();  // of the declaration ([stmt.pre]/1)
+    DeclAttributes prefix_attrs;
+    skip_attributes(&prefix_attrs, attr_std | attr_gnu);  // of the declaration ([stmt.pre]/1)
     if (!condition_declaration_ahead()) {
       Ex e = expression();
       return value = converted(e, e.begin);
@@ -8623,6 +8633,12 @@ public:
     }
     Declarator d = declarator(spec.type, false);
     if (!d.ok || !spec.ok) {
+      skip_param();
+      return {NodeId::none, begin, pos()};
+    }
+    if (prefix_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+        d.attributes.has_any_init_priority()) {
+      s_->diag(d.name_at, Diag::attributes_not_allowed);
       skip_param();
       return {NodeId::none, begin, pos()};
     }
@@ -8749,8 +8765,9 @@ public:
       return {NodeId::none, begin, pos()};
     }
     if (is(Tk::kw_using)) return statement();
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of the simple-declaration ([dcl.pre]/5)
-    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes);
+    DeclAttributes prefix_attrs;
+    const bool no_prefix_attributes = skip_attributes(&prefix_attrs, attr_std | attr_gnu) == 0;  // of the simple-declaration ([dcl.pre]/5)
+    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes, prefix_attrs);
     Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
     if (!expect(Tk::semi)) skip_to_semi();
     return s_->node(ast::ExprStmt{sema::Sema::at(e, begin)}, begin, pos());
@@ -8885,11 +8902,12 @@ public:
     s_->guard_scope();  // [basic.scope.block]/2: the for-init's names are not redeclared in the body
     if (auto r = range_for_ahead()) return range_for(begin, *r);
     Ex init;
-    const bool no_prefix_attributes = skip_attributes() == 0;  // of a simple-declaration ([dcl.pre]/5)
+    DeclAttributes prefix_attrs;
+    const bool no_prefix_attributes = skip_attributes(&prefix_attrs, attr_std | attr_gnu) == 0;  // of a simple-declaration ([dcl.pre]/5)
     if (is(Tk::kw_using)) {
       init = init_statement();  // an alias-declaration (C++23)
     } else if (starts_declaration(true)) {
-      init = declaration_statement(no_prefix_attributes);
+      init = declaration_statement(no_prefix_attributes, prefix_attrs);
     } else {
       u32 b = pos();
       Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
@@ -8958,7 +8976,8 @@ public:
       Ex init = init_statement();
       if (init.ok()) outer.push_back(sema::Sema::at(init, begin));
     }
-    skip_attributes();
+    DeclAttributes prefix_attrs;
+    skip_attributes(&prefix_attrs, attr_std | attr_gnu);
     u32 dbegin = pos();
     DeclSpec spec = decl_specifiers();
     // [stmt.pre]/5 (as for a condition): only type-specifiers and `constexpr`.
@@ -8976,6 +8995,13 @@ public:
       d.type = spec.type;
     } else {
       d = declarator(spec.type, false);
+    }
+    if (prefix_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+        d.attributes.has_any_init_priority()) {
+      s_->diag(d.named ? d.name_at : dbegin, Diag::attributes_not_allowed);
+      skip_rest();
+      s_->pop_scope();
+      return {NodeId::none, begin, pos()};
     }
     if (!expect(Tk::colon) || !d.ok || !spec.ok) {
       skip_rest();
@@ -9420,7 +9446,7 @@ public:
 
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
-  Ex declaration_statement(bool no_prefix_attributes) {
+  Ex declaration_statement(bool no_prefix_attributes, const DeclAttributes& prefix_attrs = {}) {
     u32 begin = pos();
     // `class-key identifier ;` declares a class in the block, unless the block has declared it
     // ([dcl.type.elab]/2, [basic.scope.pdecl]/7): a local class.
@@ -9442,9 +9468,17 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    DeclAttributes decl_attrs = prefix_attrs;
+    decl_attrs.merge(spec.attributes);
     if (spec.is_thread_local && !spec.is_extern) spec.is_static = true;  // [basic.stc.thread]/1
-    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
+    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square)) {
+      if (decl_attrs.has_any_init_priority()) {
+        s_->diag(begin, Diag::attributes_not_allowed);
+        skip_to_semi();
+        return {NodeId::none, begin, pos()};
+      }
       return structured_binding(spec, begin);
+    }
     if (spec.is_extern || spec.is_inline) {
       s_->diag(begin, Diag::not_supported, spec.is_extern ? Tk::kw_extern : Tk::kw_inline);
       skip_to_semi();
@@ -9464,6 +9498,11 @@ public:
         Declarator d = declarator(spec.type, false, true);
         if (!d.ok || !spec.ok || !d.named || d.unknown_bound) {
           if (d.ok && d.unknown_bound) s_->diag(d.name_at, Diag::not_supported, Tk::l_square);
+          skip_to_semi();
+          return {NodeId::none, begin, pos()};
+        }
+        if (decl_attrs.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+          s_->diag(d.name_at, Diag::attributes_not_allowed);
           skip_to_semi();
           return {NodeId::none, begin, pos()};
         }
@@ -9488,6 +9527,11 @@ public:
       u32 dbegin = pos();
       Declarator d = declarator(spec.type, false);
       if (!d.ok || !spec.ok || !constrained_variable_ok(spec, d)) {
+        skip_to_semi();
+        return {NodeId::none, begin, pos()};
+      }
+      if (decl_attrs.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+        s_->diag(d.name_at, Diag::attributes_not_allowed);
         skip_to_semi();
         return {NodeId::none, begin, pos()};
       }

@@ -822,9 +822,9 @@ auto ItemAnalysis::declaration() -> void {
       if (ctor || dtor) {
         sc = ps_.committed_nested_name(ctor_at, next);
         if (!sc) return bad();
-        auto flags = constructor_flags(ctor_at, dtor);
+        auto flags = constructor_flags(ctor_at, dtor, nullptr, nullptr, nullptr, &leading_attributes);
         if (!flags) return bad();
-        return out_of_class_special(*sc->type, next - ctor_at, *flags);
+        return out_of_class_special(*sc->type, next - ctor_at, *flags, leading_attributes);
       }
     }
   }
@@ -3485,7 +3485,12 @@ auto ItemAnalysis::member_declaration() -> void {
     }
     do {
       parse::Declarator d = ps_.declarator(spec.type, false, true);
-      if (!d.ok || !d.named || d.qualified || !member_alias(c, d.name, d.name_at, d.type)) return bad();
+      if (!d.ok || !d.named || d.qualified) return bad();
+      if (spec.attributes.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+        s_.diag(d.name_at, Diag::attributes_not_allowed);
+        return bad();
+      }
+      if (!member_alias(c, d.name, d.name_at, d.type)) return bad();
     } while (ps_.accept(Tk::comma));
     if (ps_.expect(Tk::semi)) commit_introduction();
     else bad();
@@ -3610,6 +3615,11 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     }
     const bool function = types.is_function(d.type);
     if (!function && (!spec.attributes.export_name.empty() || !d.attributes.export_name.empty())) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
+    if (!function && !spec.is_static &&
+        (spec.attributes.has_any_init_priority() || d.attributes.has_any_init_priority())) {
       s_.diag(d.name_at, Diag::attributes_not_allowed);
       return bad();
     }
