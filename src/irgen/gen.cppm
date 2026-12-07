@@ -3296,6 +3296,10 @@ class Gen {
       openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
       return std::nullopt;
     }
+    if (operation.op == ast::AtomicOp::integer_extremum) {
+      openmp_integer_extremum(operation, object, element, values[0], values[1]);
+      return std::nullopt;
+    }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
@@ -3351,9 +3355,34 @@ class Gen {
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence:
+      case ast::AtomicOp::integer_extremum:
       case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
+  }
+
+  void openmp_integer_extremum(ast::AtomicCall operation, ast::QualType object, ast::QualType integer,
+                               ValueId address, ValueId operand) {
+    const auto flags = access_flags(object);
+    const ir::Ty load_results[]{vty(integer)};
+    const ValueId load_args[]{address};
+    const std::uint64_t access[]{word(integer), operation.failure_order};
+    const auto read = stateful(ir::Op::atomic__load, load_results, load_args, access, flags);
+    const auto retry = new_block({integer}), update = new_block(), done = new_block();
+    br(retry, {b_.result(read, 1)});
+    enter(retry);
+    const auto expected = b_.param(retry, 1);
+    const bool maximum = ir::Rmw(operation.update) == ir::Rmw::max;
+    const auto improves = pure(ir::Op::icmp, facts_.bool_type(), {maximum ? expected : operand, maximum ? operand : expected},
+                               {std::to_underlying(ir::Pred::slt)});
+    cond_br(improves, edge(update), edge(done));
+    enter(update);
+    const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
+    const ValueId args[]{address, expected, operand};
+    const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
+    const auto cas = stateful(ir::Op::atomic__cmpxchg, results, args, orders, flags);
+    cond_br(b_.result(cas, 2), edge(done), edge(retry, {b_.result(cas, 1)}));
+    enter(done);
   }
 
   void openmp_floating_update(ast::AtomicCall operation, ast::QualType object, ast::QualType storage,

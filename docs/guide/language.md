@@ -70,6 +70,8 @@ variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
 `int` object or referent at the implicit barrier. In spec mode, `original(private)` explicitly
 selects the case where each implicit task has its own original object.
+Use `#pragma omp atomic compare` with an ordered `if` or conditional assignment to compute
+a signed `int` minimum or maximum across a team.
 Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
 rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)

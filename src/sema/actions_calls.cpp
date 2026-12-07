@@ -3076,6 +3076,84 @@ auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 
+auto Sema::openmp_atomic_extremum(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+  const auto invalid = [&] {
+    diag(begin, Diag::openmp_atomic_extremum);
+    return body;
+  };
+  const auto unwrapped = [&](Ex expression) {
+    for (;;) {
+      if (const auto paren = as<ast::Paren>(expression)) expression = conversion_operand(expression, paren->operand);
+      else if (const auto conversion = as<ast::ImplicitConversion>(expression))
+        expression = conversion_operand(expression, conversion->operand);
+      else return expression;
+    }
+  };
+  const auto single_statement = [&](Ex statement) {
+    while (const auto compound = as<ast::Compound>(statement)) {
+      const auto statements = b_->children(compound->stmts);
+      if (statements.size() != 1) return Ex{NodeId::none, statement.begin, statement.end};
+      statement = conversion_operand(statement, statements.front());
+    }
+    return statement;
+  };
+  Ex condition{NodeId::none, begin, begin};
+  auto statement = single_statement(body);
+  if (const auto selection = as<ast::If>(statement)) {
+    if (selection->init.id != NodeId::none || selection->else_.id != NodeId::none) return invalid();
+    condition = conversion_operand(statement, selection->condition);
+    const auto then_statement = conversion_operand(statement, selection->then_);
+    if (compatibility() == ast::Compatibility::gcc && !as<ast::Compound>(then_statement)) {
+      diag(begin, Diag::openmp_atomic_compare_braces);
+      return body;
+    }
+    statement = single_statement(then_statement);
+  }
+  const auto expression_stmt = as<ast::ExprStmt>(statement);
+  if (!expression_stmt || expression_stmt->expr.id == NodeId::none) return invalid();
+  const auto expression = unwrapped(conversion_operand(statement, expression_stmt->expr));
+  const auto assignment = as<ast::Assign>(expression);
+  if (!assignment || assignment->op != ast::AssignOp::assign) return invalid();
+  const auto object = conversion_operand(expression, assignment->lhs);
+  auto candidate = conversion_operand(expression, assignment->rhs);
+  const auto locator = [&](Ex value) { return b_->commit(ast::Child{unwrapped(value).id, 0}).id; };
+  const auto destination = locator(object);
+  if (!condition.ok()) {
+    const auto selection_expr = unwrapped(candidate);
+    const auto selection = as<ast::Conditional>(selection_expr);
+    if (!selection || locator(conversion_operand(selection_expr, selection->else_)) != destination) return invalid();
+    condition = conversion_operand(selection_expr, selection->condition);
+    candidate = conversion_operand(selection_expr, selection->then_);
+  }
+  condition = unwrapped(condition);
+  const auto comparison = as<ast::Binary>(condition);
+  if (!comparison || (comparison->op != ast::BinaryOp::lt && comparison->op != ast::BinaryOp::gt)) return invalid();
+  const auto left = locator(conversion_operand(condition, comparison->lhs));
+  const auto right = locator(conversion_operand(condition, comparison->rhs));
+  if ((left == destination) == (right == destination) ||
+      locator(candidate) != (left == destination ? right : left)) return invalid();
+
+  const auto integer = builtin(Builtin::int_);
+  const auto type = types().canonical(object.type());
+  if (!object.glvalue() || Types::is_const(type) || Types::unqualified(type) != integer ||
+      types().canonical(Types::unqualified(candidate.type())) != integer ||
+      layout_of(type, false) != layout_of(type, true)) return invalid();
+  const auto address = builtin_address_of(object, object.begin, object.end, object.begin);
+  const auto value = convert(candidate, integer, candidate.begin);
+  if (!address.ok() || !value.ok()) return body;
+  const bool maximum = (comparison->op == ast::BinaryOp::lt) == (left == destination);
+  const auto update = maximum ? ir::Rmw::max : ir::Rmw::min;
+  using ir::MemOrder;
+  const auto failure = order == MemOrder::release ? MemOrder::relaxed
+                       : order == MemOrder::acq_rel ? MemOrder::acquire : order;
+  const ExprInfo info{builtin(Builtin::void_), ValueCategory::prvalue, 0};
+  const auto result = node(ast::AtomicCall{info, ast::AtomicOp::integer_extremum, std::to_underlying(order),
+                                          std::to_underlying(failure), std::to_underlying(update),
+                                          false, true, false, b_->list({at(address, begin), at(value, begin)})},
+                           begin, body.end, info);
+  return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
+}
+
 auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at) -> Ex {
   using enum lex::BuiltinFunction;
   if (b.function == atomic) return builtin_atomic_call(b.atomic_op, args, begin, end);

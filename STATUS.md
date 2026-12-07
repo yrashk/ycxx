@@ -38,6 +38,8 @@ What is true of the code today. Work in progress and its owners are tracked in
   monotonic clock. [#2806](https://github.com/yrashk/ycxx/issues/2806)
 - `#pragma omp barrier` synchronizes the current team, including when encountered by a helper
   called from the parallel region. [#2748](https://github.com/yrashk/ycxx/issues/2748)
+- `#pragma omp atomic compare` supports signed `int` minimum and maximum in `if` and
+  conditional assignments. [#2817](https://github.com/yrashk/ycxx/issues/2817)
 - `#pragma omp masked` selects the current team's primary thread or a rank named by a signed
   decimal `filter` value, with no entry or exit barrier. [#2797](https://github.com/yrashk/ycxx/issues/2797)
 - Standalone `parallel` accepts named automatic variables in `shared`. Standalone `parallel`
