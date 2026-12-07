@@ -1895,9 +1895,9 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
       return false;
     }
   }
+  DeclAttributes combined_static_attrs = spec.attributes;
+  combined_static_attrs.merge(d.attributes);
   {
-    DeclAttributes combined_static_attrs = spec.attributes;
-    combined_static_attrs.merge(d.attributes);
     const QualType init_elem = types.innermost_array_element(d.type);
     if (combined_static_attrs.bad_init_priority ||
         (combined_static_attrs.init_priority &&
@@ -1921,6 +1921,8 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
   e.constraints = constraints_fp_;
   // A partial specialization is its template's, and no member of its own ([temp.spec.partial]).
   sem.entity = partial ? *partial : s_.world().entities.entity(e);
+  if (sem.entity != EntityId::none && combined_static_attrs.init_priority)
+    p_->symbol_attrs_[std::to_underlying(sem.entity)].init_priority = combined_static_attrs.init_priority;
   if (!partial) s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   Ex init;
@@ -2667,7 +2669,35 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::attributes_not_allowed);
     return false;
   }
-  if (!fn && combined_attrs.init_priority) {
+  std::optional<u32> inherited_init_priority;
+  if (!fn && !pattern && sem.entity != EntityId::none) {
+    if (const auto* sa = p_->symbol_attrs(sem.entity); sa && sa->init_priority)
+      inherited_init_priority = sa->init_priority;
+    if (!inherited_init_priority && var_) {
+      if (var_->primary) {
+        const EntityId tmpl = s_.world().entities.rec(sem.entity).templ;
+        if (tmpl != EntityId::none)
+          if (const auto* sa = p_->symbol_attrs(tmpl); sa && sa->init_priority)
+            inherited_init_priority = sa->init_priority;
+        if (!inherited_init_priority && var_->primary->entity != EntityId::none)
+          if (const auto* sa = p_->symbol_attrs(var_->primary->entity); sa && sa->init_priority)
+            inherited_init_priority = sa->init_priority;
+      } else if (!var_->member) {
+        // Partial specialization instantiation: inherit only from its own earlier declarations,
+        // not from the primary template.
+        const auto decls = p_->item_sema(k_).value.decls;
+        if (s_.ins().seqs.size(decls) > 0) {
+          const EntityId partial_entity = s_.ins().seqs.at(decls, 0).entity;
+          if (partial_entity != EntityId::none)
+            if (const auto* sa = p_->symbol_attrs(partial_entity); sa && sa->init_priority)
+              inherited_init_priority = sa->init_priority;
+        }
+      }
+    }
+  }
+  const std::optional<u32> effective_init_priority =
+      combined_attrs.init_priority ? combined_attrs.init_priority : inherited_init_priority;
+  if (!fn && effective_init_priority) {
     const QualType init_elem = types.innermost_array_element(d.type);
     if (!types.is_dependent(init_elem) && !types.has_placeholder(init_elem) && !types.is_class(init_elem)) {
       s_.diag(d.name_at, Diag::attributes_not_allowed);
@@ -2988,8 +3018,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
     }
   }
-  if (sem.entity != EntityId::none && !fn && !pattern && combined_attrs.init_priority) {
-    p_->symbol_attrs_[std::to_underlying(sem.entity)].init_priority = combined_attrs.init_priority;
+  if (sem.entity != EntityId::none && !fn && effective_init_priority) {
+    p_->symbol_attrs_[std::to_underlying(sem.entity)].init_priority = effective_init_priority;
   }
   return true;
 }

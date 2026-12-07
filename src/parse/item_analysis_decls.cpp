@@ -649,7 +649,12 @@ auto ItemAnalysis::declaration() -> void {
       NameId name = ps_.name_of(ps_.tok());
       u32 name_at = ps_.pos();
       ps_.bump();
-      ps_.skip_attributes();
+      DeclAttributes alias_attrs;
+      ps_.skip_attributes(&alias_attrs);
+      if (alias_attrs.has_any_init_priority()) {
+        s_.diag(name_at, Diag::attributes_not_allowed);
+        return bad();
+      }
       ps_.bump();
       const auto begin = ps_.pos();
       const auto calls = ps_.deferred_immediate_calls();
@@ -803,7 +808,12 @@ auto ItemAnalysis::declaration() -> void {
     NameId n = ps_.name_of(ps_.tok());
     u32 at = ps_.pos();
     ps_.bump();
-    ps_.skip_attributes();  // appertaining to the alias ([dcl.pre]/1)
+    DeclAttributes alias_attrs = leading_attributes;
+    ps_.skip_attributes(&alias_attrs);  // appertaining to the alias ([dcl.pre]/1)
+    if (alias_attrs.has_any_init_priority()) {
+      s_.diag(at, Diag::attributes_not_allowed);
+      return bad();
+    }
     ps_.bump();
     auto t = ps_.type_id();
     if (!t || !declare_alias(n, at, *t)) return bad();
@@ -2837,7 +2847,12 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
   }
   ps_.bump();
   const bool scoped = ps_.accept(Tk::kw_class) || ps_.accept(Tk::kw_struct);
-  ps_.skip_attributes();
+  DeclAttributes enum_attrs;
+  ps_.skip_attributes(&enum_attrs);
+  if (enum_attrs.has_any_init_priority()) {
+    s_.diag(at, Diag::attributes_not_allowed);
+    return bad();
+  }
   const auto typedef_name = td ? typedef_name_after_braces() : std::nullopt;
   const bool unnamed = !ps_.is(Tk::identifier) && !typedef_name;
   NameId name = s_.no_name();
@@ -2988,7 +3003,10 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     NameId en = ps_.name_of(ps_.tok());
     u32 en_at = ps_.pos();
     ps_.bump();
-    ps_.skip_attributes();  // an enumerator's attribute-specifier-seq ([dcl.enum]/1)
+    DeclAttributes enumerator_attrs;
+    ps_.skip_attributes(&enumerator_attrs);  // an enumerator's attribute-specifier-seq ([dcl.enum]/1)
+    if (enumerator_attrs.has_any_init_priority())
+      s_.diag(en_at, Diag::attributes_not_allowed);
     auto value = next;
     if (ps_.accept(Tk::equal)) {
       Ex x = ps_.constant_expression();
@@ -3160,7 +3178,12 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
 
 auto ItemAnalysis::enum_declarators(EntityId cls, QualType t, u32 at, bool td) -> void {
   ps_.seek(it_->brace_end);
-  ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
+  DeclAttributes trailing_enum_attrs;
+  ps_.skip_attributes(&trailing_enum_attrs, Parser::attr_gnu, nullptr, false, Parser::attr_gnu);
+  if (trailing_enum_attrs.has_any_init_priority()) {
+    s_.diag(at, Diag::attributes_not_allowed);
+    return bad();
+  }
   if (ps_.accept(Tk::semi)) return;
   // The item ended at the brace: the `;` is missing, and the definition stands
   // ([class.pre]/1, [dcl.enum]/1).
@@ -3218,7 +3241,12 @@ auto ItemAnalysis::member_declaration() -> void {
     NameId n = ps_.name_of(ps_.tok());
     u32 at = ps_.pos();
     ps_.bump();
-    ps_.skip_attributes();
+    DeclAttributes alias_attrs;
+    ps_.skip_attributes(&alias_attrs);
+    if (alias_attrs.has_any_init_priority()) {
+      s_.diag(at, Diag::attributes_not_allowed);
+      return bad();
+    }
     ps_.bump();
     ps_.member_alias_type = true;
     ps_.replayed_member_alias_type = !s_.template_scopes.empty();
@@ -3304,7 +3332,12 @@ auto ItemAnalysis::member_declaration() -> void {
       NameId n = ps_.name_of(ps_.tok());
       u32 at = ps_.pos();
       ps_.bump();
-      ps_.skip_attributes();
+      DeclAttributes alias_attrs;
+      ps_.skip_attributes(&alias_attrs);
+      if (alias_attrs.has_any_init_priority()) {
+        s_.diag(at, Diag::attributes_not_allowed);
+        return bad();
+      }
       ps_.bump();
       ps_.member_alias_type = true;
       auto t = [&] {
@@ -3921,8 +3954,14 @@ auto ItemAnalysis::unnamed_bit_field(const DeclSpec& spec, EntityId owner) -> bo
 }
 
 auto ItemAnalysis::friend_declaration() -> void {
+  DeclAttributes leading_attrs;
   std::vector<ast::AnnotationSema> annotations;
-  ps_.skip_attributes(nullptr, Parser::attr_std | Parser::attr_gnu, &annotations);
+  const u32 leading_at = ps_.pos();
+  ps_.skip_attributes(&leading_attrs, Parser::attr_std | Parser::attr_gnu, &annotations);
+  if (leading_attrs.has_any_init_priority()) {
+    s_.diag(leading_at, Diag::attributes_not_allowed);
+    return bad();
+  }
   std::optional<u32> friend_at;
   if (ps_.is(Tk::kw_friend)) {
     friend_at = ps_.pos();
@@ -4015,6 +4054,10 @@ auto ItemAnalysis::friend_declaration() -> void {
   }
   DeclSpec spec = ps_.decl_specifiers(false, &friend_at);
   if (!spec.ok || !friend_at) return bad();
+  if (spec.attributes.has_any_init_priority()) {
+    s_.diag(spec.begin, Diag::attributes_not_allowed);
+    return bad();
+  }
   if (!spec.annotations.empty() && !definition) {
     s_.diag(spec.annotations.front().offset, Diag::attributes_not_allowed);
     return bad();
@@ -4037,6 +4080,10 @@ auto ItemAnalysis::friend_declaration() -> void {
   }
   parse::Declarator d = ps_.declarator(spec.type, false);
   if (!d.ok || !d.named) return bad();
+  if (d.attributes.has_any_init_priority()) {
+    s_.diag(d.name_at, Diag::attributes_not_allowed);
+    return bad();
+  }
   // A friend function definition's trailing requires-clause ([dcl.decl.general]/4), with its
   // parameters in scope. A friend function template's is part of its associated constraints
   // ([temp.constr.decl]/3); a non-template friend's, in a class template, is read as a member's

@@ -7636,10 +7636,16 @@ public:
         catch_all_at = at;
       } else {
         u32 declaration_at = pos();
+        DeclAttributes catch_attrs;
+        skip_attributes(&catch_attrs, attr_std | attr_gnu, nullptr, /*annotation_type_context=*/true);
         DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
         Declarator d = declarator(spec.type, /*abstract=*/true, /*typedef_=*/false, /*conversion=*/false,
                                   NamedExceptionSpec::ordinary, /*defer_ref_check=*/false,
                                   /*reject_parameter_defaults=*/s_->compatibility() != ast::Compatibility::clang);
+        if (catch_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+            d.attributes.has_any_init_priority()) {
+          s_->diag(declaration_at, Diag::attributes_not_allowed);
+        }
         if (spec.ok && d.ok) {
           type = d.type;
           if (s_->types().is_array(type)) type = s_->types().pointer(s_->types().rec(type).inner);
@@ -8053,7 +8059,13 @@ public:
         NameId n = name_of(tok());
         u32 at = pos();
         bump();
-        skip_attributes();
+        DeclAttributes alias_attrs = prefix_attrs;
+        skip_attributes(&alias_attrs);
+        if (alias_attrs.has_any_init_priority()) {
+          s_->diag(at, Diag::attributes_not_allowed);
+          skip_to_semi();
+          return {NodeId::none, begin, pos()};
+        }
         bump();
         if (auto t = type_id()) s_->local_type_alias(n, *t, at);
         else {

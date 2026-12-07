@@ -1077,26 +1077,51 @@ R2 g_second __attribute__((init_priority(200)))(20);
 
 INIT_PRIORITY_TEMPLATE_SRC = r"""
 extern "C" void __wasm_call_ctors();
-static int g_log[16];
+static int g_log[32];
 static int g_n = 0;
 struct R {
   int id;
-  R(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+  R(int x) : id(x) { if (g_n < 32) g_log[g_n++] = x; }
+  R() : id(116) { if (g_n < 32) g_log[g_n++] = 116; }
+};
+struct RDep {
+  int id;
+  RDep() : id(118) { if (g_n < 32) g_log[g_n++] = 118; }
 };
 using Alias = R;
 union U {
   int id;
-  U(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+  U(int x) : id(x) { if (g_n < 32) g_log[g_n++] = x; }
 };
 struct Self {
   int id;
   static Self m __attribute__((init_priority(140)));
-  Self(int x) : id(x) { if (g_n < 16) g_log[g_n++] = x; }
+  Self(int x) : id(x) { if (g_n < 32) g_log[g_n++] = x; }
 };
 Self Self::m(140);
 extern R g_ext __attribute__((init_priority(120)));
 R g_ext(120);
 R r_def(999);
+template<int N> extern R evt __attribute__((init_priority(112)));
+template<int N> R evt(N);
+template<int A> struct ClsMemTmpl {
+  template<int B> static R m __attribute__((init_priority(114)));
+};
+template<int A> template<int B> R ClsMemTmpl<A>::m(A + B);
+struct DepHost {
+  template<class T> static T m __attribute__((init_priority(116)));
+};
+template<class T> T DepHost::m{};
+template<class T> extern T dep_evt __attribute__((init_priority(118)));
+template<class T> T dep_evt{};
+struct OverrideHost {
+  template<int N> static R sm __attribute__((init_priority(145)));
+};
+template<int N> R OverrideHost::sm __attribute__((init_priority(135))) (N);
+struct Host {
+  template<int N> static R sm __attribute__((init_priority(145)));
+};
+template<int N> R Host::sm(N);
 template<int N> R vt __attribute__((init_priority(150))) (N);
 Alias g_alias __attribute__((init_priority(160))) (160);
 U g_union __attribute__((init_priority(170))) (170);
@@ -1111,15 +1136,19 @@ template<int N> struct Box { static R m; };
 template<int N> R Box<N>::m __attribute__((init_priority(250))) (N);
 
 int use_templates() {
-  return vt<150>.id + dep_vt<R>.id + InCls<1>::m.id + exp_vt<210>.id + Box<250>::m.id;
+  return evt<112>.id + ClsMemTmpl<100>::m<14>.id + DepHost::m<R>.id + dep_evt<RDep>.id +
+         OverrideHost::sm<135>.id + Host::sm<145>.id + vt<150>.id + dep_vt<R>.id +
+         InCls<1>::m.id + exp_vt<210>.id + Box<250>::m.id;
 }
 
 extern "C" __attribute__((export_name("run_tmpl_prio"))) int run_tmpl_prio() {
   __wasm_call_ctors();
   (void)use_templates();
-  const int expected[] = {120, 140, 150, 160, 170, 181, 182, 185, 186, 190, 200, 210, 250, 999};
-  if (g_n != 14) return 1000 + g_n;
-  for (int i = 0; i < 14; ++i)
+  const int expected[] = {
+      112, 114, 116, 118, 120, 135, 140, 145, 150, 160, 170, 181, 182, 185, 186, 190, 200, 210, 250, 999
+  };
+  if (g_n != 20) return 1000 + g_n;
+  for (int i = 0; i < 20; ++i)
     if (g_log[i] != expected[i]) return (i + 1) * 1000 + g_log[i];
   return 0;
 }
@@ -1627,9 +1656,9 @@ def main():
             ])
             validate(args.wasm_validate, tmpl_o, is_64)
             tmpl_prios = read_wasm_init_funcs(tmpl_o)
-            assert tmpl_prios == [120, 140, 150, 160, 170, 180, 185, 190, 200, 210, 250, 65535], (
-                f"{triple}: unexpected template init_funcs priorities {tmpl_prios}"
-            )
+            assert tmpl_prios == [
+                112, 114, 116, 118, 120, 135, 140, 145, 150, 160, 170, 180, 185, 190, 200, 210, 250, 65535
+            ], f"{triple}: unexpected template init_funcs priorities {tmpl_prios}"
             run([
                 args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
                 "-nostdlib", "-Wl,--no-entry", "-Wl,--export=run_tmpl_prio",
@@ -1722,6 +1751,24 @@ def main():
             "template<class T> T vt __attribute__((init_priority(150))); int* p = &vt<int>;\n",
             "struct S { S(); }; template<int N> S vt __attribute__((init_priority(50)));\n",
             "struct S { S(); }; template<int N> S vt __attribute__((init_priority(0))); S* p = &vt<1>;\n",
+            "struct H { template<class T> static T m __attribute__((init_priority(200))); }; template<class T> T H::m{}; int* p = &H::m<int>;\n",
+            "template<class T> extern T dep_evt __attribute__((init_priority(200))); template<class T> T dep_evt{}; int* p = &dep_evt<int>;\n",
+            "struct S { S(); }; using A __attribute__((init_priority(200))) = S;\n",
+            "struct S { S(); }; using A [[gnu::init_priority(200)]] = S;\n",
+            "struct S { S(); }; using A [[gnu::init_priority(0)]] = S;\n",
+            "struct S { S(); }; struct C { using A [[gnu::init_priority(200)]] = S; };\n",
+            "struct S { S(); }; struct C { using A __attribute__((init_priority(0))) = S; };\n",
+            "struct S { S(); }; void f() { using A [[gnu::init_priority(200)]] = S; }\n",
+            "struct S { S(); }; void f() { using A __attribute__((init_priority(0))) = S; }\n",
+            "template<class T> using A [[gnu::init_priority(200)]] = T;\n",
+            "template<class T> using A __attribute__((init_priority(0))) = T;\n",
+            "struct C { template<class T> using A [[gnu::init_priority(200)]] = T; };\n",
+            "struct C { __attribute__((init_priority(200))) friend void f(); };\n",
+            "struct C { [[gnu::init_priority(200)]] friend void f(); };\n",
+            "enum E { A [[gnu::init_priority(200)]] = 1 };\n",
+            "enum class EC { A [[gnu::init_priority(0)]] = 1 };\n",
+            "void f() { try {} catch ([[gnu::init_priority(200)]] int e) { (void)e; } }\n",
+            "void f() { try {} catch (__attribute__((init_priority(200))) int e) { (void)e; } }\n",
         )):
             bad_p = tmp / f"bad_init_prio_{bad_idx}.cpp"
             bad_p.write_text(bad_code)
