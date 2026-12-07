@@ -376,7 +376,7 @@ dcl.fct.def.delete-4	dcl.fct.def.delete	4	source/declarations.tex:7423	reject
 dcl.fct.def.coroutine-1	dcl.fct.def.coroutine	2	source/declarations.tex:7446	reject	Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression.
 dcl.fct.def.coroutine-2	dcl.fct.def.coroutine	10	source/declarations.tex:7631	run	Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails.
 dcl.struct.bind-1	dcl.struct.bind	3	source/declarations.tex:7861	reject	
-dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	skip	fragment: both oracles report errors an incomplete example produces (line 7: unknown type name 'size_t')
+dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	accept	Supply the omitted size_t alias and keep the namespace-scope and pack bindings.
 dcl.struct.bind-3	dcl.struct.bind	8	source/declarations.tex:7985	accept	
 dcl.enum-1	dcl.enum	1	source/declarations.tex:8073	reject	
 dcl.enum-2	dcl.enum	2	source/declarations.tex:8117	accept	
