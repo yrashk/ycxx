@@ -37,6 +37,10 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "src/parse/parser.cppm:8211:59 catalog-use",
+    "src/sema/diag.cppm:220:3 Diag-error",
+    "src/parse/parser.cppm:8212:28 catalog-use",
+    "src/sema/diag.cppm:221:3 Diag-error",
 ]
 
 [[route]]
@@ -3686,10 +3690,14 @@ name = "policy.package.variant.transfer.native_requirement"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
 
 [[route.verification]]
-commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+commit = "b8531d081ada56a608b0472522c00a99b3674cea"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''for side, operation, explanation in cases:''',
+    '''predicate = assertion.partition('static_assert(')[2].removesuffix(',')''',
+    '''b'\x1b[1;31m' + caret.encode() in styled''',
+    '''assert error['codeDescription']['href'].endswith('/dcl.pre'), error''',
+    ''''character': column + len(predicate)''',
     '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
     '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
     '''assert origin['outcome'] == 'reused', origin''',
@@ -4205,6 +4213,49 @@ inapplicable = { lsp = "The hosted ELF linker runs after source checking." }
 name = "link.hosted.unresolved_shared_library_symbol"
 anchors = ["src/link/elf_hosted.cpp:862:7 link-error-helper"]
 inapplicable = { lsp = "Checking shared-library imports requires the hosted ELF link inputs." }
+
+[[route]]
+name = "constant.static_assertion.plain_predicate"
+anchors = ["src/parse/parser.cppm:8211:59 catalog-use", "src/sema/diag.cppm:220:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''plain_text = 'static_assert(1 + 1 == 3);\n'''',
+    '''assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled_plain) == plain_report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},''',
+    '''assert not plain_error.get('relatedInformation'), plain_error''',
+    '''check_trace(plain_flags, shows_plain_assertion)''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "constant.static_assertion.authored_predicate_and_invocation"
+anchors = ["src/parse/parser.cppm:8212:28 catalog-use", "src/sema/diag.cppm:221:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''condition = 'sizeof(T) > 4'''',
+    '''invocation = 'Gate<int>{1}'''',
+    '''assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},''',
+    '''check_trace(flags, shows_assertion)''',
+    '''for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',''',
+    '''specialized = 'ConstructorTemplate<int>{1}'''',
+    '''unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
 name = "sema.ctad.no_viable_guide"

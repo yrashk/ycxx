@@ -756,6 +756,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
     case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::static_assert_failed:
+    case Diag::static_assert_failed_message: return {"constant.static_assert_failed", "dcl.pre"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
     case Diag::template_argument_extra:
     case Diag::template_argument_missing: return {"template.argument_count", "temp.arg.general"};
