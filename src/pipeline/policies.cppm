@@ -2105,15 +2105,16 @@ static std::optional<EffectFinding> check_usage_grades(const sema::World& world,
                          limit, limit == 1 ? "use" : "uses", world.types.spell(tag));
     };
     std::map<EntityId, ast::u64> costs;
-    for (const auto& [target, offset, width] : calls.calls) {
+    for (const auto& call : calls.calls) {
+      const auto target = call.target;
       const auto& callee = *bounds.at(target);
       if (!std::ranges::binary_search(callee.tags, tag)) continue;
       const auto grade = std::ranges::lower_bound(callee.grades, tag, {}, &decltype(callee.grades)::value_type::first);
       if (grade == callee.grades.end() || grade->first != tag) {
         const auto name = world.ins.names.spelling(world.entities.rec(target).name);
         return EffectFinding{
-            .offset = offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
-            .width = width, .budget = EffectBudgetDetails{
+            .offset = call.offset, .message = allowed() + std::format(", but '{}' declares no limit for this effect", name),
+            .width = call.width, .budget = EffectBudgetDetails{
                 .help = "declare a finite limit on the called function if it can guarantee one, or call a bounded alternative",
                 .callee = target}};
       }
