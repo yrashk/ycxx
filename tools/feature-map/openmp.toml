@@ -226,7 +226,7 @@ group = "runtime"
 status = "partial"
 note = "Team inquiries, thread limits, dynamic adjustment, and wall-clock timing."
 issues = [2741, 2747, 2806, 3124]
-coverage_tests = ["own/openmp/team-controls.run.cpp", "own/openmp/team-dynamic.run.cpp", "own/openmp/wall-clock.run.cpp"]
+coverage_tests = ["own/openmp/team-controls.run.cpp", "own/openmp/team-dynamic.run.cpp", "own/openmp/wall-clock.run.cpp", "own/openmp/in-explicit-task-serialized-clang.run.cpp", "own/openmp/in-explicit-task-serialized-gcc.run.cpp", "own/openmp/in-explicit-task-serialized-spec.run.cpp", "own/openmp/in-explicit-task.run.cpp"]
 
 [[feature]]
 id = "tools"
