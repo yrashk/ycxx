@@ -258,6 +258,21 @@ may be declared in the loop initializer or refer to an existing automatic `int` 
 there. Its enclosing storage remains available after the worksharing statement.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+### Standalone integer addition reduction
+
+For `omp for reduction(+:item)`, each implicit task initializes a private integer accumulator
+to zero. The compiler preserves the original storage binding and submits its address and the
+partial value to `__ycxx_omp_for_reduce_add_int_v1` at the implicit barrier. The clause introduces
+an implicit reference in enclosing constructs, including when the loop body omits the variable.
+
+For teams with multiple threads, the first rendezvous publishes the participants' partial values
+and original addresses. The primary combines the partials in rank order. Equal original addresses
+identify one shared original, which the primary updates once. For private originals, each object
+receives the same combined contribution and retains its own starting value. The second rendezvous
+publishes the updated values and permits reuse of the participants' storage by the next reduction.
+The one-thread case updates directly.
+[#2803](https://github.com/yrashk/ycxx/issues/2803) · [Reduction clause](https://www.openmp.org/spec-html/6.1/openmpse48.html)
+
 ## Single regions
 
 [#2767](https://github.com/yrashk/ycxx/issues/2767) supports `single` and `single nowait` in the

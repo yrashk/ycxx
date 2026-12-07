@@ -2559,12 +2559,29 @@ class Gen {
     enclosing.reserve(private_locals.size());
     for (const auto local : private_locals) enclosing.push_back(slots_[local]);
     openmp_bind_private(directive.private_locals);
+
+    std::optional<Place> original, accumulator;
+    if (loop.has_reduction()) {
+      original = slots_[loop.reduction];
+      if (!original) unsupported(a, "an OpenMP reduction without original storage");
+      accumulator = openmp_int_slot(loop.reduction);
+    }
     openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
+
+    std::optional<ValueId> partial;
+    if (accumulator) {
+      partial = load(*accumulator);
+      slots_[loop.reduction] = original;
+    }
     for (std::size_t i = 0; i < private_locals.size(); ++i) slots_[private_locals[i]] = enclosing[i];
     slots_[loop.induction] = enclosing_index;
     pop_scope();
-    if (directive.barrier != ast::EntityId::none)
-      call_fn(directive.barrier, integer, {}, ImplicitObject::none, true);
+    if (partial) {
+      const ValueId args[] = {original->ptr, *partial};
+      call_fn(directive.completion, integer, args, ImplicitObject::none, true);
+    } else if (directive.completion != ast::EntityId::none) {
+      call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
+    }
   }
 
   void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
@@ -2606,6 +2623,15 @@ class Gen {
     }
   }
 
+  Place openmp_int_slot(std::uint32_t local) {
+    const auto integer = facts_.int_type();
+    const auto place = begin_object(integer, ir::Init::indeterminate);
+    store(place, int_constant(integer, 0));
+    start_lifetime(place);
+    slots_[local] = place;
+    return place;
+  }
+
   void openmp_worker(At a, std::uint32_t first) {
     const At region = child(a, get<ast::OpenMpWorker>(a).region);
     const auto opaque = facts_.void_pointer_type();
@@ -2626,16 +2652,9 @@ class Gen {
     const auto count = openmp_count(load(openmp_capture(environment, 0, integer)), loop);
     openmp_bind_shared(environment, directive.shared, 1);
     openmp_bind_private(directive.private_locals);
-    const auto bind = [&](std::uint32_t index) {
-      const auto place = begin_object(integer, ir::Init::indeterminate);
-      store(place, int_constant(integer, 0));
-      start_lifetime(place);
-      slots_[index] = place;
-      return place;
-    };
     std::optional<Place> reduction;
-    if (loop.has_reduction()) reduction = bind(loop.reduction);
-    const auto index = bind(loop.induction);
+    if (loop.has_reduction()) reduction = openmp_int_slot(loop.reduction);
+    const auto index = openmp_int_slot(loop.induction);
     openmp_partition(child(region, directive.body), index, count, rank, threads, loop);
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }

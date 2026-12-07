@@ -564,7 +564,7 @@ struct OpenMpWorkshare {
   SeqId<u32> private_locals;
   EntityId rank;
   EntityId threads;
-  EntityId barrier = EntityId::none;
+  EntityId completion = EntityId::none;
 };
 
 struct OpenMpSingle {
