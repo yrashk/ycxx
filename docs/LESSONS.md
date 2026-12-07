@@ -4057,3 +4057,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   whose exception ends the checked path. A parameter without a body-relative location still
   has an incoming obligation that can be named in a note.
   - Learned on #2999.
+
+- **A wrong variant alternative and an already extracted owner need different evidence.** Keep
+  the written selector as the primary range. Use the dataflow state for the alternatives that can
+  reach it. When a predecessor has taken the active value, show that earlier extraction and
+  explain that the obligation now belongs to the extracted owner.
+  - Learned on #3005.
