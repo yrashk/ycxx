@@ -29,13 +29,42 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
     def test_arb_stdout_policy_requires_the_reviewed_path_and_source(self):
-        path = openmp_oracles.ARB_TRANSPARENT_TASK
-        digest = openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST
         text = '\n'.join(('@@name: sample', '@@type: C', '@@operation: run', '@@expect: success', '@@version: omp_6.0'))
-        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+        cases = (
+            (openmp_oracles.ARB_TRANSPARENT_TASK, openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST, 'x = 1, y = 100\n'),
+            (openmp_oracles.ARB_DISPATCH, openmp_oracles.ARB_DISPATCH_DIGEST,
+             'in foo_variant1\nin foo\nin foo\nin foo_variant2\nin foo\nin foo_variant1\nin foo\n'),
+        )
+        for path, digest, output in cases:
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                selected = openmp_oracles.arb_cases(Path('.'))
+                self.assertEqual([case.expected_stdout for case in selected], [output, None, None])
+
+    def test_arb_ignored_declaration_keeps_the_zero_compile_exit(self):
+        path = openmp_oracles.ARB_RECORD_REDUCTION
+        digest = openmp_oracles.ARB_RECORD_REDUCTION_DIGEST
+        text = '\n'.join(('@@name: sample', '@@type: C++', '@@operation: compile', '@@expect: success', '@@version: omp_6.0'))
+        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.cpp'), digest, text)]
         with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
-            cases = openmp_oracles.arb_cases(Path('.'))
-        self.assertEqual([case.expected_stdout for case in cases], ['x = 1, y = 100\n', None, None])
+            selected = openmp_oracles.arb_cases(Path('.'))
+        self.assertEqual([case.required_directive for case in selected], ['declare_reduction', None, None])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'report'
+            report.mkdir()
+            compiler = toolchain.Compiler('gcc', 'g++')
+            for diagnostic, expected in (
+                    ('warning: ignoring ‘#pragma omp declare_reduction’ [-Wunknown-pragmas]', 'directive-ignored'),
+                    ('warning: ignoring ‘#pragma unrelated’ [-Wunknown-pragmas]', 'pass')):
+                with self.subTest(expected=expected), mock.patch.object(
+                        Transcript, 'run', return_value=Run(0, '', diagnostic, 0)) as run:
+                    result = openmp_oracles.run_example(selected[0], root, compiler, 5, report, (), None)
+                    self.assertIn('-Wunknown-pragmas', run.call_args.args[1])
+                    self.assertEqual(result['verdict'], expected)
+                    self.assertEqual(result['exit_status'], {'compile': 0})
+                    self.assertEqual(result.get('ignored_directive'),
+                                     'declare_reduction' if expected == 'directive-ignored' else None)
 
     def test_arb_stdout_replays_distinguish_wrong_output_and_process_failure(self):
         expected = 'x = 1, y = 100\n'
