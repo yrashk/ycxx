@@ -274,18 +274,27 @@ AnnotationKind annotation_kind(const sema::World& world, QualType type) {
   return AnnotationKind::other;
 }
 
-std::expected<EffectBound, std::string_view> read_effect_bound(const sema::World& world, const ast::TemplateArg& arg,
-                                                               bool trusted) {
-  constexpr std::string_view bad_set = "effect bound requires ycxx::effects::set of unqualified class or enum tags or at_most grades";
-  if (arg.kind != ast::TemplateArgKind::type) return std::unexpected(bad_set);
+struct EffectLimitConflict {
+  QualType tag;
+  std::optional<ast::u64> first;
+  std::optional<ast::u64> second;
+};
+
+using EffectBoundError = std::variant<std::string_view, EffectLimitConflict>;
+
+std::expected<EffectBound, EffectBoundError> read_effect_bound(const sema::World& world, const ast::TemplateArg& arg,
+                                                             bool trusted) {
+  const auto bad_set = std::unexpected(EffectBoundError{std::string_view(
+      "effect bound requires ycxx::effects::set of unqualified class or enum tags or at_most grades")});
+  if (arg.kind != ast::TemplateArgKind::type) return bad_set;
   const auto [kind, declaration] = marker(world, class_entity(world, arg.type));
   if (kind != Marker::effect_set || declaration->args.size() != 1 ||
       declaration->args.front().kind != ast::TemplateArgKind::pack)
-    return std::unexpected(bad_set);
+    return bad_set;
 
   std::vector<std::pair<QualType, std::optional<ast::u64>>> entries;
   for (const auto& tag : world.ins.seqs.elements(declaration->args.front().elems)) {
-    if (tag.kind != ast::TemplateArgKind::type) return std::unexpected(bad_set);
+    if (tag.kind != ast::TemplateArgKind::type) return bad_set;
     auto type = world.types.canonical(tag.type);
     std::optional<ast::u64> maximum;
     const auto [entry, grade] = marker(world, class_entity(world, type));
@@ -293,26 +302,27 @@ std::expected<EffectBound, std::string_view> read_effect_bound(const sema::World
       if (ast::cv_of(type) != ast::Cv::none || grade->args.size() != 2 ||
           grade->args[0].kind != ast::TemplateArgKind::type || grade->args[1].kind != ast::TemplateArgKind::value ||
           !world.ins.values.is<ast::VInt>(grade->args[1].value))
-        return std::unexpected(bad_set);
+        return bad_set;
       const auto bits = ast::int_bits(world.ins, grade->args[1].value);
-      if (bits.hi != 0 || bits.lo == 0) return std::unexpected(bad_set);
+      if (bits.hi != 0 || bits.lo == 0) return bad_set;
       maximum = bits.lo;
       type = world.types.canonical(grade->args[0].type);
       if (marker(world, class_entity(world, type)).marker == Marker::effect_grade)
-        return std::unexpected(bad_set);
+        return bad_set;
     }
     const auto kind = world.types.rec(type).kind;
     if (ast::cv_of(type) != ast::Cv::none || (kind != sema::TypeKind::class_ && kind != sema::TypeKind::enum_))
-      return std::unexpected(bad_set);
+      return bad_set;
     entries.emplace_back(type, maximum);
   }
-  std::ranges::sort(entries, {}, &decltype(entries)::value_type::first);
+  std::ranges::sort(entries);
   EffectBound out{{}, trusted, {}};
   out.tags.reserve(entries.size());
   std::optional<ast::u64> previous;
   for (const auto& [tag, maximum] : entries) {
     if (!out.tags.empty() && out.tags.back() == tag) {
-      if (maximum != previous) return std::unexpected("conflicting usage grades for the same effect tag in a set");
+      if (maximum != previous)
+        return std::unexpected(EffectBoundError{EffectLimitConflict{tag, previous, maximum}});
       continue;
     }
     previous = maximum;
@@ -623,19 +633,40 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
   auto operation = [&](EntityId entity, OwnershipEffect effect, ast::Loc at) {
     out.operations.emplace_back(policy_operation(world, entity, unit), effect, PolicyOrigin{unit, at});
   };
-  auto effect_bound = [&](EntityId entity, const ast::TemplateArg& arg, bool trusted, ast::Loc at) {
+  auto effect_bound = [&](EntityId entity, const ast::TemplateArg& arg, bool trusted, ast::Loc at,
+                          ast::u32 width = 1) {
     auto bound = read_effect_bound(world, arg, trusted);
-    if (bound)
+    if (bound) {
       out.effect_bounds.emplace_back(policy_operation(world, entity, unit), std::move(*bound),
                                      PolicyOrigin{unit, at});
-    else report(at, std::string(bound.error()));
+      return;
+    }
+    const auto* conflict = std::get_if<EffectLimitConflict>(&bound.error());
+    if (!conflict) {
+      report(at, std::string(std::get<std::string_view>(bound.error())));
+      return;
+    }
+    if (width > 1) {
+      ++at.offset;
+      --width;
+    }
+    const auto describe_limit = [](std::optional<ast::u64> count) {
+      if (!count) return std::string("unlimited uses per call");
+      return std::format("at most {} use{} per call", *count, *count == 1 ? "" : "s");
+    };
+    out.problems.push_back({.origin = {unit, at},
+                            .message = std::format("effect set gives '{}' conflicting per-call limits", effect_name(world, conflict->tag)),
+                            .code = "policy.effect_limit_conflict", .help = "keep one entry for this effect with the intended limit",
+                            .notes = {{std::format("one entry allows {} and another allows {}", describe_limit(conflict->first),
+                                                   describe_limit(conflict->second))}},
+                            .width = width, .documentation_url = "https://ycxx.org/guides/editors/#declare-per-call-effect-limits"});
   };
   for (const auto& annotation : annotations) {
     const auto [effect_marker, declaration] = marker(world, class_entity(world, annotation.annotation_type));
     if (effect_marker == Marker::effect_contract || effect_marker == Marker::trusted_effect_contract) {
       if (declaration->args.size() == 1)
         effect_bound(annotation.declaration, declaration->args.front(),
-                     effect_marker == Marker::trusted_effect_contract, annotation.at);
+                     effect_marker == Marker::trusted_effect_contract, annotation.at, annotation.width);
       else report(annotation.at, "invalid effect contract annotation");
       continue;
     }

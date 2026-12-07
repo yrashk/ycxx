@@ -115,6 +115,38 @@ OWNERSHIP_ANNOTATION_CASES = (
         AFFINE + '[[=own::operation::observes]] int inspect(const Receipt&) noexcept;\n'),
 )
 
+EFFECT_LIMIT_TYPES = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+namespace mail { struct Send; }
+using Once = fx::at_most<mail::Send, 1>;
+using Twice = fx::at_most<mail::Send, 2>;
+'''
+EFFECT_LIMIT_ANNOTATION = '[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'
+EFFECT_LIMIT_POLICY = ('int send() noexcept { return 0; }\n'
+                       'using Active = fx::use_policy<fx::bound<decltype(&send), &send, Bound>>;\n')
+
+
+def conflicting_limit_case(filename, limits, declaration, primary, note):
+    source = EFFECT_LIMIT_TYPES + f'using Bound = fx::set<{limits}>;\n' + declaration
+    repaired = EFFECT_LIMIT_TYPES + 'using Bound = fx::set<Once>;\n' + declaration
+    return Case(filename, source, 'policy.effect_limit_conflict', primary,
+                "effect set gives 'mail::Send' conflicting per-call limits",
+                'keep one entry for this effect with the intended limit', note,
+                guide='https://ycxx.org/guides/editors/#declare-per-call-effect-limits', repaired_source=repaired)
+
+
+CONFLICTING_EFFECT_LIMITS = (
+    conflicting_limit_case('unlimited-and-one.cpp', 'Once, mail::Send', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call'),
+    conflicting_limit_case('two-finite-limits.cpp', 'Twice, Once', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('activated-policy-limits.cpp', 'Once, Twice', EFFECT_LIMIT_POLICY, (8, 1, len('using')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+)
+
 
 def marker(column, length):
     return f'| {" " * (column - 1)}^' + '~' * (length - 1)
@@ -220,7 +252,7 @@ def main(ycxx):
     try:
         scope = env.scope.resolve()
         flags = ['--target=x86_64-linux-gnu', '-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
-        cases = CASES + OWNERSHIP_ANNOTATION_CASES
+        cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS
         commands = []
         for case in cases:
             (scope / case.filename).write_text(case.source)

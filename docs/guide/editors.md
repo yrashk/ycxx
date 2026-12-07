@@ -69,3 +69,8 @@ Place `move_constructor::transfers` on an affine or linear class whose move cons
 transfers ownership.
 For functions, choose `operation::creates`, `operation::observes`, `operation::consumes`,
 `operation::transfers`, or `operation::verified_observes` to match the function's contract.
+
+### Declare per-call effect limits
+
+In an effect set, `fx::at_most<Send, 1>` allows one `Send` per call and a bare `Send` allows
+unlimited uses. Choose one limit per effect. Repeating the same entry gives the same limit.
