@@ -269,18 +269,18 @@ bool conflicts(const Dependences& earlier, const Dependences& later) noexcept {
   return false;
 }
 
-bool dependences_ready(const Task& task) noexcept {
-  if (task.dependences.count == 0) return true;
-  for (auto* earlier = task.earlier_sibling; earlier; earlier = earlier->earlier_sibling)
-    if (conflicts(earlier->dependences, task.dependences)) return false;
-  return true;
+bool has_predecessor(const Task* earlier, const Dependences& dependences) noexcept {
+  if (dependences.count == 0) return false;
+  for (; earlier; earlier = earlier->earlier_sibling)
+    if (conflicts(earlier->dependences, dependences)) return true;
+  return false;
 }
 
 Task* take_task(Team& team, const Task* ancestor, const Taskgroup* group = nullptr) noexcept {
   Task* previous = nullptr;
   auto* task = team.first_task;
   while (task && ((ancestor && !is_descendant(*task, ancestor)) || (group && !belongs_to(*task, group)) ||
-                  !dependences_ready(*task))) {
+                  has_predecessor(task->earlier_sibling, task->dependences))) {
     previous = task;
     task = task->next;
   }
@@ -616,6 +616,23 @@ extern "C" void __ycxx_omp_taskwait_v1() noexcept {
     }
   }
   check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskwait");
+}
+
+extern "C" void __ycxx_omp_taskwait_depend_v1(void** reads, size_t read_count, void** writes,
+                                              size_t write_count) noexcept {
+  if (!current_participant) return;
+  const auto dependences = copy_dependences(reads, read_count, writes, write_count);
+  Team& team = *current_participant->team;
+  Task* parent = current_task;
+  check(pthread_mutex_lock(&team.mutex), "locking the team for taskwait depend");
+  // The included empty task has no successors before its encountering task resumes.
+  // Match its predecessors directly in the parent's pending-child list.
+  while (has_predecessor(parent->last_child, dependences)) {
+    if (auto* task = take_task(team, parent)) run_queued_task(team, *task);
+    else check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for taskwait predecessors");
+  }
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the team after taskwait depend");
+  free(dependences.locations);
 }
 
 extern "C" void* __ycxx_omp_taskgroup_begin_v1() noexcept {

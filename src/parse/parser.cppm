@@ -8979,6 +8979,8 @@ public:
   std::optional<std::int64_t> openmp_constant_loop_difference(Ex lower, Ex upper);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
+  bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
+                              std::vector<ast::OpenMpDependence>& dependences);
   bool openmp_task_shared(u32 local) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
   Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
@@ -8986,7 +8988,7 @@ public:
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_taskwait_statement(u32 begin, bool has_operands);
+  Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskgroup_statement(u32 begin, bool has_operands);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
