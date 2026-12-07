@@ -173,7 +173,7 @@ enum class Diag : std::uint32_t {
   openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, order(concurrent), private, lastprivate, integer reduction, or nowait"}]],
   openmp_generic_loop_clause [[=message{Severity::error, "expected bind(parallel), order(concurrent), private, lastprivate, or integer reduction on OpenMP loop"}]],
   openmp_collapse_nest [[=message{Severity::error, "OpenMP collapse(2) requires two perfectly nested rectangular int loops"}]],
-  openmp_collapse_combination [[=message{Severity::error, "OpenMP collapse(2) with reduction or unroll is not supported yet"}]],
+  openmp_collapse_combination [[=message{Severity::error, "OpenMP collapse(2) with reduction, unroll, schedule, or nowait is not supported yet"}]],
   openmp_lastprivate_duplicate [[=message{Severity::error, "an OpenMP lastprivate variable may only be listed once"}]],
   openmp_generic_loop_binding [[=message{Severity::error, "OpenMP loop requires bind(parallel) or a closely enclosing parallel construct"}]],
   openmp_concurrent_api [[=message{Severity::error, "an OpenMP runtime call is not allowed in a concurrent loop"}]],

@@ -9050,7 +9050,7 @@ public:
   std::optional<OpenMpCanonicalControl> openmp_canonical_control(NodeId root, u32 begin, u32 end);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
-                           std::span<const std::string_view> lastprivate_names);
+                           std::span<const std::string_view> lastprivate_names, bool concurrent);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
   Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTaskReductionItem> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

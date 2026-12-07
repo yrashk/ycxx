@@ -717,6 +717,12 @@ The loop keeps a predeclared induction variable private until copy-out. Spec
 and GCC modes copy its post-loop value even when the body is never entered.
 Clang mode preserves the original value on an empty range.
 
+Hosted `for simd` and `parallel for simd` run one lane per thread. They keep
+the underlying worksharing schedule, captures, addition reduction, and atomic
+operations. A standalone `for simd` can also distribute a rectangular
+two-dimensional loop. The logical last iteration determines the copy-out for
+predeclared indices.
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

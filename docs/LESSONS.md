@@ -4396,3 +4396,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   alias within the loop and the published value afterward. Include an
   empty range because Clang 23.1.7 preserves the incoming index there.
   - Learned on #2931.
+
+- **Compare the owner of SIMD index copy-out across worker counts.** Track
+  which thread reaches the final logical iteration of a collapsed worksharing
+  loop. Check each thread's original indices afterward. Empty combined loops
+  need a separate probe because pinned GCC produced an unstable value there.
+  - Learned on #2933.
