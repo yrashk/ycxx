@@ -67,7 +67,7 @@ group = "execution"
 status = "partial"
 note = "Tied explicit tasks, scalar captures, direct-child taskwait, and team-barrier completion."
 issues = [2829, 2840, 2842, 3128]
-coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp"]
+coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp", "own/openmp/taskgroup-descendants.run.cpp", "own/openmp/taskgroup-nested.run.cpp"]
 
 [[feature]]
 id = "simd"
