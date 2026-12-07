@@ -740,14 +740,15 @@ enum class Primitive { unknown, executable, library, generator, observer, host_a
 constexpr std::string_view host_executable_output = "executable";
 
 struct GeneratedSourceList {
-  const RuleExpansion* expansion;
+  // An authored source list already carries its own locations.
+  const RuleExpansion* expansion = nullptr;
   std::vector<std::optional<SourceRange>> entries;
 };
 
 struct LoweredTarget {
   TargetDecl declaration;
   Primitive kind;
-  std::optional<GeneratedSourceList> generated_sources{};
+  GeneratedSourceList generated_sources{};
 };
 
 struct ResolvedTarget {
@@ -839,7 +840,7 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
                          ManifestNote{decl.header, "the invalid private declaration is here"});
       decl.name = original.name + '/' + decl.name;
     }
-    std::optional<GeneratedSourceList> generated_sources;
+    GeneratedSourceList generated_sources;
     for (auto& [key, value] : decl.fields) {
       if (const auto* authored = is_public ? field(original, key) : nullptr) {
         std::string declared, emitted;
@@ -852,7 +853,8 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
       }
       if (is_public && key == "sources") {
         if (const auto* entries = std::get_if<List>(&value.data)) {
-          auto& written = generated_sources.emplace(&expansion, std::vector<std::optional<SourceRange>>{}).entries;
+          generated_sources.expansion = &expansion;
+          auto& written = generated_sources.entries;
           written.reserve(entries->size());
           for (const auto& entry : *entries) written.push_back(entry.written_string);
         }
@@ -1615,8 +1617,8 @@ class Planner {
     auto cause = source_path_cause(path, problem);
     if (!value.written_string) {
       const auto lowered = primitives_.find(decl.name);
-      if (lowered != primitives_.end() && lowered->second.generated_sources) {
-        const auto& source = *lowered->second.generated_sources;
+      if (lowered != primitives_.end() && lowered->second.generated_sources.expansion) {
+        const auto& source = lowered->second.generated_sources;
         std::optional<ManifestNote> generated;
         if (const auto& range = source.entries[index])
           generated = ManifestNote{*range, "the rule emitted the invalid source path here"};
