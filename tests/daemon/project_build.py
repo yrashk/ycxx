@@ -471,7 +471,7 @@ def check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)
     assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
     assert report.rstrip() in '\n'.join(plain_lines(ansi.decode().splitlines())), ansi
 
-    trace = Tui(str(ycxx), scope, colored_env, size=(35, 400), command=['build', 'app', '--trace-engine=interactive'])
+    trace = Tui(str(ycxx), scope, colored_env, size=(35, 270), command=['build', 'app', '--trace-engine=interactive'])
 
     def setup_has_failed(output):
         tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
@@ -479,10 +479,14 @@ def check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)
 
     def selected_setup(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+
+        def painted_text(color):
+            start = f'\x1b[1;{color}m'
+            return ''.join(row.partition(start)[2].partition('\x1b[0m')[0] for row in pane)
+
+        # Keep whitespace from inside each color span. The pane may wrap within an absolute path.
         return ('BuildDirectory' in [row.strip() for row in plain_lines(pane)]
-                and any(f'\x1b[1;31m{headline}\x1b[0m' in row for row in pane)
-                and any(f'\x1b[1;36m{note}\x1b[0m' in row for row in pane)
-                and any(f'\x1b[1;32m{help_line}\x1b[0m' in row for row in pane))
+                and headline in painted_text(31) and note in painted_text(36) and help_line in painted_text(32))
 
     try:
         assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())
