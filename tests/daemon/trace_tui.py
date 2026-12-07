@@ -643,15 +643,17 @@ def main(ycxx):
         checks = (
             ('31', "'publish' may use effect 'Send', which the caller's contract does not allow"),
             ('31', "cannot verify the effects of 'external' because it has no effect contract"),
-            ('31', '|          ^~~~~~~~~~~'),
-            ('31', '|          ^~~~~~~~~~~~'),
             ('36', 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits'),
             ('36', "effect-service.hpp:5:3: note: the called function's contract permits 'Send'"),
             ('36', "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known"),
             ('32', "help: use a call within the declared effects, or add 'Send'"),
             ('32', "help: declare the called function's effects"),
         )
+        spans = (('4 |   return publish(42);', '|          ^~~~~~~~~~~'),
+                 ('7 |   return external(42);', '|          ^~~~~~~~~~~~'))
         return ('Build' in lines and lines.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2
+                and all(any(lines[i] == excerpt and lines[i + 1] == marker and '\x1b[1;31m' in pane[i + 1]
+                            for i in range(len(lines) - 1)) for excerpt, marker in spans)
                 and all(any(f'\x1b[1;{color}m' in row and text in SGR.sub('', row) for row in pane)
                         for color, text in checks))
 

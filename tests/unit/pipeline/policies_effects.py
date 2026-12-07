@@ -114,7 +114,10 @@ with tempfile.TemporaryDirectory() as directory:
     narrower = write("narrower.cpp", metadata.replace("&run, Read", "&run, Empty"))
     syntax(narrower, provider, caller, error="'step' may use effect")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
-    syntax(wrong_domain, provider, caller, error="'step' may use effect")
+    wrong_effect = "'step' may use effect 'file::Read', which the caller's contract does not allow"
+    different_domain = syntax(wrong_domain, provider, caller, error=wrong_effect)
+    assert "the called function's contract permits 'file::Read'" in different_domain, different_domain
+    assert "or add 'file::Read' if this contract should allow it" in different_domain, different_domain
     # Each target checks the bodies in its own semantic world (#1991).
     for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", *sources])
@@ -158,13 +161,28 @@ with tempfile.TemporaryDirectory() as directory:
         ("unsafe_branch", "int unknown() noexcept;", "if (false) return unknown(); return 0;", "cannot verify the effects of 'unknown'"),
         ("discarded_branch", "int unknown() noexcept;", "if constexpr (false) return unknown(); return 0;", None),
         ("assert", "constexpr bool ok() { return true; }", "static_assert(ok()); return 0;", None),
-        ("default_arg", "using TrustedRead = fx::trusted_contract<Read>;\n"
-                        "using TrustedEmpty = fx::trusted_contract<Empty>;\n"
-                        "[[=TrustedRead{}]] int read() noexcept;\n"
-                        "[[=TrustedEmpty{}]] int callee(int = read()) noexcept;",
-         "return callee();", "'read' may use effect"),
     ):
         syntax(write(f"{name}.cpp", template.replace("DECLARATIONS", declarations).replace("BODY", body)), error=error)
+
+    default_call = write("default_arg.cpp", """\
+        #include "effects.hpp"
+        [[=fx::trusted_contract<Read>{}]] int read(int, int) noexcept;
+        [[=fx::trusted_contract<Empty>{}]] int callee(int = read(1, 2)) noexcept;
+        [[=fx::contract<Empty>{}]] int check() noexcept {
+          return callee();
+        }
+    """)
+    default_report = syntax(default_call, error="'read' may use effect 'file::Read'")
+    assert f"{default_call}:5:10: error:" in default_report, default_report
+    assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report, default_report
+    assert "this call evaluates a default argument that calls 'read'" in default_report, default_report
+    unchecked_default = write("unchecked_default.cpp", default_call.read_text().replace('[[=fx::trusted_contract<Read>{}]] ', ''))
+    unknown_default = syntax(unchecked_default, error="cannot verify the effects of 'read' because it has no effect contract")
+    assert f"{unchecked_default}:5:10: error:" in unknown_default, unknown_default
+    assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default, unknown_default
+    assert "this call evaluates a default argument that calls 'read'" in unknown_default, unknown_default
+    explicit_call = write("explicit_arg.cpp", default_call.read_text().replace('callee();', 'callee(0);'))
+    syntax(explicit_call)
 
     # Exceed a 64-bit rights mask without conflating distinct effect tags.
     tags = ", ".join(f"Tag<{i}>" for i in range(144))
@@ -207,6 +225,25 @@ with tempfile.TemporaryDirectory() as directory:
             error = "cannot verify the effects of 'foreign' because it has no effect contract"
             assert resident(error=error) == syntax(*sources, error=error)
             write(provider.name, provider_source)
+
+            remote_caller = write("caller_contract.cpp", """\
+                #include "effects.hpp"
+                [[=fx::contract<fx::set<net::Read>>{}]] int run(int) noexcept;
+            """)
+            provider_contract = textwrap.dedent("""\
+                #include "effects.hpp"
+                [[=fx::trusted_contract<Read>{}]] int adapter(int) noexcept;
+                [[=fx::contract<Read>{}]] int step(int) noexcept;
+            """)
+            remote_provider = write("provider_contract.cpp", provider_contract)
+            remote_sources = (remote_caller, remote_provider, provider, caller)
+            for inserted_lines in (0, 2):
+                remote_provider.write_text('\n' * inserted_lines + provider_contract)
+                remote_report = invoke([*base, "--daemon=require", "-fsyntax-only", *remote_sources], wrong_effect, env)
+                assert remote_report == syntax(*remote_sources, error=wrong_effect), remote_report
+                assert f"{caller}:4:10: error: {wrong_effect}" in remote_report, remote_report
+                assert f"{remote_caller}:2:3: note: this contract lists the effects" in remote_report, remote_report
+                assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'" in remote_report, remote_report
         finally:
             subprocess.run([compiler, "ctl", "shutdown"], cwd=root, env=env, capture_output=True, timeout=10)
 

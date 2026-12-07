@@ -77,6 +77,19 @@ struct EffectBound {
   bool operator==(const EffectBound&) const = default;
 };
 
+std::string effect_name(const sema::World& world, QualType tag) {
+  auto name = world.types.spell(tag);
+  const auto* entity = world.entities.find(world.types.rec(tag).entity);
+  for (auto scope = entity ? entity->scope : EntityId::none; scope != EntityId::none;) {
+    const auto* owner = world.entities.find(scope);
+    if (!owner) break;
+    const auto component = world.ins.names.spelling(owner->name);
+    if (!component.empty()) name = std::format("{}::{}", component, name);
+    scope = owner->scope;
+  }
+  return name;
+}
+
 struct PolicyDeclarations {
   std::vector<std::tuple<QualType, Ownership, PolicyOrigin>> resources;
   std::vector<std::pair<QualType, PolicyOrigin>> move_transfers;
@@ -377,19 +390,6 @@ std::string effect_allowance(const EffectBound& bound, QualType tag) {
   const auto grade = std::ranges::lower_bound(bound.grades, tag, {}, &std::pair<QualType, ast::u64>::first);
   if (grade == bound.grades.end() || grade->first != tag) return "allows unlimited uses";
   return std::format("allows at most {} {}", grade->second, grade->second == 1 ? "use" : "uses");
-}
-
-std::string effect_name(const sema::World& world, QualType tag) {
-  auto name = world.types.spell(tag);
-  const auto* entity = world.entities.find(world.types.rec(tag).entity);
-  for (auto scope = entity ? entity->scope : EntityId::none; scope != EntityId::none;) {
-    const auto* owner = world.entities.find(scope);
-    if (!owner) break;
-    const auto component = world.ins.names.spelling(owner->name);
-    if (!component.empty()) name = std::format("{}::{}", component, name);
-    scope = owner->scope;
-  }
-  return name;
 }
 
 std::vector<PolicyProblemNote> effect_conflict_notes(const sema::World& world, const EffectBound& bound,
