@@ -10,23 +10,20 @@ from process import Env
 from trace_tui import Tui, plain_lines
 
 
-def check_frontend_callbacks(env):
+def check_failed_trace(env, flags, cold_kind, colors):
     scope = env.scope.resolve()
-    (scope / 'number.hpp').write_text(HEADER, encoding='utf-8')
-    source = scope / 'call.cpp'
-    source.write_text(CALL, encoding='utf-8')
-    flags = ['-ffreestanding', '-fsyntax-only', source.name]
     status, stdout, report = env.cxx(flags, scope, env.cold)
     assert status == 1 and not stdout and b'\x1b' not in report, report
     assert env.cxx(flags, scope, env.daemon) == (status, stdout, report)
     status, colored = terminal(env, flags)
-    assert status == 1 and all(role in colored for role in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), colored
+    labels = {'1;31': 'error', '1;36': 'note', '1;32': 'help'}
+    assert status == 1 and all(f'\x1b[{color}m{labels[color]}'.encode() in colored for color, _ in colors), colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
 
     plain = report.decode()
-    expected_lines = [line.lstrip() for line in plain.splitlines() if line]
+    expected_lines = [line for line in plain.splitlines() if line]
     for execution, kind, outcome, marker in (
-        (env.cold, 'TuFront', 'executed', '● executed'),
+        (env.cold, cold_kind, 'executed', '● executed'),
         (env.daemon, 'Build', 'reused', '○ reused'),
     ):
         status, stdout, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
@@ -41,7 +38,9 @@ def check_frontend_callbacks(env):
         assert status == 1 and not stdout and b'\x1b' not in stderr, stderr
         lines = stderr.decode().splitlines()
         [index] = [i for i, line in enumerate(lines) if f'{kind}(' in line and outcome in line and '← error here' in line]
-        assert [line.lstrip() for line in lines[index + 1:index + 1 + len(expected_lines)]] == expected_lines, lines
+        details = lines[index + 1:index + 1 + len(expected_lines)]
+        indentation = details[0][:len(details[0]) - len(details[0].lstrip())]
+        assert [line.removeprefix(indentation) for line in details] == expected_lines, lines
 
         trace = Tui(env.ycxx, scope, dict(execution, TERM='xterm-256color', NO_COLOR=''), size=(50, 440),
                     command=['cxx', '--trace-engine=interactive', *flags])
@@ -50,9 +49,8 @@ def check_frontend_callbacks(env):
             pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
             rows = [row.strip() for row in plain_lines(pane)]
             return (kind in rows and marker in rows
-                    and any("no matching function for call to 'twice'" in row and '\x1b[1;31m' in row for row in pane)
-                    and any("constraint 'Number<Point>' is not satisfied" in row and '\x1b[1;36m' in row for row in pane)
-                    and any('help: pass a type' in row and '\x1b[1;32m' in row for row in pane))
+                    and all(any(message in row and f'\x1b[{color}m' in row for row in pane)
+                            for color, message in colors))
 
         try:
             assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
@@ -63,7 +61,19 @@ def check_frontend_callbacks(env):
             status, cooked = trace.wait()
             os.close(trace.fd)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+    return plain
 
+
+def check_frontend_callbacks(env):
+    scope = env.scope.resolve()
+    (scope / 'number.hpp').write_text(HEADER, encoding='utf-8')
+    source = scope / 'call.cpp'
+    source.write_text(CALL, encoding='utf-8')
+    flags = ['-ffreestanding', '-fsyntax-only', source.name]
+    colors = (('1;31', "no matching function for call to 'twice'"),
+              ('1;36', "constraint 'Number<Point>' is not satisfied"),
+              ('1;32', 'help: pass a type'))
+    check_failed_trace(env, flags, 'TuFront', colors)
     source.write_text(CALL.replace('twice(Point{})', 'twice(2)'), encoding='utf-8')
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
