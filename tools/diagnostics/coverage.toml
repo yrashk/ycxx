@@ -2762,9 +2762,43 @@ surfaces = ["terminal"]
 name = "policy.effect_call.scoped_handler_without_contract"
 anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
 
+[[route.verification]]
+commit = "aa3f33ac5a14fa2fedfbcae21c4617add19b08a8"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_scoped_effect_handlers(env)''',
+    '''('handler-unverified.cpp',''',
+    '''assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi''',
+    '''assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''[note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]''',
+    ''''start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
 [[route]]
 name = "policy.effect_call.scoped_handler_with_disallowed_effect"
 anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "aa3f33ac5a14fa2fedfbcae21c4617add19b08a8"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_scoped_effect_handlers(env)''',
+    '''('handler-forbidden.cpp',''',
+    '''assert f'{bound}\n  10 |     Scope selected({binding});\n     | {" " * 19}{binding_caret}\n' in report, report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi''',
+    '''assert trace.read_until(shows_binding, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any(binding_caret + '\x1b[0m' in row and '\x1b[1;36m' in row for row in pane)''',
+    '''[note] = [note for note in diagnostic['relatedInformation'] if note['message'] == binding_note]''',
+    ''''start': {'line': 9, 'character': 19}, 'end': {'line': 9, 'character': 19 + len(binding)},''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
 name = "policy.effect_budget.missing_callee_limit"

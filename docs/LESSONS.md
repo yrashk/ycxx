@@ -3633,6 +3633,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     each case and link to the project documentation through the shared diagnostic.
   - Learned on #3064.
 
+- **A scoped handler call can name its implementation on a different line.** Nested handlers
+  of the same type can bind different functions. Carry the chosen implementation argument's body
+  offset from the binding into the report and verify that the selected note points to that binding.
+  - Learned on #3211.
+
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
   - Do: verify the source range and related locations at the earliest failing query in JSON
