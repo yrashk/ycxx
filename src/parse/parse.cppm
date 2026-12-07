@@ -1616,12 +1616,14 @@ public:
     SpecialMember kind;
   };
   const std::deque<Synthesized>& synthesized() const { return synth_; }
-  // An implicit constructor of a dynamic class or a class containing one: emitted only where called.
-  // A synthesized member of a dynamic class emitted only where something uses it: an implicit
-  // constructor, or its destructor ([class.dtor]).
+  // These implicit special members are defined only where used ([class.copy.ctor], [class.dtor]).
   bool emitted_on_use(EntityId member) const {
     if (dynamic_synthesized_.contains(member)) return true;
     const auto& entity = w_->entities.rec(member);
+    if (entity.kind == sema::EntityKind::constructor) {
+      const auto* owner = classes_.find(entity.scope);
+      return owner && owner->copy_ctor == member;
+    }
     const auto* owner = entity.kind == sema::EntityKind::destructor ? classes_.find(entity.scope) : nullptr;
     return owner && owner->dynamic;
   }
@@ -11539,7 +11541,7 @@ void Program::instantiate_all(u32 first) {
       // The definition of a nontrivial defaulted destructor that something uses.
       if (auto destructor = defaulted_destructors_.extract(e); !destructor.empty()) synth_.push_back(destructor.mapped());
       if (const auto unused = unused_synthesized.extract(e); !unused.empty()) walk_one(unused.mapped());
-      if (may_have_virtual_layouts_ && special_member(e)) used_special_members.insert(e);
+      if ((may_have_virtual_layouts_ && special_member(e)) || emitted_on_use(e)) used_special_members.insert(e);
       if (auto assign = copy_assignments_.find(e); assign != copy_assignments_.end() && assign->second.body &&
           !assign->second.emitted) {
         assign->second.emitted = true;
