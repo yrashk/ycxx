@@ -241,6 +241,7 @@ enum class Diag : std::uint32_t {
   allocation_template_arity [[=message{Severity::error, "a template '{0:n}' must have two or more parameters"}]],
   allocation_member_static [[=message{Severity::error, "'{0:n}' is a static member function: it cannot be virtual or qualified"}]],
   class_deallocation_missing [[=message{Severity::error, "the class of '{0:t}' declares no single usual '{1:n}'"}]],
+  placement_matches_usual_delete [[=message{Severity::error, "usual deallocation function '{0:n}' matches a placement allocation function"}]],
   negative_new_bound [[=message{Severity::error, "array new bound is negative"}]],
   oversized_new_bound [[=message{Severity::error, "array new bound exceeds the maximum allocation size"}]],
   array_too_large [[=message{Severity::error, "array exceeds the maximum object size"}]],

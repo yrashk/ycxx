@@ -1892,8 +1892,12 @@ public:
     Tk k = kind(ahead);
     return lex::is_punctuator(k) && overloadable(k) ? lex::spelling(k) : std::string_view{};
   }
-  // A name in an id-expression, including the punctuator part of an ordinary operator-function-id.
+  // A name in an id-expression, including ordinary and allocation operator-function-ids.
   std::optional<NameId> expression_id(std::string_view operator_suffix) {
+    if (allocation_operator_ahead()) {
+      bump();  // operator
+      return s_->ins().names.intern(allocation_operator_name());
+    }
     if (operator_suffix.empty()) return lookup_id();
     bump();  // operator
     bump();
@@ -7345,9 +7349,10 @@ public:
     if (keyword) ++next;
     std::string_view suffix;
     if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    const bool allocation_operator = s && allocation_operator_ahead(next);
     const bool dependent_conversion = before_lambda_front_attributes && s && s->type && !keyword &&
                                       conversion_id_ahead(next) && s_->types().is_dependent(*s->type);
-    if (!s || (suffix.empty() && !lookup_id_ahead(next) && !dependent_conversion)) {
+    if (!s || (suffix.empty() && !allocation_operator && !lookup_id_ahead(next) && !dependent_conversion)) {
       if (!decltype_qualifier_ahead()) {
         s_->diag(begin, Diag::not_a_namespace, is(Tk::identifier) ? name_of(tok()) : s_->no_name());
       } else {
@@ -7367,7 +7372,7 @@ public:
       return s_->dependent_node({}, begin, pos(), std::nullopt, ast::ValueCategory::lvalue);
     }
     u32 name_at = pos();
-    bool operator_name = !suffix.empty() || literal_operator_ahead();
+    bool operator_name = allocation_operator || !suffix.empty() || literal_operator_ahead();
     auto name = expression_id(suffix);
     if (!name) return {NodeId::none, begin, pos()};
     if (ambiguous_namespace && in_integral_template_default_ && is(Tk::l_paren)) {

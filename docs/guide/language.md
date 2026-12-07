@@ -321,16 +321,18 @@ them.
 - A new-placement's arguments follow the size.
 - A throwing constructor releases the storage through the class's matching deallocation function.
 - With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
-  the one without the size.
+  the one without the size. Selecting a deleted deallocation function is ill-formed.
 - In a member function, an unqualified `operator new(n)` or `operator delete(p)` calls the
   class's own, as other names are found in the class first.
+- Explicit calls such as `Base::operator new(n)` and `Base::operator delete(p)` use qualified
+  lookup. A placement allocation must select a placement deallocator when it has a match.
+  [#2719](https://github.com/yrashk/ycxx/issues/2719)
 - A virtual destructor's deleting entry, which a `delete` compiled by GCC or Clang calls,
   releases the storage through the class's own `operator delete`.
 
-Not yet: a destroying `operator delete`, `delete` through a virtual destructor in code ycxx
-compiles ([#931](https://github.com/yrashk/ycxx/issues/931)), a qualified call such as
-`Base::operator new(n)` ([#2719](https://github.com/yrashk/ycxx/issues/2719)), class arrays and
-over-aligned classes.
+The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
+destructor in ycxx code, class arrays and over-aligned classes.
+[#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 

@@ -1900,6 +1900,19 @@ probe = 'template<class T> using X = typename T::M<int>;'
 evidence = ["STATUS.md", "tests/own/templates/member-alias-template-mangling.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "deleted-class-new-cleanup"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/30, [expr.delete]/10, [dcl.fct.def.delete]/2, #2719"
+prior = "Discarded deleted usual member deallocators before selection."
+spec = "Diagnose a deleted usual class deallocator selected for failed-initialization cleanup."
+gcc = "Accept the new-expression and omit the cleanup call. A delete-expression that selects the deleted function is ill-formed."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the new-expression with a deleted usual cleanup function and rejects the corresponding delete-expression."
+clang_observed = "Clang 23.1.6 on x86-64 Linux rejects both expressions."
+evidence = ["tests/own/class-allocation/deleted-cleanup-deallocator.reject.cpp", "tests/own/class-allocation/deleted-usual-deallocator.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "new-array-constant-unrepresentable-bound"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

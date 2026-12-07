@@ -5299,6 +5299,7 @@ def historical_syntax_modes(world, gxx):
         ('templates/s3-review-partial-not-more-specialized.reject.cpp', ('gcc',)),
         ('templates/destructor-specialization-after-use.reject.cpp', ('clang',)),
         ('array-allocation-syntax/void-delete.reject.cpp', ()),
+        ('class-allocation/deleted-cleanup-deallocator.reject.cpp', ('gcc',)),
         ('casts/reinterpret-pointer-integral-discarded.reject.cpp', ('gcc',)),
         ('casts/reinterpret-identity-constexpr.reject.cpp', ('gcc',)),
         ('casts/reinterpret-glvalue-constexpr.reject.cpp', ()),
