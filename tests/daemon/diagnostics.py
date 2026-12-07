@@ -477,73 +477,79 @@ template<class T> int choose(T, T);
 int choose(int, char);
 '''
     prefix = '#include "templates.hpp"\n'
-    call = "int free_call() { return mix(1, 'x'); }\n"
-    source = prefix + call
     header.write_text(declarations)
-    unit.write_text(source)
     flags = ['-ffreestanding', '-fsyntax-only', unit.name]
     (scope / 'compile_commands.json').write_text(json.dumps([{
         'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
     }]))
     conflict = "argument 2 deduces 'char', conflicting with 'int' for the same template parameter"
-    note = f"candidate 'mix': {conflict}"
-    status, _, report = env.cxx(flags, scope, env.cold)
-    assert status == 1 and note.encode() in report and b'templates.hpp:1:23:' in report, report
-    assert env.cxx(flags, scope, env.daemon) == (status, b'', report)
-    status, colored = terminal(env, flags)
-    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
-    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
 
-    for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
-        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
-        records = [json.loads(line) for line in stderr.splitlines()]
-        [origin] = [record for record in records if record.get('error_here')]
-        assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
-        if kind == 'Build':
-            assert origin['outcome'] == 'reused', origin
+    def report_conflict(name, call):
+        source = prefix + call
+        unit.write_text(source)
+        line, column = next((i, decl.index(name)) for i, decl in enumerate(declarations.splitlines())
+                            if name + '(' in decl)
+        note = f"candidate '{name}': {conflict}"
+        status, _, report = env.cxx(flags, scope, env.cold)
+        located_note = f'templates.hpp:{line + 1}:{column + 1}: note: {note}'
+        assert status == 1 and located_note.encode() in report, report
+        assert env.cxx(flags, scope, env.daemon) == (status, b'', report)
+        status, colored = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 440),
-                command=['cxx', '--trace-engine=interactive', *flags])
-    def shows_conflict(output):
-        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
-                and any(note in row and '\x1b[1;36m' in row for row in pane)
-                and any('no matching function' in row and '\x1b[1;31m' in row for row in pane))
-    try:
-        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
-        trace.send(b'x')
-        assert trace.read_until(shows_conflict, timeout=15), plain_lines(trace.last_frame())
-    finally:
-        trace.send(b'q')
-        status, cooked = trace.wait()
-        os.close(trace.fd)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        for execution, kind in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(line) for line in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            assert status == 1 and origin['kind'] == kind and origin['errors'] == report.decode(), origin
+            if kind == 'Build':
+                assert origin['outcome'] == 'reused', origin
 
-    editor = Editor(env, scope)
-    try:
-        editor.open(header, '\n' + declarations)
-        editor.open(unit, source)
-        published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
-                                m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
-                                'function-template deduction and its declaration range')
-        [error] = published['params']['diagnostics']
-        assert error['code'] == 'overload.no_viable' and error['range']['start'] == {'line': 1, 'character': call.index('mix')}, error
-        [related] = [related for related in error['relatedInformation'] if related['message'] == note]
-        assert related['location']['uri'] == header.as_uri(), related
-        assert related['location']['range']['start'] == {'line': 1, 'character': declarations.index('mix')}, related
-        editor.change(unit, source.replace("'x'", '2'), 2)
-        assert editor.diagnostics(unit, 2, 'agreeing function template arguments') == []
-    finally:
-        assert editor.finish() == 0
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 440),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+        def shows_conflict(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and any(note in row and '\x1b[1;36m' in row for row in pane)
+                    and any('no matching function' in row and '\x1b[1;31m' in row for row in pane))
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_conflict, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
-    unit.write_text(prefix + '''\
-int ordinary(const Wire& wire) { return wire.send(1, 'x'); }
-int explicit_object(const Wire& wire) { return wire.send_from(1, 'x'); }
-int short_call(const Wire& wire) { return wire.send_from(1); }
-''')
+        editor = Editor(env, scope)
+        try:
+            editor.open(header, '\n' + declarations)
+            editor.open(unit, source)
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                                    m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    'function-template deduction and its declaration range')
+            [error] = published['params']['diagnostics']
+            assert error['code'] == 'overload.no_viable' and error['range'] == {
+                'start': {'line': 1, 'character': call.index('return ') + len('return ')},
+                'end': {'line': 1, 'character': call.index(';')},
+            }, error
+            [related] = [related for related in error['relatedInformation'] if related['message'] == note]
+            assert related['location']['uri'] == header.as_uri(), related
+            assert related['location']['range']['start'] == {'line': line + 1, 'character': column}, related
+            editor.change(unit, source.replace("'x'", '2'), 2)
+            assert editor.diagnostics(unit, 2, 'agreeing function template arguments') == []
+        finally:
+            assert editor.finish() == 0
+
+    report_conflict("mix", "int free_call() { return mix(1, 'x'); }\n")
+    report_conflict("send", "int member_call(const Wire& wire) { return wire.send(1, 'x'); }\n")
+    report_conflict("send_from", "int explicit_object(const Wire& wire) { return wire.send_from(1, 'x'); }\n")
+
+    unit.write_text(prefix + 'int short_call(const Wire& wire) { return wire.send_from(1); }\n')
     status, _, report = env.cxx(flags, scope, env.daemon)
-    assert status == 1 and all(f"candidate '{name}': {conflict}".encode() in report for name in ('send', 'send_from')), report
-    assert b"candidate 'send_from' requires at least 2 arguments, but the call supplies 1" in report, report
+    assert status == 1 and b"candidate 'send_from' requires at least 2 arguments, but the call supplies 1" in report, report
     unit.write_text(prefix + "int fallback() { return choose(1, 'x'); }\n")
     assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
