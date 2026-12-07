@@ -27,6 +27,16 @@ VV_SKIP_STATUS = (-667) % 256  # OMPVV_SKIPPED_EXIT_CODE as a POSIX process stat
 # Both reference runtimes can schedule every deferrable task on the same thread (#3004).
 VV_TASKLOOP_IF = Path('tests/4.5/taskloop/test_taskloop_if.c')
 VV_TASKLOOP_IF_DIGEST = 'efda519538e0c1016e0f0219dfc5e3c88c06656249fbc60ca4f0dfe6ff08b79d'
+# Deferred transparent parents without dependences leave these two asserted orders unspecified (#3379).
+VV_TRANSPARENT_IMPEX = Path('tests/6.0/task/test_task_transparent_impex.c')
+VV_TRANSPARENT_IMPEX_DIGEST = 'ccca134bd8e8830782a76d863503e3556118aff12a428823dcae630b4120d8e0'
+VV_TRANSPARENT_EXPORT = Path('tests/6.0/task/test_task_transparent_export.c')
+VV_TRANSPARENT_EXPORT_DIGEST = '0fbbc853904eb2c56760413a7fda3c3b959b8a6912acaee326545189bbb3fb38'
+VV_SCHEDULER_DEPENDENT = {
+    (VV_TASKLOOP_IF, VV_TASKLOOP_IF_DIGEST),
+    (VV_TRANSPARENT_IMPEX, VV_TRANSPARENT_IMPEX_DIGEST),
+    (VV_TRANSPARENT_EXPORT, VV_TRANSPARENT_EXPORT_DIGEST),
+}
 # These examples document their expected output in the source comments.
 ARB_TRANSPARENT_TASK = Path('tasking/sources/task_dep.14.c')
 ARB_TRANSPARENT_TASK_DIGEST = '05efe9777f611d64536d80bfa25ae1d60442e5c06bb51cd78d879e22470f3294'
@@ -135,8 +145,9 @@ def vv_cases(root, include_host_probes=False):
         # VV's Makefile passes test_<omp_variable>_env_<value> to its launcher as --env.
         setting = VV_ENVIRONMENT.fullmatch(relative.stem)
         env = (f'{setting[1].upper()}={shlex.quote(setting[2])}',) if setting else ()
-        scheduler_dependent = (relative, digest) == (VV_TASKLOOP_IF, VV_TASKLOOP_IF_DIGEST)
-        if scheduler_dependent:
+        identity = (relative, digest)
+        scheduler_dependent = identity in VV_SCHEDULER_DEPENDENT
+        if identity == (VV_TASKLOOP_IF, VV_TASKLOOP_IF_DIGEST):
             # The case explicitly requests 1,000 threads. Bound the host team for the repeated runs.
             env += ('OMP_THREAD_LIMIT=8', 'OMP_DYNAMIC=FALSE')
         cases.append(Example(relative, digest, 'C' if relative.suffix == '.c' else 'C++',

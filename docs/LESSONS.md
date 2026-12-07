@@ -4366,3 +4366,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   runtime finds the enclosing reduction. Test the lifetime of helper-generated
   children at the implicit taskgroup.
   - Learned on #2922.
+
+- **Transparent task order depends on the parent relationship.** Check an
+  exporting parent's predecessor relationship before treating an assertion
+  about its child's order as an oracle. Preserve both observed exit statuses
+  of the pinned V&V cases and keep crashes and timeouts visible.
+  - Learned on #3379.

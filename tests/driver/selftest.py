@@ -136,20 +136,27 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(enabled, disabled | {host: ''})
             self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
 
-    def test_vv_taskloop_scheduling_policy_is_limited_to_the_reviewed_source(self):
-        path = openmp_oracles.VV_TASKLOOP_IF
+    def test_vv_scheduling_policy_is_limited_to_the_reviewed_sources(self):
         text = 'int main() {}'
-        digest = openmp_oracles.VV_TASKLOOP_IF_DIGEST
-        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
-        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
-            matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
-        self.assertTrue(matched.scheduler_dependent)
-        self.assertFalse(other_digest.scheduler_dependent)
-        self.assertFalse(other_path.scheduler_dependent)
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_THREAD_LIMIT'], '8')
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_DYNAMIC'], 'FALSE')
+        for path, digest, expected_env in (
+                (openmp_oracles.VV_TASKLOOP_IF, openmp_oracles.VV_TASKLOOP_IF_DIGEST,
+                 ('OMP_THREAD_LIMIT=8', 'OMP_DYNAMIC=FALSE')),
+                (openmp_oracles.VV_TRANSPARENT_IMPEX, openmp_oracles.VV_TRANSPARENT_IMPEX_DIGEST, ()),
+                (openmp_oracles.VV_TRANSPARENT_EXPORT, openmp_oracles.VV_TRANSPARENT_EXPORT_DIGEST, ())):
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
+                self.assertTrue(matched.scheduler_dependent)
+                self.assertFalse(other_digest.scheduler_dependent)
+                self.assertFalse(other_path.scheduler_dependent)
+                self.assertEqual(matched.env, expected_env)
+        importing_case = Path('tests/6.0/task/test_task_transparent_import.c')
+        importing_digest = '06039c656a4db748e32f23eec773ac6ce5e3af973fdd74aa08770c47ddfb7431'
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=[(importing_case, importing_digest, text)]):
+            (case,) = openmp_oracles.vv_cases(Path('.'))
+        self.assertFalse(case.scheduler_dependent)
 
-    def test_vv_taskloop_replays_keep_raw_exit_statuses_and_process_errors(self):
+    def test_vv_scheduler_replays_keep_raw_exit_statuses_and_process_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'example.c'
