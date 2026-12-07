@@ -136,6 +136,18 @@ def backend_cleanup_report(ycxx):
                     errors = [event['errors'] for event in records if event.get('kind') == kind and event.get('errors')]
                     assert errors and all(error == expected for error in errors), (kind, records)
 
+        def check_stream(options, expected):
+            for execution, kind, outcome in ((world.cold, 'FunctionGen', 'executed'), (world.daemon, 'Build', 'reused')):
+                status, stdout, stderr = world.cxx(['--trace-engine=stream', *options], scope, execution)
+                assert status == 1 and not stdout and b'\x1b' not in stderr, stderr
+                lines = stderr.decode().splitlines()
+                [index] = [i for i, row in enumerate(lines)
+                           if f'{kind}(' in row and outcome in row and '← error here' in row]
+                expected_lines = expected.splitlines()
+                details = lines[index + 1:index + 1 + len(expected_lines)]
+                indentation = details[0][:len(details[0]) - len(details[0].lstrip())]
+                assert [row.removeprefix(indentation) for row in details] == expected_lines, lines
+
         def check_terminal_and_trace(options, report, expected_marker, expected_help):
             status, styled = terminal(world, options)
             assert status == 1 and all(sequence in styled for sequence in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
@@ -179,6 +191,7 @@ def backend_cleanup_report(ycxx):
             check_json(flags, text)
 
         check_terminal_and_trace(flags, report, caret, help_text)
+        check_stream(flags, report.decode())
 
         unit.write_text(original.replace('void may_throw();', 'void may_throw() noexcept;'))
         assert world.cxx(flags, scope, world.daemon) == (0, b'', b'')

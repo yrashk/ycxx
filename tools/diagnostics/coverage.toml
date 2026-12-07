@@ -35,7 +35,6 @@ reviewed = [
     "src/sema/actions_calls.cpp:1447:64 catalog-use",
     "src/sema/actions_calls.cpp:1453:14 catalog-use",
     "src/sema/diag.cppm:109:3 Diag-error",
-    "src/irgen/gen.cppm:3595:5 backend-exception",
     "src/pipeline/back.cppm:751:3 trace-error-callback",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
@@ -979,6 +978,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "backend.local_unwind_cleanup.replayed_initializer"
+anchors = ["src/irgen/gen.cppm:3595:5 backend-exception"]
+inapplicable = { lsp = "Syntax checking does not request IR for the replayed initializer." }
+
+[[route]]
 name = "trace.function_gen.errors"
 anchors = ["src/pipeline/back.cppm:751:3 trace-error-callback"]
 inapplicable = { lsp = "The editor runs syntax checking, which stops before function IR generation." }
@@ -995,7 +999,7 @@ assertions = [
     '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
     '''assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())''',
 ]
-surfaces = ["terminal", "json", "interactive"]
+surfaces = ["json", "interactive"]
 
 [[route]]
 name = "trace.function_ir.errors"
