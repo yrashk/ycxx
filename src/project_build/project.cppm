@@ -1163,7 +1163,7 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
 constexpr std::string_view workspace_directory_code = "build.workspace_directory";
 
 pipeline::Message workspace_directory_failure(const BuildDirectoryFailure& failure, std::string_view target) {
-  const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", failure.path.string()));
+  const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", failure.path.native()));
   pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx",
                             .code = std::string(workspace_directory_code)};
   if (failure.system_error) {
