@@ -6020,6 +6020,34 @@ public:
   bool overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
                                       std::span<const TemplateArg> args, CandidateRejections& evidence);
 
+  void report_selected_deleted_constructor(const Candidate& candidate, QualType type,
+                                           std::span<const Ex> arguments, u32 at) {
+    const TypeRec function = types().rec(candidate.type);
+    const bool copy_or_move = !candidate.pattern && !candidate.inherited && !function.params.empty() &&
+                              candidate.required(function.params.size()) <= 1 &&
+                              types().is_reference(function.params.front()) &&
+                              same_unqualified(types().referee(function.params.front()), type);
+    Diag selected = Diag::selected_deleted_constructor;
+    u32 width = 0;
+    if (copy_or_move) {
+      selected = types().rec(function.params.front()).rvalue_ref ? Diag::selected_deleted_move_constructor
+                                                                 : Diag::selected_deleted_copy_constructor;
+      if (!arguments.empty() && arguments.front().begin >= at && arguments.front().end > arguments.front().begin) {
+        at = arguments.front().begin;
+        width = arguments.front().end - at;
+      }
+    }
+    const auto location = diagnostic_location(at);
+    engine::Diagnostic diagnostic{location, diag_id(Diag::deleted_constructor), {arg(Types::unqualified(type))}};
+    if (width) diagnostic.range = engine::DiagnosticRange{location, width};
+    const auto declared = candidate.pattern ? candidate.pattern->entity : candidate.entity;
+    std::optional<engine::DiagnosticRange> declaration;
+    if (declared != EntityId::none)
+      if (const auto loc = q_->diagnostic_declaration(declared)) declaration = engine::DiagnosticRange{*loc, 1};
+    if (declaration || copy_or_move) diagnostic.notes.push_back({declaration, diag_id(selected), {}});
+    emit_diagnostic(std::move(diagnostic));
+  }
+
   // The best viable candidate for `args` ([over.match.best]). Only the absence of a viable
   // candidate can be deferred to another initialization rule. `object_cv` is the implicit
   // object's, for non-static member functions.
@@ -6280,7 +6308,8 @@ public:
     }
     std::size_t c = viable[*best].first;
     if (cands[c].deleted) {
-      report(Diag::deleted_function, Diag::deleted_constructor);
+      if (ctor_of) report_selected_deleted_constructor(cands[c], *ctor_of, arguments_of(c), at);
+      else report(Diag::deleted_function, Diag::deleted_constructor);
       return std::unexpected(OverloadFailure::diagnosed);
     }
     return c;
