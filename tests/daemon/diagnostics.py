@@ -1271,6 +1271,88 @@ def policy_runtime_budget_constraint(env):
         assert editor.finish() == 0
 
 
+def policy_runtime_mode_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = POLICIES_INCLUDE / 'ycxx' / 'ownership' / 'runtime.hpp'
+    declarations = header.read_text().splitlines()
+    source = '#include <ycxx/ownership/runtime.hpp>\nusing Guard = ycxx::ownership::affine_state;\n'
+    cases = (
+        ('YCXX_POLICIES_RUNTIME_CHECKS', 'to enable runtime guards', 'to disable them.'),
+        ('YCXX_POLICIES_HOSTED_DIAGNOSTICS', 'to explain hosted guard failures on stderr', 'for trap-only guards.'),
+    )
+    common = ['--target=x86_64-pc-linux-gnu', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    for macro, enabled, disabled in cases:
+        unit = scope / f'{macro.lower()}.cpp'
+        unit.write_text(source)
+        flags = [*common, f'-D{macro}=2', unit.name]
+        [line] = [i for i, text in enumerate(declarations) if text.startswith(f'static_assert({macro}')]
+        assertion = declarations[line]
+        message = f'static assertion failed: {macro} must be 0 or 1. Use -D{macro}=1 {enabled} or -D{macro}=0 {disabled}'
+        status, stdout, report = env.cxx(flags, scope, env.daemon)
+        assert status == 1 and not stdout and report.count(b': error:') == 1, report
+        assert re.search(rb'runtime\.hpp:' + str(line + 1).encode() + rb':\d+: error: ' + re.escape(message.encode()),
+                         report), report
+        assert assertion.encode() in report, report
+        status, styled = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+        for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+            status, stdout, encoded = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 1 and not stdout, final
+            assert origin['kind'] == kind and origin['outcome'] == outcome, origin
+            assert origin['errors'] == final['diagnostics'] == report.decode(), final
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 600),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+
+        def selected_setting(out):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+            red_rows = [row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0] for row in pane]
+            return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                    and message in ''.join(red_rows) and any('^' in row for row in red_rows)
+                    and any(assertion in row for row in plain_lines(pane)))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected_setting, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        (scope / 'compile_commands.json').write_text(json.dumps([{
+            'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+        }]))
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, source)
+
+            def is_header_report(packet):
+                return (packet.get('method') == 'textDocument/publishDiagnostics'
+                        and packet['params']['uri'] == header.as_uri())
+
+            published = editor.wait(is_header_report, macro)
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['severity'] == 1 and diagnostic['message'] == message, diagnostic
+            assert diagnostic['range']['start']['line'] == line, diagnostic
+            editor.change(unit, f'#undef {macro}\n#define {macro} 0\n' + source, 2)
+            cleared = editor.wait(is_header_report, f'{macro} repaired')
+            assert cleared['params']['diagnostics'] == [], cleared
+        finally:
+            assert editor.finish() == 0
+
+        for value in (0, 1):
+            assert env.cxx([*common, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')
+
+
 def editor_snapshot(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -2267,6 +2349,7 @@ def main():
             policy_budget_missing_limit(env)
             policy_runtime_budget_constraint(env)
             portable_variant_transfer_reports(env)
+            policy_runtime_mode_reports(env)
             primary_once_warning(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
