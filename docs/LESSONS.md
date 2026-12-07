@@ -206,6 +206,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
 
+- **Use the numeric prefix scan for raw literal calls.** The operator receives the original
+  spelling up to the suffix, including digit separators and exponent signs. Use the same
+  prefix boundary that classifies the token ([lex.ext], #3227).
+
 - **Supply the declarations a draft example assumes.** The literal concatenation example
   omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
   harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
@@ -3353,6 +3357,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   copy. For a changed list, pair the rule invocation with the exact generated entry.
   - Learned on #3181.
 
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request. Page
+  the detail pane when toolchain search paths push the watched file past the first screen.
+  - Learned on #2914.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3898,6 +3908,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     diagnostic colors. Exercise error navigation against the actual terminal frame.
   - Learned on #2742.
 
+- **Drain diagnostic output before closing the last terminal descriptor.** A short-lived macOS
+  project command returned the expected exit status with empty captured terminal output.
+  - Do: keep the parent pseudo-terminal slave open while collecting stderr. Drain the master
+    after the child exits, and capture stdout independently so a full pipe cannot block the child.
+  - Learned on #3295.
+
 - **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
   originally needed a historical commit that the ARM job's two-commit checkout lacked.
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
@@ -4248,3 +4264,79 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
   visibility and `nowait` progress independently of the implementation's choice of worker.
   - Learned on #2880.
+
+- **Count OpenMP taskloop tasks independently of worker identities.** Several logical tasks
+  can execute on the same worker. Use a firstprivate counter reset by each task, and verify
+  descendants immediately after the implicit taskgroup before a surrounding team join can
+  complete them.
+  - Learned on #2883.
+
+- **A C-style cast can select object pointer reinterpretation.** For array pointers,
+  round-trip through an equally aligned non-array object pointer before accessing the
+  array. Check named `static_cast` separately so the cast-notation fallback stays
+  confined to that syntax.
+  - Learned on #2888.
+
+- **Collapse only the associated loop dimensions.** A third loop can carry a serial
+  recurrence even when the surrounding rectangle is workshared. Check both the flattened
+  visits and the sequential induction values when either dimension has no iterations.
+  - Learned on #2886.
+
+- **One implicit task can execute several OpenMP sections.** Check the values it sees
+  across its assigned sequences, then check the enclosing variable after the construct.
+  A nested task can be the only statement using a firstprivate item, so include its
+  implicit captures when finding copies to initialize.
+  - Learned on #2901.
+
+- **Serialized parallel regions can differ in task inquiry behavior.** Probe from an
+  explicit task on the initial thread, in an inactive team, and in an active team. A
+  runtime compatibility inquiry must leave task ownership and lifetime unchanged.
+  - Learned on #2902.
+
+- **The last task to finish need not own the last taskloop iteration.** Carry the
+  logical end in the worker capture and compare it with the chunk end. Read the
+  copied value inside the encountering task immediately after the taskloop.
+  - Learned on #2906.
+
+- **Check specified stdout in the upstream OpenMP runner.** An executable can
+  exit successfully after printing a stale task value. Pin the expectation to
+  the reviewed source digest and repeat the original program at different team
+  sizes. [#3318](https://github.com/yrashk/ycxx/issues/3318)
+
+- **An OpenMP requirement can change an unchanged function body.** Include the
+  effective atomic default in the pragma's semantic fingerprint. Change only the
+  defining header in a resident run and check the resulting IR even when relaxed
+  and acquire or release lower to the same processor instructions.
+  - Learned on #2908.
+
+- **A combined loop must apply its order clause while parsing the associated body.**
+  Test the same nested atomic and runtime inquiry on standalone and combined
+  worksharing in every compatibility mode.
+  - Learned on #2910.
+
+- **Deferrable OpenMP tasks may still execute on one worker.** Check that a false
+  taskloop `if` runs chunks on the encounterer and that a true condition visits every
+  iteration. A published scheduler-sensitive witness can pass or fail on the same
+  reference runtime without an implementation change.
+  - Learned on #2912.
+
+- **Keep Pages rendering when an optional artifact download fails.** The
+  checked-in coverage inventory can render while a demo recording or playground
+  image is unavailable. Test a failed transfer followed by a successful one and
+  verify that the partial archive is removed. [#3340](https://github.com/yrashk/ycxx/issues/3340)
+
+- **Task reduction copies can be reused across generated tasks.** Check the final
+  result and when the encounterer can see it. Check the identity in a fresh reduction
+  with one generated task and a zero original so the witness also covers runtimes
+  that use the original in a serialized context.
+  - Learned on #2915.
+
+- **Check an upstream compiler's evidence for OpenMP declarations.** A compiler
+  can ignore an unknown pragma and still produce an object or run a program.
+  Record the diagnostic or compare the expected output alongside the exit status.
+  [#3345](https://github.com/yrashk/ycxx/issues/3345)
+
+- **An OpenMP oracle run takes its worker cap as an argument.** The clean
+  runtime environment drops inherited OpenMP settings. Pass
+  `--openmp-thread-limit N` and check the recorded cap when comparing unchanged
+  cases across cold and resident runs. [#3349](https://github.com/yrashk/ycxx/issues/3349)

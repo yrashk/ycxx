@@ -61,11 +61,17 @@ def fetch_artifacts(repo, out, names, preferred_commit=None, require_commit=Fals
             print(f'site: no {name} artifact from main', file=sys.stderr)
             continue
         z = out / f'{name}.zip'
-        with z.open('wb') as f:
-            subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{art["id"]}/zip'], check=True, stdout=f)
-        with zipfile.ZipFile(z) as zf:
-            zf.extractall(out)
-        z.unlink()
+        try:
+            with z.open('wb') as f:
+                subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{art["id"]}/zip'],
+                               check=True, stdout=f, stderr=subprocess.DEVNULL)
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(out)
+        except subprocess.CalledProcessError as e:
+            print(f'site: cannot download {name} artifact {art["id"]} (gh exit {e.returncode})', file=sys.stderr)
+            continue
+        finally:
+            z.unlink(missing_ok=True)
         got.append(name)
     return got
 

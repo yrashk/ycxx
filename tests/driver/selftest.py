@@ -28,6 +28,97 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(-11, 'ct-error', 'compile'), 'process-error')
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
+    def test_arb_stdout_policy_requires_the_reviewed_path_and_source(self):
+        text = '\n'.join(('@@name: sample', '@@type: C', '@@operation: run', '@@expect: success', '@@version: omp_6.0'))
+        cases = (
+            (openmp_oracles.ARB_TRANSPARENT_TASK, openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST, 'x = 1, y = 100\n'),
+            (openmp_oracles.ARB_DISPATCH, openmp_oracles.ARB_DISPATCH_DIGEST,
+             'in foo_variant1\nin foo\nin foo\nin foo_variant2\nin foo\nin foo_variant1\nin foo\n'),
+        )
+        for path, digest, output in cases:
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                selected = openmp_oracles.arb_cases(Path('.'))
+                self.assertEqual([case.expected_stdout for case in selected], [output, None, None])
+
+    def test_arb_ignored_declaration_keeps_the_zero_compile_exit(self):
+        path = openmp_oracles.ARB_RECORD_REDUCTION
+        digest = openmp_oracles.ARB_RECORD_REDUCTION_DIGEST
+        text = '\n'.join(('@@name: sample', '@@type: C++', '@@operation: compile', '@@expect: success', '@@version: omp_6.0'))
+        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.cpp'), digest, text)]
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+            selected = openmp_oracles.arb_cases(Path('.'))
+        self.assertEqual([case.required_directive for case in selected], ['declare_reduction', None, None])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'report'
+            report.mkdir()
+            compiler = toolchain.Compiler('gcc', 'g++')
+            for diagnostic, expected in (
+                    ('warning: ignoring ‘#pragma omp declare_reduction’ [-Wunknown-pragmas]', 'directive-ignored'),
+                    ('warning: ignoring ‘#pragma unrelated’ [-Wunknown-pragmas]', 'pass')):
+                with self.subTest(expected=expected), mock.patch.object(
+                        Transcript, 'run', return_value=Run(0, '', diagnostic, 0)) as run:
+                    result = openmp_oracles.run_example(selected[0], root, compiler, 5, report, (), None)
+                    self.assertIn('-Wunknown-pragmas', run.call_args.args[1])
+                    self.assertEqual(result['verdict'], expected)
+                    self.assertEqual(result['exit_status'], {'compile': 0})
+                    self.assertEqual(result.get('ignored_directive'),
+                                     'declare_reduction' if expected == 'directive-ignored' else None)
+
+    def test_arb_stdout_replays_distinguish_wrong_output_and_process_failure(self):
+        expected = 'x = 1, y = 100\n'
+        wrong = 'x = 0, y = 100\n'
+        positive = Run(0, expected, '', 0)
+        negative = Run(0, wrong, '', 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'example.c'
+            source.write_text('int main() { return 0; }\n')
+            report = root / 'report'
+            report.mkdir()
+            example = openmp_oracles.Example(Path(source.name), '', 'C', 'run', 'success', '6.0', (), False,
+                                            expected_stdout=expected)
+            compiler = toolchain.Compiler('clang', 'clang++')
+            for runs, outcome in (([positive] * 60, 'pass'),
+                                  ([positive] * 31 + [negative] + [positive] * 28, 'output-mismatch'),
+                                  ([negative, Run(None, '', '', 0)], 'timeout')):
+                steps = [Run(0, '', '', 0)] * 2 + runs
+                with self.subTest(outcome=outcome), mock.patch.object(Transcript, 'run', side_effect=steps) as run:
+                    result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None)
+                    self.assertEqual(run.call_count, len(steps))
+                    expected_caps = [str(cap) for cap in (1, 2, 8) for _ in range(20)]
+                    settings = [call.kwargs['env'] for call in run.call_args_list[2:]]
+                    self.assertEqual([env['OMP_THREAD_LIMIT'] for env in settings], expected_caps[:len(settings)])
+                self.assertEqual(result['verdict'], outcome)
+                checks = result['stdout_checks']
+                self.assertEqual([status for cap in checks.values() for status in cap['exit_statuses']],
+                                 [attempt.status for attempt in runs])
+                if outcome == 'output-mismatch':
+                    self.assertEqual([cap['matches'] for cap in checks.values()], [20, 19, 20])
+                    self.assertEqual(result['exit_status']['run'], 0)
+            steps = [Run(0, '', '', 0)] * 2 + [positive] * 20
+            with mock.patch.object(Transcript, 'run', side_effect=steps) as run:
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None, thread_limit=2)
+                self.assertEqual(run.call_count, len(steps))
+                settings = [call.kwargs['env'] for call in run.call_args_list[2:]]
+                self.assertTrue(all(env['OMP_THREAD_LIMIT'] == env['OMP_NUM_THREADS'] == '2' for env in settings))
+            self.assertEqual(result['verdict'], 'pass')
+            self.assertEqual(result['stdout_checks'], {2: {'matches': 20, 'exit_statuses': [0] * 20}})
+
+    def test_explicit_thread_limit_keeps_case_settings_and_can_lower_a_safety_cap(self):
+        example = openmp_oracles.Example(Path('example.c'), '', 'C', 'run', 'success', '6.1',
+                                         ('OMP_NUM_THREADS=2,4 OMP_THREAD_LIMIT=8',), False)
+        with mock.patch.dict(os.environ, {'OMP_THREAD_LIMIT': '126', 'KMP_HW_SUBSET': '1c'}):
+            uncapped = openmp_oracles.environment(example)
+            self.assertEqual(uncapped['OMP_THREAD_LIMIT'], '8')
+            self.assertNotIn('KMP_HW_SUBSET', uncapped)
+            for requested, effective in ((1, '1'), (2, '2'), (16, '8')):
+                with self.subTest(requested=requested):
+                    settings = openmp_oracles.environment(example, requested)
+                    self.assertEqual(settings['OMP_THREAD_LIMIT'], effective)
+                    self.assertEqual(settings['OMP_NUM_THREADS'], '2,4')
+
     def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
         host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
         device = host.with_name('device.c')
@@ -97,6 +188,8 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
             with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
                 openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
+            with self.assertRaisesRegex(ValueError, 'different OpenMP thread limit'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, thread_limit=2)
             with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
                 openmp_oracles.select_cases(cases, ['missing.cpp'])
             with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):

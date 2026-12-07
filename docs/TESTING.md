@@ -100,6 +100,12 @@ and runs executables tagged `run` with a specified outcome. It honors upstream `
 and records the command transcript and status for each attempted phase. Device and view-only
 examples are visible in the report. Device execution belongs to the offload lane.
 
+The pinned ARB transparent-task example `tasking/sources/task_dep.14.c` specifies
+`x = 1, y = 100`. The runner checks stdout on 20 executions at each thread cap
+of 1, 2 and 8. The JSON report records matching outputs and individual exit statuses
+under `stdout_checks`. A successful process with different stdout records
+`output-mismatch`.
+
 The report lists positive passes, negative rejections, unspecified or runtime-error observations,
 and `_OPENMP`-conditional passes separately. A negative rejection records that a diagnostic
 occurred. The independent named fixtures check the intended diagnostic location and runtime
@@ -112,6 +118,11 @@ use a full-suite baseline or a baseline covering the same selection. The report 
 cases passing on both reference compilers and cases passing on each reference alone.
 Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
 mode. When supplying a baseline for such a run, use a report from the same mode.
+Use `--openmp-thread-limit N` to apply a worker cap to all three compilers' runs.
+The runner preserves a smaller limit supplied by a case. Exact-output examples repeat
+at the selected cap. An uncapped invocation keeps the default caps of 1, 2 and 8 for
+those examples. The JSON report records the explicit cap, and a baseline must use the
+same cap. The runner clears inherited OpenMP runtime settings before applying case settings.
 OpenMP VV host cases that invoke only the harness's offload logging probe appear as
 `host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
 and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles

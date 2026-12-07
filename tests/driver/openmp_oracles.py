@@ -27,6 +27,19 @@ VV_SKIP_STATUS = (-667) % 256  # OMPVV_SKIPPED_EXIT_CODE as a POSIX process stat
 # Both reference runtimes can schedule every deferrable task on the same thread (#3004).
 VV_TASKLOOP_IF = Path('tests/4.5/taskloop/test_taskloop_if.c')
 VV_TASKLOOP_IF_DIGEST = 'efda519538e0c1016e0f0219dfc5e3c88c06656249fbc60ca4f0dfe6ff08b79d'
+# These examples document their expected output in the source comments.
+ARB_TRANSPARENT_TASK = Path('tasking/sources/task_dep.14.c')
+ARB_TRANSPARENT_TASK_DIGEST = '05efe9777f611d64536d80bfa25ae1d60442e5c06bb51cd78d879e22470f3294'
+ARB_DISPATCH = Path('program_control/sources/dispatch.1.c')
+ARB_DISPATCH_DIGEST = 'cb5d1746c431631c4144704a41a4f2a3d78f9ae779a48d58cc6f46d32cb1c0e3'
+ARB_RECORD_REDUCTION = Path('data_environment/sources/udr.5.cpp')
+ARB_RECORD_REDUCTION_DIGEST = '79a33272510549374b025394c4345790867dd531b6671e6c894ce50acf62bad6'
+ARB_STDOUT = {
+    (ARB_TRANSPARENT_TASK, ARB_TRANSPARENT_TASK_DIGEST): 'x = 1, y = 100\n',
+    (ARB_DISPATCH, ARB_DISPATCH_DIGEST): 'in foo_variant1\nin foo\nin foo\nin foo_variant2\n'
+                                        'in foo\nin foo_variant1\nin foo\n',
+}
+ARB_REQUIRED_DIRECTIVE = {(ARB_RECORD_REDUCTION, ARB_RECORD_REDUCTION_DIGEST): 'declare_reduction'}
 COMPLETED = {'pass', 'scheduler-dependent'}
 TAG = re.compile(r'@@(name|type|operation|expect|version|env)\s*:\s*(.+)')
 DEVICE_PRAGMA = re.compile(r'^\s*#\s*pragma\s+omp\b[^\n]*\btarget\b|'
@@ -51,6 +64,8 @@ class Example:
     version_guard: bool
     deferred: str = ''
     scheduler_dependent: bool = False
+    expected_stdout: str | None = None
+    required_directive: str | None = None
 
 
 def checked_sources(root, paths, pin, expected):
@@ -96,7 +111,8 @@ def arb_cases(root):
             deferred = 'unhandled-upstream-metadata'
         cases.append(Example(relative, digest, language, operation, expected,
                              tags['version'][0], tuple(tags.get('env', ())), bool(VERSION_GUARD.search(effective)),
-                             deferred))
+                             deferred, expected_stdout=ARB_STDOUT.get((relative, digest)),
+                             required_directive=ARB_REQUIRED_DIRECTIVE.get((relative, digest))))
     return cases
 
 
@@ -129,7 +145,7 @@ def vv_cases(root, include_host_probes=False):
     return cases
 
 
-def environment(example):
+def environment(example, thread_limit=None):
     env = {name: value for name, value in os.environ.items() if not name.startswith(('OMP_', 'KMP_', 'GOMP_'))}
     env.update(LC_ALL='C', OMP_NUM_THREADS='4', OMP_TARGET_OFFLOAD='disabled')
     for line in example.env:
@@ -138,6 +154,11 @@ def environment(example):
             if not separator or not re.fullmatch(r'OMP_[A-Z0-9_]+', name):
                 raise ValueError(f'{example.path}: invalid OpenMP environment setting {setting!r}')
             env[name] = value
+    if thread_limit is not None:
+        case_limit = env.get('OMP_THREAD_LIMIT', '')
+        if case_limit.isdecimal() and int(case_limit) > 0:
+            thread_limit = min(thread_limit, int(case_limit))
+        env['OMP_THREAD_LIMIT'] = str(thread_limit)
     return env
 
 
@@ -153,13 +174,33 @@ def verdict(status, expected, stage):
     return 'pass' if status == 0 else f'{stage}-fail'
 
 
-def run_example(example, root, compiler, timeout, report, additional_flags, skip_status):
+def replay_stdout(transcript, command, expected, cwd, env, timeout, caps):
+    transcript.check(f'expected stdout {expected!r}')
+    checks = {}
+    for threads in caps:
+        settings = dict(env, OMP_NUM_THREADS=str(threads), OMP_THREAD_LIMIT=str(threads), OMP_DYNAMIC='FALSE')
+        check = {'matches': 0, 'exit_statuses': []}
+        checks[threads] = check
+        for attempt in range(1, 21):
+            result = transcript.run(f'run cap {threads} attempt {attempt}', command, cwd=cwd, env=settings,
+                                    timeout=timeout)
+            check['exit_statuses'].append(result.status)
+            if result.status != 0:
+                return result, checks
+            matched = result.stdout == expected
+            check['matches'] += matched
+            if not matched:
+                transcript.check(f'stdout mismatch at cap {threads}, attempt {attempt}')
+    return result, checks
+
+
+def run_example(example, root, compiler, timeout, report, additional_flags, skip_status, thread_limit=None):
     if example.deferred:
         return {'verdict': example.deferred}
     if not compiler.available:
         return {'verdict': 'compiler-unavailable', 'reason': compiler.why_missing}
     transcript = Transcript()
-    env = environment(example)
+    env = environment(example, thread_limit)
     transcript.check(f'{example.language} source compiled as C++, expected {example.operation}/{example.expected}')
     transcript.check(' '.join(f'{name}={value!r}' for name, value in sorted(env.items()) if name.startswith('OMP_')))
     transcript_path = report / compiler.name / example.path.with_suffix(example.path.suffix + '.log')
@@ -173,7 +214,9 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
             source.write_bytes(original.read_bytes())
         obj, program = work / 'example.o', work / 'example'
         flags = OPENMP_FLAGS[compiler.name]
-        commands = [('compile', compiler.build(source, obj, [*flags, *additional_flags, '-I', original.parent, '-c']))]
+        warning_flags = ('-Wunknown-pragmas',) if example.required_directive and compiler.name == 'gcc' else ()
+        compile_flags = [*flags, *additional_flags, *warning_flags, '-I', original.parent, '-c']
+        commands = [('compile', compiler.build(source, obj, compile_flags))]
         if example.operation != 'compile' and example.expected != 'ct-error':
             commands.append(('link', compiler.build(obj, program, flags)))
         # An unspecified outcome records build evidence without executing that behavior.
@@ -181,7 +224,14 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
             commands.append(('run', [program]))
         steps = {}
         run_statuses = []
+        stdout_checks = None
         for stage, command in commands:
+            if stage == 'run' and example.expected_stdout is not None:
+                caps = (int(env['OMP_THREAD_LIMIT']),) if thread_limit is not None else (1, 2, 8)
+                result, stdout_checks = replay_stdout(transcript, command, example.expected_stdout, work, env, timeout,
+                                                      caps)
+                steps[stage] = result.status
+                break
             if stage == 'run' and example.scheduler_dependent:
                 for attempt in range(1, 6):
                     result = transcript.run(f'run {attempt}', command, cwd=work, env=env, timeout=timeout)
@@ -201,12 +251,24 @@ def run_example(example, root, compiler, timeout, report, additional_flags, skip
             status = 'suite-skip'
         elif run_statuses and result.status not in (0, 1) and result.status is not None:
             status = 'process-error'
+        if status == 'pass' and stdout_checks is not None and any(
+                cap['matches'] != len(cap['exit_statuses']) for cap in stdout_checks.values()):
+            status = 'output-mismatch'
+        if status == 'pass' and warning_flags and stage == 'compile':
+            directive = re.escape(example.required_directive)
+            if re.search(rf'#\s*pragma\s+omp\s+{directive}\b[^\n]*\[-Wunknown-pragmas\]', result.stderr):
+                transcript.check(f'compiler ignored required OpenMP directive {example.required_directive}')
+                status = 'directive-ignored'
         if status == 'pass' and example.version_guard and compiler.name == 'ycxx':
             status = 'conditional-pass'
     transcript_path.write_text(transcript.output(), encoding='utf-8')
     record = {'verdict': status, 'exit_status': steps, 'transcript': str(transcript_path.relative_to(report))}
+    if status == 'directive-ignored':
+        record['ignored_directive'] = example.required_directive
     if run_statuses:
         record['run_exit_statuses'] = run_statuses
+    if stdout_checks is not None:
+        record['stdout_checks'] = stdout_checks
     return record
 
 
@@ -240,7 +302,8 @@ def select_cases(cases, paths):
     return [case for case in cases if case.path.as_posix() in requested]
 
 
-def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec', host_probes=False):
+def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec', host_probes=False,
+                    thread_limit=None):
     if path is None:
         return set()
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -250,6 +313,8 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
         raise ValueError(f'{path} is from a different ycxx compatibility mode')
     if data.get('vv_host_probes', False) != host_probes:
         raise ValueError(f'{path} has a different OpenMP VV host-probe setting')
+    if data.get('openmp_thread_limit') != thread_limit:
+        raise ValueError(f'{path} has a different OpenMP thread limit')
     try:
         digests = {row['path']: row['sha256'] for row in data['examples']}
         passed = {row['path'] for row in data['examples'] if row['compilers']['ycxx']['verdict'] in COMPLETED}
@@ -263,14 +328,14 @@ def baseline_passes(path, suite, pin, cases, selected=None, compatibility='spec'
 
 
 def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_oracles, baseline, paths, compatibility,
-        host_probes):
+        host_probes, thread_limit=None):
     root = root.resolve()
     cases = vv_cases(root, host_probes) if suite == 'vv' else arb_cases(root)
     pin = VV_PIN if suite == 'vv' else ARB_PIN
     flags = ('-I', root / 'ompvv') if suite == 'vv' else ()
     skip_status = VV_SKIP_STATUS if suite == 'vv' else None
     selected = select_cases(cases, paths)
-    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility, host_probes)
+    previous_passes = baseline_passes(baseline, suite, pin, cases, selected, compatibility, host_probes, thread_limit)
     cases = selected
     if list_only:
         for case in cases:
@@ -283,21 +348,25 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
     check_reference_compilers(compilers, report, timeout, require_oracles)
     for compiler in compilers.values():
         ui.info(compiler.name, compiler.version if compiler.available else compiler.why_missing)
-    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}')
+    cap_label = f', worker cap {thread_limit}' if thread_limit is not None else ''
+    ui.info(f'OpenMP {suite.upper()}', f'{len(cases)} files, ycxx {mode}, -fcompat={compatibility}{cap_label}')
 
     ycxx_flags = (*flags, f'-fcompat={compatibility}')
 
     def probe(case):
         return {name: run_example(case, root, compiler, timeout, report,
-                                  ycxx_flags if name == 'ycxx' else flags, skip_status)
+                                  ycxx_flags if name == 'ycxx' else flags, skip_status, thread_limit)
                 for name, compiler in compilers.items()}
 
     rows = []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for index, (case, results) in enumerate(zip(cases, pool.map(probe, cases)), 1):
-            rows.append({'path': case.path.as_posix(), 'sha256': case.sha256, 'language': case.language,
-                         'operation': case.operation, 'expected': case.expected, 'version': case.version,
-                         'environment': case.env, 'openmp_version_guard': case.version_guard, 'compilers': results})
+            row = {'path': case.path.as_posix(), 'sha256': case.sha256, 'language': case.language,
+                   'operation': case.operation, 'expected': case.expected, 'version': case.version,
+                   'environment': case.env, 'openmp_version_guard': case.version_guard, 'compilers': results}
+            if case.expected_stdout is not None:
+                row['expected_stdout'] = case.expected_stdout
+            rows.append(row)
             ui.status(f'  {index}/{len(cases)} {case.path}')
     regressed = sorted(row['path'] for row in rows
                        if row['path'] in previous_passes and row['compilers']['ycxx']['verdict'] not in COMPLETED)
@@ -309,7 +378,7 @@ def run(root, repo, compilers, ui, jobs, timeout, list_only, suite, require_orac
         if passed:
             reference_passes[' and '.join(passed)] += 1
     data = {'suite': suite, 'upstream_pin': pin, 'ycxx_mode': mode, 'ycxx_compatibility': compatibility,
-            'vv_host_probes': host_probes,
+            'vv_host_probes': host_probes, 'openmp_thread_limit': thread_limit,
             'regressions': regressed,
             'positive_reference_passes': dict(reference_passes),
             'compilers': {name: compiler.version for name, compiler in compilers.items()}, 'examples': rows}

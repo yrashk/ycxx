@@ -37,6 +37,10 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "src/parse/parser.cppm:8211:59 catalog-use",
+    "src/sema/diag.cppm:220:3 Diag-error",
+    "src/parse/parser.cppm:8212:28 catalog-use",
+    "src/sema/diag.cppm:221:3 Diag-error",
     "src/pipeline/policy_registry.cppm:524:9 policy-declaration",
     "src/pipeline/policy_registry.cppm:528:45 policy-declaration",
     "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
@@ -2585,6 +2589,37 @@ anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project
 inapplicable = { lsp = "This watch request observes the project build definition outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,''',
+    '''f"while planning rule package '{PACKAGE}/rules' required by rule 'app'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert summary['diagnostics'] == [refreshed], (summary, events)'''
@@ -2594,6 +2629,37 @@ surfaces = ["json"]
 name = "project.manifest.capability_package.watch.duplicate_field"
 anchors = ["src/project_build/manifest.cppm:255:39 build-manifest", "src/project_build/plan.cppm:1804:22 build-manifest"]
 inapplicable = { lsp = "This watch request observes the package that provides project build probes." }
+
+[[route.verification]]
+commit = "97bf3f6d3166c60b79045acd67596b7ba2dfc22f"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_imported_manifest_watch(ycxx, scope, env, PACKAGE_MANIFEST, malformed_package, 10,''',
+    '''f"while planning rule package '{PACKAGE}' required by rule 'profile'"''',
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
+commit = "eb5886171e58b51d6e3271b0b9338bde21bae1cf"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''assert all(piece in terminal.out for piece in colored), terminal.out''',
+    '''assert headline in output and earlier_note in output and context in output, output''',
+    "assert has_excerpt(styled_rows, duplicate_line, '31'), output",
+    "assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output",
+    "return any(before == source_row and marker == caret_row and caret_color.search(styled)",
+    '''assert browser.read_until(watch_ready, timeout=15)''',
+    '''while not any(row.endswith(manifest) for row in detail_rows(browser.out)):''',
+    '''browser.send(b']')''',
+    '''page[0] > window[0]''',
+    "and has_excerpt(pane, duplicate_line, '31', ' ')",
+    "and has_excerpt(pane, duplicate_line - 1, '36', ' ')",
+    '''and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)''',
+    '''and any(repair in row and '\x1b[1;32m' in row for row in pane)''',
+    '''assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())''',
+    '''assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15)''',
+]
+surfaces = ["terminal", "interactive"]
 
 [[route.verification]]
 commit = "d6474bcbbaf02208a1904a19503ad7cc8bb21379"
@@ -3041,6 +3107,31 @@ anchors = ["src/project_build/plan.cppm:623:5 build-manifest"]
 inapplicable = { lsp = "Project commands render the generated manifest outside the C++ editor protocol." }
 
 [[route.verification]]
+commit = "be9b034c5a3091d1dd1b2ef878e43c5337cc39db"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''    check_rejected_expansions(ycxx, scope, env, executable)''',
+    '''cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)''',
+    '''assert not event_keys(events, 'RuleWorker'), events''',
+    '''report = cached['diagnostics'][0]''',
+    '''check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, related=related)''',
+    '''for line, note in ((3, 'the generated definition fails to parse here'),''',
+    '''(2, 'first assignment of this field')))''',
+    '''assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''return all(any(tuple(rows[index:index + 3]) == excerpt''',
+    '''and note_color.search(styled[index]) and caret_color.search(styled[index + 2])''',
+    '''caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')''',
+    '''return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))''',
+    '''assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())''',
+    '''return ('ProjectPlan' in rows and''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots''',
+    "assert executable.read_bytes() == previous, 'preview replaced the last executable'",
+]
+surfaces = ["terminal", "interactive"]
+
+[[route.verification]]
 commit = "6f6bd9294daf690a3dac3cfde63aa250df54ef44"
 regression = "tests/daemon/project_rule_package.py"
 assertion = '''assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)'''
@@ -3295,6 +3386,101 @@ commit = "1b04a7370d5af26cbe32937d6345b24dfe092ab8"
 regression = "tests/daemon/policy_registry_diagnostics.py"
 assertion = ''''policy.effect_bound_conflict', (11, 3, 1),'''
 surfaces = ["json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_resource_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_move_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_value"
+anchors = ["src/pipeline/policy_registry.cppm:528:45 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_move_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_value"
+anchors = ["src/pipeline/policy_registry.cppm:531:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_resource_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.operation_value"
+anchors = ["src/pipeline/policy_registry.cppm:535:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_operation_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
 name = "policy.link.missing_coverage"
@@ -3603,10 +3789,14 @@ name = "policy.package.variant.transfer.native_requirement"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
 
 [[route.verification]]
-commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+commit = "b8531d081ada56a608b0472522c00a99b3674cea"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''for side, operation, explanation in cases:''',
+    '''predicate = assertion.partition('static_assert(')[2].removesuffix(',')''',
+    '''b'\x1b[1;31m' + caret.encode() in styled''',
+    '''assert error['codeDescription']['href'].endswith('/dcl.pre'), error''',
+    ''''character': column + len(predicate)''',
     '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
     '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
     '''assert origin['outcome'] == 'reused', origin''',
@@ -4124,6 +4314,49 @@ anchors = ["src/link/elf_hosted.cpp:862:7 link-error-helper"]
 inapplicable = { lsp = "Checking shared-library imports requires the hosted ELF link inputs." }
 
 [[route]]
+name = "constant.static_assertion.plain_predicate"
+anchors = ["src/parse/parser.cppm:8211:59 catalog-use", "src/sema/diag.cppm:220:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''plain_text = 'static_assert(1 + 1 == 3);\n'''',
+    '''assert plain_marker.encode() in plain_report and b'[dcl.pre]' in plain_report, plain_report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled_plain) == plain_report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert plain_error['range'] == {'start': {'line': 0, 'character': plain_column},''',
+    '''assert not plain_error.get('relatedInformation'), plain_error''',
+    '''check_trace(plain_flags, shows_plain_assertion)''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "constant.static_assertion.authored_predicate_and_invocation"
+anchors = ["src/parse/parser.cppm:8212:28 catalog-use", "src/sema/diag.cppm:221:3 Diag-error"]
+
+[[route.verification]]
+commit = "eb05d1399725f23a64657d61c0d6f04640479b28"
+regression = "tests/daemon/constant_diagnostics.py"
+assertions = [
+    '''        assertion_reports(env)''',
+    '''condition = 'sizeof(T) > 4'''',
+    '''invocation = 'Gate<int>{1}'''',
+    '''assert all(text.encode() in report for text in (primary, primary_marker, use_marker, '[dcl.pre]')), report''',
+    '''re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report''',
+    '''for arguments, expected in ((plain_flags, plain_report), (flags, report)):''',
+    '''origin['errors'] == result['diagnostics'] == expected.decode()''',
+    '''assert note['location'] == {'uri': unit.as_uri(), 'range': {'start': {'line': 1, 'character': use_column},''',
+    '''check_trace(flags, shows_assertion)''',
+    '''for expression in (f'Gate<int>{{{invocation}}}', f'Gate<int>{{Gate<int>{{{invocation}}}}}',''',
+    '''specialized = 'ConstructorTemplate<int>{1}'''',
+    '''unit.write_text('#include "gate.hpp"\nusing DeclaredOnly = decltype(Gate<int>{1});\n')''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
 name = "sema.ctad.no_viable_guide"
 anchors = ["src/sema/actions_calls.cpp:1447:64 catalog-use", "src/sema/diag.cppm:108:3 Diag-error"]
 
@@ -4585,98 +4818,3 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
-
-[[route]]
-name = "policy.ownership_annotation.resource_placement"
-anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
-
-[[route.verification]]
-commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
-regression = "tests/daemon/policy_registry_diagnostics.py"
-assertions = [
-    "'ownership_resource_placement',",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
-    "assert build['errors'] == final['diagnostics']",
-    "assert build['outcome'] == outcome",
-    "assert diagnostic['range'] == token_range(*case.primary)",
-    "assert diagnostic['codeDescription']['href'] == case.guide",
-    "assert tui.read_until(shows_report, timeout=15)",
-    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
-]
-surfaces = ["terminal", "lsp", "json", "interactive"]
-
-[[route]]
-name = "policy.ownership_annotation.move_placement"
-anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
-
-[[route.verification]]
-commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
-regression = "tests/daemon/policy_registry_diagnostics.py"
-assertions = [
-    "'ownership_move_placement',",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
-    "assert build['errors'] == final['diagnostics']",
-    "assert build['outcome'] == outcome",
-    "assert diagnostic['range'] == token_range(*case.primary)",
-    "assert diagnostic['codeDescription']['href'] == case.guide",
-    "assert tui.read_until(shows_report, timeout=15)",
-    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
-]
-surfaces = ["terminal", "lsp", "json", "interactive"]
-
-[[route]]
-name = "policy.ownership_annotation.move_value"
-anchors = ["src/pipeline/policy_registry.cppm:528:45 policy-declaration"]
-
-[[route.verification]]
-commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
-regression = "tests/daemon/policy_registry_diagnostics.py"
-assertions = [
-    "'ownership_move_value',",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
-    "assert build['errors'] == final['diagnostics']",
-    "assert build['outcome'] == outcome",
-    "assert diagnostic['range'] == token_range(*case.primary)",
-    "assert diagnostic['codeDescription']['href'] == case.guide",
-    "assert tui.read_until(shows_report, timeout=15)",
-    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
-]
-surfaces = ["terminal", "lsp", "json", "interactive"]
-
-[[route]]
-name = "policy.ownership_annotation.resource_value"
-anchors = ["src/pipeline/policy_registry.cppm:531:9 policy-declaration"]
-
-[[route.verification]]
-commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
-regression = "tests/daemon/policy_registry_diagnostics.py"
-assertions = [
-    "'ownership_resource_value',",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
-    "assert build['errors'] == final['diagnostics']",
-    "assert build['outcome'] == outcome",
-    "assert diagnostic['range'] == token_range(*case.primary)",
-    "assert diagnostic['codeDescription']['href'] == case.guide",
-    "assert tui.read_until(shows_report, timeout=15)",
-    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
-]
-surfaces = ["terminal", "lsp", "json", "interactive"]
-
-[[route]]
-name = "policy.ownership_annotation.operation_value"
-anchors = ["src/pipeline/policy_registry.cppm:535:9 policy-declaration"]
-
-[[route.verification]]
-commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
-regression = "tests/daemon/policy_registry_diagnostics.py"
-assertions = [
-    "'ownership_operation_value',",
-    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
-    "assert build['errors'] == final['diagnostics']",
-    "assert build['outcome'] == outcome",
-    "assert diagnostic['range'] == token_range(*case.primary)",
-    "assert diagnostic['codeDescription']['href'] == case.guide",
-    "assert tui.read_until(shows_report, timeout=15)",
-    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
-]
-surfaces = ["terminal", "lsp", "json", "interactive"]

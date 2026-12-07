@@ -3187,6 +3187,34 @@ public:
   Ex list_init(QualType t, const Braced& b, Construction form = Construction::direct_list,
                bool extend_reference = false);
 
+  Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
+    // An elided constructor may already wrap another conversion. Keep every enclosing list's
+    // displacement to that original constructor.
+    if (result.begin > begin && result.end < end) {
+      Ex inner = result;
+      while (auto group = as<ast::Paren>(inner)) inner.id = group->operand.id;
+      if (as<ast::CtorCall>(inner))
+        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    }
+    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin && result.end == end) {
+      // A constructor of the entire list also includes the written type name. Only change the
+      // diagnostic range on its existing demand, keeping its semantic point of instantiation.
+      if (!demands.empty() && w_->entities.rec(ctor->ctor).templ != EntityId::none) {
+        const engine::DiagnosticRange braces{diagnostic_location(result.begin), result.width()};
+        const auto demand = std::ranges::find_if(demands | std::views::reverse, [&](const auto& d) {
+          return d.spec == ctor->ctor && d.call == braces;
+        });
+        if (demand != demands.rend()) demand->call = engine::DiagnosticRange{diagnostic_location(begin), end - begin};
+      }
+      const auto arguments = b_->children(ctor->args);
+      std::vector<Child> rebased(arguments.begin(), arguments.end());
+      for (auto& argument : rebased) argument.at += result.begin - begin;
+      ctor->args = b_->list(rebased);
+      return node(*ctor, begin, end, result.info);
+    }
+    return {result.id, begin, end, result.info};
+  }
+
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
   // sub-aggregate takes as many clauses as it has elements.
@@ -6718,7 +6746,7 @@ public:
                          bool rhs_before_address = false);
   Ex openmp_flush(ir::MemOrder order, u32 begin, u32 end);
   Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
-  Ex openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin);
   Ex openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
@@ -6750,7 +6778,7 @@ public:
   // [lex.icon]: the first type in the literal's list that can represent its value.
   Ex integer_literal(const lex::Literal& lit, u32 begin, u32 end);
 
-  enum class LiteralOperatorForm { invalid, integer, raw, other };
+  enum class LiteralOperatorForm { invalid, integer, floating, raw, other };
 
   // [over.literal]: check the adjusted parameter types, including types named by aliases.
   LiteralOperatorForm literal_operator_form(QualType t) {
@@ -6766,7 +6794,8 @@ public:
     };
     if (f.params.size() == 1) {
       if (types().is(first, unsigned_long_long)) return integer;
-      if (types().is(first, long_double) || character(first)) return other;
+      if (types().is(first, long_double)) return floating;
+      if (character(first)) return other;
     }
     if (!types().is_pointer(first)) return invalid;
     QualType elem = types().pointee(first);
@@ -6779,8 +6808,8 @@ public:
     return head.size() == 1 && head[0].kind == ast::TemplateArgKind::value && head[0].pack && types().is(head[0].type, Builtin::char_);
   }
 
-  // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
-  Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  // [lex.ext]: ordinary lookup selects the numeric call form before evaluating its argument.
+  Ex numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end);
   Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
@@ -7491,6 +7520,9 @@ public:
   // [expr.reinterpret.cast]: the object and function pointer, pointer/integer, identity and
   // glvalue conversions. Every one stays out of constant evaluation ([expr.const]).
   Ex reinterpret_cast_to(Ex e, QualType to, u32 at_);
+
+  // [expr.cast]: cast notation also supports selected object pointer reinterpretations.
+  Ex c_style_cast_to(Ex e, QualType to, u32 at_);
 
   std::vector<ast::DeclSema> written_allocation_declarations(NameId name) {
     auto written = q_->namespace_members(EntityId::none, name);
