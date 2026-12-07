@@ -3257,6 +3257,15 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     return builtin_addressof(args.front(), begin, end);
   }
   if (b.function == return_address || b.function == frame_address) return builtin_frame_query(b, args, begin, end);
+  if (b.function == stack_alloc) {
+    if (!w_->target.supports(ast::NativeOperation::runtime_stack_allocation)) {
+      diag(begin, Diag::builtin_unsupported, ins().names.intern(b.name));
+      return {NodeId::none, begin, end};
+    }
+    if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
+    return builtin_value_call(ast::BuiltinOp::stack_alloc, types().pointer(builtin(Builtin::void_)),
+                              builtin(w_->target.size_type), args.front(), begin, end);
+  }
   if (b.function == strlen) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
@@ -3493,6 +3502,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case clear_padding:
     case return_address:
     case frame_address:
+    case stack_alloc:
     case coro_done:
     case coro_resume:
     case coro_destroy:

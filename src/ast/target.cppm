@@ -69,6 +69,7 @@ enum class NativeOperation : std::uint64_t {
   gnu_atomic64 = std::uint64_t{1} << 7,  // and on 8-byte ones
   gnu_atomic8 = std::uint64_t{1} << 8,   // on 1-byte ones
   gnu_atomic16 = std::uint64_t{1} << 9,  // and on 2-byte ones
+  runtime_stack_allocation = std::uint64_t{1} << 10,
   peer_typed_dynamic_cast = std::uint64_t{1} << 1,
   hosted_trivial_class_throw = std::uint64_t{1} << 4,
   namespace_hidden_asm = std::uint64_t{1} << 2,
@@ -692,6 +693,7 @@ inline constexpr Target x86_64_linux{
                          std::to_underlying(NativeOperation::peer_typed_dynamic_cast) |
                          std::to_underlying(NativeOperation::namespace_hidden_asm) |
                          std::to_underlying(NativeOperation::breakpoint_statement_asm) |
+                         std::to_underlying(NativeOperation::runtime_stack_allocation) |
                          std::to_underlying(NativeOperation::source_location_descriptor) |
                          std::to_underlying(NativeOperation::gnu_atomic8) |
                          std::to_underlying(NativeOperation::gnu_atomic16) |

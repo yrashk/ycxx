@@ -244,6 +244,8 @@ export enum class Op : std::uint16_t {
 
   // Memory and object lifetime ([basic.life], [basic.stc], [class.union]).
   alloc [[=state({S}, {S, V}).imms({type, storage, init}).accepts({ordered_subobjects})]],
+  // __builtin_alloca(size): runtime-sized storage live until function exit.
+  stack_alloc [[=state({S, V}, {S, V}).with({nonconstant})]],
   dealloc [[=state({S, V}, {S}).imms({storage})]],
   obj__begin [[=state({S, V}, {S}).imms({type}).accepts({
     outside_lifetime, outside_unknown, unknown_reference, switch_bypassed_lifetime

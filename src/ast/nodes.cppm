@@ -219,6 +219,7 @@ enum class BuiltinOp : u8 {
   // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
   // `n`, an `unsigned int` literal.
   return_address, frame_address,
+  stack_alloc,  // __builtin_alloca(size): function-lifetime storage
   // `__builtin_coro_*` on a coroutine frame's header (`CoroutineFrameHeader`, #318). Each takes the
   // frame (or, for `coro_promise`, the frame or the promise) as a `void*`, then a `ptrdiff_t`
   // literal: the byte offset of the word it reads (`coro_done`: the resume function, which is null

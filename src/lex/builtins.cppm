@@ -175,7 +175,7 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
   return_address, frame_address,
-  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow,
+  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow, stack_alloc,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -412,6 +412,7 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_truncf", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_trunc", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_truncl", BuiltinFunction::library},
+    BuiltinFunctionInfo{"__builtin_alloca", BuiltinFunction::stack_alloc},
     BuiltinFunctionInfo{"__builtin_trap", BuiltinFunction::trap},
     BuiltinFunctionInfo{"__builtin_return_address", BuiltinFunction::return_address},
     BuiltinFunctionInfo{"__builtin_frame_address", BuiltinFunction::frame_address},
@@ -486,7 +487,7 @@ constexpr std::optional<VaBuiltin> va_builtin(std::string_view name) {
 // Any other `__builtin_` name is an ordinary name, undeclared unless declared, so a
 // requires-expression probing it is unsatisfied ([expr.prim.req]).
 inline constexpr std::array<std::string_view, 2> lacking_builtins{
-    "__builtin_alloca", "__builtin_expect",
+    "__builtin_expect",
 };
 constexpr bool lacking_builtin(std::string_view name) { return std::ranges::contains(lacking_builtins, name); }
 

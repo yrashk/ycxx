@@ -1584,7 +1584,9 @@ private:
         (function->function != lex::BuiltinFunction::source_location ||
          s_->config.target->triple == ast::x86_64_linux.triple) &&
         (function->function != lex::BuiltinFunction::atomic ||
-         s_->config.target->supports(ast::NativeOperation::gnu_atomic32));
+         s_->config.target->supports(ast::NativeOperation::gnu_atomic32)) &&
+        (function->function != lex::BuiltinFunction::stack_alloc ||
+         s_->config.target->supports(ast::NativeOperation::runtime_stack_allocation));
     const auto* trait = lex::type_trait(name);
     const bool supported = (trait && trait->advertised) || lex::builtin_template(name) || ordinary || variadic;
     return builtin_number(f, t, supported ? 1 : 0);
