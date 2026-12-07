@@ -3662,6 +3662,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
   - Learned on #2624.
 
+- **Driver queries can finish before the trace consumer exists.** A request for the target or
+  the resource headers can fail during the driver's setup. Share the structured failure with a
+  completed trace event and verify that a successful query still writes only the requested value.
+  - Learned on #3218.
+
 - **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
   dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
   So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the

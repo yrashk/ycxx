@@ -1182,6 +1182,86 @@ assertions = [
 surfaces = ["json"]
 
 [[route]]
+name = "driver.query.unsupported_option"
+anchors = ["src/client/compile.cppm:646:5 driver-failure", "src/client/compile.cppm:414:53 error-result"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
+    "assert result == {'exit_status': 1, 'diagnostics': report}, result",
+]
+surfaces = ["terminal", "json"]
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "use '-fcheck-policies'",
+    "'DriverQuery' in [row.strip() for row in plain_lines(pane)]",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "driver.query.unsupported_target"
+anchors = ["src/client/compile.cppm:646:5 driver-failure", "src/client/compile.cppm:377:27 error-result"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported target 'invalid'",
+    "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
+    "assert result == {'exit_status': 1, 'diagnostics': report}, result",
+]
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "driver.query.other_option_failures"
+anchors = ["src/client/compile.cppm:646:5 driver-failure"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route]]
+name = "driver.query.resource_directory_missing"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_resource_query.cpp"
+assertions = [
+    "missing registered resource directory explains the filesystem cause and colors the report",
+    "std::errc::no_such_file_or_directory",
+    "missing->done.err.contains(include_path)",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.query.resource_path_is_file"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_resource_query.cpp"
+assertions = [
+    "a file at the resource directory path gives the cause, target and repair in unstyled output",
+    "expected a directory at this path",
+    "configured for target 'x86_64-pc-linux-gnu'",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.query.resource_directory_other_filesystem_error"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route]]
 name = "driver.request_rejection.buffer"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 
