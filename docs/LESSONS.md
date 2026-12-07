@@ -4057,3 +4057,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   whose exception ends the checked path. A parameter without a body-relative location still
   has an incoming obligation that can be named in a note.
   - Learned on #2999.
+
+- **A written cast can start before its typed conversion.** A conversion to `void` created
+  at its operand must retain that operand's relative offset when the parser attaches the
+  earlier cast spelling. A later diagnostic can then point to the allocation inside the cast.
+  - Learned on #3011.
