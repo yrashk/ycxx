@@ -1949,6 +1949,10 @@ anchors = [
 reason = "These declarations define diagnostic payload types. The producers and renderers have their own baseline anchors."
 
 [[inapplicable]]
+anchors = ["src/lex/diag.cppm:52:3 LexDiag-error", "src/lex/diag.cppm:74:3 LexDiag-error"]
+reason = "identifier_bad_character and directive_unsupported have no emitting caller in the pinned source or current main. The catalog retains their text and metadata. The active lexer and preprocessor errors have separate anchors."
+
+[[inapplicable]]
 anchors = [
     "src/ir/text.cppm:173:22 error-result",
     "src/ir/text.cppm:204:68 error-result",
