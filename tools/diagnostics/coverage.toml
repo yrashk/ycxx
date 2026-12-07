@@ -4719,3 +4719,77 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "parser.qualified_template_recovery.named_value_argument"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "71c0bd2a75d4d47201c5140e49cbc7896629f4bd"
+regression = "tests/daemon/qualified_template_diagnostics.py"
+assertions = [
+    "Rejection('argument-kind', BOX, 'int result = Box<int, char>::n;'",
+    "argument 2 to template 'Box' must be a constant value",
+    "assert status == 1 and not out and report.count(b': error: ') == 1",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "check_selected_trace(env, flags, source_row, marker_row, cause)",
+    "assert diagnostic['range'] ==",
+    "assert editor.diagnostics(path, 2, 'matching arguments in a template qualifier') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "parser.qualified_template_recovery.namespace_and_member_tail"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "71c0bd2a75d4d47201c5140e49cbc7896629f4bd"
+regression = "tests/daemon/qualified_template_diagnostics.py"
+assertions = [
+    "ns::Box<int, char>::Layer<long>::n",
+    "Value<Box<int, char>::template n<int>>::member",
+    "Box<int, char>::template Layer<Carrier::Member<long>>::n",
+    "Box<int, char>::template n<lo < hi>",
+    "assert status == 1 and not out and report.count(b': error: ') == 1",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "check_selected_trace(env, flags, source_row, marker_row, cause)",
+    "assert diagnostic['range'] ==",
+    "assert editor.diagnostics(path, 2, 'matching arguments in a template qualifier') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "parser.qualified_template_recovery.template_template_argument"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "71c0bd2a75d4d47201c5140e49cbc7896629f4bd"
+regression = "tests/daemon/qualified_template_diagnostics.py"
+assertions = [
+    "int result = Uses<One>::n;",
+    "'template.argument_compatibility'",
+    "assert status == 1 and not out and report.count(b': error: ') == 1",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "check_selected_trace(env, flags, source_row, marker_row, cause)",
+    "assert diagnostic['range'] ==",
+    "assert editor.diagnostics(path, 2, 'matching arguments in a template qualifier') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "parser.qualified_template_recovery.builtin_single_failure"
+anchors = ["src/sema/actions.cppm:3333:22 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "71c0bd2a75d4d47201c5140e49cbc7896629f4bd"
+regression = "tests/daemon/qualified_template_diagnostics.py"
+assertions = [
+    "int result = __make_integer_seq<Sequence, int, -1>::n;",
+    "int result = __make_integer_seq<Sequence, int, 1>::n;",
+    "assert status == 1 and not out and report.count(b': error: ') == 1",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "check_selected_trace(env, flags, source_row, marker_row, cause)",
+    "assert diagnostic['range'] ==",
+    "assert editor.diagnostics(path, 2, 'matching arguments in a template qualifier') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]

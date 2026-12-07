@@ -3739,6 +3739,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parameter list only where it is visible. Change and remove a default in a header to
   check that resident callers match cold compilation. Learned on #354.
 
+- **A complete template-id gives a failed qualified name a recovery boundary.** Keep the
+  error found after committing to the template-id, then consume the remaining qualifier
+  components without lookup. Leave speculative reads and terminal comparisons alone.
+  - Learned on #275.
+
 - **A compatibility warning can keep its oracle policy with a better source range.** The
   over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
   - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
