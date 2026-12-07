@@ -2640,7 +2640,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         message.notes.push_back(related(locations, {def.item, def.body_offset + origin.offset}, std::max(1u, origin.width),
                                         std::format("{} is initialized here", finding.live_owner)));
       } else if (finding.owner_parameter) {
-        message.notes.push_back({std::format("{} enters this function as a live parameter", finding.live_owner)});
+        const auto declaration = locations.signature(in, {def.item, def.body_offset});
+        message.notes.push_back({std::format("{} enters this function as a live parameter", finding.live_owner),
+                                 declaration ? locations.tokens(in, *declaration) : std::nullopt});
       }
       switch (finding.exit) {
       case OwnershipExit::none: break;
