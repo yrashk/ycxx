@@ -47,7 +47,10 @@ On macOS, ranges can be arrays or classes with member `begin` and `end` or free 
 found by argument-dependent lookup.
 
 `template for` supports enumerating lists and packs and destructuring arrays and records with
-public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
+public data members. In `spec` and `gcc` modes, it also accepts supported class ranges whose
+iterator distance can be evaluated at compile time. Member `begin` and `end` or argument-dependent
+lookup supply the endpoints. Each element has its own scope.
+[#325](https://github.com/yrashk/ycxx/issues/325)
 
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be

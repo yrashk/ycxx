@@ -35,6 +35,19 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "iterating-expansion-statements"
+status = "partial"
+mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
+reference = "[stmt.expand]/4, /6, [stmt.ranged], #325"
+spec = "Evaluate the distance of supported class ranges at compile time and bind each expansion instance through its iterator."
+gcc = "Same as spec for the covered constant ranges."
+clang = "Diagnose iterating expansion statements as unsupported."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux accepts the pointer-backed member range and ADL sentinel cases. It rejects the pinned example using a local constexpr array."
+clang_observed = "Clang 23.1.6 on x86-64 Linux rejects the pointer-backed member range and diagnoses the ADL sentinel example as an unsupported iterating expansion."
+limits = "The pinned local constexpr std::array is tracked in #1906. Tuple-like destructuring is tracked in #325."
+evidence = ["tests/own/expansion-statements/iterating.run.cpp", "tests/own/expansion-statements/iterating-adl-sentinel.run.cpp", "tests/own/expansion-statements/iterating-runtime-distance.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "cplusplus"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
