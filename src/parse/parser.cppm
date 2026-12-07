@@ -706,16 +706,33 @@ public:
     bool half;
   };
 
+  bool recovery_comparison_operand(u32 token, u32 list) {
+    if (lex::is_literal(kind(token))) return true;
+    if (kind(token) != Tk::identifier || token <= list || kind(token - 1) == Tk::coloncolon ||
+        kind(token - 1) == Tk::kw_template)
+      return false;
+    const NameId name = name_of(tok(token));
+    if (const auto* parameter = s_->template_param(name)) return parameter->kind == ast::TemplateArgKind::value;
+    if (s_->names_type_template(name) || s_->variable_template(name) || s_->named_template(name, ast::DeclKind::function))
+      return false;
+    return s_->block_type_template(name).found || s_->scope_names_object(sema::Sema::global_scope(), name);
+  }
+
   // Balance angles outside delimiters. For syntactic classification, verify nested
   // openers before relying on the extent ([temp.names]/4).
-  TemplateArgumentEnd template_argument_end(u32 j, bool verify_openers = false) {
+  TemplateArgumentEnd template_argument_end(u32 j, bool verify_openers = false, bool stop_at_enclosing_delimiter = false) {
     const u32 list = j;
     int angles = 0, parens = 0;
     for (; i_ + j < end_; ++j) {
       Tk k = kind(j);
       if (k == Tk::l_paren || k == Tk::l_square || k == Tk::l_brace) ++parens;
-      else if ((k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) && parens > 0) --parens;
+      else if (k == Tk::r_paren || k == Tk::r_square || k == Tk::r_brace) {
+        if (parens > 0) --parens;
+        else if (stop_at_enclosing_delimiter) break;
+      }
       else if (parens == 0 && k == Tk::less) {
+        if (j != list && stop_at_enclosing_delimiter && !verify_openers && recovery_comparison_operand(j - 1, list))
+          continue;
         if (verify_openers && j != list && !type_template_before(j, list)) {
           if (lex::is_literal(kind(j - 1))) continue;
           break;
@@ -2419,8 +2436,8 @@ public:
   // A component `X<args>::` at `j` ahead naming a class template specialization, found by
   // unqualified lookup or in namespace `in` ([temp.names]); `j` moves past the `::`. The arguments
   // are parsed ahead of the tokens being taken. A speculative lookup discards its diagnostics.
-  // A chosen expression retains a constraint failure within a complete argument list and records
-  // where to resume after its `::`.
+  // A chosen expression retains the failure in a complete template-id and records where to
+  // resume after its `::`.
   std::optional<sema::Sema::Scope> template_id_scope(std::optional<sema::Sema::Scope> in, u32& j, bool scope = true,
                                                      bool checked = false, bool* failed_qualifier = nullptr,
                                                      std::optional<u32>* committed_failure = nullptr,
@@ -2451,7 +2468,8 @@ public:
     const bool ordinary = alias_constraints_enabled_ && !s_->templated();
     TemplateArgumentEnd extent{};
     if (ordinary && namespace_template && (scope || classify_only)) {
-      extent = template_argument_end(k + 1, /*verify_openers=*/true);
+      const bool recovering_expression = scope && committed_failure && !in_template_id_lookahead_;
+      extent = template_argument_end(k + 1, /*verify_openers=*/true, recovering_expression);
       if (extent.closed && (extent.half || kind(extent.next) != Tk::coloncolon)) {
         if (scope) return std::nullopt;
         qualified_half_ = extent.half;
@@ -2493,7 +2511,7 @@ public:
         t = s_->builtin(Builtin::dependent);
       else
         t = tt ? s_->template_param_id(*tt, *args, name_at, pos(), written)
-            : builtin ? s_->builtin_template_id(n, *args, 0)
+            : builtin ? s_->builtin_template_id(n, *args, name_at)
             : dependent_member ? std::optional(s_->dependent_member_template_id(*in->type, n, *args))
                                : type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks,
                                                   deferred_qualified_type_arguments_ != qualified_types, written);
@@ -2505,6 +2523,8 @@ public:
     if (alias_failed && failed_qualifier) *failed_qualifier = true;
     if (alias_failed && selected && committed_failure && scope && (known_qualifier || closed))
       *committed_failure = (known_qualifier ? extent.next : after) + 1;
+    else if (!t && selected && committed_failure && scope && (known_qualifier || closed) && s_->has_error_since(diags))
+      *committed_failure = (closed ? after : extent.next) + 1;
     const bool probe_failure = args && failed_qualifier && (scope || constrained_alias);
     const bool commit_argument_failure = scope && !args && committed_failure;
     if (!t && closed && (probe_failure || commit_argument_failure)) {
@@ -7359,7 +7379,20 @@ public:
                          /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace);
     if (committed_failure) {
       for (u32 j = 0; j < *committed_failure; ++j) bump();
-      while (is(Tk::identifier) || is(Tk::coloncolon)) bump();
+      // Skip the remaining components without looking them up in the failed scope.
+      // A `<` after the terminal identifier can still begin a relational expression.
+      for (;;) {
+        const bool keyword = accept(Tk::kw_template);
+        if (!accept(Tk::identifier)) break;
+        if (is(Tk::less)) {
+          const auto extent = template_argument_end(0, /*verify_openers=*/!keyword, /*stop_at_enclosing_delimiter=*/true);
+          if (extent.closed && (keyword || (!extent.half && kind(extent.next) == Tk::coloncolon))) {
+            for (u32 j = 0; j < extent.next; ++j) bump();
+            if (extent.half) half_ = true;  // the enclosing list consumes the other `>`
+          }
+        }
+        if (!accept(Tk::coloncolon)) break;
+      }
       return {NodeId::none, begin, pos()};
     }
     // `S::template f<args>`: f names a template ([temp.names]/3).
