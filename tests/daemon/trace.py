@@ -119,7 +119,51 @@ def backend_cleanup_report(ycxx):
         note = 'this local object must be destroyed if the operation throws'
         help_text = 'if the called function cannot throw, declare that guarantee with noexcept at its declaration and definition'
         call = '    may_throw();'
-        marker = '|     ^' + '~' * (len('may_throw()') - 1)
+        caret = '^' + '~' * (len('may_throw()') - 1)
+        marker = '|     ' + caret
+
+        def check_json(options, expected):
+            forwarded = ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')
+            for mode, kinds in ((world.cold, forwarded), (world.daemon, forwarded), (world.daemon, ('Build',))):
+                status, _, encoded = world.cxx(['--trace-engine=json', *options], scope, mode)
+                records = [json.loads(row) for row in encoded.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [result] = [event for event in records if 'exit_status' in event]
+                expected_origin = ('Build', 'reused') if len(kinds) == 1 else ('FunctionGen', 'executed')
+                assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result
+                assert (origin['kind'], origin['outcome']) == expected_origin, origin
+                for kind in kinds:
+                    errors = [event['errors'] for event in records if event.get('kind') == kind and event.get('errors')]
+                    assert errors and all(error == expected for error in errors), (kind, records)
+
+        def check_terminal_and_trace(options, report, expected_marker, expected_help):
+            status, styled = terminal(world, options)
+            assert status == 1 and all(sequence in styled for sequence in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+            trace = Tui(ycxx, scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 440),
+                        command=['cxx', '--trace-engine=interactive', *options])
+
+            def selected_cleanup(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                lines = plain_lines(pane)
+                return ('FunctionGen' in [row.strip() for row in lines]
+                        and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                        and any(line.rstrip().endswith(expected_marker) and '\x1b[1;31m' in row
+                                for line, row in zip(lines, pane, strict=True))
+                        and any(note in row and '\x1b[1;36m' in row for row in pane)
+                        and any('Guard guard{count};' in row for row in lines)
+                        and any(expected_help in row and '\x1b[1;32m' in row for row in pane))
+
+            try:
+                assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                trace.send(b'x')
+                assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
         for prefix in ('', '\n'):
             unit.write_text(prefix + original)
@@ -132,46 +176,9 @@ def backend_cleanup_report(ycxx):
             assert f'{10 + shift} | {call}' in text and marker in text, text
             assert re.search(rf'{unit.name}:{9 + shift}:\d+: note: {note}', text), text
             assert 'Guard guard{count};' in text and help_text in text and '[except.ctor]' in text, text
-            for mode, kinds in ((world.cold, ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')),
-                                (world.daemon, ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')),
-                                (world.daemon, ('Build',))):
-                status, _, encoded = world.cxx(['--trace-engine=json', *flags], scope, mode)
-                records = [json.loads(row) for row in encoded.splitlines()]
-                [origin] = [event for event in records if event.get('error_here')]
-                [result] = [event for event in records if 'exit_status' in event]
-                expected_origin = ('Build', 'reused') if len(kinds) == 1 else ('FunctionGen', 'executed')
-                assert status == result['exit_status'] == 1 and result['diagnostics'] == text, result
-                assert (origin['kind'], origin['outcome']) == expected_origin, origin
-                for kind in kinds:
-                    errors = [event['errors'] for event in records if event.get('kind') == kind and event.get('errors')]
-                    assert errors and all(error == text for error in errors), (kind, records)
+            check_json(flags, text)
 
-        status, styled = terminal(world, flags)
-        assert status == 1 and all(sequence in styled for sequence in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), styled
-        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
-
-        trace = Tui(ycxx, scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 440),
-                    command=['cxx', '--trace-engine=interactive', *flags])
-
-        def selected_cleanup(output):
-            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-            lines = plain_lines(pane)
-            return ('FunctionGen' in [row.strip() for row in lines]
-                    and any(headline in row and '\x1b[1;31m' in row for row in pane)
-                    and any(marker in row for row in lines)
-                    and any(note in row and '\x1b[1;36m' in row for row in pane)
-                    and any('Guard guard{count};' in row for row in lines)
-                    and any(help_text in row and '\x1b[1;32m' in row for row in pane))
-
-        try:
-            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
-            trace.send(b'x')
-            assert trace.read_until(selected_cleanup, timeout=15), plain_lines(trace.last_frame())
-        finally:
-            trace.send(b'q')
-            status, cooked = trace.wait()
-            os.close(trace.fd)
-        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        check_terminal_and_trace(flags, report, caret, help_text)
 
         unit.write_text(original.replace('void may_throw();', 'void may_throw() noexcept;'))
         assert world.cxx(flags, scope, world.daemon) == (0, b'', b'')
@@ -193,6 +200,8 @@ def backend_cleanup_report(ycxx):
             assert f'return {allocated};'.encode() in report and allocation_marker.encode() in report, report
             assert allocation_help.encode() in report and b'noexcept' not in report, report
             assert not allocated_output.exists()
+            check_json(allocation_flags, report.decode())
+            check_terminal_and_trace(allocation_flags, report, '^' + '~' * (len(allocated) - 1), allocation_help)
             allocation.write_text(prefix + f'    int* storage = {allocated};\n    Guard guard{{count}};\n    return storage;\n}}\n')
             assert world.cxx(allocation_flags, scope, world.daemon) == (0, b'', b'')
             allocated_output.unlink()
@@ -208,6 +217,8 @@ def backend_cleanup_report(ycxx):
         assert status == 1 and headline.encode() in report and note.encode() in report, report
         assert b'callback();' in report and b'|     ^~~~~~~~~~' in report, report
         assert callback_help.encode() in report and help_text.encode() not in report, report
+        check_json(callback_flags, report.decode())
+        check_terminal_and_trace(callback_flags, report, '^~~~~~~~~~', callback_help)
         callback.write_text(callback_text.replace(declaration, declaration + ' noexcept'))
         assert world.cxx(callback_flags, scope, world.daemon) == (0, b'', b'')
     finally:
