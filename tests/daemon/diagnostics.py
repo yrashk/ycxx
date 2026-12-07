@@ -1273,7 +1273,8 @@ def policy_effect_call_contracts(env):
         records = [json.loads(line) for line in stderr.splitlines()]
         [origin] = [record for record in records if record.get('error_here')]
         assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report, origin
-        assert records[-1]['diagnostics'] == report and records[-1]['exit_status'] == 1, records[-1]
+        [final] = [record for record in records if 'exit_status' in record]
+        assert final['diagnostics'] == report and final['exit_status'] == 1, final
 
     status, colored = terminal(env, flags)
     assert status == 1 and colored.count(b'\x1b[1;31merror') == 2, colored

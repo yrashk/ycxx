@@ -224,14 +224,23 @@ void Message::append_trace_error(std::string& out, const engine::Tracer* tracer)
     render_diagnostic(out, *this, "ycxx", true, false, false);
 }
 
-std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
-  const bool macho = format == CxxSymbolFormat::macho;
-  if (!symbol.starts_with(macho ? "__Z" : "_Z") || symbol.contains('\0')) return std::nullopt;
-  const std::string name(macho ? symbol.substr(1) : symbol);
+static std::optional<std::string> demangle_itanium(std::string_view encoding) {
+  if (encoding.empty() || encoding.contains('\0')) return std::nullopt;
+  const std::string name(encoding);
   std::unique_ptr<char, decltype(&std::free)> decoded(
       __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
   if (!decoded) return std::nullopt;
   return std::string(decoded.get());
+}
+
+std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
+  const bool macho = format == CxxSymbolFormat::macho;
+  if (!symbol.starts_with(macho ? "__Z" : "_Z")) return std::nullopt;
+  return demangle_itanium(macho ? symbol.substr(1) : symbol);
+}
+
+std::optional<std::string> demangle_cxx_type(std::string_view encoded_type) {
+  return demangle_itanium(encoded_type);
 }
 
 std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format) {

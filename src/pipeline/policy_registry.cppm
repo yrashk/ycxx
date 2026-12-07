@@ -3,7 +3,9 @@ module ycxx.pipeline:policy_registry;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.sema;
+import :mangle;
 
 namespace ycxx::pipeline {
 
@@ -77,17 +79,38 @@ struct EffectBound {
   bool operator==(const EffectBound&) const = default;
 };
 
-std::string effect_name(const sema::World& world, QualType tag) {
-  auto name = world.types.spell(tag);
-  const auto* entity = world.entities.find(world.types.rec(tag).entity);
-  for (auto scope = entity ? entity->scope : EntityId::none; scope != EntityId::none;) {
-    const auto* owner = world.entities.find(scope);
-    if (!owner) break;
-    const auto component = world.ins.names.spelling(owner->name);
-    if (!component.empty()) name = std::format("{}::{}", component, name);
-    scope = owner->scope;
+struct EffectName {
+  std::string text;
+  bool complete = true;
+};
+
+EffectName effect_name(const sema::World& world, QualType tag) {
+  const auto entity = world.types.rec(tag).entity;
+  bool specialized = false;
+  std::string name;
+  for (auto scope = entity; scope != EntityId::none;) {
+    const auto* part = world.entities.find(scope);
+    if (!part) break;
+    const auto component = world.ins.names.spelling(part->name);
+    if (!component.empty()) {
+      const bool specialization = part->templ != EntityId::none;
+      specialized |= specialization;
+      const auto spelling = specialization ? std::format("{}<…>", component) : std::string(component);
+      name = name.empty() ? spelling : std::format("{}::{}", spelling, name);
+    }
+    scope = part->scope;
   }
-  return name;
+  if (name.empty()) return {world.types.spell(tag), false};
+  if (!specialized) return {std::move(name)};
+
+  const auto encoding = mangled_type(world.ins, tag, [&](EntityId id) {
+    const auto& part = world.entities.rec(id);
+    return ClassName{std::string(world.ins.names.spelling(part.name)), part.scope, part.templ, part.args,
+                     part.kind == sema::EntityKind::class_ || part.kind == sema::EntityKind::class_template};
+  }, ast::Compatibility::spec, world.target);
+  if (encoding)
+    if (auto decoded = diagnostics::demangle_cxx_type(*encoding)) return {std::move(*decoded)};
+  return {std::move(name), false};
 }
 
 struct PolicyDeclarations {
@@ -402,7 +425,7 @@ std::vector<PolicyProblemNote> effect_conflict_notes(const sema::World& world, c
   for (const auto tag : tags) {
     auto here = effect_allowance(bound, tag);
     auto there = effect_allowance(previous, tag);
-    if (here != there) differences.emplace_back(effect_name(world, tag), std::move(here), std::move(there));
+    if (here != there) differences.emplace_back(effect_name(world, tag).text, std::move(here), std::move(there));
   }
   if (!differences.empty()) {
     std::ranges::sort(differences);

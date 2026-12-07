@@ -196,8 +196,10 @@ with tempfile.TemporaryDirectory() as directory:
         [[=CheckedAll{{}}]] int check() noexcept {{ return tail(); }}
     """
     syntax(write("large.cpp", large))
-    syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
-           error="'tail' may use effect")
+    missing_tag = syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
+                         error="'tail' may use effect 'Tag<143>'")
+    assert "the called function's contract permits 'Tag<143>'" in missing_tag, missing_tag
+    assert "or add 'Tag<143>' if this contract should allow it" in missing_tag, missing_tag
 
     with tempfile.TemporaryDirectory(prefix="yef-", dir=runtime_root("yef-")) as sockets:
         env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}
