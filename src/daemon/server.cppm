@@ -979,6 +979,7 @@ class Server {
         x.message = m.text;
         x.code = m.code;
         x.clause = m.clause;
+        x.documentation_url = m.documentation_url;
         for (const auto& note : m.notes) {
           if (note.source) x.related.push_back({span(*note.source), note.text});
           else x.message += "\nnote: " + note.text;

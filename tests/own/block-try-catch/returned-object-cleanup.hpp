@@ -1,3 +1,5 @@
+#include "../coverage-checks.h"
+
 int trace;
 
 struct Guard {
@@ -53,20 +55,24 @@ int initializer_cleanup(bool constructor_fails) {
 }
 
 int main() {
+  ycxx_test::Checks<4> checks;
+  bool handled;
   {
     Result result = returns_through_handler();
-    if (trace != expected_local_trace) return 1;
+    handled = trace == expected_local_trace;
   }
-  if (trace != expected_local_trace * 10 + 9) return 2;
+  checks.check("result-after-handler", handled && trace == expected_local_trace * 10 + 9);
 
   trace = 0;
+  bool operands_cleaned = false;
   try {
     Result result = propagates_through_return_operands();
-    return 4;
   } catch (int code) {
-    if (code != 3 || trace != expected_operand_trace) return 3;
+    operands_cleaned = code == 3 && trace == expected_operand_trace;
   }
-  if (initializer_cleanup(false) != expected_initialized_trace) return 5;
-  if (initializer_cleanup(true) != 93214) return 6;
-  return 0;
+  checks.check("return-operands", operands_cleaned);
+  checks.check("initialized-local", initializer_cleanup(false) == expected_initialized_trace);
+  checks.check("failed-constructor", initializer_cleanup(true) == 93214);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }

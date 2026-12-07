@@ -285,6 +285,26 @@ POLICY_BUDGET_UNCAPPED_CALL = '''\
 }
 '''
 
+POLICY_EFFECT_CALL_DECLARATIONS = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using SendEffects = fx::set<Send>;
+[[=fx::trusted_contract<SendEffects>{}]] int publish(int) noexcept;
+int external(int) noexcept;
+'''
+POLICY_EFFECT_CALLS = '''\
+#include "effect-service.hpp"
+using None = fx::set<>;
+[[=fx::contract<None>{}]] int without_effect() noexcept {
+  return publish(42);
+}
+[[=fx::contract<None>{}]] int without_contract() noexcept {
+  return external(42);
+}
+'''
+POLICY_EFFECT_CALL_GUIDE = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+
 
 def terminal(env, args, *, front='cxx', **variables):
     master, slave = pty.openpty()
@@ -1446,6 +1466,89 @@ def floating_literal_reports(env):
     assert editor.finish() == 0
 
 
+def portable_variant_transfer_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    include = scope / 'include'
+    shutil.copytree(POLICIES_INCLUDE, include)
+    header = include / 'ycxx' / 'ownership' / 'variant.hpp'
+    declarations = header.read_text()
+    fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variant_transfer.cpp'
+    source = fixture.read_text()
+    cases = (
+        ('first', 'destructor', 'the first alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('first', 'transfer', 'constructing the first alternative of a YCXX Policies variant from an rvalue may throw'),
+        ('second', 'destructor', 'the second alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('second', 'transfer', 'constructing the second alternative of a YCXX Policies variant from an rvalue may throw'),
+    )
+    for side, operation, explanation in cases:
+        unit = scope / f'{side}-throwing-{operation}.cpp'
+        unit.write_text(source)
+        flags = ['-ffreestanding', '-I', str(include), '-fsyntax-only', '-DSELECT_' + side.upper() + '=1',
+                 '-DTHROWING_' + operation.upper() + '=1', unit.name]
+        (scope / 'compile_commands.json').write_text(json.dumps([{
+            'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+        }]))
+        message = f'static assertion failed: {explanation}'
+        [line] = [index for index, text in enumerate(declarations.splitlines()) if explanation in text]
+        assertion = declarations.splitlines()[line - 1]
+        column = assertion.index('static_assert')
+        marker = '     | ' + ' ' * column + '^' + '~' * (len('static_assert') - 1)
+        status, _, report = env.cxx(flags, scope, env.cold)
+        assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+        assert report.count(b': error:') == 1 and f'variant.hpp:{line}:{column + 1}: error: {message}'.encode() in report, report
+        assert assertion.encode() in report and marker.encode() in report, report
+        status, styled = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^~~~~~~~~~~~~' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
+            if owner == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(header, declarations)
+            editor.open(unit, source)
+            published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                    and packet['params']['uri'] == header.as_uri()
+                                    and any(item['message'] == message for item in packet['params']['diagnostics']),
+                                    f'the portable variant reports the throwing {operation}')
+            assert published is not None
+            [error] = published['params']['diagnostics']
+            assert error['message'] == message and error['severity'] == 1, error
+            assert error['range'] == {'start': {'line': line - 1, 'character': column},
+                                      'end': {'line': line - 1, 'character': column + len('static_assert')}}, error
+        finally:
+            assert editor.finish() == 0
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+
+        def shows_transfer_error(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            primary = [row for row in pane if '\x1b[1;31m' in row]
+            return (message in ' '.join(row.strip() for row in plain_lines(primary))
+                    and any(assertion.strip() in row for row in plain_lines(pane))
+                    and any(marker.strip() in row for row in plain_lines(primary)))
+
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
@@ -1523,6 +1626,87 @@ def policy_budget(env):
     editor.change(unit, POLICY_BUDGET.replace('  send(n);\n', ''), 5)
     assert diagnostics(5) == []
     assert editor.finish() == 0
+
+
+def policy_effect_call_contracts(env):
+    scope = env.scope.resolve()
+    unit = scope / 'effect-calls.cpp'
+    header = scope / 'effect-service.hpp'
+    header.write_text(POLICY_EFFECT_CALL_DECLARATIONS)
+    unit.write_text(POLICY_EFFECT_CALLS)
+    flags = ['-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags]},
+    ]))
+    forbidden = "'publish' may use effect 'Send', which the caller's contract does not allow"
+    missing = "cannot verify the effects of 'external' because it has no effect contract"
+    cold = env.cxx(flags, scope, env.cold)
+    assert cold[0] == 1 and not cold[1], cold
+    report = cold[2].decode()
+    assert f'{unit.name}:4:10: error: {forbidden}' in report, report
+    assert f'{unit.name}:7:10: error: {missing}' in report, report
+    assert '\n  4 |   return publish(42);\n    |          ^~~~~~~~~~~\n' in report, report
+    assert '\n  7 |   return external(42);\n    |          ^~~~~~~~~~~~\n' in report, report
+    assert 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits' in report, report
+    assert "effect-service.hpp:5:3: note: the called function's contract permits 'Send'" in report, report
+    assert "help: use a call within the declared effects, or allow the effect named by the callee's contract" in report, report
+    assert "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known" in report, report
+    assert "help: declare the called function's effects" in report, report
+    assert report.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2, report
+
+    for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, mode)
+        assert status == 1, stderr
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report, origin
+        [final] = [record for record in records if 'exit_status' in record]
+        assert final['diagnostics'] == report and final['exit_status'] == 1, final
+
+    status, colored = terminal(env, flags)
+    assert status == 1 and colored.count(b'\x1b[1;31merror') == 2, colored
+    assert b'\x1b[1;31m^~~~~~~~~~~' in colored and colored.count(b'\x1b[1;36mnote') == 3, colored
+    assert colored.count(b'\x1b[1;32mhelp') == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == cold[2], colored
+
+    editor = Editor(env, scope)
+
+    def published(version):
+        msg = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                          and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                          'the editor publishes effect call failures')
+        assert msg is not None
+        return msg['params']['diagnostics']
+
+    editor.open(header, POLICY_EFFECT_CALL_DECLARATIONS)
+    editor.open(unit, POLICY_EFFECT_CALLS)
+    disallowed, unverified = published(1)
+    for diagnostic, headline, (line, call) in ((disallowed, forbidden, (3, 'publish(42)')),
+                                               (unverified, missing, (6, 'external(42)'))):
+        assert diagnostic['severity'] == 1 and diagnostic['code'] == 'policy.effect_call', diagnostic
+        assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE, diagnostic
+        assert headline in diagnostic['message'] and '\nhelp: ' in diagnostic['message'], diagnostic
+        assert diagnostic['range'] == {'start': {'line': line, 'character': 9},
+                                       'end': {'line': line, 'character': 9 + len(call)}}, diagnostic
+    caller, provider = [item['location'] for item in disallowed['relatedInformation']]
+    assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 2, 'character': 2}, caller
+    assert provider['uri'] == header.as_uri() and provider['range']['start'] == {'line': 4, 'character': 2}, provider
+    [caller] = [item['location'] for item in unverified['relatedInformation']]
+    assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 5, 'character': 2}, caller
+
+    fixed_call = POLICY_EFFECT_CALLS.replace('contract<None>{}]] int without_effect',
+                                             'contract<SendEffects>{}]] int without_effect')
+    editor.change(unit, fixed_call, 2)
+    [remaining] = published(2)
+    assert missing in remaining['message'], remaining
+    fixed_header = POLICY_EFFECT_CALL_DECLARATIONS.replace('int external(int)',
+                                                            '[[=fx::trusted_contract<fx::set<>>{}]] int external(int)')
+    editor.change(header, fixed_header, 2)
+    editor.change(unit, fixed_call + '\n', 3)
+    assert published(3) == []
+    assert editor.finish() == 0
+    unit.write_text(fixed_call)
+    header.write_text(fixed_header)
+    assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
 def policy_ownership_control(env):
@@ -2177,12 +2361,14 @@ def main():
             editor_quick_fix(env)
             editor_policy_composition(env)
             policy_budget(env)
+            policy_effect_call_contracts(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
             policy_runtime_budget_constraint(env)
+            portable_variant_transfer_reports(env)
             primary_once_warning(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)

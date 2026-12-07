@@ -1,5 +1,7 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/pipeline/policies.cppm:2143:25 policy-finding",
+    "src/pipeline/policies.cppm:2148:25 policy-finding",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -19,6 +21,8 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime",
     "src/project_build/publication.cppm:434:42 error-result",
     "src/pipeline/executable.cppm:130:3 trace-error-callback",
@@ -1566,6 +1570,72 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
+name = "project.workspace_directory.rule_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''headline = f'ycxx: error: build directory "{directory}" is occupied by a regular file'''',
+    '''assert plain.stderr.count('build directory') == 1 and 'RulePackage' not in plain.stderr, plain''',
+    '''assert (origin['kind'], origin['key'], origin['outcome']) == ('BuildDirectory', 'app', 'failed'), origin''',
+    '''assert summary['diagnostics'] == [report] and summary['actions_executed'] == 0, summary''',
+    '''            check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert directory.readlink() == original and original.read_bytes() == data''',
+    '''assert not repaired['diagnostics'] and original.read_bytes() == data, repaired''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.capability_package_entry_type"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_capability_header.py"
+assertions = [
+    '''    check_blocked_capability_package(ycxx, scope, env, wrapper, log, executable)''',
+    '''wrapper.write_bytes(compiler + b'\n# change the capability compiler fingerprint\n')''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['outcome'] == 'failed', origin''',
+    '''assert summary['diagnostics'] == [origin['errors']] and summary['actions_executed'] == 0, summary''',
+    '''        check_workspace_directory_trace(ycxx, scope, env, headline, note, help_line)''',
+    '''assert log.read_bytes() == journal and executable.read_bytes() == program''',
+    '''assert jobs.read_bytes() == marker''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_permission_denied"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route.verification]]
+commit = "9fa70b35c3add9cf36a96a458b690f84794a644e"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_blocked_build_directory(ycxx)''',
+    '''directory.chmod(0o500)''',
+    '''read_only, events = traced_build(ycxx, scope, env, 'workspace prohibits creating jobs', succeeds=False)''',
+    '''assert 'check the permissions on this path and its parent directory' in repair, permission_report''',
+    '''assert origin['kind'] == 'BuildDirectory' and origin['errors'] == permission_report, origin''',
+    '''                    check_workspace_directory_trace(ycxx, scope, env, headline, related, repair)''',
+    '''assert trace.read_until(setup_has_failed, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert trace.read_until(selected_setup, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.workspace_directory.rule_package_other_filesystem_errors"
+anchors = ["src/project_build/publication.cppm:467:14 error-result"]
+inapplicable = { lsp = "The C++ editor request does not execute project rule packages." }
+
+[[route]]
 name = "project.rule_witness.timeout"
 anchors = ["src/project_build/project.cppm:1994:7 direct-error-buffer"]
 
@@ -2474,6 +2544,106 @@ anchors = ["src/project_build/project.cppm:1969:5 worker-startup"]
 inapplicable = { lsp = "The monitor enforces deadlines for a project action; the C++ editor does not run this action." }
 
 [[route]]
+name = "policy.effect_call.missing_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''assert f'{unit.name}:7:10: error: {missing}' in report''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(unverified, missing, (6, 'external(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('7 |   return external(42);', '|          ^~~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''effect-service.hpp:5:3: note: the called function's contract permits 'Send'''', '''assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report''', '''assert final['diagnostics'] == report''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/diagnostics.py"
+assertions = ['''(disallowed, forbidden, (3, 'publish(42)'))''', '''assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE''', '''assert diagnostic['range'] == {'start': {'line': line, 'character': 9}''', '''assert published(3) == []''', '''            policy_effect_call_contracts(env)''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/daemon/trace_tui.py"
+assertions = ['''('4 |   return publish(42);', '|          ^~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
+surfaces = ["interactive"]
+
+
+[[route]]
+name = "policy.effect_call.default_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''error="cannot verify the effects of 'read' because it has no effect contract"''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default''', '''assert "this call evaluates a default argument that calls 'read'" in unknown_default''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.default_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''default_report = syntax(default_call, error="'read' may use effect 'file::Read'")''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report''', '''assert "this call evaluates a default argument that calls 'read'" in default_report''', '''syntax(explicit_call)''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.separate_contract_units"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+inapplicable = { lsp = "Editor diagnostics check one explicit translation unit at a time. This report relates contracts from distinct compiled inputs." }
+
+[[route.verification]]
+commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
+regression = "tests/unit/pipeline/policies_effects.py"
+assertions = ['''assert remote_report == syntax(*remote_sources, error=wrong_effect)''', '''assert f"{remote_caller}:2:3: note: this contract lists the effects"''', '''assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'"''']
+surfaces = ["terminal"]
+
+
+[[route]]
+name = "policy.effect_call.scoped_handler_without_contract"
+anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
+
+[[route]]
+name = "policy.effect_call.scoped_handler_with_disallowed_effect"
+anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
+
+[[route]]
 name = "policy.effect_budget.missing_callee_limit"
 anchors = ["src/pipeline/policies.cppm:2012:16 policy-finding"]
 
@@ -3225,6 +3395,51 @@ assertions = [
     '''assert f"capabilities.hpp:{line}:" in rejected.stderr, rejected''',
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.variant.transfer.standalone_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+inapplicable = { lsp = "GCC and Clang check the relocated package as independent C++ compiler invocations.", json = "This standalone compile invocation runs outside the YCXX engine.", interactive = "The separately invoked compiler presents its own diagnostics directly." }
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_variant_transfer.py"
+assertions = [
+    '''for destructor, transfer in ((0, 0), (0, 1), (1, 0), (1, 1)):''',
+    '''assert accepted.returncode == 0, accepted''',
+    '''for side in ("first", "second"):''',
+    '''assert result.returncode == 1 and result.stderr.count("error:") == 1, result''',
+    '''assert expected in result.stderr and unexpected not in result.stderr, result''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_variant_transfer([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.variant.transfer.native_requirement"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/variant.hpp:45:5 policy-package-constraint", "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:49:5 policy-package-constraint"]
+
+[[route.verification]]
+commit = "c4caa9821321f24ef449ef283b2d0d4a93c57fc7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''for side, operation, explanation in cases:''',
+    '''for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):''',
+    '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
+    '''assert origin['outcome'] == 'reused', origin''',
+    '''assert error['message'] == message and error['severity'] == 1, error''',
+    '''assert error['range'] == {'start': {'line': line - 1, 'character': column},''',
+    '''and any(marker.strip() in row for row in plain_lines(primary)))''',
+    '''assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
 name = "policy.package.runtime.capability_scope"

@@ -1,5 +1,6 @@
 // [except.ctor]/2: a cleanup that interrupts a return destroys its completed result.
 // XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
+// CHECKS: result-after-handler return-operands initialized-local failed-constructor
 #if defined(TEST_CLANG_COMPATIBILITY) || (defined(__clang__) && !defined(__ycxx__))
 constexpr int expected_local_trace = 214;
 constexpr int expected_operand_trace = 321;

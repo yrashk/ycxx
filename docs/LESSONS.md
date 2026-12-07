@@ -3058,6 +3058,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `.accept.cpp`, `.reject.cpp` and `.run.cpp` under `tests/unit/` and ran Linux fixtures with the
   default Darwin target, after their Linux CTest passed.
   - Do: give CTest-only C++ fixtures plain `.cpp` names and check discovery before the full gate.
+
+- **Shared JSON readers can have different duplicate-member policies.** Preserve the wire
+  parser's behavior when extracting it from the language server. Validate configuration
+  documents through the strict entry point and test both against the same upstream fixtures.
+  Keep deliberate malformed byte sequences in the repository's binary test input layout.
+  - Learned on #3054.
   - Learned on #196.
 
 - **A harness check must be able to fail: mutate where the data actually flows.** On #19, a
@@ -3316,6 +3322,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   use the failed action as the trace origin. An obsolete action must not become the final error
   after the manifest has changed. Learned on #2975.
 
+- **Compiler fallback cannot repair a blocked workspace directory.** Keep the filesystem path,
+  entry type or operating-system error with the setup diagnostic. Report it once at workspace
+  setup and keep candidate-specific tool failures in the fallback loop.
+  - Learned on #2697.
+
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
@@ -3389,7 +3400,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   not identify which storage owns it.
   - Pass the storage context when a helper reads both. For a draft that adopts a published node,
     look up the adopted node through the builder before reading it from the interner.
-  - The discarded-cast and `noexcept` probes exercise both paths.
+  - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
+    also probes committed loop controls. Read an adopted literal through the interner and
+    adopt an interned child before recursively probing it.
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -3602,6 +3615,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: carry the limiting contract into both reports. Point at the callee contract or the
     control-flow keyword and give help specific to the reason the check stopped.
   - Learned on #2590.
+
+- **A checked call can fail for different reasons before its effect budget is checked.** A callee
+  may lack a contract, or its contract may allow an effect the caller excludes.
+  - Do: show the call and the declarations that establish the obligation. Explain the repair for
+    each case and link to the project documentation through the shared diagnostic.
+  - Learned on #3064.
 
 - **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
   macro error while the preprocessing node only had a headline.
@@ -4124,3 +4143,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with sequentially consistent failure. Add a separate publication witness whose acquire
   ordering comes from a failed comparison.
   - Learned on #2823.
+
+- **Firstprivate copies use the encountering task's value.** Snapshot referenced items
+  before launching the team, then initialize separate objects from the snapshots. Check
+  private addresses while their lifetimes overlap and check the enclosing values through
+  aliases established before the region.
+  - Learned on #2826.
+
+- **A list-free OpenMP flush has the corresponding C++ thread-fence order.** Use
+  relaxed atomic publication between the writer's release-side fence and the reader's
+  acquire-side fence. Check code generation separately for the full x86-64 fence
+  because native ordering can otherwise let the publication test pass.
+  - Learned on #2828.
+
+- **A taskwait joins direct children and a team barrier drains every bound task.**
+  A completed task can still have descendants. Keep its ancestry available to the tied
+  scheduler until those descendants complete, and retain the parent's task controls
+  independently of the worker that executes a child.
+  - Learned on #2829.
+
+- **A worksharing-private object is firstprivate by default in a nested task.**
+  Use a predeclared index and explicit private list item to distinguish the worksharing
+  environment from the enclosing parallel scope. Include the implicit worksharing barrier
+  of a one-thread reduction, which must still finish the team's tasks.
+  - Learned on #2829.
+
+- **Partial unroll changes the units worksharing assigns to threads.** Check rank ownership
+  with a unit static chunk, then check both the values and visit count of the original iterations
+  across a partial final group.
+  - Learned on #2836.

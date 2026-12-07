@@ -7827,6 +7827,11 @@ for calls and for selection against a static function-pointer target.
   `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
   supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
   yet (#293).
+- A single object's global placement cleanup can name a function template specialization.
+  Sema fills defaults, checks associated constraints, and demands the selected specialization
+  for lowering. Spec mode requires one match with identical parameter types after the first
+  ([expr.new]/30-31, #2987). GCC and Clang modes follow the observed deductions and selection
+  recorded in `docs/compatibility.toml`.
 - A scalar new-initializer may throw: a frame with landing pads releases the storage first, and
   elsewhere, as on arm64 Darwin until #1930, the frame has no unwind information and the
   exception terminates the program there (#1135). Constant evaluation of allocation remains in

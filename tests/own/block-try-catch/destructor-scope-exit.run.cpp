@@ -1,5 +1,8 @@
 // [except.ctor]/2: cleanup continues with the live objects in the protected scope.
 // XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
+// CHECKS: forward-jump-normal forward-jump-outer-throws forward-jump-inner-throws siblings-normal siblings-throw temporaries array-elements members
+#include "../coverage-checks.h"
+
 int trace;
 
 struct Guard {
@@ -84,10 +87,15 @@ int members() {
 }
 
 int main() {
-  if (forward_jump(0) != 21 || forward_jump(1) != 213 || forward_jump(2) != 241) return 1;
-  if (siblings(false) != 321 || siblings(true) != 3214) return 2;
-  if (temporaries() != 3214) return 3;
-  if (array_elements() != 3214) return 4;
-  if (members() != 93214) return 5;
-  return 0;
+  ycxx_test::Checks<8> checks;
+  checks.check("forward-jump-normal", forward_jump(0) == 21);
+  checks.check("forward-jump-outer-throws", forward_jump(1) == 213);
+  checks.check("forward-jump-inner-throws", forward_jump(2) == 241);
+  checks.check("siblings-normal", siblings(false) == 321);
+  checks.check("siblings-throw", siblings(true) == 3214);
+  checks.check("temporaries", temporaries() == 3214);
+  checks.check("array-elements", array_elements() == 3214);
+  checks.check("members", members() == 93214);
+  checks.report();
+  return checks.passed() ? 0 : 1;
 }
