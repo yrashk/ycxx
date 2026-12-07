@@ -2543,10 +2543,12 @@ class Gen {
     }
     const auto shared = in_.seqs.elements(task.shared);
     const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
+    const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                      : std::vector<std::uint32_t>{};
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
-    const std::uint32_t prefix = taskloop ? 2 : 0;
-    const auto count = prefix + shared.size() + firstprivate.size();
+    const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
+    const auto count = prefix + shared.size() + firstprivate.size() + lastprivate.size();
     push_scope();
     const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
                                       ir::Init::indeterminate);
@@ -2562,6 +2564,15 @@ class Gen {
       if (!slots_[local]) unsupported(a, "an OpenMP task firstprivate variable without original storage");
       const auto original = *slots_[local];
       store(openmp_task_slot(environment, i++, original.type), load(original));
+    }
+    if (!lastprivate.empty()) {
+      const auto wide = facts_.ptrdiff_type();
+      const auto end = arith(ast::BinaryOp::add, wide, range->first, range->count);
+      store(openmp_task_slot(environment, 2, wide), end);
+      for (const auto local : lastprivate) {
+        if (!slots_[local]) unsupported(a, "an OpenMP taskloop lastprivate variable without original storage");
+        store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+      }
     }
     std::array<ValueId, 9> args{
         openmp_pointer(environment.ptr, opaque_pointee),
@@ -3095,6 +3106,23 @@ class Gen {
     return place;
   }
 
+  void openmp_copy_taskloop_lastprivate(Place environment, std::uint32_t offset,
+                                       std::span<const std::uint32_t> locals,
+                                       ValueId end) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto last_end = load(openmp_task_slot(environment, 2, wide));
+    const auto is_last = pure(ir::Op::icmp, facts_.bool_type(), {end, last_end}, {std::to_underlying(ir::Pred::eq)});
+    const auto copy = new_block(), done = new_block();
+    cond_br(is_last, edge(copy), edge(done));
+    enter(copy);
+    for (const auto local : locals) {
+      const auto value = *slots_[local];
+      store(openmp_capture(environment, offset++, value.type), load(value));
+    }
+    br(done);
+    enter(done);
+  }
+
   void openmp_worker(At a, std::uint32_t first) {
     const At region = child(a, get<ast::OpenMpWorker>(a).region);
     const auto opaque = facts_.void_pointer_type();
@@ -3105,7 +3133,9 @@ class Gen {
       auto body = child(region, task.body);
       const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
                                                             : std::nullopt;
-      const std::uint32_t prefix = taskloop ? 2 : 0;
+      const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                        : std::vector<std::uint32_t>{};
+      const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
       openmp_bind_shared(environment, task.shared, prefix);
       openmp_bind_private(task.private_locals);
       auto index = prefix + static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
@@ -3123,6 +3153,7 @@ class Gen {
         const auto begin = load(openmp_task_slot(environment, 0, wide));
         const auto end = load(openmp_task_slot(environment, 1, wide));
         openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
+        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, end);
       } else {
         if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
         substmt(body);

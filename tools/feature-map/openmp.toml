@@ -133,6 +133,11 @@ coverage_tests = [
     "own/openmp/sections-data.run.cpp",
     "own/openmp/sections-firstprivate-bound-spec.run.cpp",
     "own/openmp/sections-firstprivate-duplicate-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-duplicate-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-clang.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-gcc.run.cpp",
+    "own/openmp/taskloop-lastprivate-mixed-spec.run.cpp",
+    "own/openmp/taskloop-lastprivate.run.cpp",
 ]
 
 [[feature]]

@@ -4272,3 +4272,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   explicit task on the initial thread, in an inactive team, and in an active team. A
   runtime compatibility inquiry must leave task ownership and lifetime unchanged.
   - Learned on #2902.
+
+- **The last task to finish need not own the last taskloop iteration.** Carry the
+  logical end in the worker capture and compare it with the chunk end. Read the
+  copied value inside the encountering task immediately after the taskloop.
+  - Learned on #2906.
