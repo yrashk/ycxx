@@ -21,11 +21,12 @@ std::string read(const fs::path& path) {
 void syntax(const fs::path& directory) {
   unsigned accepted = 0, rejected = 0, optional = 0, policy = 0;
   std::vector<fs::path> files;
-  for (const auto& entry : fs::directory_iterator(directory))
-    if (entry.path().extension() == ".json") files.push_back(entry.path());
+  for (const auto& entry : fs::recursive_directory_iterator(directory))
+    if (entry.path().extension() == ".json" || entry.path().extension() == ".bin")
+      files.push_back(entry.path());
   std::ranges::sort(files);
   for (const auto& file : files) {
-    const auto name = file.filename().native();
+    const auto name = (file.extension() == ".bin" ? file.stem() : file.filename()).native();
     if (name.starts_with("i_")) {
       ++optional;
       const auto data = read(file);

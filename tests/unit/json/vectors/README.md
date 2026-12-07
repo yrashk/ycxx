@@ -4,7 +4,9 @@ These files are mirrored byte for byte so the CTest runner works offline. The
 two MIT licenses are kept beside their respective fixtures.
 
 - `json/` contains the full `test_parsing/` corpus from JSONTestSuite at
-  `1ef36fa01286573e846ac449e8683f8833c5b26a`.
+  `1ef36fa01286573e846ac449e8683f8833c5b26a`. Fixtures with malformed byte sequences,
+  NUL bytes, or raw invisible characters live under `json/inputs/` with an extra `.bin`
+  suffix. The runner reads every fixture in binary mode.
   [Upstream snapshot](https://github.com/nst/JSONTestSuite/tree/1ef36fa01286573e846ac449e8683f8833c5b26a/test_parsing)
 - `schemas/` contains every top-level JSON file from the unified validation
   corpus in JSON Schema Test Suite at `e2a68a15cd490750fd6b95e604e4054d7d978d1f`.
@@ -34,5 +36,6 @@ directly. A schema error fails an enabled case even when its instance is
 expected to be invalid.
 
 To refresh the data, update the two pins above and copy the corresponding
-upstream directories and license files while preserving fixture bytes. Run both
+upstream directories and license files while preserving fixture bytes. Keep the raw-byte
+fixtures under `json/inputs/`. Run both
 CTest targets and review any changed groups, dialect labels or expectations.

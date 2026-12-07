@@ -1,4 +1,5 @@
 # Byte-for-byte upstream fixtures, including malformed encodings and line endings.
 json/*.json -text
+json/inputs/*.bin binary
 schemas/*.json -text
 validation-test-schema.json -text
