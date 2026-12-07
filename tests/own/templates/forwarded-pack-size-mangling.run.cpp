@@ -1,5 +1,6 @@
 // CHECKS: forwarded prepended constants templates
 // PEER: forwarded-pack-size-mangling-peer.cpp
+// XFAIL: gcc GCC uses sZ for direct forwarding and the Clang peer defines sP symbols.
 #include "../coverage-checks.h"
 
 template <unsigned N> struct Size {};
