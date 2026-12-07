@@ -1,4 +1,5 @@
 // [except.ctor]/2: cleanup continues with the live objects in the protected scope.
+// XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
 int trace;
 
 struct Guard {

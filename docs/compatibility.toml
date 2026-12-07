@@ -3289,7 +3289,7 @@ gcc = "Destroy the remaining locals and temporaries before the completed result.
 gcc_observed = "GCC 16.2 destroys the result after the remaining locals and temporaries both when the returning function catches the exception and when the exception leaves it."
 clang = "Omit the destructor for the abandoned result."
 clang_observed = "Clang 23.1.6 omits the destructor for the completed result in both a caught local-cleanup case and a propagating return-operand-cleanup case."
-evidence = ["tests/draft/except/except.ctor-1.run.cpp", "tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-gcc.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-clang.run.cpp"]
+evidence = ["tests/draft/except/except.ctor-1.run.cpp", "tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "throwing-cleanup-of-local-initializer"
@@ -3302,7 +3302,7 @@ gcc = "Same as spec."
 gcc_observed = "GCC 16.2 destroys the completed local before the older temporary. It preserves the temporary cleanup order if the constructor itself throws."
 clang = "Omit the destructor for the completed local when a temporary's destructor throws."
 clang_observed = "Clang 23.1.6 produces the same cleanup trace for a throwing constructor and a completed constructor whose temporary destructor throws."
-evidence = ["tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-gcc.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-clang.run.cpp"]
+evidence = ["tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
 id = "throw-parenthesized-move"

@@ -1,4 +1,5 @@
 // [except.terminate]: a second exception escaping a destructor during cleanup terminates.
+// XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
 extern "C" void _Exit(int);
 extern "C" void (*signal(int, void (*)(int)))(int);
 constexpr int sigabrt = 6;
