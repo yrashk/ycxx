@@ -703,6 +703,13 @@ GCC and Clang modes also accept the legacy `master` spelling. Clang mode uses
 rank zero for the tested compound masked taskloops with a literal filter.
 [Compound clauses](https://www.openmp.org/spec-html/6.1/openmpse159.html) · [Masked](https://www.openmp.org/spec-html/6.1/openmpse112.html)
 
+The SIMD constituent on hosted taskloops uses one lane per SIMD chunk. Each task
+executes its consecutive interval with the existing loop lowerer. The taskloop
+retains its captures, signed addition reductions, atomic updates, and group
+completion. The parser applies the SIMD nesting restrictions to its associated
+body. The same lowering applies to the supported masked compositions.
+[SIMD construct](https://www.openmp.org/spec-html/6.1/openmpse111.html)
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

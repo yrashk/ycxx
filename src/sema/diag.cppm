@@ -126,6 +126,7 @@ enum class Diag : std::uint32_t {
   openmp_taskloop_clause [[=message{Severity::error, "expected OpenMP taskloop data, num_tasks, grainsize, if, final, nogroup, reduction, or in_reduction clause"}]],
   openmp_task_reduction_item [[=message{Severity::error, "expected a signed int addition reduction item on the OpenMP task construct"}]],
   openmp_taskloop_extra_tokens [[=message{Severity::warning, "extra tokens after OpenMP taskloop nogroup are ignored"}]],
+  openmp_simd_nesting [[=message{Severity::error, "this OpenMP construct is not permitted in a SIMD region"}]],
   openmp_taskloop_nogroup_reduction [[=message{Severity::error, "OpenMP taskloop nogroup cannot be used with reduction"}]],
   openmp_taskloop_granularity_nonpositive [[=message{Severity::warning, "OpenMP taskloop granularity must be positive. Using one."}]],
   openmp_taskloop_reduction_conflict [[=message{Severity::error, "an OpenMP taskloop reduction variable cannot have another explicit data-sharing attribute"}]],

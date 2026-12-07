@@ -907,7 +907,7 @@ std::optional<Parser::OpenMpCanonicalControl> Parser::openmp_canonical_control(
                                 {builder.adopt(loop.body.id), loop.body.at}};
 }
 
-Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop) {
+Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd) {
   const auto construct = taskloop ? OpenMpDataConstruct::taskloop : OpenMpDataConstruct::task;
   auto data = openmp_data_clauses(begin, clauses, construct);
   if (is(Tk::r_brace) || is(Tk::eof)) {
@@ -925,8 +925,9 @@ Ex Parser::openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                                    ? std::optional(reduction->local) : std::nullopt;
   const auto first_local = static_cast<u32>(s_->locals().size());
   const Ex body = [&] {
+    const bool within_simd = simd || (openmp_task_context_ && openmp_task_context_->simd);
     const OpenMpTaskContext context{openmp_task_context_, first_local, data->private_locals, data->firstprivate_locals,
-                                    reduction_local};
+                                    reduction_local, within_simd};
     struct RestoreContext {
       const OpenMpTaskContext*& current;
       const OpenMpTaskContext* saved;
@@ -1293,7 +1294,7 @@ Ex Parser::openmp_masked_body(u32 begin, int filter, Ex body) {
 }
 
 Ex Parser::openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken> clauses,
-                                    bool parallel, bool taskloop, bool legacy) {
+                                    bool parallel, bool taskloop, bool legacy, bool simd) {
   if (legacy && s_->compatibility() == ast::Compatibility::spec) {
     s_->diag(begin, Diag::openmp_master_removed);
     return substatement();
@@ -1346,7 +1347,7 @@ Ex Parser::openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken>
   }
   const auto selected_rank = taskloop && s_->compatibility() == ast::Compatibility::clang ? 0 : filter.value_or(0);
   const auto parse_masked = [&] {
-    const auto body = taskloop ? openmp_task_statement(begin, taskloop_clauses, true) : substatement();
+    const auto body = taskloop ? openmp_task_statement(begin, taskloop_clauses, true, simd) : substatement();
     return openmp_masked_body(begin, selected_rank, body);
   };
   return parallel ? openmp_parallel_statement(begin, parallel_clauses, false, parse_masked) : parse_masked();
@@ -1705,6 +1706,10 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(begin, Diag::openmp_requires_scope);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
+  if (openmp_task_context_ && openmp_task_context_->simd) {
+    constexpr std::string_view simdizable[] = {"atomic", "ordered", "scan", "simd"};
+    if (!std::ranges::contains(simdizable, pragma.name())) s_->diag(begin, Diag::openmp_simd_nesting);
+  }
   constexpr std::string_view standalones[] = {"barrier", "flush", "taskwait", "taskyield"};
   if (immediate_substatement && !directive.empty() && std::ranges::contains(standalones, directive.front().spelling)) {
     s_->diag(begin, Diag::openmp_standalone_substatement);
@@ -1726,7 +1731,10 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("barrier")) return openmp_barrier_statement(begin, next < directive.size());
   if (word("flush")) return openmp_flush_statement(begin, std::span(directive).subspan(next));
   if (word("task")) return openmp_task_statement(begin, std::span(directive).subspan(next), false);
-  if (word("taskloop")) return openmp_task_statement(begin, std::span(directive).subspan(next), true);
+  if (word("taskloop")) {
+    const bool simd = word("simd");
+    return openmp_task_statement(begin, std::span(directive).subspan(next), true, simd);
+  }
   if (word("taskwait")) return openmp_taskwait_statement(begin, std::span(directive).subspan(next));
   if (word("taskyield")) return openmp_taskyield_statement(begin, std::span(directive).subspan(next));
   if (word("taskgroup")) return openmp_taskgroup_statement(begin, std::span(directive).subspan(next));
@@ -1734,9 +1742,10 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("sections")) return openmp_sections_statement(begin, std::span(directive).subspan(next));
   const auto masked = [&](bool parallel, bool legacy) {
     const bool taskloop = word("taskloop");
+    const bool simd = taskloop && word("simd");
     const auto clauses = std::span(directive).subspan(next);
     if (!parallel && !taskloop && !legacy) return openmp_masked_statement(begin, clauses);
-    return openmp_masked_combination(begin, clauses, parallel, taskloop, legacy);
+    return openmp_masked_combination(begin, clauses, parallel, taskloop, legacy, simd);
   };
   if (word("masked")) return masked(false, false);
   if (word("master")) return masked(false, true);
