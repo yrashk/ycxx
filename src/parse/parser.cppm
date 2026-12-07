@@ -719,6 +719,7 @@ public:
         else if (stop_at_enclosing_delimiter) break;
       }
       else if (parens == 0 && k == Tk::less) {
+        if (j != list && stop_at_enclosing_delimiter && lex::is_literal(kind(j - 1))) continue;
         if (verify_openers && j != list && !type_template_before(j, list)) {
           if (lex::is_literal(kind(j - 1))) continue;
           break;
@@ -2454,7 +2455,8 @@ public:
     const bool ordinary = alias_constraints_enabled_ && !s_->templated();
     TemplateArgumentEnd extent{};
     if (ordinary && namespace_template && (scope || classify_only)) {
-      extent = template_argument_end(k + 1, /*verify_openers=*/true);
+      const bool recovering_expression = scope && committed_failure && !in_template_id_lookahead_;
+      extent = template_argument_end(k + 1, /*verify_openers=*/true, recovering_expression);
       if (extent.closed && (extent.half || kind(extent.next) != Tk::coloncolon)) {
         if (scope) return std::nullopt;
         qualified_half_ = extent.half;

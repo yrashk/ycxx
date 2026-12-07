@@ -59,6 +59,10 @@ CASES = (
               '};\n',
               'int result = Box<int, char>::template Layer<Carrier::Member<long>>::n;', 'char', '2',
               "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
+    Rejection('relational-tail', 'template<class T, int Count> struct Box {\n'
+              '  template<bool> static constexpr int n = Count;\n};\n',
+              'int result = Box<int, char>::template n<1 < 2>;', 'char', '2',
+              "argument 2 to template 'Box' must be a constant value", 'template.argument_kind'),
 )
 
 
