@@ -5604,8 +5604,8 @@ private:
     return t;
   }
 
-  // Constructors and destructors have no return type. Look past their specifiers before
-  // ordinary declaration parsing can read the class's name as a type.
+  // Constructors, destructors and conversion functions have no written return type. Look past
+  // their specifiers before ordinary declaration parsing can read the class's name as a type.
   u32 constructor_start() {
     u32 next = ps_.past_attributes(0);
     while (ps_.kind(next) == Tk::kw_constexpr || ps_.kind(next) == Tk::kw_consteval || ps_.kind(next) == Tk::kw_inline ||
@@ -5617,9 +5617,9 @@ private:
     return next;
   }
 
-  // Check the shape of a qualified constructor before looking up its scope. A declaration with
-  // a qualified return type normally has a declarator between that type and the parameter list.
-  bool qualified_constructor_ahead(u32 next) {
+  // Check for a qualified member with no return type before looking up its scope. A qualified
+  // return type normally has a declarator between that type and the parameter list.
+  bool qualified_member_without_return_ahead(u32 next) {
     if (!ps_.qualified_ahead(next)) return false;
     if (ps_.kind(next) == Tk::coloncolon) ++next;
     while (ps_.kind(next) == Tk::identifier) {
@@ -5628,6 +5628,7 @@ private:
       if (ps_.kind(after) != Tk::coloncolon) break;
       next = after + 1;
     }
+    if (ps_.conversion_id_ahead(next)) return true;
     if (ps_.kind(next) == Tk::tilde) ++next;
     return ps_.kind(next) == Tk::identifier && ps_.kind(next + 1) == Tk::l_paren;
   }
