@@ -2604,16 +2604,28 @@ class Gen {
     return {openmp_pointer(position.ptr, type), type};
   }
 
-  std::array<ValueId, 4> openmp_dependence_arguments(At a, ast::SeqId<ast::OpenMpDependence> dependences) {
-    std::vector<std::uint32_t> reads, writes;
-    for (const auto& dependence : in_.seqs.elements(dependences))
-      (dependence.writes ? writes : reads).push_back(dependence.local);
+  std::vector<ValueId> openmp_dependence_arguments(At a, ast::SeqId<ast::OpenMpDependence> dependences) {
+    std::vector<std::uint32_t> reads, writes, mutexes;
+    for (const auto& dependence : in_.seqs.elements(dependences)) {
+      using enum ast::OpenMpDependenceKind;
+      switch (dependence.kind) {
+      case read: reads.push_back(dependence.local); break;
+      case write: writes.push_back(dependence.local); break;
+      case mutex: mutexes.push_back(dependence.local); break;
+      }
+    }
     const auto opaque = facts_.void_pointer_type();
     const auto size = facts_.size_type();
-    return {openmp_pointer(openmp_environment(a, reads), opaque),
-            int_constant(size, static_cast<std::int64_t>(reads.size())),
-            openmp_pointer(openmp_environment(a, writes), opaque),
-            int_constant(size, static_cast<std::int64_t>(writes.size()))};
+    std::vector<ValueId> arguments;
+    arguments.reserve(mutexes.empty() ? 4 : 6);
+    const auto append = [&](std::span<const std::uint32_t> locals) {
+      arguments.push_back(openmp_pointer(openmp_environment(a, locals), opaque));
+      arguments.push_back(int_constant(size, static_cast<std::int64_t>(locals.size())));
+    };
+    append(reads);
+    append(writes);
+    if (!mutexes.empty()) append(mutexes);
+    return arguments;
   }
 
   void openmp_taskwait(At a) {
@@ -2711,14 +2723,15 @@ class Gen {
       const auto sum = *call_fn(reduction->find, facts_.pointer_to(facts_.int_type()), argument);
       store(openmp_task_slot(environment, i, opaque), openmp_pointer(sum, opaque_pointee));
     }
-    std::array<ValueId, 9> args{
+    std::array<ValueId, 11> args{
         openmp_pointer(environment.ptr, opaque_pointee),
         int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
         pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
     std::size_t argument_count = 3;
     if (final_body || loop_immediate || loop_final || in_.seqs.size(task.dependences) != 0) {
-      std::ranges::copy(openmp_dependence_arguments(a, task.dependences), args.begin() + argument_count);
-      argument_count += 4;
+      const auto dependences = openmp_dependence_arguments(a, task.dependences);
+      std::ranges::copy(dependences, args.begin() + argument_count);
+      argument_count += dependences.size();
     }
     if (final_body) {
       args[argument_count++] = full_expression([&] { return rvalue(child(body, final_body->condition)); });

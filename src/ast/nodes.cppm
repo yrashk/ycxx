@@ -647,9 +647,11 @@ struct OpenMpBarrier {
   EntityId runtime;
 };
 
+enum class OpenMpDependenceKind : u8 { read, write, mutex };
+
 struct OpenMpDependence {
   u32 local;
-  bool writes;
+  OpenMpDependenceKind kind;
   constexpr bool operator==(const OpenMpDependence&) const = default;
 };
 
