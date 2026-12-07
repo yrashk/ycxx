@@ -27,6 +27,8 @@ ORACLES = ('clang', 'gcc')
 # DECISIONS §4.7). Notes and warnings are not errors; WARNING finds the warnings.
 DIAG = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?:fatal )?error: ', re.M)
 WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: ', re.M)
+PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
+XFAIL_DIAGNOSTIC = '\tfirst-error: '
 
 
 @dataclass
@@ -82,6 +84,11 @@ def errors_in(text, cwd, pattern=DIAG):
         p = p if p.is_absolute() else Path(cwd) / p
         out.append((os.path.realpath(p), int(m['line']), int(m['col'])))
     return out
+
+
+def first_error(text):
+    match = PRIMARY_ERROR.search(text)
+    return match['message'].strip() if match else None
 
 
 def load_toolchains_env():
@@ -157,18 +164,24 @@ def ycxx_features(repo, host=HOST):
 
 def ycxx_xfails(repo, host=HOST):
     """Read `<test id>[@<host>] <reason>` from tests/features/ycxx.xfail. A host qualifier
-    limits the expected failure to that host using the same names as ycxx.txt."""
+    limits the expected failure to that host using the same names as ycxx.txt. An optional
+    tab followed by `first-error: ` records the expected primary diagnostic."""
     path = repo / 'tests' / 'features' / 'ycxx.xfail'
     out = {}
-    for line in path.read_text().splitlines() if path.is_file() else ():
+    for number, line in enumerate(path.read_text().splitlines() if path.is_file() else (), 1):
+        line, marker, diagnostic = line.partition(XFAIL_DIAGNOSTIC)
         # A comment starts with a `#` that begins the line or follows white space and is not an
         # issue number: a reason keeps its `#123` or `(#123)`.
         line = re.split(r'(?:^|\s)#(?!\d)', line, maxsplit=1)[0].strip()
         if line:
             entry, _, why = line.partition(' ')
             test, qualified, entry_host = entry.partition('@')
+            if marker and not diagnostic.strip():
+                raise ValueError(f'{path}:{number}: first-error needs a diagnostic')
             if not qualified or entry_host == host:
                 out[test] = why.strip() or '(no reason given)'
+                if marker:
+                    out[test] += marker + diagnostic.strip()
     return out
 
 
