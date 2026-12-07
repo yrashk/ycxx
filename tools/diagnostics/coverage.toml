@@ -1935,6 +1935,44 @@ surfaces = ["interactive"]
 
 [[inapplicable]]
 anchors = [
+    "src/ir/legalize.cppm:73:15 error-value",
+    "src/ir/lower.cppm:222:15 error-value",
+    "src/pipeline/back.cppm:339:8 error-value",
+    "src/pipeline/front.cppm:39:8 placed-message",
+    "src/pipeline/policies.cppm:36:8 policy-finding",
+    "src/pipeline/policies.cppm:1597:8 policy-finding",
+    "src/pp/pp.cppm:75:8 placed-message",
+    "src/project_build/manifest.cppm:13:8 error-value",
+    "src/project_build/plan.cppm:190:8 error-value",
+    "src/target/aarch64/aarch64.cppm:70:15 error-value",
+]
+reason = "These declarations define diagnostic payload types. The producers and renderers have their own baseline anchors."
+
+[[inapplicable]]
+anchors = [
+    "src/ir/text.cppm:173:22 error-result",
+    "src/ir/text.cppm:204:68 error-result",
+    "src/ir/text.cppm:276:22 error-result",
+    "src/ir/text.cppm:364:23 error-result",
+    "src/ir/text.cppm:389:28 error-result",
+    "src/ir/text.cppm:392:28 error-result",
+    "src/ir/text.cppm:403:69 error-result",
+    "src/ir/text.cppm:412:28 error-result",
+    "src/ir/text.cppm:415:28 error-result",
+    "src/ir/text.cppm:424:25 error-result",
+    "src/ir/text.cppm:444:28 error-result",
+    "src/ir/text.cppm:456:51 error-result",
+    "src/ir/text.cppm:474:34 error-result",
+    "src/ir/text.cppm:499:70 error-result",
+    "src/ir/text.cppm:507:38 error-result",
+    "src/ir/text.cppm:513:38 error-result",
+    "src/ir/text.cppm:517:24 error-result",
+    "src/ir/text.cppm:518:54 error-result",
+]
+reason = "These errors belong to the L1 text parser. Its callers in the pinned source and current main are interpreter, IR generation, and code generation unit tests."
+
+[[inapplicable]]
+anchors = [
     "src/sema/diag.cppm:650:13 catalog-use",
 ]
 reason = "is_limit classifies a previously constructed diagnostic so callers can retain a compiler limitation during substitution."
