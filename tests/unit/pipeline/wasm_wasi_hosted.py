@@ -494,6 +494,67 @@ def run_tier_b(
     p_ld32 = run_cmd([wasmtime, out_ld32], env=env)
     assert p_ld32.stdout == "PRINTF_LF=[3.1416]\n", p_ld32.stdout
 
+    # 13. Static archive main parity with wasm-ld: int main() extracts automatically,
+    # int main(int, char**) uses -Wl,-u,__main_argc_argv, and linking app.o (defining int main())
+    # against an unreferenced archive defining int main(int, char**) + conflicting symbol / static ctor
+    # must NOT extract the stray member or run its static constructor.
+    s_ar32_m0 = tmp / "b_ar_m0.cpp"
+    s_ar32_m0.write_text('#include <cstdio>\nint main() { std::puts("from-ar32-m0"); return 42; }\n')
+    s_ar32_m2 = tmp / "b_ar_m2.cpp"
+    s_ar32_m2.write_text(
+        '#include <cstdio>\n'
+        'int main(int argc, char** argv) { (void)argv; std::printf("from-ar32-m2 argc=%d\\n", argc); return 42; }\n'
+    )
+    s_app32 = tmp / "b_stray_app.cpp"
+    s_app32.write_text(
+        '#include <cstdio>\n'
+        'extern "C" int shared_sym() { return 1; }\n'
+        'int main() { std::printf("APP_MAIN %d\\n", shared_sym()); return 0; }\n'
+    )
+    s_stray32_cf = tmp / "b_stray_conflict.cpp"
+    s_stray32_cf.write_text(
+        '#include <cstdio>\n'
+        'extern "C" int shared_sym() { return 99; }\n'
+        'struct StrayCtor { StrayCtor() { std::puts("STRAY_CTOR"); } } stray_ctor;\n'
+        'int main(int argc, char** argv) { (void)argc; (void)argv; return 99; }\n'
+    )
+    s_stray32_nc = tmp / "b_stray_ctor.cpp"
+    s_stray32_nc.write_text(
+        '#include <cstdio>\n'
+        'struct StrayCtor { StrayCtor() { std::puts("STRAY_CTOR"); } } stray_ctor;\n'
+        'int main(int argc, char** argv) { (void)argc; (void)argv; return 99; }\n'
+    )
+    o_b_m0, o_b_m2 = tmp / "b_ar_m0.o", tmp / "b_ar_m2.o"
+    o_b_app, o_b_cf, o_b_nc = tmp / "b_stray_app.o", tmp / "b_stray_conflict.o", tmp / "b_stray_ctor.o"
+    for src, dst in (
+        (s_ar32_m0, o_b_m0),
+        (s_ar32_m2, o_b_m2),
+        (s_app32, o_b_app),
+        (s_stray32_cf, o_b_cf),
+        (s_stray32_nc, o_b_nc),
+    ):
+        run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm32-wasip1", f"--sysroot={sysroot}",
+                 "-fno-exceptions", *extra_hdr_flags, "-c", src, "-o", dst], env=env)
+    a_b_m0, a_b_m2 = tmp / "libb_ar_m0.a", tmp / "libb_ar_m2.a"
+    a_b_cf, a_b_nc = tmp / "libb_stray_cf.a", tmp / "libb_stray_nc.a"
+    for arc, obj in ((a_b_m0, o_b_m0), (a_b_m2, o_b_m2), (a_b_cf, o_b_cf), (a_b_nc, o_b_nc)):
+        run_cmd([ycxx, "archive", "-o", arc, obj], env=env)
+
+    out_bm0, _ = build_w32([a_b_m0], "b_ar_m0.wasm")
+    p_bm0 = run_cmd([wasmtime, out_bm0], env=env, check=False)
+    assert p_bm0.returncode == 42 and p_bm0.stdout == "from-ar32-m0\n", (p_bm0.returncode, p_bm0.stdout, p_bm0.stderr)
+
+    out_bm2, _ = build_w32([a_b_m2], "b_ar_m2.wasm", extra=("-Wl,-u,__main_argc_argv",))
+    p_bm2 = run_cmd([wasmtime, "--argv0", "p32", out_bm2, "x", "y"], env=env, check=False)
+    assert p_bm2.returncode == 42 and p_bm2.stdout == "from-ar32-m2 argc=3\n", (p_bm2.returncode, p_bm2.stdout, p_bm2.stderr)
+
+    for tag_name, stray_ar in (("cf", a_b_cf), ("nc", a_b_nc)):
+        out_st, _ = build_w32([o_b_app, stray_ar], f"b_stray_{tag_name}.wasm")
+        p_st = run_cmd([wasmtime, out_st], env=env, check=False)
+        assert p_st.returncode == 0 and p_st.stdout == "APP_MAIN 1\n" and "STRAY_CTOR" not in p_st.stdout, (
+            tag_name, p_st.returncode, p_st.stdout, p_st.stderr
+        )
+
     print("  Tier B (hosted wasm32-wasip1): PASS")
 
 
@@ -746,6 +807,41 @@ def run_tier_c(
 
     out_nomain, p_nomain = build_w64([o_h], "c_nomain.wasm", check=False)
     assert p_nomain.returncode != 0 and "main" in p_nomain.stderr and not out_nomain.exists(), p_nomain.stderr
+
+    # 11. Linking app.o (defining int main()) against an unreferenced archive defining
+    # int main(int, char**) + conflicting symbol / static ctor must NOT extract the stray member.
+    s_app64 = tmp / "c_stray_app.cpp"
+    s_app64.write_text(
+        '#include <cstdio>\n'
+        'extern "C" int shared_sym() { return 1; }\n'
+        'int main() { std::printf("APP_MAIN %d\\n", shared_sym()); return 0; }\n'
+    )
+    s_stray64_cf = tmp / "c_stray_conflict.cpp"
+    s_stray64_cf.write_text(
+        '#include <cstdio>\n'
+        'extern "C" int shared_sym() { return 99; }\n'
+        'struct StrayCtor { StrayCtor() { std::puts("STRAY_CTOR"); } } stray_ctor;\n'
+        'int main(int argc, char** argv) { (void)argc; (void)argv; return 99; }\n'
+    )
+    s_stray64_nc = tmp / "c_stray_ctor.cpp"
+    s_stray64_nc.write_text(
+        '#include <cstdio>\n'
+        'struct StrayCtor { StrayCtor() { std::puts("STRAY_CTOR"); } } stray_ctor;\n'
+        'int main(int argc, char** argv) { (void)argc; (void)argv; return 99; }\n'
+    )
+    o_c_app, o_c_cf, o_c_nc = tmp / "c_stray_app.o", tmp / "c_stray_conflict.o", tmp / "c_stray_ctor.o"
+    for src, dst in ((s_app64, o_c_app), (s_stray64_cf, o_c_cf), (s_stray64_nc, o_c_nc)):
+        run_cmd([ycxx, "cxx", "--no-daemon", "--target=wasm64-wasip1",
+                 "-fno-exceptions", *extra_hdr_flags, "-c", src, "-o", dst], env=env)
+    a_c_cf, a_c_nc = tmp / "libc_stray_cf.a", tmp / "libc_stray_nc.a"
+    run_cmd([ycxx, "archive", "-o", a_c_cf, o_c_cf], env=env)
+    run_cmd([ycxx, "archive", "-o", a_c_nc, o_c_nc], env=env)
+    for tag_name, stray_ar in (("cf", a_c_cf), ("nc", a_c_nc)):
+        out_st64, _ = build_w64([o_c_app, stray_ar], f"c_stray_{tag_name}.wasm")
+        p_st64 = run_cmd([wasmtime, out_st64], env=env, check=False)
+        assert p_st64.returncode == 0 and p_st64.stdout == "APP_MAIN 1\n" and "STRAY_CTOR" not in p_st64.stdout, (
+            tag_name, p_st64.returncode, p_st64.stdout, p_st64.stderr
+        )
 
     print("  Tier C (hosted wasm64-wasip1): PASS")
 

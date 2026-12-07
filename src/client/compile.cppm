@@ -1715,10 +1715,6 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       opts->wasm_link.undefined = archive_undef;
       if (!opts->wasm_link.no_entry && !opts->wasm_link.entry.empty())
         archive_undef.push_back(opts->wasm_link.entry);
-      if (opts->hosted_wasi && config.target->architecture == ast::Architecture::wasm32 &&
-          !opts->wasm_link.no_entry && opts->wasm_link.entry == "_start" && !opts->nostartfiles) {
-        archive_undef.emplace_back("__main_argc_argv");
-      }
       archive_undef.append_range(opts->wasm_link.exports);
       archive_undef.append_range(opts->wasm_link.export_if_defined);
     }
