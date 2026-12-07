@@ -4304,3 +4304,73 @@ clang = "Use the same permitted allocation as spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reuses accumulators across tasks and uses the original in the tested one-worker case."
 limits = "One signed int addition reduction on the supported hosted taskloop."
 evidence = ["tests/own/openmp/taskloop-reduction-add.run.cpp", "tests/own/openmp/taskloop-reduction-conflict.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-index-empty"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4 and §20.2, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2917"
+prior = "Taskloop supported only an induction declaration in the associated for."
+spec = "Copy the value a sequential canonical loop would assign to a listed predeclared index. For an empty loop that value is its initializer."
+gcc = "Copy the post-loop index for nonempty work. Preserve the original on an empty range."
+gcc_observed = "GCC 16.2 copies back the sequential post-loop index for nonempty work and preserves the original index for zero trips, with worker limits 1, 2, and 8."
+clang = "Use the same copyout as GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 produces the same results at all three tested worker limits."
+limits = "One predeclared automatic int index in the supported canonical taskloop."
+evidence = ["tests/own/openmp/taskloop-predeclared-index-spec.run.cpp", "tests/own/openmp/taskloop-predeclared-index-gcc.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clang.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-relaxed-modifier"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "Taskloop accepted a literal num_tasks without a granularity modifier."
+spec = "Accept strict and relaxed on grainsize and num_tasks. Use the default relaxed rules when neither is written."
+gcc = "Accept strict and diagnose an explicit relaxed modifier."
+gcc_observed = "GCC 16.2 accepts both tested strict clauses and rejects their relaxed counterparts."
+clang = "Accept strict and diagnose an explicit relaxed modifier."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts both tested strict clauses and rejects their relaxed counterparts."
+limits = "Literal clause arguments on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-spec.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-gcc.reject.cpp", "tests/own/openmp/taskloop-granularity-relaxed-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-nonpositive-literal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu130.html, #2918"
+prior = "Taskloop accepted only a positive literal num_tasks."
+spec = "Diagnose a nonpositive grainsize or num_tasks argument."
+gcc = "Warn and recover with one for a nonpositive argument."
+gcc_observed = "GCC 16.2 warns and executes the tested zero grainsize and negative num_tasks as if their argument were one."
+clang = "Diagnose a nonpositive argument as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects the tested zero grainsize and negative num_tasks."
+limits = "Decimal literal arguments within the supported int range."
+evidence = ["tests/own/openmp/taskloop-granularity-clamp-gcc.accept.cpp", "tests/own/openmp/taskloop-granularity-clamp-gcc.run.cpp", "tests/own/openmp/taskloop-granularity-invalid.reject.cpp", "tests/own/openmp/taskloop-granularity-nonpositive-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-grainsize-empty-range"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §20.2.1, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "The hosted taskloop did not accept grainsize."
+spec = "An empty iteration space produces no tasks and preserves the reduction's original value."
+gcc = "Use the same empty-range behavior as spec mode."
+gcc_observed = "GCC 16.2 completes the tested ascending strict-grainsize loop whose lower bound exceeds its upper bound, including the addition reduction case."
+clang = "Use the same empty-range behavior as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 aborts in the tested reversed-bound case with and without reduction. It completes the strict-grainsize control with equal bounds."
+limits = "An ascending canonical int loop with strict grainsize and literal bounds."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-empty-reduction.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-nogroup-extra-parentheses"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §23.7, https://www.openmp.org/spec-html/6.1/openmpse150.html, #2919"
+prior = "The hosted taskloop did not recognize nogroup."
+spec = "Accept bare nogroup and diagnose a following argument list."
+gcc = "Require bare nogroup as in spec mode."
+gcc_observed = "GCC 16.2 rejects nogroup followed by an opening parenthesis."
+clang = "When an opening parenthesis follows nogroup, warn and ignore the rest of the directive."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about extra tokens after nogroup. When these tokens begin with a parenthesis, it discards them and every subsequent tested clause."
+limits = "Extra parenthesized tokens after nogroup on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-nogroup-extra-spec.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-gcc.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-clang.accept.cpp"]

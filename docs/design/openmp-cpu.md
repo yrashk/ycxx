@@ -632,19 +632,29 @@ items in the supported subset to be shared in an enclosing lexical parallel regi
 
 ### Taskloop
 
-A host `taskloop` partitions a canonical declared `int` loop with a unit step into
-consecutive tied tasks. Literal `num_tasks` requests up to one task per iteration. The
+A host `taskloop` partitions a canonical automatic `int` loop with a unit step into
+consecutive tied tasks. It accepts an index declared in the loop or an assignment to a
+predeclared index. Literal `num_tasks` requests up to one task per iteration. The
 default requests up to the actual team size. Divide the widened iteration count among
 the selected tasks, giving one extra iteration to each of the first tasks when there is
-a remainder. A zero-trip loop submits no tasks and does not initialize firstprivate
-copies.
+a remainder. This partition also satisfies `num_tasks(strict: n)`. Literal
+`grainsize` chooses consecutive chunks of the requested size with a potentially
+shorter final chunk. This satisfies strict, relaxed, and the default granularity
+rules. The parser rejects a taskloop with both clauses. A zero-trip loop submits
+no tasks and does not initialize firstprivate copies.
+[Grainsize](https://www.openmp.org/spec-html/6.1/openmpsu129.html) · [Num tasks](https://www.openmp.org/spec-html/6.1/openmpsu130.html)
 
 Evaluate both bounds at encounter, including bounds used only in the generating frame.
 Store two widened absolute endpoints followed by the ordinary shared and firstprivate
 captures. Each invocation of the task submission ABI copies the endpoints and captures
 before publishing the task. The worker binds private storage once and executes its
 whole interval. The existing taskgroup encloses the submissions and waits for the
-generated tasks and their descendants.
+generated tasks and their descendants. With `nogroup`, the encounterer submits the
+same tasks directly. They inherit any enclosing taskgroup. The program may use
+`taskwait` for direct children or an enclosing taskgroup for descendants. Shared
+storage and lastprivate destinations must stay alive until the tasks finish.
+`nogroup` and a taskloop `reduction` are mutually exclusive.
+[Nogroup](https://www.openmp.org/spec-html/6.1/openmpse150.html)
 
 Taskloop `if` and `final` accept Boolean values, signed decimal integer literals in
 the `int` range, automatic integral variables, and built-in equality and inequality
@@ -659,6 +669,12 @@ can read the results after the implicit taskgroup. An empty iteration space leav
 the originals intact. A variable listed in both `firstprivate` and `lastprivate`
 starts with the encounterer's value in every task. Clang mode follows the observed
 preservation of the original value for this mixed form.
+
+Taskloop indices have private storage in each generated task. A nested explicit task
+captures the private index by value when its data-sharing attribute is implicit.
+When a predeclared index appears in `lastprivate`, the terminal task copies the
+sequential post-loop index. Spec mode copies the initializer on an empty range. GCC
+and Clang modes preserve the original on that path.
 
 A signed integer addition reduction gives each generated task a zero accumulator.
 The task adds its partial result into a separate group accumulator with a relaxed

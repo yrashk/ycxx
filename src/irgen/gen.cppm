@@ -2622,7 +2622,16 @@ class Gen {
       range = openmp_range(initial, bound, loop);
       const auto submit = new_block();
       done = new_block();
-      cond_br(openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count), edge(submit), edge(*done));
+      const auto nonempty = openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count);
+      if (taskloop->lastprivate_index == ast::OpenMpLastprivateIndex::including_empty) {
+        const auto copy_initial = new_block();
+        cond_br(nonempty, edge(submit), edge(copy_initial));
+        enter(copy_initial);
+        const auto original = slots_[loop.induction];
+        if (!original) unsupported(a, "an OpenMP taskloop lastprivate index without original storage");
+        store(*original, initial);
+        br(*done);
+      } else cond_br(nonempty, edge(submit), edge(*done));
       enter(submit);
     }
     const auto shared = in_.seqs.elements(task.shared);
@@ -2678,7 +2687,7 @@ class Gen {
       args[argument_count++] = loop_immediate.value_or(disabled);
     }
     const auto arguments = std::span(args).first(argument_count);
-    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, *range, environment, task.submit, arguments);
+    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, taskloop->grainsize, *range, environment, task.submit, arguments);
     else call_fn(task.submit, facts_.int_type(), arguments, ImplicitObject::none, true);
     pop_scope();
     if (done) {
@@ -2817,17 +2826,28 @@ class Gen {
     return openmp_range(initial, bound, loop);
   }
 
-  void openmp_submit_taskloop(const ast::OpenMpTaskloopControl& control, OpenMpRange range,
+  void openmp_submit_taskloop(const ast::OpenMpTaskloopControl& control, std::uint32_t grainsize, OpenMpRange range,
                               Place environment, ast::EntityId submit, std::span<const ValueId> arguments) {
     const auto wide = facts_.ptrdiff_type();
     const auto integer = facts_.int_type();
-    const auto request = control.requested_tasks ? int_constant(wide, control.requested_tasks)
-        : pure(ir::Op::iconv, wide, {*call_fn(control.threads, integer, {})});
-    const auto count = pure(ir::Op::select, wide, {openmp_less(range.count, request), range.count, request});
-    const auto length = arith(ast::BinaryOp::div, wide, range.count, count);
-    const auto remainder = arith(ast::BinaryOp::rem, wide, range.count, count);
     const auto zero = int_constant(wide, 0);
     const auto one = int_constant(wide, 1);
+    const auto [count, length, remainder] = [&] {
+      if (grainsize != 0) {
+        const auto grain = int_constant(wide, grainsize);
+        const auto before_last = arith(ast::BinaryOp::sub, wide, range.count, one);
+        const auto complete_grains = arith(ast::BinaryOp::div, wide, before_last, grain);
+        return std::tuple{arith(ast::BinaryOp::add, wide, complete_grains, one), grain, zero};
+      }
+      const auto request = control.requested_tasks ? int_constant(wide, control.requested_tasks)
+          : pure(ir::Op::iconv, wide, {*call_fn(control.threads, integer, {})});
+      const auto tasks = pure(ir::Op::select, wide, {openmp_less(range.count, request), range.count, request});
+      const auto balanced_length = arith(ast::BinaryOp::div, wide, range.count, tasks);
+      const auto extra_tasks = arith(ast::BinaryOp::rem, wide, range.count, tasks);
+      return std::tuple{tasks, balanced_length, extra_tasks};
+    }();
+    const auto limit = grainsize != 0 ? std::optional(arith(ast::BinaryOp::add, wide, range.first, range.count))
+                                       : std::nullopt;
     const auto head = new_block({wide, wide});
     const auto body = new_block();
     const auto exit = new_block();
@@ -2837,9 +2857,13 @@ class Gen {
     const auto begin = b_.param(head, 2);
     cond_br(openmp_less(task_index, count), edge(body), edge(exit));
     enter(body);
-    const auto extra = pure(ir::Op::iconv, wide, {openmp_less(task_index, remainder)});
-    const auto chunk_length = arith(ast::BinaryOp::add, wide, length, extra);
-    const auto end = arith(ast::BinaryOp::add, wide, begin, chunk_length);
+    auto chunk_length = length;
+    if (!limit) {
+      const auto extra = pure(ir::Op::iconv, wide, {openmp_less(task_index, remainder)});
+      chunk_length = arith(ast::BinaryOp::add, wide, length, extra);
+    }
+    auto end = arith(ast::BinaryOp::add, wide, begin, chunk_length);
+    if (limit) end = pure(ir::Op::select, wide, {openmp_less(end, *limit), end, *limit});
     store(openmp_task_slot(environment, 0, wide), begin);
     store(openmp_task_slot(environment, 1, wide), end);
     call_fn(submit, integer, arguments, ImplicitObject::none, true);
@@ -3216,7 +3240,7 @@ class Gen {
 
   void openmp_copy_taskloop_lastprivate(Place environment, std::uint32_t offset,
                                        std::span<const std::uint32_t> locals,
-                                       ValueId end) {
+                                       std::uint32_t induction, ValueId end) {
     const auto wide = facts_.ptrdiff_type();
     const auto last_end = load(openmp_task_slot(environment, 2, wide));
     const auto is_last = pure(ir::Op::icmp, facts_.bool_type(), {end, last_end}, {std::to_underlying(ir::Pred::eq)});
@@ -3224,8 +3248,9 @@ class Gen {
     cond_br(is_last, edge(copy), edge(done));
     enter(copy);
     for (const auto local : locals) {
-      const auto value = *slots_[local];
-      store(openmp_capture(environment, offset++, value.type), load(value));
+      const auto private_value = *slots_[local];
+      const auto value = local == induction ? pure(ir::Op::iconv, private_value.type, {end}) : load(private_value);
+      store(openmp_capture(environment, offset++, private_value.type), value);
     }
     br(done);
     enter(done);
@@ -3265,7 +3290,7 @@ class Gen {
         const auto begin = load(openmp_task_slot(environment, 0, wide));
         const auto end = load(openmp_task_slot(environment, 1, wide));
         openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
-        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, end);
+        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, loop.induction, end);
         if (partial) {
           const auto accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()),
                                                   integer);

@@ -675,7 +675,9 @@ struct OpenMpTaskloopBody {
   Child control;
   Child body;
   SeqId<u32> lastprivate_locals;
+  u32 grainsize;
   u32 reduction = OpenMpLoop::no_reduction;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
 };
 
 struct OpenMpTaskgroup {
