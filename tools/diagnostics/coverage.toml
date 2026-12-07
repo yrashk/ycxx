@@ -1,9 +1,5 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
-    "src/parse/parser.cppm:8211:59 catalog-use",
-    "src/sema/diag.cppm:220:3 Diag-error",
-    "src/parse/parser.cppm:8212:28 catalog-use",
-    "src/sema/diag.cppm:221:3 Diag-error",
     "src/lex/diag.cppm:79:3 LexDiag-error",
     "src/pp/unit.cppm:2131:25 catalog-use",
     "src/lex/diag.cppm:124:3 LexDiag-warning",
@@ -39,6 +35,10 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "src/parse/parser.cppm:8211:59 catalog-use",
+    "src/sema/diag.cppm:220:3 Diag-error",
+    "src/parse/parser.cppm:8212:28 catalog-use",
+    "src/sema/diag.cppm:221:3 Diag-error",
 ]
 
 [[route]]
