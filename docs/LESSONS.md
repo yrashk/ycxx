@@ -4232,3 +4232,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   keep that deprecated identifier after the selected OpenMP version removes it. Check both
   clause acceptance and the sign of the combined private values.
   - Learned on #2879.
+
+- **An unmarked first OpenMP section belongs to the distribution.** Count it in the same
+  lexical order as each marked sequence. Exercise fewer workers than sequences to catch
+  a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
+  visibility and `nowait` progress independently of the implementation's choice of worker.
+  - Learned on #2880.

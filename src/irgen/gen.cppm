@@ -1514,6 +1514,9 @@ class Gen {
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpSections>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_sections(a);
+      else unsupported(a, "an OpenMP sections region outside native compilation");
     } else if (is<ast::OpenMpMasked>(a)) {
       if constexpr (!F::evaluating_constants) {
         const auto masked = get<ast::OpenMpMasked>(a);
@@ -2809,10 +2812,8 @@ class Gen {
     }
   }
 
-  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
-    const auto integer = facts_.int_type();
-    const auto rank = *call_fn(rank_query, integer, {});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, filter)},
+  void openmp_rank_body(At statement, ValueId rank, ValueId owner) {
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner},
                                {std::to_underlying(ir::Pred::eq)});
     const auto body = new_block(), join = new_block();
     cond_br(selected, edge(body), edge(join));
@@ -2822,11 +2823,39 @@ class Gen {
     enter(join);
   }
 
+  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(rank_query, integer, {});
+    openmp_rank_body(statement, rank, int_constant(integer, filter));
+  }
+
   void openmp_single(At a) {
     const auto single = get<ast::OpenMpSingle>(a);
     openmp_selected_thread(child(a, single.body), single.rank, 0);
     if (single.barrier != ast::EntityId::none)
       call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
+  }
+
+  void openmp_sections(At a) {
+    const auto sections = get<ast::OpenMpSections>(a);
+    const auto sequences = ast_.children(sections.sequences);
+    const auto integer = facts_.int_type();
+    if (!sequences.empty()) {
+      const auto rank = *call_fn(sections.rank, integer, {});
+      const auto threads = *call_fn(sections.threads, integer, {});
+      const auto zero = int_constant(integer, 0);
+      const auto one = int_constant(integer, 1);
+      ValueId owner = zero;
+      for (const auto sequence : sequences) {
+        openmp_rank_body(child(a, sequence), rank, owner);
+        const auto next = pure(ir::Op::add, integer, {owner, one});
+        const auto wrap = pure(ir::Op::icmp, facts_.bool_type(), {next, threads},
+                               {std::to_underlying(ir::Pred::eq)});
+        owner = pure(ir::Op::select, integer, {wrap, zero, next});
+      }
+    }
+    if (sections.barrier != ast::EntityId::none)
+      call_fn(sections.barrier, integer, {}, ImplicitObject::none, true);
   }
 
   void openmp_critical(At a) {

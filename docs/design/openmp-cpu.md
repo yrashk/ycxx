@@ -589,3 +589,18 @@ modes also recognizes a constant difference between runtime endpoints with a com
 invariant base. Clang compatibility mode requires independently constant endpoints
 for this subset.
 [Canonical loop form](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
+
+### Sections
+
+A standalone `sections` region assigns its structured block sequences to the current
+team in lexical round-robin order. The optional unmarked first sequence participates in
+that assignment. Each worker reads the actual rank and team size once. A rotating owner
+counter dispatches every sequence once without a runtime work queue. A host call outside
+an active parallel region uses the initial thread. An orphaned call in a team uses its
+current team.
+
+The ordinary sections barrier runs inside the worker. Standalone `nowait` omits that
+barrier. A combined `parallel sections` outlines the existing parallel constituent and
+uses its body to execute sections. Its sections barrier precedes worker return and the
+parallel join. The parallel constituent accepts literal `num_threads`, `shared`, and
+`default(shared)`. Section-specific data clauses remain tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723).
