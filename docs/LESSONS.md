@@ -2283,6 +2283,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     semantic ranges, and preserve the initializer and guide locations when the source moves.
   - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
 
+- **The explicit object participates in deduction before the arguments written in the call.**
+  Count the written arguments after the object, and say when deduction failed on the object itself.
+  Use a second viable overload to check that trial failures stay silent. Learned on #2982.
+
 ## Evidence and tests
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
