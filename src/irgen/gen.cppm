@@ -204,7 +204,7 @@ bool materializes_temporary(const ast::Ast& ast, ast::NodeId n) {
   return found;
 }
 
-enum class UnwindCleanupOperation : std::uint8_t { direct_call, indirect_call, array_allocation };
+enum class UnwindCleanupOperation : std::uint8_t { direct_call, indirect_call, allocation };
 
 struct UnwindCleanupEvidence {
   UnwindCleanupOperation operation;
@@ -4229,15 +4229,24 @@ class Gen {
                                    !fn_.thunk && recording();
     std::vector<ValueId> placement_args;
     ValueId storage;
-    if (placement_release) {
-      if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
-      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
-        if (argument_object(child(allocation, written)))
-          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
-      Position here(*this, allocation.offset);
-      storage = *call(allocation, std::nullopt, &placement_args);
-    } else {
-      storage = rvalue(allocation);
+    {
+      // The implicit scalar allocator call has no written tokens of its own. Tag just
+      // that call, leaving authored calls in its placement arguments and initializer alone.
+      struct RestoreAllocation {
+        std::optional<AllocationSite>& current;
+        std::optional<AllocationSite> saved;
+        ~RestoreAllocation() { current = saved; }
+      } restore{allocation_site_, std::exchange(allocation_site_, AllocationSite{allocation, a})};
+      if (placement_release) {
+        if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
+        for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
+          if (argument_object(child(allocation, written)))
+            unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
+        Position here(*this, allocation.offset);
+        storage = *call(allocation, std::nullopt, &placement_args);
+      } else {
+        storage = rvalue(allocation);
+      }
     }
     if (n.reuses_storage) {
       ValueId objects[] = {storage};
@@ -4359,7 +4368,7 @@ class Gen {
     const bool may_throw = allocation_may_throw(allocation);
     if (may_throw)
       if (const auto* cleanup = pending_unwind_cleanup())
-        refuse_unwind_cleanup(a, *cleanup, UnwindCleanupOperation::array_allocation);
+        refuse_unwind_cleanup(a, *cleanup, UnwindCleanupOperation::allocation);
     const ast::QualType void_pointer = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
     const ValueId storage = *call_fn(call.function, void_pointer, args);
     // Scalar default-initialization leaves the bytes alone; value-initialization zeroes them
@@ -4675,9 +4684,12 @@ class Gen {
       const auto function = in_.types.canon(callee);
       if (in_.types.is<ast::TFunction>(function)) {
         const auto spec = in_.types.get<ast::TFunction>(function).noexcept_;
-        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0)
+        if (spec == ast::ConstId::none || !in_.values.is<ast::VInt>(spec) || in_.values.get<ast::VInt>(spec).bits.lo == 0) {
+          if (allocation_site_ && allocation_site_->call.id == a.id && allocation_site_->call.offset == a.offset)
+            refuse_unwind_cleanup(allocation_site_->expression, *cleanup, UnwindCleanupOperation::allocation);
           refuse_unwind_cleanup(a, *cleanup, c.function == ast::EntityId::none ? UnwindCleanupOperation::indirect_call
                                                                             : UnwindCleanupOperation::direct_call);
+        }
       }
     }
   }
@@ -5267,6 +5279,8 @@ class Gen {
   bool live_ = false;
   uint32_t loc_ = 0;
   std::vector<std::vector<Ending>> scopes_;
+  struct AllocationSite { At call, expression; };
+  std::optional<AllocationSite> allocation_site_;
   std::vector<std::uint32_t> scope_ids_;  // parallel to scopes_, for jumps (`LabelInfo`)
   std::uint32_t next_scope_ = 0;
   std::vector<Loop> loops_;

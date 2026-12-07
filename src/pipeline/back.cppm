@@ -1075,8 +1075,8 @@ engine::query_task<BackError> unwind_cleanup_error(engine::Ctx& cx, TuId tu, ast
     case irgen::UnwindCleanupOperation::indirect_call:
       error.help = "if the callback cannot throw, use a function pointer or reference type that carries the noexcept guarantee";
       break;
-    case irgen::UnwindCleanupOperation::array_allocation:
-      error.help = "if you can preserve cleanup on failure, allocate the array before constructing the local object";
+    case irgen::UnwindCleanupOperation::allocation:
+      error.help = "if you can preserve cleanup on failure, perform the allocation before constructing the local object";
       break;
   }
   if (auto locations = co_await error_locations(cx, tu)) {

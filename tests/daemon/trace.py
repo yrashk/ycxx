@@ -177,23 +177,25 @@ def backend_cleanup_report(ycxx):
         assert world.cxx(flags, scope, world.daemon) == (0, b'', b'')
         assert (scope / 'rejected.o').is_file()
 
-        # Array allocation can throw before the new object exists. The pending destructor
-        # belongs to the guard already in scope, and the written expression is the allocation.
+        # An allocation can throw before the new object exists. Its pending destructor
+        # belongs to the guard already in scope.
         allocation = scope / 'throwing-allocation.cpp'
-        allocation.write_text(original[:original.index('extern "C" void checked')] +
-                              'int* allocate(int size, int* count) {\n'
-                              '    Guard guard{count};\n    return new int[size];\n}\n')
-        assert world.cxx([target, '-fsyntax-only', allocation.name], scope, world.cold) == (0, b'', b'')
-        status, _, report = world.cxx([target, '-c', allocation.name, '-o', 'allocation.o'], scope, world.cold)
-        allocation_marker = '| ' + ' ' * 11 + '^' + '~' * (len('new int[size]') - 1)
-        allocation_help = 'allocate the array before constructing the local object'
-        assert status == 1 and headline.encode() in report and note.encode() in report, report
-        assert b'return new int[size];' in report and allocation_marker.encode() in report, report
-        assert allocation_help.encode() in report and b'noexcept' not in report, report
-        assert not (scope / 'allocation.o').exists()
-        allocation.write_text(allocation.read_text().replace('    Guard guard{count};\n    return new int[size];',
-                              '    int* storage = new int[size];\n    Guard guard{count};\n    return storage;'))
-        assert world.cxx([target, '-c', allocation.name, '-o', 'allocation.o'], scope, world.daemon) == (0, b'', b'')
+        for allocated in ('new int', 'new int[size]'):
+            prefix = original[:original.index('extern "C" void checked')] + 'int* allocate(int size, int* count) {\n'
+            allocation.write_text(prefix + f'    Guard guard{{count}};\n    return {allocated};\n}}\n')
+            assert world.cxx([target, '-fsyntax-only', allocation.name], scope, world.cold) == (0, b'', b'')
+            allocated_output = scope / 'allocation.o'
+            allocation_flags = [target, '-c', allocation.name, '-o', allocated_output.name]
+            status, _, report = world.cxx(allocation_flags, scope, world.cold)
+            allocation_marker = '| ' + ' ' * 11 + '^' + '~' * (len(allocated) - 1)
+            allocation_help = 'perform the allocation before constructing the local object'
+            assert status == 1 and headline.encode() in report and note.encode() in report, report
+            assert f'return {allocated};'.encode() in report and allocation_marker.encode() in report, report
+            assert allocation_help.encode() in report and b'noexcept' not in report, report
+            assert not allocated_output.exists()
+            allocation.write_text(prefix + f'    int* storage = {allocated};\n    Guard guard{{count}};\n    return storage;\n}}\n')
+            assert world.cxx(allocation_flags, scope, world.daemon) == (0, b'', b'')
+            allocated_output.unlink()
 
         callback = scope / 'throwing-callback.cpp'
         declaration = 'void (*callback)()'
