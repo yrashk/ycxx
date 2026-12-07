@@ -47,6 +47,13 @@ pipeline::Message launcher_problem(std::string text, std::string code, std::stri
           .code = std::move(code), .help = std::move(help)};
 }
 
+pipeline::Message required_daemon_failure(std::string_view cause) {
+  auto problem = launcher_problem(std::format("cannot use the required compilation daemon ({})", cause),
+      "driver.required_daemon", "fix the daemon setup or pass --no-daemon if local compilation is acceptable");
+  problem.notes.push_back({"requiring the daemon disables the local compiler fallback"});
+  return problem;
+}
+
 Use use_from_environment(std::optional<pipeline::Message>& warning) {
   if (const char* e = std::getenv("YCXX_NO_DAEMON"); e && !falsy(e)) return Use::off;
   const char* e = std::getenv("YCXX_DAEMON");
@@ -160,6 +167,14 @@ struct TraceTail {
     return {.id = id + 1, .kind = "OutputPublication", .key = "compiler outputs",
             .outcome = engine::Outcome::failed, .start_ns = time_ns, .end_ns = time_ns + failure.duration_ns,
             .value = {}, .errors = std::move(failure.errors), .span = {}};
+  }
+
+  trace::Event daemon_failure(const pipeline::Message& message) const {
+    trace::Event event{.id = id + 1, .kind = "DaemonConnection", .key = "required daemon",
+                       .outcome = engine::Outcome::failed, .start_ns = time_ns, .end_ns = time_ns,
+                       .value = {}, .errors = {}, .span = {}};
+    message.append_trace_error(event.errors, nullptr);
+    return event;
   }
 };
 
@@ -744,8 +759,8 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     bool ended = false;
     std::expected<compile::Done, std::string> done = std::unexpected(std::string("not built"));
     std::optional<compile::PublicationFailure> publication;
+    std::optional<pipeline::Message> daemon_failure;
     std::uint64_t engine_end_ns = 0;
-    int status = -1;  // when the build could not happen: what `cxx` returns
     std::vector<std::string> notes;  // for stderr, once the browser is closed
   } shared;
   std::vector<std::string> said;  // the builder's own: `-v`'s line
@@ -778,10 +793,11 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
         auto publication = d ? compile::write_outputs(*d, r) : std::nullopt;
         std::lock_guard g(shared.m);
         if (!d) {
-          shared.notes.push_back(std::format("ycxx: error: the daemon is required (YCXX_DAEMON=require) but failed: {}", d.error()));
-          shared.status = 2;
+          shared.daemon_failure = required_daemon_failure(d.error());
+          shared.done = compile::startup_failure(r, *shared.daemon_failure);
+        } else {
+          shared.done = std::move(d);
         }
-        shared.done = std::move(d);
         shared.publication = std::move(publication);
         shared.ended = true;
         return;
@@ -850,6 +866,7 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
   feed.tick = [&] {
     std::vector<trace::Event> events;
     std::optional<compile::PublicationFailure> publication;
+    std::optional<pipeline::Message> daemon_failure;
     std::optional<trace::BuildMemory> mem;
     std::uint64_t now = 0;
     bool ended = false;
@@ -873,11 +890,14 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
       ended = shared.ended;
       if (ended) {
         publication = std::exchange(shared.publication, std::nullopt);
+        daemon_failure = std::exchange(shared.daemon_failure, std::nullopt);
         now = shared.engine_end_ns;
       }
     }
     tail.observe(events);
-    if (publication) {
+    if (daemon_failure) {
+      events.push_back(tail.daemon_failure(*daemon_failure));
+    } else if (publication) {
       tail.time_ns = std::max(tail.time_ns, now);
       events.push_back(tail.publication(std::move(*publication)));
     }
@@ -911,7 +931,6 @@ int browse_compile(compile::Request r, Use use, bool verbose) {
     stream.batch(all);
     stream.summary(std::nullopt, tree.memory());
   }
-  if (shared.status >= 0) return shared.status;
   if (!shared.done) {
     std::println(std::cerr, "ycxx: error: {}", shared.done.error());
     return 1;
@@ -1050,9 +1069,7 @@ int cxx(std::span<const std::string_view> args) {
     });
     if (d) return finish(*d);
     if (use == Use::require) {
-      const std::string why = "the daemon is required (YCXX_DAEMON=require) but failed: " + d.error();
-      if (trace_mode == TraceMode::json) std::println(std::cerr, R"({{"error":{}}})", trace::json_string(why));
-      else std::println(std::cerr, "ycxx: error: {}", why);
+      report_launcher(required_daemon_failure(d.error()), trace_mode, compile::diagnostic_style(r.argv));
       return 2;
     }
     if (verbose) report_verbose(std::format("ycxx: running in-process: {}", d.error()), trace_mode);
