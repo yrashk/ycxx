@@ -4378,3 +4378,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   scales with the actual arrays. Check uneven byte tails and replay the original
   V&V case with both arrays at their full size.
   - Learned on #2925.
+
+- **Test compound masked filters independently of plain masked.** Clang 23.1.7
+  used rank zero for the tested literal filters on masked taskloop combinations.
+  Plain masked and parallel masked selected the requested rank. Keep the
+  compatibility rule scoped to the compound taskloop and test completion
+  after the implicit taskgroup. [#2927](https://github.com/yrashk/ycxx/issues/2927)

@@ -693,6 +693,16 @@ listed mutable namespace-scope `int` to its private value. A helper that directl
 names the namespace-scope object still supplies its original address, which
 resolves through the active taskgroup chain.
 
+`parallel masked`, `masked taskloop`, and `parallel masked taskloop` compose the
+same parallel, masked, and taskloop nodes used for separate directives. The
+parallel clauses establish the team, `filter` selects the encounterer, and the
+taskloop clauses control its generated work. Taskloop firstprivate and
+lastprivate use the task's copies and the corresponding original in the parallel
+region. The supported compound `if` form names the `taskloop` constituent.
+GCC and Clang modes also accept the legacy `master` spelling. Clang mode uses
+rank zero for the tested compound masked taskloops with a literal filter.
+[Compound clauses](https://www.openmp.org/spec-html/6.1/openmpse159.html) · [Masked](https://www.openmp.org/spec-html/6.1/openmpse112.html)
+
 ### Rectangular collapse
 
 A parallel-bound generic loop with `collapse(1)` uses the one-dimensional loop path.

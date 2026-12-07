@@ -9024,7 +9024,8 @@ public:
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
-  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections);
+  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections,
+                               std::function_ref<Ex()> parse_body);
   Ex openmp_statement(bool immediate_substatement);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
@@ -9048,6 +9049,9 @@ public:
   Ex openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_sections_body(u32 begin, const OpenMpDataClauses& data);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_masked_body(u32 begin, int filter, Ex body);
+  Ex openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                              bool parallel, bool taskloop, bool legacy);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
