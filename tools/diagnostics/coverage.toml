@@ -3816,5 +3816,45 @@ assertions = ["parameter = source(\"parameter_exit\",", "enters this function as
 surfaces = ["terminal"]
 
 [[route]]
-name = "policy.ownership.unwind.wrapped_expression_span"
+name = "policy.ownership.unwind.allocation_in_c_style_void_cast"
 anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "OwnershipExitCase('allocation-in-c-style-cast',",
+    "(void)new int;', 'new int',",
+    "assert f'| {\" \" * column}{marker}\\n' in report, report",
+    "case.help in finding['message'] and finding['range'] == case.source_range",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.allocation_in_named_void_cast"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "OwnershipExitCase('allocation-in-named-cast',",
+    "static_cast<void>(new int);', 'new int',",
+    "assert f'| {\" \" * column}{marker}\\n' in report, report",
+    "case.help in finding['message'] and finding['range'] == case.source_range",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
