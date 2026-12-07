@@ -58,6 +58,9 @@ coverage_tests = [
     "own/openmp/standalone-worksharing.run.cpp",
     "own/openmp/static-chunks.run.cpp",
     "own/openmp/worksharing-no-reduction.run.cpp",
+    "own/openmp/loop-default-parallel.run.cpp",
+    "own/openmp/loop-order-atomic.run.cpp",
+    "own/openmp/loop-orphan-bind-parallel.run.cpp",
 ]
 
 [[feature]]

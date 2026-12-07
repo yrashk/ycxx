@@ -3971,3 +3971,31 @@ clang = "Warn about and ignore parenthesis-led trailing tokens."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns and ignores a parenthesized suffix, including an undeclared token. It diagnoses the tested named clauses."
 limits = "This compatibility handling is scoped to a trailing sequence that begins with a parenthesis."
 evidence = ["tests/own/openmp/taskyield-parenthesized-spec.reject.cpp", "tests/own/openmp/taskyield-parenthesized-gcc.reject.cpp", "tests/own/openmp/taskyield-parenthesized-clang.accept.cpp", "tests/own/openmp/taskyield-clauses-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-concurrent-loop-runtime-call"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.4, §19.8 and §27.14, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2859"
+prior = "The host did not implement the generic loop construct."
+spec = "Diagnose direct calls to the supported hosted OpenMP runtime in a default or explicitly concurrent generic loop body."
+gcc = "Diagnose the direct runtime call as in spec mode."
+gcc_observed = "GCC 16.2 diagnoses a direct omp_get_level call in both forms when generating an object."
+clang = "Accept the tested direct call in both forms."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both forms to an object."
+limits = "Direct calls in the supported parallel-bound standalone loop subset."
+evidence = ["tests/own/openmp/loop-runtime-call-spec.reject.cpp", "tests/own/openmp/loop-runtime-call-gcc.reject.cpp", "tests/own/openmp/loop-runtime-call-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-concurrent-loop-atomic"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.4 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2859"
+prior = "The host did not implement the generic loop construct."
+spec = "Allow the atomic construct in the supported concurrent loop body."
+gcc = "Diagnose an atomic construct inside the generic loop body."
+gcc_observed = "GCC 16.2 diagnoses a direct atomic update inside loop during object generation."
+clang = "Allow the atomic construct as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update."
+limits = "Standalone parallel-bound generic loops."
+evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp"]

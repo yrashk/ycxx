@@ -246,6 +246,18 @@ It returns after joining every worker. A loop with an addition reduction still c
 entry point and combines one private integer per participant.
 [Worksharing-loop constructs](https://www.openmp.org/spec-html/6.1/openmpse118.html)
 
+## Parallel-bound standalone loop
+
+[#2859](https://github.com/yrashk/ycxx/issues/2859) lowers `omp loop` with
+`bind(parallel)` through the current team's static worksharing path. A loop
+closely nested in a plain `parallel` construct inherits that binding. The
+binding team completes all iterations at the implied worksharing barrier. The
+supported subset reuses private scalar data, induction `lastprivate`, and integer addition reduction.
+Explicit `order(concurrent)` follows the same execution rules as the default order.
+Spec and GCC modes diagnose direct calls to the OpenMP runtime inside this loop.
+[Loop construct](https://www.openmp.org/spec-html/6.1/openmpse120.html) ·
+[Bind clause](https://www.openmp.org/spec-html/6.1/openmpsu128.html)
+
 ## Predeclared combined-loop indices
 
 [#2775](https://github.com/yrashk/ycxx/issues/2775) accepts a canonical assignment to a predeclared
