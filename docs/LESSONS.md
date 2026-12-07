@@ -3288,6 +3288,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `TuFront`, and a repeated build can point to `Build` because its children did not run again.
   Check the report at each selected origin in the stream, JSON, and the interactive pane.
   Learned on #2992.
+- **A cached compiler build receives diagnostics from several stages.** Exercise a backend
+  rejection and a linker rejection separately. The first should keep the signature and its repair
+  guidance. The second should keep both object names and the linker spelling when available.
+  Learned on #2809.
 - **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
   destination and system error when intermediate I/O uses a temporary path. Emit the client-side
   diagnostic before closing the trace so it remains visible in the browser.
