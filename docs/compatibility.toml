@@ -3279,6 +3279,32 @@ void raise() { throw MoveOnly(1); }  // error in spec mode; accepted under -fcom
 evidence = ["tests/own/throw-expression/copy-elided.reject.cpp", "tests/own/throw-expression/copy-required.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "throwing-cleanup-of-return-statement"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.ctor]/2, https://eel.is/c++draft/except.ctor#2, #2162"
+prior = "A throwing destructor during return cleanup had unsupported unwind cases."
+spec = "Destroy a completed result if a local or return-operand temporary throws during destruction. Destroy the result before the remaining locals and temporaries in reverse order of construction."
+gcc = "Destroy the remaining locals and temporaries before the completed result."
+gcc_observed = "GCC 16.2 destroys the result after the remaining locals and temporaries both when the returning function catches the exception and when the exception leaves it."
+clang = "Omit the destructor for the abandoned result."
+clang_observed = "Clang 23.1.6 omits the destructor for the completed result in both a caught local-cleanup case and a propagating return-operand-cleanup case."
+evidence = ["tests/draft/except/except.ctor-1.run.cpp", "tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-gcc.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-clang.run.cpp"]
+
+[[divergence]]
+id = "throwing-cleanup-of-local-initializer"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.life]/1 and [except.ctor]/2, https://eel.is/c++draft/except.ctor#2, #2162"
+prior = "A throwing destructor while a local's initializer temporaries were ending left pending cleanup unsupported."
+spec = "If the constructor completed, destroy the local before destroying its remaining initializer temporaries."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 destroys the completed local before the older temporary. It preserves the temporary cleanup order if the constructor itself throws."
+clang = "Omit the destructor for the completed local when a temporary's destructor throws."
+clang_observed = "Clang 23.1.6 produces the same cleanup trace for a throwing constructor and a completed constructor whose temporary destructor throws."
+evidence = ["tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-gcc.run.cpp", "tests/own/block-try-catch/returned-object-cleanup-clang.run.cpp"]
+
+[[divergence]]
 id = "throw-parenthesized-move"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

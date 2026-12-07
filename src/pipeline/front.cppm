@@ -3676,16 +3676,18 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
       if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
       // Its throw-expressions unwind to its landing pads (#2162).
-      if (f.unwind_cleanups)
+      if (f.unwind_cleanups) {
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
                                          described_exception_classes);
+        // A second exception from a cleanup terminates even without a written handler.
+        if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
+        if (tu.catch_runtime->terminate == EntityId::none) tu.catch_runtime->terminate = runtime.terminate();
+        f.terminate = tu.catch_runtime->terminate;
+      }
       // Its try blocks' handlers and its `throw;` use the handler runtime (#2184).
       if (f.unwind_cleanups && handles_exceptions(ins, f)) {
         f.catches = true;
-        if (!tu.catch_runtime) tu.catch_runtime = runtime.catch_runtime();
         if (tu.catch_runtime->rethrow == EntityId::none) tu.catch_runtime->rethrow = runtime.rethrow();
-        if (tu.catch_runtime->terminate == EntityId::none) tu.catch_runtime->terminate = runtime.terminate();
-        f.terminate = tu.catch_runtime->terminate;
         certify_handlers(world, tu, f, runtime, uncertain_layouts, described_exception_classes);
       }
     }

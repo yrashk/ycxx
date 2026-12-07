@@ -1,0 +1,33 @@
+// [except.terminate]: a second exception escaping a destructor during cleanup terminates.
+extern "C" void _Exit(int);
+extern "C" void (*signal(int, void (*)(int)))(int);
+constexpr int sigabrt = 6;
+
+volatile int trace;
+
+struct Guard {
+  int digit;
+
+  ~Guard() noexcept(false) {
+    trace = trace * 10 + digit;
+    if (digit == 2) throw 2;
+  }
+};
+
+void collide() {
+  Guard older{1};
+  Guard newer{2};
+  throw 1;
+}
+
+extern "C" void aborted(int) { _Exit(trace == 2 ? 0 : 1); }
+
+int main() {
+  signal(sigabrt, aborted);
+  try {
+    collide();
+  } catch (...) {
+    return 2;
+  }
+  return 3;
+}

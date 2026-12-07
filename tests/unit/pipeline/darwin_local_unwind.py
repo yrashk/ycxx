@@ -142,7 +142,8 @@ def main():
         # The local cleanups' landing pads, throw-expressions and handlers (#1930): the Linux
         # scenarios, linked with the same native peers. The peer compiler's own build of each part
         # is the oracle for the destruction order.
-        parts = (('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
+        parts = (('throwing_destructor', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'),
+                 ('obligations', 'obligations_peer.cpp'),
                  ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'), ('frames', 'frames_peer.cpp'),
                  ('class_throws', 'class_throws_peer.cpp'))
         for part, _ in parts:

@@ -1734,8 +1734,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads. A throwing destructor while other objects end is
-  refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
+  could throw is generated without pads. When a destructor throws on a normal exit, its pad
+  ends the objects still live in the protected region, including array elements and subobjects.
+  If a destructor throws during unwinding, its pad calls `std::terminate` (#2162).
+  The draft return-cleanup test observes the completed result's destruction separately from its
+  surrounding locals and temporaries, with GCC and Clang behavior recorded in `docs/compatibility.toml`.
+  A rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
   described is below (#1931). arm64 Darwin has the same pads, throw-expressions, class

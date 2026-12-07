@@ -852,7 +852,7 @@ except.pre-2	except.pre	3	source/exceptions.tex:114	run	Check destruction order 
 except.pre-3	except.pre	4	source/exceptions.tex:166	accept	
 except.throw-1	except.throw	1	source/exceptions.tex:206	run	Connect each throw to its illustrated handler in a function and check that both handlers run.
 except.throw-2	except.throw	9	source/exceptions.tex:357	accept	
-except.ctor-1	except.ctor	2	source/exceptions.tex:403	accept	
+except.ctor-1	except.ctor	2	source/exceptions.tex:403	run	Observe the returned object's destruction relative to both locals and verify that the handler constructs a second result.
 except.handle-1	except.handle	3	source/exceptions.tex:581	run	Define the example's throwing function and check handler selection for each of the four exception types.
 except.handle-2	except.handle	7	source/exceptions.tex:650	accept	
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
