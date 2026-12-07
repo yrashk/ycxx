@@ -1,4 +1,5 @@
 // [expr.new]/32: a placement deallocator receives the allocation's argument values.
+// XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
 using Size = decltype(sizeof(0));
 
 int copies;
