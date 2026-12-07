@@ -1983,15 +1983,9 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   const CopyState defaulted = selected_member ? selected_member->defaulted : CopyState::ordinary;
   const bool defaulted_copy = defaulted != CopyState::ordinary && k.entity != cr->defaulted_default_ctor;
   const bool trivial_call = selected_member && selected_member->trivial_call;
-  if (destination == ConstructorDestination::delegation) {
-    if (k.entity == current_function) {
-      diag(begin, Diag::delegating_constructor_cycle);
-      return fail;
-    }
-    if (k.entity == EntityId::none || defaulted_copy) {
-      diag(begin, Diag::delegating_copy_unsupported);
-      return fail;
-    }
+  if (destination == ConstructorDestination::delegation && k.entity == current_function) {
+    diag(begin, Diag::delegating_constructor_cycle);
+    return fail;
   }
   if (form == Construction::copy_list && k.is_explicit) {
     diag(begin, Diag::copy_list_explicit_constructor, ut);
@@ -2070,6 +2064,32 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   if (copy == CopyState::unsupported || stands_for_move) {
     diag(begin, Diag::defaulted_copy_unsupported, ut);
     return fail;
+  }
+  if (destination == ConstructorDestination::delegation && (defaulted_copy || k.entity == EntityId::none)) {
+    const auto plain_record = [&](this const auto& check, const ClassRec& record) -> bool {
+      if (record.union_ || !record.bases.empty() || !record.unnamed_bit_fields.empty() ||
+          record.layout_requires_virtual_support || record.destructor != EntityId::none || !record.destructor_usable)
+        return false;
+      return std::ranges::all_of(record.fields, [&](const FieldRec& field) {
+        const auto leaf = types().innermost_array_element(field.type);
+        if (field.no_unique_address || field.bit_width || field.wide_bit_width || Types::is_volatile(leaf)) return false;
+        if (!types().is_class(leaf)) return types().is_scalar(leaf);
+        const auto* member = class_rec(types().class_of(leaf));
+        return member && check(*member);
+      });
+    };
+    const bool trivial = copy == CopyState::trivial ||
+                         (k.entity == EntityId::none && !k.pattern && fr.params.size() == 1 &&
+                          types().is_reference(fr.params.front()) &&
+                          (implicit_copy ? !cr->copy_nontrivial() : !cr->move_nontrivial));
+    if (!trivial || trivial_call || args.size() != 1 || fr.params.size() != 1 || !plain_record(*cr)) {
+      diag(begin, Diag::delegating_copy_unsupported);
+      return fail;
+    }
+    // Bind the target constructor's reference before copying into the delegating receiver.
+    // A prvalue source is a separate complete object, even if the receiver is a base subobject.
+    const auto src = bind_reference(args.front(), fr.params.front(), args.front().begin);
+    return src.ok() ? convert_node(src, ast::ConversionKind::lvalue_to_rvalue, ut) : fail;
   }
   if (copy == CopyState::trivial && !trivial_call) {
     Ex src = bind_reference(args[0], fr.params[0], args[0].begin);

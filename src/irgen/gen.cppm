@@ -1453,6 +1453,11 @@ class Gen {
           call_base_constructor(*this_, call, *e);
           return 0;
         }
+        if (is<ast::ImplicitConversion>(call) &&
+            get<ast::ImplicitConversion>(call).conversion == ast::ConversionKind::lvalue_to_rvalue) {
+          copy({*this_, info(call).type}, class_source(call));
+          return 0;
+        }
         call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
         return 0;
       });
