@@ -37,6 +37,10 @@ reviewed = [
     "src/sema/diag.cppm:109:3 Diag-error",
     "src/pipeline/front.cppm:170:3 trace-error-callback",
     "src/pipeline/front.cppm:171:3 trace-error-callback",
+    "src/pipeline/policy_registry.cppm:524:9 policy-declaration",
+    "src/pipeline/policy_registry.cppm:528:45 policy-declaration",
+    "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
+    "src/pipeline/policy_registry.cppm:535:9 policy-declaration",
 ]
 
 [[route]]
@@ -4581,3 +4585,98 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_resource_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_move_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_value"
+anchors = ["src/pipeline/policy_registry.cppm:528:45 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_move_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_value"
+anchors = ["src/pipeline/policy_registry.cppm:531:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_resource_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.operation_value"
+anchors = ["src/pipeline/policy_registry.cppm:535:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "'ownership_operation_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
