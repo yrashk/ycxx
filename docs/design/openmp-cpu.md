@@ -603,7 +603,15 @@ The ordinary sections barrier runs inside the worker. Standalone `nowait` omits 
 barrier. A combined `parallel sections` outlines the existing parallel constituent and
 uses its body to execute sections. Its sections barrier precedes worker return and the
 parallel join. The parallel constituent accepts literal `num_threads`, `shared`, and
-`default(shared)`. Section-specific data clauses remain tracked by [#2723](https://github.com/yrashk/ycxx/issues/2723).
+`default(shared)`.
+
+Standalone sections accept `private` and `firstprivate` for named automatic `int`,
+`float`, and `double` variables. Each implicit task uses one copy across its assigned
+sequences. The firstprivate copy starts with the value in the encountering implicit
+task, and a nested task's default capture sees that copy. Restore the surrounding
+bindings after the sections region. GCC and Clang compatibility require firstprivate
+items in the supported subset to be shared in an enclosing lexical parallel region.
+[OpenMP 6.1 sections](https://www.openmp.org/spec-html/6.1/openmpse115.html) · [Firstprivate](https://www.openmp.org/spec-html/6.1/openmpsu60.html)
 
 ### Taskloop
 

@@ -4125,3 +4125,31 @@ clang = "Accept repetition and copy back each listed induction variable once."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts both duplicate spellings and publishes just the listed index."
 limits = "Induction-variable lastprivate on the supported two-dimensional rectangular loop."
 evidence = ["tests/own/openmp/loop-collapse-parentheses-and-clauses.run.cpp", "tests/own/openmp/loop-collapse-lastprivate-duplicates-clang.run.cpp", "tests/own/openmp/loop-collapse-lastprivate-duplicates-gcc.reject.cpp"]
+
+[[divergence]]
+id = "openmp-sections-firstprivate-task-original"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.3 and §19.3, OpenMP 5.2 §5.4.4, https://www.openmp.org/spec-html/6.1/openmpsu60.html, #2901"
+prior = "Standalone sections accepted bare nowait without data clauses."
+spec = "Initialize the firstprivate scalar from its value in the encountering implicit task. Allow a variable private in the binding parallel region."
+gcc = "Require the list item to be shared in the enclosing lexical parallel region."
+gcc_observed = "GCC 16.2 rejects firstprivate on sections for a variable already firstprivate in the binding parallel region, a block local declared in that region, and a function local in orphaned sections."
+clang = "Require the item to be shared as in GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects the same three cases."
+limits = "Standalone sections with named automatic int, float, or double variables."
+evidence = ["tests/own/openmp/sections-data.run.cpp", "tests/own/openmp/sections-firstprivate-bound-spec.run.cpp", "tests/own/openmp/sections-firstprivate-bound-gcc.reject.cpp", "tests/own/openmp/sections-firstprivate-bound-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-sections-firstprivate-duplicate"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §7.3.3, https://www.openmp.org/spec-html/6.1/openmpsu60.html, #2901"
+prior = "Standalone sections accepted bare nowait without data clauses."
+spec = "Diagnose repeated list items in firstprivate on standalone sections."
+gcc = "Diagnose repetition as in spec mode."
+gcc_observed = "GCC 16.2 rejects a repeated firstprivate item shared in the enclosing parallel region."
+clang = "Allow repetition and initialize one copy."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts a repeated firstprivate item shared in the enclosing parallel region."
+limits = "Standalone sections with named automatic int, float, or double variables."
+evidence = ["tests/own/openmp/sections-firstprivate-duplicate-spec.reject.cpp", "tests/own/openmp/sections-firstprivate-duplicate-gcc.reject.cpp", "tests/own/openmp/sections-firstprivate-duplicate-clang.run.cpp"]

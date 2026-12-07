@@ -3023,6 +3023,22 @@ class Gen {
     const auto sections = get<ast::OpenMpSections>(a);
     const auto sequences = ast_.children(sections.sequences);
     const auto integer = facts_.int_type();
+    push_scope();
+    const auto private_locals = in_.seqs.elements(sections.private_locals);
+    const auto firstprivate_locals = in_.seqs.elements(sections.firstprivate_locals);
+    std::vector<std::pair<std::uint32_t, std::optional<Place>>> enclosing;
+    enclosing.reserve(private_locals.size() + firstprivate_locals.size());
+    for (const auto local : private_locals) enclosing.emplace_back(local, slots_[local]);
+    openmp_bind_private(sections.private_locals);
+    for (const auto local : firstprivate_locals) {
+      const auto original = slots_[local];
+      if (!original) unsupported(a, "an OpenMP sections firstprivate item without original storage");
+      enclosing.emplace_back(local, original);
+      const auto object = begin_object(original->type, ir::Init::indeterminate);
+      store(object, load(*original));
+      start_lifetime(object);
+      slots_[local] = object;
+    }
     if (!sequences.empty()) {
       const auto rank = *call_fn(sections.rank, integer, {});
       const auto threads = *call_fn(sections.threads, integer, {});
@@ -3039,6 +3055,8 @@ class Gen {
     }
     if (sections.barrier != ast::EntityId::none)
       call_fn(sections.barrier, integer, {}, ImplicitObject::none, true);
+    for (const auto& [local, original] : enclosing) slots_[local] = original;
+    pop_scope();
   }
 
   void openmp_critical(At a) {

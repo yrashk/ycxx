@@ -598,6 +598,8 @@ struct OpenMpSingle {
 
 struct OpenMpSections {
   ChildList sequences;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
   EntityId rank;
   EntityId threads;
   EntityId barrier = EntityId::none;

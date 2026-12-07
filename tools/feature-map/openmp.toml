@@ -130,6 +130,9 @@ coverage_tests = [
     "own/openmp/parallel-firstprivate.run.cpp",
     "own/openmp/parallel-floating-private.run.cpp",
     "own/openmp/worksharing-private.run.cpp",
+    "own/openmp/sections-data.run.cpp",
+    "own/openmp/sections-firstprivate-bound-spec.run.cpp",
+    "own/openmp/sections-firstprivate-duplicate-clang.run.cpp",
 ]
 
 [[feature]]

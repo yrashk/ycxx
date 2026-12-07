@@ -4261,3 +4261,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   recurrence even when the surrounding rectangle is workshared. Check both the flattened
   visits and the sequential induction values when either dimension has no iterations.
   - Learned on #2886.
+
+- **One implicit task can execute several OpenMP sections.** Check the values it sees
+  across its assigned sequences, then check the enclosing variable after the construct.
+  A nested task can be the only statement using a firstprivate item, so include its
+  implicit captures when finding copies to initialize.
+  - Learned on #2901.
