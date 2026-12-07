@@ -462,13 +462,16 @@ namespace {
 
 struct CheckSourceUnit {
   struct Key {
-    TuId tu;
-    std::vector<SourceCheck> rules;
+    RequestId request;
+    std::size_t index;
     bool operator==(const Key&) const = default;
   };
   using Value = std::vector<Message>;
   static engine::query_task<Value> run(engine::Ctx& cx, const Key& key);
-  static engine::SourceSpan trace_span(const engine::Db& db, const Key& key) { return tu_span(db, key.tu); }
+  static engine::SourceSpan trace_span(const engine::Db& db, const Key& key) {
+    if (const auto* build = db.peek<BuildIn>(key.request)) return tu_span(db, build->units[key.index]);
+    return {};
+  }
   static std::string errors(const Value& value, const engine::Tracer& tracer) {
     std::string out;
     for (const auto& message : value) message.append_trace_error(out, &tracer);
@@ -477,8 +480,10 @@ struct CheckSourceUnit {
 };
 
 engine::query_task<CheckSourceUnit::Value> CheckSourceUnit::run(engine::Ctx& cx, const Key& key) {
-  const auto& analysis = co_await cx.fetch<TuSema>(key.tu);
-  const pp::FileId file{key.tu.n};
+  const auto& build = cx.fetch<BuildIn>(key.request);
+  const auto tu = build.units[key.index];
+  const auto& analysis = co_await cx.fetch<TuSema>(tu);
+  const pp::FileId file{tu.n};
   const auto& source = cx.fetch<pp::SourceOf>(file);
   const auto& region = co_await cx.fetch<pp::Pp>(file);
   const auto& items = co_await cx.fetch<items::RegionItems>(file);
@@ -487,7 +492,7 @@ engine::query_task<CheckSourceUnit::Value> CheckSourceUnit::run(engine::Ctx& cx,
   SourceLocations locations(cx, source, file, region, items);
   std::map<std::string_view, sema::query::Query> queries;
   Value findings;
-  for (const auto& rule : key.rules) {
+  for (const auto& rule : build.source_checks[key.index]) {
     if (rule.level == CheckLevel::off) continue;
     co_await cx.stop_point();
     auto query = queries.find(rule.query);
@@ -571,7 +576,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     for (std::size_t i = 0; i < k.units.size(); ++i) {
       if (!out.units[i].readable || out.units[i].front_failed || k.source_checks[i].empty()) continue;
       indices.push_back(i);
-      keys.push_back({k.units[i], k.source_checks[i]});
+      keys.push_back({r, i});
     }
     const auto checked = co_await cx.par_map<CheckSourceUnit>(keys);
     for (std::size_t i = 0; i < indices.size(); ++i) {

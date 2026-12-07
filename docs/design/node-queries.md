@@ -37,6 +37,6 @@ For example, this query finds calls to `acme::poll` lexically inside a while loo
 
 The Draft 2020-12 schema rejects unknown operators and node kinds before
 evaluation. Tool consumers can reuse the schema supplied by the SDK and compile
-a query once for use over multiple roots. Project builds cache their findings per
-translation unit and selected rule set. Ownership and effect verification use
+a query once for use over multiple roots. Project builds cache the findings for
+each translation unit in a build request. Ownership and effect verification use
 the compiler's policy analysis.
