@@ -107,6 +107,26 @@ POLICY_BUDGET_UNCAPPED_CALL = '''\
 }
 '''
 
+POLICY_EFFECT_CALL_DECLARATIONS = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+struct Send;
+using SendEffects = fx::set<Send>;
+[[=fx::trusted_contract<SendEffects>{}]] int publish(int) noexcept;
+int external(int) noexcept;
+'''
+POLICY_EFFECT_CALLS = '''\
+#include "effect-service.hpp"
+using None = fx::set<>;
+[[=fx::contract<None>{}]] int without_effect() noexcept {
+  return publish(42);
+}
+[[=fx::contract<None>{}]] int without_contract() noexcept {
+  return external(42);
+}
+'''
+POLICY_EFFECT_CALL_GUIDE = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+
 
 def terminal(env, args, *, front='cxx', **variables):
     master, slave = pty.openpty()
@@ -1221,6 +1241,86 @@ def policy_budget(env):
     assert editor.finish() == 0
 
 
+def policy_effect_call_contracts(env):
+    scope = env.scope.resolve()
+    unit = scope / 'effect-calls.cpp'
+    header = scope / 'effect-service.hpp'
+    header.write_text(POLICY_EFFECT_CALL_DECLARATIONS)
+    unit.write_text(POLICY_EFFECT_CALLS)
+    flags = ['-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags]},
+    ]))
+    forbidden = "'publish' may use effect 'Send', which the caller's contract does not allow"
+    missing = "cannot verify the effects of 'external' because it has no effect contract"
+    cold = env.cxx(flags, scope, env.cold)
+    assert cold[0] == 1 and not cold[1], cold
+    report = cold[2].decode()
+    assert f'{unit.name}:4:10: error: {forbidden}' in report, report
+    assert f'{unit.name}:7:10: error: {missing}' in report, report
+    assert '\n  4 |   return publish(42);\n    |          ^~~~~~~~~~~\n' in report, report
+    assert '\n  7 |   return external(42);\n    |          ^~~~~~~~~~~~\n' in report, report
+    assert 'effect-calls.cpp:3:3: note: this contract lists the effects the caller permits' in report, report
+    assert "effect-service.hpp:5:3: note: the called function's contract permits 'Send'" in report, report
+    assert "help: use a call within the declared effects, or add 'Send'" in report, report
+    assert "effect-calls.cpp:6:3: note: this contract requires each call's effects to be known" in report, report
+    assert "help: declare the called function's effects" in report, report
+    assert report.count('see: ' + POLICY_EFFECT_CALL_GUIDE) == 2, report
+
+    for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, mode)
+        assert status == 1, stderr
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        assert origin['kind'] == 'Build' and origin['outcome'] == outcome and origin['errors'] == report, origin
+        assert records[-1]['diagnostics'] == report and records[-1]['exit_status'] == 1, records[-1]
+
+    status, colored = terminal(env, flags)
+    assert status == 1 and colored.count(b'\x1b[1;31merror') == 2, colored
+    assert b'\x1b[1;31m^~~~~~~~~~~' in colored and colored.count(b'\x1b[1;36mnote') == 3, colored
+    assert colored.count(b'\x1b[1;32mhelp') == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == cold[2], colored
+
+    editor = Editor(env, scope)
+
+    def published(version):
+        msg = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                          and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                          'the editor publishes effect call failures')
+        assert msg is not None
+        return msg['params']['diagnostics']
+
+    editor.open(header, POLICY_EFFECT_CALL_DECLARATIONS)
+    editor.open(unit, POLICY_EFFECT_CALLS)
+    disallowed, unverified = published(1)
+    for diagnostic, headline, (line, call) in ((disallowed, forbidden, (3, 'publish(42)')),
+                                               (unverified, missing, (6, 'external(42)'))):
+        assert diagnostic['severity'] == 1 and diagnostic['code'] == 'policy.effect_call', diagnostic
+        assert diagnostic['codeDescription']['href'] == POLICY_EFFECT_CALL_GUIDE, diagnostic
+        assert headline in diagnostic['message'] and '\nhelp: ' in diagnostic['message'], diagnostic
+        assert diagnostic['range'] == {'start': {'line': line, 'character': 9},
+                                       'end': {'line': line, 'character': 9 + len(call)}}, diagnostic
+    caller, provider = [item['location'] for item in disallowed['relatedInformation']]
+    assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 2, 'character': 2}, caller
+    assert provider['uri'] == header.as_uri() and provider['range']['start'] == {'line': 4, 'character': 2}, provider
+    [caller] = [item['location'] for item in unverified['relatedInformation']]
+    assert caller['uri'] == unit.as_uri() and caller['range']['start'] == {'line': 5, 'character': 2}, caller
+
+    fixed_call = POLICY_EFFECT_CALLS.replace('contract<None>{}]] int without_effect',
+                                             'contract<SendEffects>{}]] int without_effect')
+    editor.change(unit, fixed_call, 2)
+    [remaining] = published(2)
+    assert missing in remaining['message'], remaining
+    fixed_header = POLICY_EFFECT_CALL_DECLARATIONS.replace('int external(int)',
+                                                            '[[=fx::trusted_contract<fx::set<>>{}]] int external(int)')
+    editor.change(header, fixed_header, 2)
+    editor.change(unit, fixed_call + '\n', 3)
+    assert published(3) == []
+    assert editor.finish() == 0
+    unit.write_text(fixed_call)
+    header.write_text(fixed_header)
+    assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+
+
 def policy_ownership_control(env):
     scope = env.scope.resolve()
     unit = scope / 'ownership-control.cpp'
@@ -1812,6 +1912,7 @@ def main():
             editor_quick_fix(env)
             editor_policy_composition(env)
             policy_budget(env)
+            policy_effect_call_contracts(env)
             policy_ownership_control(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)

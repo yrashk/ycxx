@@ -99,6 +99,7 @@ struct Message {
   std::string code{};
   std::string clause{};
   std::string help{};
+  std::string documentation_url{};
 
   void append_trace_error(std::string& out, const engine::Tracer* tracer) const;
 };

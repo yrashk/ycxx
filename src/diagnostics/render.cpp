@@ -215,6 +215,8 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
   }
   if (!m.clause.empty())
     std::format_to(std::back_inserter(out), "see: C++ working draft [{}] (https://eel.is/c++draft/{})\n", m.clause, m.clause);
+  if (!m.documentation_url.empty())
+    std::format_to(std::back_inserter(out), "see: {}\n", m.documentation_url);
 }
 
 void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
