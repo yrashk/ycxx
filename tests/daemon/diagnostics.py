@@ -239,6 +239,81 @@ def ownership_source_range(line, column, span):
     return {'start': {'line': line, 'character': column}, 'end': {'line': line, 'character': column + len(span)}}
 
 
+class OwnershipVariantCase(NamedTuple):
+    name: str
+    source: str
+    line: str
+    expression: str
+    headline: str
+    evidence: str
+    related_line: str
+    related: str
+    help: str
+
+    @property
+    def source_range(self):
+        line = self.source.splitlines().index(self.line)
+        return ownership_source_range(line, self.line.index(self.expression), self.expression)
+
+    @property
+    def related_start(self):
+        if not self.related_line:
+            return None
+        line = self.source.splitlines().index(self.related_line)
+        column = self.related_line.index('choice' if self.evidence else self.expression)
+        return line, column
+
+
+def ownership_variant_cases():
+    fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variants.cpp'
+    selection = 'using Choice = own::variant<Receipt, Permit>;'
+    valid = fixture.read_text().replace(selection, selection + '\nusing VariantPolicy = own::use_policy<own::tracks_variant<Choice>>;')
+    wrong = valid.replace('choice.first()', 'choice.second()').replace('    read(view);', '    read_permit(view);')
+    wrong_direct = valid.replace('    const auto& view = choice.first();\n    read(view);', '    read_permit(choice.second());')
+    close = '    close(static_cast<Receipt&&>(receipt));'
+    initial_take = '    auto receipt = choice.take_first();'
+    cases = [OwnershipVariantCase(name, source, line, 'choice.second()',
+                "'second()' requires the second alternative 'Permit' to be active in owner variant 'choice'",
+                "the first alternative 'Receipt' may be active on this path",
+                '  auto choice = must_close ? Choice(own::first_t{}, issue_receipt())',
+                'the owner variant is initialized here', "guard this use with 'holds_second()' or handle the active alternative")
+             for name, source, line in (
+                 ('wrong-borrow', wrong, '    const auto& view = choice.second();'),
+                 ('wrong-direct-observation', wrong_direct, '    read_permit(choice.second());'),
+             )]
+    def taken_case(name, source, line, related_line):
+        return OwnershipVariantCase(name, source, line, 'choice.take_first()',
+            "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+            '', related_line, 'the active alternative may already have been taken here',
+            'take the active value at most once on each path and handle it as part of that extraction')
+
+    repeat = '    auto again = choice.take_first();'
+    consume = '    close(choice.take_first());'
+    cases.append(taken_case('repeated-extraction', valid.replace(close, close + '\n' + repeat), repeat, initial_take))
+    cases.append(taken_case('repeated-direct-extraction', valid.replace(close, close + '\n' + consume), consume, initial_take))
+    direct_first = valid.replace(initial_take + '\n' + close, f'    close(\n        choice.take_first());\n{repeat}')
+    cases.append(taken_case('direct-first-extraction', direct_first, repeat, '        choice.take_first());'))
+    prior_on_this_path = '      if (again) close(choice.take_first());'
+    take_on_join = '      auto receipt = choice.take_first();'
+    narrowed = valid.replace('bool must_close', 'bool must_close, bool early, bool again').replace(
+        'handle(argc == 1)', 'handle(argc == 1, argc == 2, argc == 3)').replace(initial_take + '\n' + close,
+        f'''    if (early) close(choice.take_first());
+    if (choice.holds_first()) {{
+{prior_on_this_path}
+{take_on_join}
+  {close}
+    }}''')
+    cases.append(taken_case('narrowed-extraction', narrowed, take_on_join, prior_on_this_path))
+    uninitialized_line = '  Choice choice(own::first_t{}, choice.take_first());'
+    uninitialized = valid.replace('  auto choice = must_close ? Choice(own::first_t{}, issue_receipt())\n'
+                                  '                           : Choice(own::second_t{}, issue_permit());', uninitialized_line)
+    cases.append(OwnershipVariantCase('uninitialized-selection', uninitialized, uninitialized_line, 'choice.take_first()',
+        "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+        'the variant may be unavailable on a path to this use', '', '',
+        'initialize the variant on every reaching path before selecting an alternative'))
+    return valid, cases
+
+
 POLICY_BUDGET = '''\
 #include <ycxx/effects.hpp>
 namespace fx = ycxx::effects;
@@ -1658,6 +1733,71 @@ def policy_ownership_exit(env):
     assert editor.finish() == 0
 
 
+def policy_variant_selection(env):
+    scope = env.scope.resolve()
+    unit = scope / 'owner-variant.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        report = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics' and
+                             m['params']['uri'] == unit.as_uri() and m['params'].get('version') == version,
+                             f'variant selection diagnostic at version {version}')
+        return report['params']['diagnostics']
+
+    repaired, cases = ownership_variant_cases()
+    for version, case in enumerate(cases, 1):
+        unit.write_text(case.source)
+        status, _, trace = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, trace
+        [origin] = [event for event in map(json.loads, trace.splitlines()) if event.get('error_here')]
+        assert origin['kind'] == 'Build' and origin['outcome'] == 'executed', origin
+        report = origin['errors']
+        start = case.source_range['start']
+        line, column = start['line'], start['character']
+        marker = '^' + '~' * (len(case.expression) - 1)
+        related_start = case.related_start
+        assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
+        assert f'| {" " * column}{marker}\n' in report and f'help: {case.help}' in report, report
+        if case.evidence:
+            assert f'note: {case.evidence}' in report, report
+        if related_start:
+            previous_line, previous_column = related_start
+            assert f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}' in report, report
+        else:
+            assert 'help: guard this use' not in report, report
+
+        status, styled = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in styled, styled
+        assert b'\x1b[1;36mnote' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == report, (styled, report)
+
+        if version == 1:
+            editor.open(unit, case.source)
+        else:
+            editor.change(unit, case.source, version)
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and finding['range'] == case.source_range, finding
+        assert case.headline in finding['message'] and case.help in finding['message'], finding
+        if case.evidence:
+            assert case.evidence in finding['message'], finding
+        if related_start:
+            [note] = finding['relatedInformation']
+            assert note['message'] == case.related and note['location']['uri'] == unit.as_uri(), note
+            assert note['location']['range']['start'] == {'line': previous_line, 'character': previous_column}, note
+            if not case.evidence:
+                assert note['location']['range'] == ownership_source_range(previous_line, previous_column, case.expression), note
+        else:
+            assert not finding.get('relatedInformation'), finding
+
+    editor.change(unit, repaired, len(cases) + 1)
+    assert diagnostics(len(cases) + 1) == []
+    assert editor.finish() == 0
+
+
 def policy_budget_missing_limit(env):
     scope = env.scope.resolve()
     unit = scope / 'missing-limit.cpp'
@@ -2179,6 +2319,7 @@ def main():
             policy_budget(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
+            policy_variant_selection(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)

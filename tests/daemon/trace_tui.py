@@ -27,7 +27,7 @@ from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
                          OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
-                         budget_control_reports, ownership_control_source)
+                         budget_control_reports, ownership_control_source, ownership_variant_cases)
 from process import Env
 
 failures = []
@@ -728,6 +728,56 @@ def main(ycxx):
             os.close(t.fd)
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               f'{case.name} returns the policy error and restores the terminal')
+
+    _, variant_cases = ownership_variant_cases()
+    for case in variant_cases:
+        unit = scope / 'owner-variant.cpp'
+        unit.write_text(case.source)
+        t = Tui(ycxx, scope, env, unit.name, size=(42, 340), options=OWNERSHIP_CONTROL_FLAGS)
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
+                  f'{case.name} finishes checking the variant selection')
+            t.send(b'x')
+
+            def variant_selection_is_visible(out):
+                panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                lines = [line.strip() for line in plain_lines(panes)]
+                start = case.source_range['start']
+                line, column = start['line'] + 1, start['character']
+                marker = '^' + '~' * (len(case.expression) - 1)
+                if case.evidence and not any('\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):
+                    return False
+                if case.related_start:
+                    previous_line, previous_column = case.related_start
+                    note_heading = f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}'
+                    prior_notes = [i for i, row in enumerate(lines) if case.related in row and '\x1b[1;36m' in panes[i]]
+                    if len(prior_notes) != 1:
+                        return False
+                    [previous] = prior_notes
+                    previous_marker = f'| {" " * previous_column}^'
+                    if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']
+                            or previous + 2 >= len(lines) or '\x1b[1;36m' not in panes[previous + 2]):
+                        return False
+                    if case.evidence:
+                        if not lines[previous + 2].startswith(previous_marker):
+                            return False
+                    elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):
+                        return False
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                        and any(lines[i] == f'{line} | {case.line}'
+                                and lines[i + 1] == f'| {" " * column}{marker}'
+                                and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
+
+            check(t.read_until(variant_selection_is_visible, timeout=15),
+                  f'{case.name} shows the selector, evidence, and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              f'{case.name} returns the variant error and restores the terminal')
 
     t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')
