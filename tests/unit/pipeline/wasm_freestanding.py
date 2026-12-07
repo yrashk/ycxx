@@ -1792,6 +1792,108 @@ def main():
         for guard_sym in (b"__cxa_guard_acquire", b"__cxa_guard_release", b"__cxa_guard_abort"):
             assert guard_sym not in x86_obj_bytes, f"unexpected {guard_sym!r} in -fno-threadsafe-statics x86-64 .o"
 
+        # BUG-T5-I2-A1: Freestanding --no-entry and custom --entry must automatically execute
+        # WASM_INIT_FUNCS constructors on exported calls without re-running on internal recursion.
+        auto_ctor_src = tmp / "auto_ctors.cpp"
+        auto_ctor_src.write_text(
+            "volatile int g_val = 0;\n"
+            "volatile int g_runs = 0;\n"
+            "struct Init { Init() { g_val += 42; g_runs = g_runs + 1; } };\n"
+            "Init g_init;\n"
+            'extern "C" __attribute__((export_name("my_entry"))) void my_entry() {}\n'
+            'extern "C" __attribute__((export_name("get_g"))) int get_g() { return g_val; }\n'
+            'extern "C" __attribute__((export_name("fact"))) int fact(int n) {\n'
+            "  if (n <= 1) return g_runs;\n"
+            "  return n * fact(n - 1);\n"
+            "}\n"
+        )
+        for triple, is_64 in (("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)):
+            ac_o = tmp / f"auto_ctors_{triple}.o"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-c", str(auto_ctor_src), "-o", str(ac_o),
+            ])
+            validate(args.wasm_validate, ac_o, is_64)
+            for tag, eflag in (("noentry", "-Wl,--no-entry"), ("custom", "-Wl,--entry=my_entry")):
+                ac_wasm = tmp / f"auto_ctors_{triple}_{tag}.wasm"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-nostdlib", eflag, str(ac_o), "-o", str(ac_wasm),
+                ])
+                validate(args.wasm_validate, ac_wasm, is_64)
+                assert invoke(args.wasmtime, ac_wasm, "get_g") == "42", (triple, tag)
+                assert invoke(args.wasmtime, ac_wasm, "fact", (5,)) == "120", (triple, tag)
+            optout_wasm = tmp / f"auto_ctors_{triple}_optout.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", "-Wl,--export=__wasm_call_ctors",
+                str(ac_o), "-o", str(optout_wasm),
+            ])
+            validate(args.wasm_validate, optout_wasm, is_64)
+            assert invoke(args.wasmtime, optout_wasm, "get_g") == "0", (triple, "optout")
+
+        # BUG-T5-I2-A2: Function template Wasm import_module / import_name / export_name attributes
+        # (GNU and [[clang::...]] spellings, explicit/implicit instantiation, redecl merge, explicit spec override).
+        tmpl_attr_src = tmp / "tmpl_wasm_attrs.cpp"
+        tmpl_attr_src.write_text(
+            'template <typename T>\n'
+            '__attribute__((import_module("myhost"), import_name("cb")))\n'
+            'T host_tmpl(T x);\n'
+            'template <typename T>\n'
+            '[[clang::import_module("myhost"), clang::import_name("cb2")]]\n'
+            'T host_tmpl2(T x);\n'
+            'template <int K> int redecl_tmpl(int x);\n'
+            'template <int K> __attribute__((export_name("redecl_exp")))\n'
+            'int redecl_tmpl(int x) { return x + K; }\n'
+            'template int redecl_tmpl<7>(int);\n'
+            'template <int K> [[clang::export_name("imp_exp")]]\n'
+            'int imp_tmpl(int x) { return x + K; }\n'
+            'template <int K> __attribute__((export_name("spec_base")))\n'
+            'int spec_tmpl(int x) { return x + K; }\n'
+            'template <> __attribute__((export_name("spec_override")))\n'
+            'int spec_tmpl<1>(int x) { return x + 100; }\n'
+            'template <int K> __attribute__((export_name("spec_inherit_base")))\n'
+            'int spec_inherit(int x) { return x + K; }\n'
+            'template <> int spec_inherit<2>(int x) { return x + 200; }\n'
+            'extern "C" __attribute__((export_name("caller"))) int caller(int x) {\n'
+            '  return host_tmpl<int>(x) + host_tmpl2<int>(x) + imp_tmpl<5>(x) + spec_tmpl<1>(x) + spec_inherit<2>(x);\n'
+            '}\n'
+        )
+        wat2wasm = shutil.which("wat2wasm")
+        host_wasm = None
+        if wat2wasm:
+            host_wat = tmp / "myhost.wat"
+            host_wat.write_text(
+                '(module\n'
+                '  (func (export "cb") (param i32) (result i32) local.get 0 i32.const 10 i32.add)\n'
+                '  (func (export "cb2") (param i32) (result i32) local.get 0 i32.const 20 i32.add))\n'
+            )
+            host_wasm = tmp / "myhost.wasm"
+            run([wat2wasm, str(host_wat), "-o", str(host_wasm)])
+        for triple, is_64 in (("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)):
+            ta_wasm = tmp / f"tmpl_attrs_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-nostdlib", "-Wl,--no-entry", str(tmpl_attr_src), "-o", str(ta_wasm),
+            ])
+            validate(args.wasm_validate, ta_wasm, is_64)
+            exps = read_wasm_exports(ta_wasm)
+            for want_exp in ("caller", "redecl_exp", "imp_exp", "spec_override", "spec_inherit_base"):
+                assert want_exp in exps, (triple, want_exp, sorted(exps))
+            if host_wasm is not None:
+                p_call = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "caller", str(ta_wasm), "5"])
+                assert p_call.stdout.strip().splitlines()[-1].strip() == str((5 + 10) + (5 + 20) + (5 + 5) + (5 + 100) + (5 + 200)), (triple, p_call.stdout)
+                p_redecl = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "redecl_exp", str(ta_wasm), "5"])
+                assert p_redecl.stdout.strip().splitlines()[-1].strip() == "12", (triple, p_redecl.stdout)
+                p_imp = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "imp_exp", str(ta_wasm), "5"])
+                assert p_imp.stdout.strip().splitlines()[-1].strip() == "10", (triple, p_imp.stdout)
+                p_spec = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "spec_override", str(ta_wasm), "5"])
+                assert p_spec.stdout.strip().splitlines()[-1].strip() == "105", (triple, p_spec.stdout)
+                p_inh = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "spec_inherit_base", str(ta_wasm), "5"])
+                assert p_inh.stdout.strip().splitlines()[-1].strip() == "205", (triple, p_inh.stdout)
+
     print("unit.wasm_freestanding: PASS")
 
 

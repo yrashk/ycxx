@@ -859,4 +859,83 @@ int get_pic_val() { return g_react_val; }
   endforeach()
 endif()
 
+# ============================================================================
+# Scenario 8: [BUG-T5-I2-A1] Automatic WASM_INIT_FUNCS command-export wrapping
+#             on freestanding --no-entry / custom --entry vs wasm-ld
+# ============================================================================
+file(WRITE "${TMP_DIR}/s8_auto_ctors.cpp" [=[
+volatile int g = 0;
+volatile int ctor_runs = 0;
+struct Init {
+  Init() { g += 42; ctor_runs = ctor_runs + 1; }
+};
+Init init_obj;
+
+extern "C" __attribute__((export_name("my_entry"))) void my_entry() {}
+extern "C" __attribute__((export_name("get_g"))) int get_g() { return g; }
+extern "C" __attribute__((export_name("fact"))) int fact(int n) {
+  if (n <= 1) return ctor_runs;
+  return n * fact(n - 1);
+}
+extern "C" __attribute__((export_name("add_vals"))) long long add_vals(int a, long long b, double c) {
+  return (long long)a + b + (long long)c + g;
+}
+using Fn = int(*)(int);
+extern "C" __attribute__((export_name("target"))) int target(int x) { return x + ctor_runs * 10; }
+volatile Fn fp = &target;
+extern "C" __attribute__((export_name("via_fp"))) int via_fp(int x) { return fp(x); }
+]=])
+
+foreach(arch IN ITEMS wasm32 wasm64)
+  set(TRIPLE "${arch}-unknown-unknown")
+  set(VAL_FLAGS "")
+  set(WT_FLAGS "")
+  set(LLD_FLAGS "")
+  if(arch STREQUAL "wasm64")
+    set(VAL_FLAGS --enable-memory64)
+    set(WT_FLAGS -W memory64=y)
+    set(LLD_FLAGS -mwasm64)
+  endif()
+
+  run_checked("clang++ ${arch} s8_auto_ctors.cpp"
+    "${CLANGXX}" --target=${TRIPLE} -O0 -fno-exceptions -fno-rtti
+    -c "${TMP_DIR}/s8_auto_ctors.cpp" -o "${TMP_DIR}/s8_${arch}.o")
+
+  foreach(mode IN ITEMS no_entry custom_entry optout)
+    if(mode STREQUAL "no_entry")
+      set(MFLAGS --no-entry)
+    elseif(mode STREQUAL "custom_entry")
+      set(MFLAGS --entry=my_entry)
+    else()
+      set(MFLAGS --no-entry --export=__wasm_call_ctors)
+    endif()
+
+    run_checked("ycxx link s8 ${arch} ${mode}"
+      "${LINKER}" --link ${MFLAGS} -o "${TMP_DIR}/s8_${arch}_${mode}_ycxx.wasm" "${TMP_DIR}/s8_${arch}.o")
+    run_checked("wasm-ld s8 ${arch} ${mode}"
+      "${WASM_LD}" ${LLD_FLAGS} ${MFLAGS} -o "${TMP_DIR}/s8_${arch}_${mode}_lld.wasm" "${TMP_DIR}/s8_${arch}.o")
+
+    foreach(tag IN ITEMS ycxx lld)
+      run_checked("wasm-validate s8_${arch}_${mode}_${tag}"
+        "${WASM_VALIDATE}" ${VAL_FLAGS} "${TMP_DIR}/s8_${arch}_${mode}_${tag}.wasm")
+    endforeach()
+
+    foreach(case_spec IN ITEMS "get_g" "fact:5" "add_vals:1:2:3.0" "via_fp:5")
+      string(REPLACE ":" ";" parts "${case_spec}")
+      list(POP_FRONT parts fn_name)
+      execute_process(
+        COMMAND "${WASMTIME}" ${WT_FLAGS} --invoke "${fn_name}" "${TMP_DIR}/s8_${arch}_${mode}_ycxx.wasm" ${parts}
+        OUTPUT_VARIABLE s8_y ERROR_VARIABLE s8_ey OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE s8_ry
+      )
+      execute_process(
+        COMMAND "${WASMTIME}" ${WT_FLAGS} --invoke "${fn_name}" "${TMP_DIR}/s8_${arch}_${mode}_lld.wasm" ${parts}
+        OUTPUT_VARIABLE s8_l ERROR_VARIABLE s8_el OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE s8_rl
+      )
+      if(NOT s8_ry EQUAL 0 OR NOT s8_rl EQUAL 0 OR NOT s8_y STREQUAL "${s8_l}")
+        cleanup_and_fail("Scenario 8 ${arch} ${mode} ${fn_name} mismatch: ycxx='${s8_y}' (rc=${s8_ry}, ${s8_ey}) vs lld='${s8_l}' (rc=${s8_rl}, ${s8_el})")
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+
 file(REMOVE_RECURSE "${TMP_DIR}")

@@ -586,6 +586,7 @@ auto ItemAnalysis::declaration() -> void {
     ps_.bump();
     explicit_ = true;
     ps_.template_ids_in_declarators = true;
+    ps_.skip_attributes(&leading_attributes, Parser::attr_std | Parser::attr_gnu, &annotations);
     // `template<> class-key X<args>;` declares the specialization; it is incomplete until defined.
     const Tk key = ps_.kind();
     if (class_head_alignment_ahead()) return unsupported_class_alignment();

@@ -2052,44 +2052,116 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
 
   // Run BFS worklist.
-  while (work_head < worklist.size()) {
-    const work_item w = worklist[work_head++];
-    switch (w.kind) {
-      case work_kind::func: {
-        if (auto r = visit_relocs(w.oi, inputs[w.oi].code_relocs[w.idx]); !r)
-          return std::unexpected(std::move(r.error()));
-        if (inputs[w.oi].has_passive_data || inputs[w.oi].mod->data_count.has_value()) {
-          const input_object& in = inputs[w.oi];
-          auto scan = scan_or_rewrite_passive_data_refs(
-              in.mod->code[w.idx].expr, false,
-              [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
-                if (data_idx >= in.mod->data.size())
-                  return std::unexpected("memory.init/data.drop data segment index out of range");
-                if (in.comdat_discarded.data[data_idx])
-                  return std::unexpected("live passive data instruction references discarded COMDAT segment");
-                if (in.mod->data[data_idx].mode != ow::data_mode::passive)
-                  return std::unexpected("memory.init/data.drop targeting non-passive data segment is not supported");
-                mark_seg(w.oi, data_idx);
-                return data_idx;
-              });
-          if (!scan) return obj_err(*in.obj, scan.error());
+  auto drain_worklist = [&]() -> std::expected<void, std::string> {
+    while (work_head < worklist.size()) {
+      const work_item w = worklist[work_head++];
+      switch (w.kind) {
+        case work_kind::func: {
+          if (auto r = visit_relocs(w.oi, inputs[w.oi].code_relocs[w.idx]); !r)
+            return std::unexpected(std::move(r.error()));
+          if (inputs[w.oi].has_passive_data || inputs[w.oi].mod->data_count.has_value()) {
+            const input_object& in = inputs[w.oi];
+            auto scan = scan_or_rewrite_passive_data_refs(
+                in.mod->code[w.idx].expr, false,
+                [&](std::uint32_t data_idx) -> std::expected<std::uint32_t, std::string> {
+                  if (data_idx >= in.mod->data.size())
+                    return std::unexpected("memory.init/data.drop data segment index out of range");
+                  if (in.comdat_discarded.data[data_idx])
+                    return std::unexpected("live passive data instruction references discarded COMDAT segment");
+                  if (in.mod->data[data_idx].mode != ow::data_mode::passive)
+                    return std::unexpected("memory.init/data.drop targeting non-passive data segment is not supported");
+                  mark_seg(w.oi, data_idx);
+                  return data_idx;
+                });
+            if (!scan) return obj_err(*in.obj, scan.error());
+          }
+          break;
         }
-        break;
+        case work_kind::seg:
+          if (auto r = visit_relocs(w.oi, inputs[w.oi].data_relocs[w.idx]); !r)
+            return std::unexpected(std::move(r.error()));
+          break;
+        case work_kind::glob:
+          if (auto r = visit_init_expr(w.oi, inputs[w.oi].mod->globals[w.idx].init_expr); !r)
+            return std::unexpected(std::move(r.error()));
+          break;
+        case work_kind::tab:
+          if (const auto& ie = inputs[w.oi].mod->tables[w.idx].init_expr) {
+            if (auto r = visit_init_expr(w.oi, *ie); !r) return std::unexpected(std::move(r.error()));
+          }
+          break;
+        case work_kind::tag: break;
       }
-      case work_kind::seg:
-        if (auto r = visit_relocs(w.oi, inputs[w.oi].data_relocs[w.idx]); !r)
-          return std::unexpected(std::move(r.error()));
-        break;
-      case work_kind::glob:
-        if (auto r = visit_init_expr(w.oi, inputs[w.oi].mod->globals[w.idx].init_expr); !r)
-          return std::unexpected(std::move(r.error()));
-        break;
-      case work_kind::tab:
-        if (const auto& ie = inputs[w.oi].mod->tables[w.idx].init_expr) {
-          if (auto r = visit_init_expr(w.oi, *ie); !r) return std::unexpected(std::move(r.error()));
+    }
+    return {};
+  };
+  if (auto r = drain_worklist(); !r) return std::unexpected(std::move(r.error()));
+
+  // WebAssembly Tool Conventions command-export wrapper: when non-COMDAT-discarded WASM_INIT_FUNCS
+  // exist alongside exported functions and __wasm_call_ctors is not explicitly referenced or
+  // exported, synthesize __wasm_call_ctors, mark constructors and their dependencies live, and
+  // wrap each exported function entry so internal and indirect calls remain unwrapped.
+  bool auto_wrap_ctor_exports = false;
+  bool call_ctors_explicit = call_ctors_live;
+  if (!call_ctors_explicit) {
+    if (auto it = global_by_name.find("__wasm_call_ctors"); it != global_by_name.end()) {
+      if (global_syms[it->second].live) call_ctors_explicit = true;
+    }
+  }
+  if (!call_ctors_explicit) {
+    bool has_live_init_funcs = false;
+    for (const auto& in : inputs) {
+      for (const auto& init : in.mod->linking->init_funcs) {
+        if (!in.sym_comdat_discarded[init.symbol_index]) {
+          has_live_init_funcs = true;
+          break;
         }
-        break;
-      case work_kind::tag: break;
+      }
+      if (has_live_init_funcs) break;
+    }
+    if (has_live_init_funcs) {
+      bool has_exported_func = false;
+      if (entry_gid && global_syms[*entry_gid].live &&
+          global_syms[*entry_gid].kind == ow::symbol_kind::function) {
+        has_exported_func = true;
+      }
+      for (std::uint32_t gid : explicit_export_gids) {
+        if (global_syms[gid].live && global_syms[gid].kind == ow::symbol_kind::function) {
+          has_exported_func = true;
+          break;
+        }
+      }
+      if (!has_exported_func) {
+        for (const auto& gs : global_syms) {
+          if (!gs.live || gs.kind != ow::symbol_kind::function) continue;
+          if (gs.exported || (opts.export_all && gs.state >= sym_state::defined_common) ||
+              (opts.export_dynamic && !gs.hidden && gs.state >= sym_state::defined_common)) {
+            has_exported_func = true;
+            break;
+          }
+        }
+      }
+      if (!has_exported_func) {
+        for (const auto& in : inputs) {
+          for (std::uint32_t si = 0; si < in.mod->linking->symbols.size(); ++si) {
+            const auto& sym = in.mod->linking->symbols[si];
+            if (!sym.is_local() || !sym.is_exported() || in.sym_comdat_discarded[si]) continue;
+            if (sym.kind == ow::symbol_kind::function && sym.index >= in.ic.funcs.size() &&
+                !ow::symbol_display_name(*in.mod, sym).empty() &&
+                in.func_live[sym.index - in.ic.funcs.size()]) {
+              has_exported_func = true;
+              break;
+            }
+          }
+          if (has_exported_func) break;
+        }
+      }
+      if (has_exported_func) {
+        auto_wrap_ctor_exports = true;
+        call_ctors_live = true;
+        if (auto r = enqueue_init_funcs(); !r) return std::unexpected(std::move(r.error()));
+        if (auto r = drain_worklist(); !r) return std::unexpected(std::move(r.error()));
+      }
     }
   }
 
@@ -3710,9 +3782,48 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   }
 
   // Phase 16: Exports (deduplicated; exported data symbols synthesize immutable globals).
+  std::map<std::uint32_t, std::uint32_t> ctor_export_wrappers;
+  auto get_or_make_ctor_wrapper = [&](std::uint32_t target_fidx) -> std::uint32_t {
+    if (auto it = ctor_export_wrappers.find(target_fidx); it != ctor_export_wrappers.end())
+      return it->second;
+    std::uint32_t type_idx = 0;
+    if (target_fidx < out_imported_funcs) {
+      std::uint32_t seen = 0;
+      for (const auto& imp : out.imports) {
+        if (imp.kind != ow::external_kind::func) continue;
+        if (seen == target_fidx) {
+          type_idx = imp.type_index;
+          break;
+        }
+        ++seen;
+      }
+    } else {
+      type_idx = out.functions[target_fidx - out_imported_funcs];
+    }
+    const std::uint32_t param_count = static_cast<std::uint32_t>(out.types[type_idx].params.size());
+    const std::uint32_t wrapper_idx = next_func_idx++;
+    out.functions.push_back(type_idx);
+    std::vector<std::uint8_t> expr;
+    expr.push_back(0x10);  // call __wasm_call_ctors
+    ow::append_uleb32(expr, call_ctors_out_idx);
+    for (std::uint32_t p = 0; p < param_count; ++p) {
+      expr.push_back(0x20);  // local.get p
+      ow::append_uleb32(expr, p);
+    }
+    expr.push_back(0x10);  // call original function
+    ow::append_uleb32(expr, target_fidx);
+    expr.push_back(0x0B);  // end
+    out.code.push_back(ow::code_body{{}, std::move(expr)});
+    ctor_export_wrappers.emplace(target_fidx, wrapper_idx);
+    return wrapper_idx;
+  };
+
   std::map<std::string, std::pair<ow::external_kind, std::uint32_t>, std::less<>> exported_map;
   auto add_export = [&](std::string_view name, ow::external_kind kind,
                         std::uint32_t idx) -> std::expected<void, std::string> {
+    if (auto_wrap_ctor_exports && kind == ow::external_kind::func && idx != call_ctors_out_idx) {
+      idx = get_or_make_ctor_wrapper(idx);
+    }
     auto [it, inserted] = exported_map.try_emplace(std::string(name), kind, idx);
     if (!inserted) {
       if (it->second.first != kind || it->second.second != idx)

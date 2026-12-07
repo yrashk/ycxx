@@ -685,6 +685,77 @@ void test_init_funcs() {
     check(actual.size() == 5 && std::ranges::equal(actual, expected_order),
           "__wasm_call_ctors calls ctors in exact ascending priority & stable tie-break order");
   }
+
+  // Automatic WASM_INIT_FUNCS export wrapping when __wasm_call_ctors is not explicitly referenced
+  // or exported (freestanding --no-entry / custom --entry), on both wasm32 and wasm64.
+  for (bool is_64 : {false, true}) {
+    const std::string tag = is_64 ? "wasm64" : "wasm32";
+    ow::module m;
+    m.types.push_back({{}, {}});                                                   // 0: () -> ()
+    m.types.push_back({{ow::val_type::i32(), ow::val_type::i64()}, {ow::val_type::i64()}});  // 1: (i32, i64) -> i64
+    m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                         is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+    // func 0: ctor -> calls helper (func 1)
+    // func 1: helper -> nop
+    // func 2: exported add_fn(i32, i64) -> i64
+    m.functions = {0, 0, 1};
+    bytes ctor_body = {0x10};
+    ow::append_uleb32_padded5(ctor_body, 1);
+    ctor_body.push_back(0x0B);
+    m.code.push_back({{}, std::move(ctor_body)});
+    m.code.push_back({{}, {0x0B}});
+    m.code.push_back({{}, {0x20, 0x01, 0x0B}});  // local.get 1; end
+    m.linking.emplace();
+    m.linking->symbols = {
+        {ow::symbol_kind::function, binding_local, "ctor_fn", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_local, "ctor_helper", 1, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_global | exported, "add_fn", 2, 0, 0, 0, 0},
+    };
+    m.linking->init_funcs = {{65535, 0}};
+    const auto sl = ow::compute_section_layout(m);
+    const auto cl = ow::compute_code_layout(m);
+    m.relocs.push_back({"CODE", *sl.code, {{ow::reloc_type::function_index_leb, cl[0].expr_offset + 1, 1, 0}},
+                        ow::section_slot::after_linking});
+    auto obj = make_obj("auto_ctor_" + tag + ".o", is_64, std::move(m));
+
+    lw::options auto_opts;
+    auto_opts.no_entry = true;
+    auto ar = link_and_decode(std::array{obj}, auto_opts);
+    check(ar.has_value(), "auto-ctor export wrap (" + tag + ") links cleanly");
+    if (ar) {
+      // Defined funcs: ctor_fn (0), ctor_helper (1), add_fn (2), __wasm_call_ctors (3), wrapper (4).
+      check(ar->functions.size() == 5, "auto-ctor (" + tag + ") emits ctor, helper, orig, __wasm_call_ctors, wrapper");
+      const auto* add_exp = find_export(*ar, "add_fn");
+      check(add_exp != nullptr && add_exp->kind == ow::external_kind::func && add_exp->index == 4,
+            "auto-ctor (" + tag + ") points export 'add_fn' to synthesized wrapper");
+      check(find_export(*ar, "__wasm_call_ctors") == nullptr,
+            "auto-ctor (" + tag + ") does not export __wasm_call_ctors");
+      if (add_exp && add_exp->index < ar->code.size()) {
+        // Wrapper body: call 3 (__wasm_call_ctors); local.get 0; local.get 1; call 2 (orig add_fn); end
+        const bytes want = {0x10, 0x03, 0x20, 0x00, 0x20, 0x01, 0x10, 0x02, 0x0B};
+        check(ar->code[add_exp->index].expr == want,
+              "auto-ctor (" + tag + ") wrapper calls __wasm_call_ctors then forwards params to unwrapped target");
+      }
+      if (ar->code.size() > 3) {
+        const bytes want_ctors = {0x10, 0x00, 0x0B};
+        check(ar->code[3].expr == want_ctors,
+              "auto-ctor (" + tag + ") __wasm_call_ctors invokes live ctor_fn");
+      }
+    }
+
+    // Opt-out: explicitly exporting __wasm_call_ctors leaves 'add_fn' unwrapped.
+    lw::options optout_opts;
+    optout_opts.no_entry = true;
+    optout_opts.exports = {"__wasm_call_ctors"};
+    auto or_res = link_and_decode(std::array{obj}, optout_opts);
+    check(or_res.has_value(), "auto-ctor opt-out (" + tag + ") links cleanly");
+    if (or_res) {
+      check(or_res->functions.size() == 4, "auto-ctor opt-out (" + tag + ") emits no export wrapper");
+      const auto* add_exp = find_export(*or_res, "add_fn");
+      check(add_exp != nullptr && add_exp->index == 2,
+            "auto-ctor opt-out (" + tag + ") exports unwrapped add_fn directly");
+    }
+  }
 }
 
 // ============================================================================

@@ -3407,16 +3407,33 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   });
   for (Entity& e : tu.entities) {
     const auto* sa = program.symbol_attrs(e.id);
-    if (!sa) continue;
-    e.used |= sa->used;
+    std::string_view export_name =
+        (sa && !sa->export_name.empty()) ? std::string_view{sa->export_name} : std::string_view{};
+    std::string_view import_module =
+        (sa && !sa->import_module.empty()) ? std::string_view{sa->import_module} : std::string_view{};
+    std::string_view import_name =
+        (sa && !sa->import_name.empty()) ? std::string_view{sa->import_name} : std::string_view{};
+    if (e.is_function && (export_name.empty() || import_module.empty() || import_name.empty())) {
+      int depth = 0;
+      for (EntityId tmpl = world.entities.rec(e.id).templ; tmpl != EntityId::none && depth < 16;
+           ++depth, tmpl = world.entities.rec(tmpl).templ) {
+        if (const auto* tsa = program.symbol_attrs(tmpl)) {
+          if (export_name.empty() && !tsa->export_name.empty()) export_name = tsa->export_name;
+          if (import_module.empty() && !tsa->import_module.empty()) import_module = tsa->import_module;
+          if (import_name.empty() && !tsa->import_name.empty()) import_name = tsa->import_name;
+        }
+      }
+    }
+    if (!sa && export_name.empty() && import_module.empty() && import_name.empty()) continue;
+    if (sa) e.used |= sa->used;
     if (e.is_function) {
       // Match Clang 23: ignore export_name on internal-linkage (static / anon-ns) functions.
-      if (e.linkage == ast::Linkage::external && !e.has_local_binding() && !sa->export_name.empty())
-        e.export_name = sa->export_name;
-      if (!sa->import_module.empty()) e.import_module = sa->import_module;
-      if (!sa->import_name.empty()) e.import_name = sa->import_name;
-      if (sa->constructor_priority) part.constructor_priorities[e.id] = *sa->constructor_priority;
-    } else if (sa->init_priority) {
+      if (e.linkage == ast::Linkage::external && !e.has_local_binding() && !export_name.empty())
+        e.export_name = std::string(export_name);
+      if (!import_module.empty()) e.import_module = std::string(import_module);
+      if (!import_name.empty()) e.import_name = std::string(import_name);
+      if (sa && sa->constructor_priority) part.constructor_priorities[e.id] = *sa->constructor_priority;
+    } else if (sa && sa->init_priority) {
       part.var_init_priorities[e.id] = *sa->init_priority;
     }
   }
