@@ -149,7 +149,7 @@ group = "synchronization"
 status = "partial"
 note = "Binding-team barriers and list-free memory fences."
 issues = [2748, 2828, 2866]
-coverage_tests = ["own/openmp/barrier.run.cpp", "own/openmp/flush-publication.run.cpp"]
+coverage_tests = ["own/openmp/barrier.run.cpp", "own/openmp/flush-publication.run.cpp", "own/openmp/flush-list-publication.run.cpp"]
 
 [[feature]]
 id = "atomics"
