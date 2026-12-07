@@ -2419,8 +2419,8 @@ public:
   // A component `X<args>::` at `j` ahead naming a class template specialization, found by
   // unqualified lookup or in namespace `in` ([temp.names]); `j` moves past the `::`. The arguments
   // are parsed ahead of the tokens being taken. A speculative lookup discards its diagnostics.
-  // A chosen expression retains a constraint failure within a complete argument list and records
-  // where to resume after its `::`.
+  // A chosen expression retains the failure in a complete template-id and records where to
+  // resume after its `::`.
   std::optional<sema::Sema::Scope> template_id_scope(std::optional<sema::Sema::Scope> in, u32& j, bool scope = true,
                                                      bool checked = false, bool* failed_qualifier = nullptr,
                                                      std::optional<u32>* committed_failure = nullptr,
@@ -2493,7 +2493,7 @@ public:
         t = s_->builtin(Builtin::dependent);
       else
         t = tt ? s_->template_param_id(*tt, *args, name_at, pos(), written)
-            : builtin ? s_->builtin_template_id(n, *args, 0)
+            : builtin ? s_->builtin_template_id(n, *args, name_at)
             : dependent_member ? std::optional(s_->dependent_member_template_id(*in->type, n, *args))
                                : type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks,
                                                   deferred_qualified_type_arguments_ != qualified_types, written);
@@ -2505,6 +2505,8 @@ public:
     if (alias_failed && failed_qualifier) *failed_qualifier = true;
     if (alias_failed && selected && committed_failure && scope && (known_qualifier || closed))
       *committed_failure = (known_qualifier ? extent.next : after) + 1;
+    else if (!t && selected && committed_failure && scope && closed && s_->has_error_since(diags))
+      *committed_failure = after + 1;
     const bool probe_failure = args && failed_qualifier && (scope || constrained_alias);
     const bool commit_argument_failure = scope && !args && committed_failure;
     if (!t && closed && (probe_failure || commit_argument_failure)) {
@@ -7359,7 +7361,18 @@ public:
                          /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace);
     if (committed_failure) {
       for (u32 j = 0; j < *committed_failure; ++j) bump();
-      while (is(Tk::identifier) || is(Tk::coloncolon)) bump();
+      // Skip the remaining components without looking them up in the failed scope.
+      // A `<` after the terminal identifier can still begin a relational expression.
+      for (;;) {
+        const bool keyword = accept(Tk::kw_template);
+        if (!accept(Tk::identifier)) break;
+        if (is(Tk::less)) {
+          const auto extent = template_argument_end(0, /*verify_openers=*/true);
+          if (extent.closed && !extent.half && (keyword || kind(extent.next) == Tk::coloncolon))
+            for (u32 j = 0; j < extent.next; ++j) bump();
+        }
+        if (!accept(Tk::coloncolon)) break;
+      }
       return {NodeId::none, begin, pos()};
     }
     // `S::template f<args>`: f names a template ([temp.names]/3).
