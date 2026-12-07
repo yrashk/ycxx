@@ -612,19 +612,56 @@ bool placement_parameters_match(Types& types, const TypeRec& allocation, const T
 
 }  // namespace
 
-auto Sema::matching_placement_deallocation(EntityId allocation, bool array) -> EntityId {
-  // [expr.new]/31 classifies the selected candidate after matching its parameter types.
+auto Sema::matching_placement_deallocation(EntityId allocation, bool array, u32 at) -> EntityId {
   const TypeRec allocating = types().rec(types().canonical(w_->entities.rec(allocation).type));
   const auto name = allocation_name(AllocationFunction::deallocate, array);
-  EntityId found = EntityId::none;
-  for (const ast::DeclSema& d : written_allocation_declarations(ins().names.intern(name))) {
-    const EntityId candidate = d.entity;
-    if (d.kind != ast::DeclKind::function) continue;
-    const TypeRec releasing = types().rec(types().canonical(w_->entities.rec(candidate).type));
-    if (!placement_parameters_match(types(), allocating, releasing) || candidate == found) continue;
-    if (found != EntityId::none) return EntityId::none;  // not unambiguous
-    found = candidate;
+  auto decls = written_allocation_declarations(ins().names.intern(name));
+  std::erase_if(decls, [](const ast::DeclSema& d) { return d.kind != ast::DeclKind::function; });
+  if (decls.empty()) return EntityId::none;
+
+  // [expr.new]/30: replace the templates by their specializations deduced from the
+  // deallocation arguments. Deduction sees the converted placement argument types.
+  const QualType result = builtin(Builtin::void_);
+  auto params = allocating.params;
+  params.front() = types().pointer(result);
+  const auto matches_parameters = [&](QualType type) {
+    return placement_parameters_match(types(), allocating, types().rec(types().canonical(type)));
+  };
+  std::vector<AddressMatch> matches;
+  if (compatibility() == ast::Compatibility::spec) {
+    std::vector<ArgShape> arguments;
+    arguments.reserve(params.size());
+    for (const QualType param : params) {
+      const auto p = types().rec(param);
+      arguments.push_back({types().referee(param), p.kind == TypeKind::reference && !p.rvalue_ref});
+    }
+    Templates t = templates_for_use(at);
+    for (const ast::DeclSema& d : decls) {
+      if (!(d.flags & decl_flag::template_)) {
+        if (matches_parameters(d.type) && constraints_satisfied(d)) matches.push_back({d.entity, d.type, &d});
+      } else if (auto args = t.deduce_call(d, arguments, {})) {
+        // The identical-parameter check precedes associated constraint satisfaction.
+        const auto type = t.specialization_type(d, *args);
+        if (type && matches_parameters(*type) && constraints_satisfied(d, *args))
+          matches.push_back({specialization(d, *args, *type), *type, &d});
+      }
+    }
+  } else {
+    // GCC and Clang deduce against the exact deallocation function type. GCC then orders
+    // the matching functions, while Clang requires a unique match.
+    const auto target = types().function(result, params, allocating.variadic, ast::LangLinkage::cxx,
+                                         Cv::none, ast::RefQual::none, /*noexcept=*/true);
+    const Ex site{NodeId::none, at, at};
+    matches = address_matches(AddressSet{site, false, &decls}, target, compatibility() == ast::Compatibility::gcc);
   }
+  EntityId found = EntityId::none;
+  for (const AddressMatch& match : matches) {
+    if (!matches_parameters(match.type) || match.entity == found) continue;
+    if (found != EntityId::none) return EntityId::none;  // not unambiguous
+    found = match.entity;
+  }
+  if (found != EntityId::none && !unevaluated && w_->entities.rec(found).templ != EntityId::none)
+    demands.push_back({found, ast::Loc{item_, loc_base_ + at}});
   return found;
 }
 
@@ -812,10 +849,11 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (reuses_storage) {
   } else if (placed) {
     deallocation = member_release ? matching_member_deallocation(cls, allocator)
-                                  : matching_placement_deallocation(allocator, false);
+                                  : matching_placement_deallocation(allocator, false, begin);
     if (deallocation != EntityId::none) {
       const auto& function = w_->entities.rec(deallocation);
-      if (usual_deallocation_type(*this, function.type)) {
+      // [basic.stc.dynamic.deallocation]/3: a template specialization is never usual.
+      if (function.templ == EntityId::none && usual_deallocation_type(*this, function.type)) {
         diag(begin, Diag::placement_matches_usual_delete, function.name);
         return fail;
       }

@@ -320,6 +320,10 @@ placement argument and a visible written reserved allocation function.
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+- For a single object, the global cleanup can be a function template. Its template arguments
+  can be deduced or defaulted. Spec mode calls the cleanup when exactly one function matches the
+  placement parameter types and satisfies its constraints
+  ([#2987](https://github.com/yrashk/ycxx/issues/2987)).
 
 ### Class-specific allocation functions
 
