@@ -38,7 +38,7 @@ namespace detail {
 [[noreturn]] inline void ownership_violation([[maybe_unused]] guard_violation reason,
                                             [[maybe_unused]] unsigned long long expected = 0,
                                             [[maybe_unused]] unsigned long long actual = 0) noexcept {
-#if YCXX_POLICIES_HOSTED_DIAGNOSTICS
+#if (YCXX_POLICIES_HOSTED_DIAGNOSTICS) == 1
   report_guard_violation(reason, expected, actual);
 #endif
 #ifdef YCXX_POLICIES_HAS_TRAP

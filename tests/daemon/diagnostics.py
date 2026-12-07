@@ -1282,7 +1282,8 @@ def policy_runtime_mode_reports(env):
         ('YCXX_POLICIES_RUNTIME_CHECKS', 'to enable runtime guards', 'to disable them.'),
         ('YCXX_POLICIES_HOSTED_DIAGNOSTICS', 'to explain hosted guard failures on stderr', 'for trap-only guards.'),
     )
-    common = ['--target=x86_64-pc-linux-gnu', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    common = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-nostdinc',
+              '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
     for macro, enabled, disabled in cases:
         unit = scope / f'{macro.lower()}.cpp'
         unit.write_text(source)
@@ -1349,8 +1350,10 @@ def policy_runtime_mode_reports(env):
         finally:
             assert editor.finish() == 0
 
+        # A valid hosted setting with active guards requires libc. The standalone package tests exercise that mode.
+        repairs = [*common, '-DYCXX_POLICIES_RUNTIME_CHECKS=0'] if macro == 'YCXX_POLICIES_HOSTED_DIAGNOSTICS' else common
         for value in (0, 1):
-            assert env.cxx([*common, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')
+            assert env.cxx([*repairs, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')
 
 
 def editor_snapshot(env):
