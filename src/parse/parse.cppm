@@ -3699,8 +3699,19 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   sema::Sema s(p_->world(), caller.builder(), q, caller.diagnostics(), p_->id(pattern.item), 0);
   s.replaying_type_default = caller.replaying_type_default;
   s.replaying_alias_type_arguments = pattern.call.qualified_type_arguments;
+  const bool member = (alias.flags & sema::decl_flag::member) != 0;
+  if (member) {
+    s.current_class = p_->world().entities.rec(alias.entity).scope;
+    s.template_scopes = p_->enclosing_heads(pattern.item);
+    if (const auto outer = p_->class_args_.find(std::to_underlying(s.current_class)); outer != p_->class_args_.end()) {
+      q.instantiating = s.current_class;
+      s.template_args = outer->second;
+    }
+  }
   s.template_scopes.push_back(p_->world().ins.seqs.elements(alias.template_params));
-  s.template_args = args;
+  if (s.template_args.levels.size() < args.levels.size()) s.template_args.levels.resize(args.levels.size());
+  for (std::size_t i = 0; i < args.levels.size(); ++i)
+    if (!args.levels[i].empty()) s.template_args.levels[i] = args.levels[i];
   // Its lambdas' closure types are this specialization's ([temp.alias]/5), and its generic
   // lambdas are instantiated in it. With dependent arguments they are patterns (#1549).
   s.declaration_part = true;
@@ -3712,6 +3723,8 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   ps.set_questions(q);
   ps.seek(item.begin + pattern.begin);
   ps.namespace_alias_type = pattern.call.class_result;
+  ps.member_alias_type = member;
+  ps.replayed_member_alias_type = member;
   // Substitution stops at an invalid argument before a later argument can instantiate a class.
   ps.substituting_partial_arguments = pattern.call.qualified_type_arguments;
   try {
