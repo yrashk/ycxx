@@ -62,7 +62,8 @@ struct OwnershipVariantFinding {
 struct OwnershipBorrowFinding {
   OwnershipBorrowIssue issue;
   std::string reference;
-  std::optional<ast::u32> declaration;
+  ast::NameId name;
+  std::optional<OwnershipSpan> declaration;
 };
 
 struct OwnershipFinding {
@@ -1487,9 +1488,12 @@ class OwnershipAnalysis {
     if (step.event == Event::unsupported) {
       if (step.borrow_issue != OwnershipBorrowIssue::none) {
         const auto span = step.operation_span.value_or(OwnershipSpan{step.offset, 1});
-        const auto declaration = step.borrow_issue == OwnershipBorrowIssue::self ? std::optional(step.offset) : std::nullopt;
+        std::optional<OwnershipSpan> declaration;
+        if (step.borrow_issue == OwnershipBorrowIssue::self)
+          declaration = OwnershipSpan{step.offset, span.offset > step.offset ? span.offset - step.offset : 1u};
         return OwnershipFinding{.offset = span.offset, .message = {}, .width = std::max(1u, span.width),
-                                .borrow = OwnershipBorrowFinding{step.borrow_issue, description(step.local), declaration}};
+                                .borrow = OwnershipBorrowFinding{step.borrow_issue, description(step.local),
+                                                                 flow_.locals[step.local].name, declaration}};
       }
       OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
       if (step.control != OwnershipControl::none) {
@@ -2634,6 +2638,27 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     return Message{.offset = at ? std::optional(at->offset) : std::nullopt, .text = std::move(text),
                    .where = at ? at->where : "", .source = range(locations, loc, width)};
   };
+  const auto borrow_declaration = [&](const FunctionDef& def, OwnershipSpan declarator, ast::NameId name) {
+    const auto spelling = in.names.spelling(name);
+    auto span = declarator;
+    for (const auto& item : items.items) {
+      if (item.id != in.items.fp(def.item)) continue;
+      const auto start = item.begin + def.body_offset + declarator.offset;
+      const auto end = std::min(start + declarator.width, item.end);
+      std::optional<ast::u32> match;
+      for (auto index = start; index < end; ++index) {
+        const auto& token = region.tokens[index];
+        if (token.kind != lex::Tk::identifier || region.name(token) != spelling) continue;
+        // If more than one token has this spelling (for example inside an attribute),
+        // use the declarator extent instead of guessing which token introduced the name.
+        if (match) return declarator;
+        match = declarator.offset + index - start;
+      }
+      if (match) span = {*match, 1};
+      break;
+    }
+    return span;
+  };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
@@ -2680,9 +2705,11 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       message.code = "policy.ownership.borrow_binding";
       message.help = help;
       message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
-      if (const auto declaration = borrow->declaration)
-        message.notes.push_back(related(locations, {def.item, def.body_offset + *declaration}, 1,
+      if (const auto declaration = borrow->declaration) {
+        const auto span = borrow_declaration(def, *declaration, borrow->name);
+        message.notes.push_back(related(locations, {def.item, def.body_offset + span.offset}, span.width,
                                         "this declares the same reference named in the initializer"));
+      }
       messages.push_back(std::move(message));
       continue;
     }
