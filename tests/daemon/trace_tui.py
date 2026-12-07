@@ -745,12 +745,29 @@ def main(ycxx):
                 start = case.source_range['start']
                 line, column = start['line'] + 1, start['character']
                 marker = '^' + '~' * (len(case.expression) - 1)
+                if case.evidence and not any('\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):
+                    return False
+                if case.related_start:
+                    previous_line, previous_column = case.related_start
+                    note_heading = f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}'
+                    prior_notes = [i for i, row in enumerate(lines) if case.related in row and '\x1b[1;36m' in panes[i]]
+                    if len(prior_notes) != 1:
+                        return False
+                    [previous] = prior_notes
+                    previous_marker = f'| {" " * previous_column}^'
+                    if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']
+                            or previous + 2 >= len(lines) or '\x1b[1;36m' not in panes[previous + 2]):
+                        return False
+                    if case.evidence:
+                        if not lines[previous + 2].startswith(previous_marker):
+                            return False
+                    elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):
+                        return False
                 return ('Build' in lines and '● executed' in lines
                         and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
                         and any(lines[i] == f'{line} | {case.line}'
                                 and lines[i + 1] == f'| {" " * column}{marker}'
                                 and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
-                        and any('\x1b[1;36m' in pane and case.related in pane for pane in panes)
                         and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
 
             check(t.read_until(variant_selection_is_visible, timeout=15),

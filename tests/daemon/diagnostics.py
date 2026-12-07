@@ -255,6 +255,14 @@ class OwnershipVariantCase(NamedTuple):
         line = self.source.splitlines().index(self.line)
         return ownership_source_range(line, self.line.index(self.expression), self.expression)
 
+    @property
+    def related_start(self):
+        if not self.related_line:
+            return None
+        line = self.source.splitlines().index(self.related_line)
+        column = self.related_line.index('choice' if self.evidence else self.expression)
+        return line, column
+
 
 def ownership_variant_cases():
     fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variants.cpp'
@@ -296,6 +304,13 @@ def ownership_variant_cases():
   {close}
     }}''')
     cases.append(taken_case('narrowed-extraction', narrowed, take_on_join, prior_on_this_path))
+    uninitialized_line = '  Choice choice(own::first_t{}, choice.take_first());'
+    uninitialized = valid.replace('  auto choice = must_close ? Choice(own::first_t{}, issue_receipt())\n'
+                                  '                           : Choice(own::second_t{}, issue_permit());', uninitialized_line)
+    cases.append(OwnershipVariantCase('uninitialized-selection', uninitialized, uninitialized_line, 'choice.take_first()',
+        "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'",
+        'the variant may be unavailable on a path to this use', '', '',
+        'initialize the variant on every reaching path before selecting an alternative'))
     return valid, cases
 
 
@@ -1618,15 +1633,16 @@ def policy_variant_selection(env):
         start = case.source_range['start']
         line, column = start['line'], start['character']
         marker = '^' + '~' * (len(case.expression) - 1)
-        previous_line = case.source.splitlines().index(case.related_line)
+        related_start = case.related_start
         assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
         assert f'| {" " * column}{marker}\n' in report and f'help: {case.help}' in report, report
         if case.evidence:
             assert f'note: {case.evidence}' in report, report
-            previous_column = case.related_line.index('choice')
+        if related_start:
+            previous_line, previous_column = related_start
+            assert f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}' in report, report
         else:
-            previous_column = case.related_line.index(case.expression)
-        assert f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}' in report, report
+            assert 'help: guard this use' not in report, report
 
         status, styled = terminal(env, arguments)
         assert status == 1 and f'\x1b[1;31m{marker}'.encode() in styled, styled
@@ -1640,13 +1656,16 @@ def policy_variant_selection(env):
         [finding] = diagnostics(version)
         assert finding['code'] == 'policy.ownership' and finding['range'] == case.source_range, finding
         assert case.headline in finding['message'] and case.help in finding['message'], finding
-        [note] = finding['relatedInformation']
-        assert note['message'] == case.related and note['location']['uri'] == unit.as_uri(), note
-        assert note['location']['range']['start'] == {'line': previous_line, 'character': previous_column}, note
         if case.evidence:
             assert case.evidence in finding['message'], finding
+        if related_start:
+            [note] = finding['relatedInformation']
+            assert note['message'] == case.related and note['location']['uri'] == unit.as_uri(), note
+            assert note['location']['range']['start'] == {'line': previous_line, 'character': previous_column}, note
+            if not case.evidence:
+                assert note['location']['range'] == ownership_source_range(previous_line, previous_column, case.expression), note
         else:
-            assert note['location']['range'] == ownership_source_range(previous_line, previous_column, case.expression), note
+            assert not finding.get('relatedInformation'), finding
 
     editor.change(unit, repaired, len(cases) + 1)
     assert diagnostics(len(cases) + 1) == []

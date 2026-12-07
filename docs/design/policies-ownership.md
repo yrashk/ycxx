@@ -169,8 +169,9 @@ and `holds_second()`. A scoped reference may observe the active alternative. Ext
 ends that alternative's ownership in the variant and transfers it to the destination.
 An active linear alternative must be discharged before scope exit or unwinding.
 When a selection cannot succeed on every path that reaches it, the report names the required
-alternative and can point to an earlier extraction. Guard a selection with the corresponding
-`holds_first()` or `holds_second()` test when the active alternative depends on control flow.
+alternative and can point to an earlier extraction. Initialize the variant on every path before
+using it. When the active alternative depends on control flow, use `holds_first()` or
+`holds_second()` before selecting it.
 
 The variant protocol works in syntax-only checks and checked executables on x86-64 Linux and
 arm64 macOS. YCXX checks the protocol with runtime guards enabled or disabled.

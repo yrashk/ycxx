@@ -2699,12 +2699,16 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         else
           message.notes.push_back({std::string(note)});
       }
-      if (variant->possibly_unavailable)
+      if (variant->possibly_unavailable) {
         message.notes.push_back({"the variant may be unavailable on a path to this use"});
-      message.help = variant->possibly_taken
-          ? "take the active value at most once on each path and handle it as part of that extraction"
-          : std::format("guard this use with '{}()' or handle the active alternative",
-                        requires_first ? "holds_first" : "holds_second");
+        message.help = "initialize the variant on every reaching path before selecting an alternative";
+        if (variant->possibly_taken) message.help += " and take the active value at most once per path";
+      } else if (variant->possibly_taken) {
+        message.help = "take the active value at most once on each path and handle it as part of that extraction";
+      } else {
+        message.help = std::format("guard this use with '{}()' or handle the active alternative",
+                                   requires_first ? "holds_first" : "holds_second");
+      }
     }
     if (const auto previous = finding.previous) {
       const auto note = [&] {
