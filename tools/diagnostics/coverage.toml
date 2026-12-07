@@ -1,5 +1,6 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/pipeline/policy_registry.cppm:274:39 error-result",
     "src/pipeline/policies.cppm:2143:25 policy-finding",
     "src/pipeline/policies.cppm:2148:25 policy-finding",
     "src/lex/diag.cppm:79:3 LexDiag-error",
@@ -4668,3 +4669,143 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "policy.effect_limit_conflict.annotation_unlimited_and_finite"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('unlimited-and-one.cpp'''', '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('unlimited-and-one.cpp'''', '''assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('unlimited-and-one.cpp'''', '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('unlimited-and-one.cpp'''', '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''']
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.annotation_distinct_finite_limits"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('two-finite-limits.cpp'''', '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('two-finite-limits.cpp'''', '''assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('two-finite-limits.cpp'''', '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('two-finite-limits.cpp'''', '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''']
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.activated_policy"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('activated-policy-limits.cpp'''', '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('activated-policy-limits.cpp'''', '''assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('activated-policy-limits.cpp'''', '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('activated-policy-limits.cpp'''', '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''']
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.trusted_annotation"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-annotation-limits.cpp'''', '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-annotation-limits.cpp'''', '''assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-annotation-limits.cpp'''', '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-annotation-limits.cpp'''', '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''']
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.activated_trusted_policy"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-policy-limits.cpp'''', '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''']
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-policy-limits.cpp'''', '''assert editor.diagnostics(unit, 3, f'apply the repair for {case.filename}') == []''']
+surfaces = ["lsp"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-policy-limits.cpp'''', '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''']
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "ca1b008ba6d69f88f00973c818b4dbb24fa45b00"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = ['''conflicting_limit_case('trusted-policy-limits.cpp'''', '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''']
+surfaces = ["interactive"]
