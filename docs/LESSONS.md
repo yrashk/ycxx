@@ -4033,3 +4033,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   handshakes to show that a peer can reach the construct after the selected thread has
   entered and can leave while the selected thread is still executing its body.
   - Learned on #2797.
+
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.

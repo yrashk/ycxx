@@ -312,7 +312,9 @@ with tempfile.TemporaryDirectory() as directory:
           commit(static_cast<Transaction&&>(group.first));
         }
     """, header="transaction.hpp")
-    run(unwind_fields, "-fcheck-policies", "-fsyntax-only", error="may unwind while linear resource 'group.first' is live")
+    stderr = run(unwind_fields, "-fcheck-policies", "-fsyntax-only",
+                 error="this operation can throw while linear resource 'group.first' is still live")
+    assert "note: linear resource 'group.first' is initialized here" in stderr, stderr
 
     nested_parameter = source("nested_owner_parameter", """\
         struct Inner { Transaction owned; };
@@ -457,13 +459,13 @@ with tempfile.TemporaryDirectory() as directory:
               safe(unrelated());
               commit(static_cast<Transaction&&>(tx));
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "this operation can throw while linear resource 'tx' is still live"),
         ("explicit_throw", """\
             void explicit_throw() {
               auto tx = begin();
               throw 1;
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "throwing here can leave linear resource 'tx' live"),
         ("transferred_from", """\
             void transferred_from() {
               auto tx = begin();
@@ -483,3 +485,7 @@ with tempfile.TemporaryDirectory() as directory:
         case = source(name, body, "transaction.hpp")
         run(case, "-fsyntax-only")
         run(case, "-fcheck-policies", "-fsyntax-only", error=diagnostic)
+
+    parameter = source("parameter_exit", "void unfinished(Transaction tx) { return; }\n", "transaction.hpp")
+    stderr = run(parameter, "-fcheck-policies", "-fsyntax-only", error=unclosed.format("tx"))
+    assert "\nnote: linear resource 'tx' enters this function as a live parameter\n" in stderr, stderr

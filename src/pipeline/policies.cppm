@@ -34,6 +34,17 @@ struct OwnershipBody {
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
 enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
+enum class OwnershipExit { none, scope, operation, explicit_throw, destructor };
+
+struct OwnershipSpan {
+  ast::u32 offset;
+  ast::u32 width;
+};
+
+struct OwnershipUnwind {
+  OwnershipSpan span;
+  OwnershipExit kind;
+};
 
 struct OwnershipFinding {
   ast::u32 offset;
@@ -43,6 +54,10 @@ struct OwnershipFinding {
   OwnershipControl control = OwnershipControl::none;
   std::optional<ast::u32> owner_declaration{};
   std::string live_owner{};
+  OwnershipExit exit = OwnershipExit::none;
+  ast::u32 width = 1;
+  std::optional<OwnershipSpan> owner_initialization{};
+  bool owner_parameter = false;
 };
 
 struct OwnershipBodyCheck {
@@ -96,7 +111,7 @@ struct OwnershipFlow {
     std::optional<Borrow> borrow{};
     std::string field{};
     std::optional<TrackedVariant> variant{};
-    std::optional<ast::u32> declaration{};
+    std::optional<OwnershipSpan> initialization{};
   };
 
   struct Step {
@@ -112,6 +127,8 @@ struct OwnershipFlow {
     VariantSide alternative = VariantSide::none;
     VariantSide source_alternative = VariantSide::none;
     OwnershipControl control = OwnershipControl::none;
+    OwnershipExit exit = OwnershipExit::none;
+    ast::u32 width = 1;
   };
 
   std::vector<Local> locals;
@@ -277,7 +294,8 @@ class OwnershipFlowBuilder {
     const auto mode = ownership(type);
     if (const auto* variant = tracked_variant(type); mode != Ownership::ordinary || variant) {
       const auto slot = static_cast<ast::u32>(flow_.locals.size());
-      flow_.locals.push_back({local, mode, false, false, {}, path});
+      flow_.locals.push_back({.name = local, .ownership = mode, .parameter = false, .shared_reference = false,
+                              .field = path, .initialization = OwnershipSpan{initializer.offset(), initializer.width()}});
       has_linear_ = has_linear_ || mode == Ownership::linear;
       if (variant) add_variant(flow_.locals.back(), *variant);
       return FieldSlot{slot, {}};
@@ -1008,7 +1026,7 @@ class OwnershipFlowBuilder {
     if (const auto it = field_slots_.find(var.local); it != field_slots_.end())
       return initialize_fields(node, var.init, it->second, next, context);
     if (local.ownership != Ownership::ordinary || local.variant) {
-      local.declaration = node.offset();
+      local.initialization = OwnershipSpan{node.offset(), node.width()};
       if (var.init.id != ast::NodeId::none) return initialize_owner(var.local, at(node, var.init), next, context);
       return unsupported(node.offset(), "an owner must be initialized by a registered factory or transfer from a named owner");
     }
@@ -1050,7 +1068,7 @@ class OwnershipFlowBuilder {
       return lower_child(node, node.get<ast::Return>().value, end, context);
     }
     if (node.is<ast::Throw>()) {
-      const Point end = add({Event::may_unwind, node.offset()});
+      const Point end = unwind_step({{node.offset(), node.width()}, OwnershipExit::explicit_throw}, Flow::exit);
       return lower_child(node, node.get<ast::Throw>().operand, end, context);
     }
     if (node.is<ast::CondDecl>()) {
@@ -1117,8 +1135,13 @@ class OwnershipFlowBuilder {
     if (node.is<ast::ExpansionStmt>()) return unsupported_control(node, OwnershipControl::expansion);
     if (const auto offset = owner_use(node)) return unsupported(*offset, "this resource use is outside the checked protocol");
     if (has_linear_)
-      if (const auto throwing = throwing_site(node)) return add({Event::may_unwind, *throwing, next});
+      if (const auto throwing = throwing_site(node)) return unwind_step(*throwing, next);
     return next;
+  }
+
+  Point unwind_step(OwnershipUnwind site, Point next) {
+    return add({.event = Event::may_unwind, .offset = site.span.offset, .next = next,
+                .exit = site.kind, .width = site.span.width});
   }
 
   bool nonthrowing_type(QualType type) const {
@@ -1136,7 +1159,7 @@ class OwnershipFlowBuilder {
     return has_linear_ && function != EntityId::none && !nonthrowing(function);
   }
 
-  std::optional<ast::u32> throwing_site(const ast::Red& node) const {
+  std::optional<OwnershipUnwind> throwing_site(const ast::Red& node) const {
     const bool here = ast::dispatch<ast::Nodes>(node.kind(), [&]<class T>(std::type_identity<T>) {
       const auto expr = node.get<T>();
       if constexpr (std::is_same_v<T, ast::Call> || std::is_same_v<T, ast::MemberCall> || std::is_same_v<T, ast::AssignmentCall>)
@@ -1149,10 +1172,14 @@ class OwnershipFlowBuilder {
       else return std::is_same_v<T, ast::Throw> || std::is_same_v<T, ast::NewObject> || std::is_same_v<T, ast::NewArray> ||
                   std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::DeleteArray>;
     });
-    if (here) return node.offset();
-    std::optional<ast::u32> offset;
-    node.for_each_child([&](const ast::Red& child) { if (!offset) offset = throwing_site(child); });
-    return offset;
+    if (here) {
+      const auto kind = node.is<ast::Throw>() ? OwnershipExit::explicit_throw :
+                        node.is<ast::Materialize>() ? OwnershipExit::destructor : OwnershipExit::operation;
+      return OwnershipUnwind{{node.offset(), node.width()}, kind};
+    }
+    std::optional<OwnershipUnwind> site;
+    node.for_each_child([&](const ast::Red& child) { if (!site) site = throwing_site(child); });
+    return site;
   }
 
   const sema::World& world_;
@@ -1319,10 +1346,30 @@ class OwnershipAnalysis {
     return OwnershipFinding{step.offset, description(local) + " may be unavailable"};
   }
 
-  std::optional<OwnershipFinding> may_unwind(ast::u32 offset, const State& state) const {
-    for (ast::u32 i = 0; i < state.size(); ++i)
-      if (live_linear(flow_.locals[i], state[i]))
-        return OwnershipFinding{offset, "operation may unwind while " + description(i) + " is live"};
+  OwnershipFinding unfinished(OwnershipSpan span, OwnershipExit exit, ast::u32 local, std::string message) const {
+    const auto& owner = flow_.locals[local];
+    return {.offset = span.offset, .message = std::move(message), .live_owner = description(local),
+            .exit = exit, .width = std::max(1u, span.width), .owner_initialization = owner.initialization,
+            .owner_parameter = owner.parameter};
+  }
+
+  std::optional<OwnershipFinding> may_unwind(OwnershipUnwind site, const State& state,
+                                             std::string_view destroyed = {}) const {
+    for (ast::u32 i = 0; i < state.size(); ++i) {
+      if (!live_linear(flow_.locals[i], state[i])) continue;
+      auto owner = description(i);
+      if (flow_.locals[i].variant) owner = "a linear alternative of " + owner;
+      std::string message;
+      if (site.kind == OwnershipExit::explicit_throw)
+        message = std::format("throwing here can leave {} live", owner);
+      else if (site.kind == OwnershipExit::destructor && !destroyed.empty())
+        message = std::format("destroying '{}' can throw while {} is still live", destroyed, owner);
+      else if (site.kind == OwnershipExit::destructor)
+        message = std::format("a destructor can throw while {} is still live", owner);
+      else
+        message = std::format("this operation can throw while {} is still live", owner);
+      return unfinished(site.span, site.kind, i, std::move(message));
+    }
     return std::nullopt;
   }
 
@@ -1345,7 +1392,7 @@ class OwnershipAnalysis {
           if (local.shared_reference || (local.ownership == Ownership::ordinary && !local.variant) ||
               !(state[i].possible & (live | first | second))) continue;
           finding.live_owner = description(i);
-          finding.owner_declaration = local.declaration;
+          if (local.initialization && local.field.empty()) finding.owner_declaration = local.initialization->offset;
           break;
         }
       }
@@ -1357,7 +1404,7 @@ class OwnershipAnalysis {
       return std::nullopt;
     }
     if (step.event == Event::branch) return std::nullopt;
-    if (step.event == Event::may_unwind) return may_unwind(step.offset, state);
+    if (step.event == Event::may_unwind) return may_unwind({{step.offset, step.width}, step.exit}, state);
     auto& slot = state[step.local];
     switch (step.event) {
     case Event::borrow: {
@@ -1387,9 +1434,11 @@ class OwnershipAnalysis {
     case Event::leave:
       if (auto problem = require_unborrowed(point, step.local, state)) return problem;
       if (live_linear(flow_.locals[step.local], slot))
-        return OwnershipFinding{step.offset, description(step.local) + " may leave its scope without being consumed or transferred"};
+        return unfinished({step.offset, 1}, OwnershipExit::scope, step.local,
+                          description(step.local) + " may leave its scope without being consumed or transferred");
       if (step.throwing_destructor && (slot.possible & live))
-        if (auto problem = may_unwind(step.offset, state)) return problem;
+        if (auto problem = may_unwind({{step.offset, 1}, OwnershipExit::destructor}, state,
+                                     in_.names.spelling(flow_.locals[step.local].name))) return problem;
       slot = {absent};
       break;
     default: break;
@@ -2492,7 +2541,8 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       break;
     }
     auto message = construct.empty()
-        ? body_message(def, finding.offset, width(finding.offset), finding.message)
+        ? body_message(def, finding.offset, finding.exit == OwnershipExit::none ? width(finding.offset) : finding.width,
+                       finding.message)
         : body_message(def, finding.offset, control_width,
                        std::format("ownership checking cannot verify resource lifetimes across {}", construct));
     message.code = "policy.ownership";
@@ -2506,6 +2556,33 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
           message.notes.push_back({std::move(text)});
       }
       message.help = control_help;
+    }
+    if (finding.exit != OwnershipExit::none) {
+      if (finding.owner_initialization) {
+        const auto origin = *finding.owner_initialization;
+        message.notes.push_back(related(locations, {def.item, def.body_offset + origin.offset}, std::max(1u, origin.width),
+                                        std::format("{} is initialized here", finding.live_owner)));
+      } else if (finding.owner_parameter) {
+        message.notes.push_back({std::format("{} enters this function as a live parameter", finding.live_owner)});
+      }
+      switch (finding.exit) {
+      case OwnershipExit::none: break;
+      case OwnershipExit::scope:
+        message.help = "consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope";
+        break;
+      case OwnershipExit::operation:
+        message.clause = "except.spec";
+        message.help = "move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation";
+        break;
+      case OwnershipExit::explicit_throw:
+        message.clause = "except.throw";
+        message.help = "consume the resource or transfer its obligation to a surviving owner before throwing";
+        break;
+      case OwnershipExit::destructor:
+        message.clause = "except.spec";
+        message.help = "end the object's lifetime before acquiring or after consuming the resource, or use a non-throwing destructor";
+        break;
+      }
     }
     if (const auto previous = finding.previous) {
       const auto note = [&] {

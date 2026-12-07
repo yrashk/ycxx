@@ -60,9 +60,14 @@ overload, candidate notes can explain the relevant deduction, conversion, or con
 ## Read YCXX Policies reports
 
 With `-fcheck-policies`, an ownership report can point to the earlier consumption that explains
-why a resource may already be gone. An effect report can name the effect and say how many uses
-the contract allows per call. If a called function supplies no finite limit, the report can show
-both the caller's limit and the callee's declaration.
+why a resource may already be gone. When a return or exception can leave a linear obligation
+unfinished, the report points to the exit or throwing operation and shows where the resource
+was initialized. Consume or transfer the resource before leaving the scope. Move fallible work
+before acquisition or after consumption when its ordering permits it.
+
+An effect report can name the effect and say how many uses the contract allows per call. If a
+called function supplies no finite limit, the report can show both the caller's limit and the
+callee's declaration.
 
 ```text
 missing-limit.cpp:3:10: error: contract allows at most 1 use of effect 'Send' per call, but 'send' declares no limit for this effect

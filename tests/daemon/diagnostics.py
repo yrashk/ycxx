@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from lsp import Editor
 from process import Env
@@ -59,6 +60,97 @@ OWNERSHIP_CONTROL_CASES = (
 def ownership_control_source(statement):
     return ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
             'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
+
+
+class OwnershipExitCase(NamedTuple):
+    name: str
+    body: str
+    line: str
+    span: str
+    headline: str
+    help: str
+    repair: tuple[str, str]
+    clause: str = ''
+
+    @property
+    def source(self):
+        return '#include "transaction.hpp"\nusing namespace ycxx_affine;\n' + self.body
+
+    @property
+    def source_range(self):
+        line = self.source.splitlines().index(self.line)
+        column = self.line.index(self.span)
+        return ownership_source_range(line, column, self.span)
+
+
+OWNERSHIP_INITIALIZATION = 'auto tx = begin()'
+OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
+OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
+OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
+OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
+                             'or use a non-throwing destructor')
+OWNERSHIP_EXIT_CASES = (
+    OwnershipExitCase('early-return', '''\
+void finish(bool cancel) {
+  auto tx = begin();
+  if (cancel) return;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  if (cancel) return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('if (cancel) return;', 'if (cancel) { rollback(static_cast<Transaction&&>(tx)); return; }')),
+    OwnershipExitCase('fallthrough', '''\
+void finish(bool success) {
+  auto tx = begin();
+  if (success) commit(static_cast<Transaction&&>(tx));
+}
+''', '}', '}', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('  if (success) commit(static_cast<Transaction&&>(tx));',
+         '  if (success) commit(static_cast<Transaction&&>(tx));\n  else rollback(static_cast<Transaction&&>(tx));')),
+    OwnershipExitCase('throwing-call', '''\
+int measure();
+void record(int) noexcept;
+void finish() {
+  auto tx = begin();
+  record(measure());
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  record(measure());', 'measure()', "this operation can throw while linear resource 'tx' is still live",
+        'move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation',
+        ('  auto tx = begin();\n  record(measure());', '  record(measure());\n  auto tx = begin();'), 'except.spec'),
+    OwnershipExitCase('throw-expression', '''\
+void finish() {
+  auto tx = begin();
+  throw 42;
+}
+''', '  throw 42;', 'throw 42', "throwing here can leave linear resource 'tx' live",
+        'consume the resource or transfer its obligation to a surviving owner before throwing',
+        ('  throw 42;', '  rollback(static_cast<Transaction&&>(tx));\n  throw 42;'), 'except.throw'),
+    OwnershipExitCase('scope-cleanup', '''\
+struct Audit { ~Audit() noexcept(false); };
+void finish() {
+  auto tx = begin();
+  {
+    Audit marker;
+  }
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  }', '}', "destroying 'marker' can throw while linear resource 'tx' is still live", OWNERSHIP_DESTRUCTOR_HELP,
+        ('  {\n    Audit marker;\n  }\n  commit(static_cast<Transaction&&>(tx));',
+         '  commit(static_cast<Transaction&&>(tx));\n  {\n    Audit marker;\n  }'), 'except.spec'),
+    OwnershipExitCase('temporary-cleanup', '''\
+struct Audit { ~Audit() noexcept(false); };
+void finish() {
+  auto tx = begin();
+  Audit{};
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  Audit{};', 'Audit{}', "a destructor can throw while linear resource 'tx' is still live", OWNERSHIP_DESTRUCTOR_HELP,
+        ('  auto tx = begin();\n  Audit{};', '  Audit{};\n  auto tx = begin();'), 'except.spec'),
+)
+
+
+def ownership_source_range(line, column, span):
+    return {'start': {'line': line, 'character': column}, 'end': {'line': line, 'character': column + len(span)}}
 
 
 POLICY_BUDGET = '''\
@@ -1127,6 +1219,61 @@ def policy_ownership_control(env):
             assert b'note:' not in report, report
 
 
+def policy_ownership_exit(env):
+    scope = env.scope.resolve()
+    unit = scope / 'linear-ownership.cpp'
+    arguments = ['-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS, unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *arguments],
+    }]))
+    editor = Editor(env, scope)
+
+    def diagnostics(version):
+        return editor.diagnostics(unit, version, f'linear ownership diagnostic at version {version}')
+
+    for index, case in enumerate(OWNERSHIP_EXIT_CASES):
+        version = 2 * index + 1
+        unit.write_text(case.source)
+        start = case.source_range['start']
+        line, column = start['line'], start['character']
+        owner_line = case.source.splitlines().index(f'  {OWNERSHIP_INITIALIZATION};')
+        status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
+        assert status == 1, stderr
+        [build] = [event for event in map(json.loads, stderr.splitlines())
+                   if event.get('kind') == 'Build' and event.get('errors')]
+        report = build['errors']
+        marker = '^' + '~' * (len(case.span) - 1)
+        owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+        assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
+        assert f'| {" " * column}{marker}\n' in report, report
+        assert f'{unit.name}:{owner_line + 1}:3: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'|   {owner_marker}\n' in report and f'help: {case.help}' in report, report
+        assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
+        assert '\x1b' not in report, report
+        status, colored = terminal(env, arguments)
+        assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
+        assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+
+        if index == 0:
+            editor.open(unit, case.source)
+        else:
+            editor.change(unit, case.source, version)
+        [finding] = diagnostics(version)
+        assert finding['code'] == 'policy.ownership' and case.headline in finding['message'], finding
+        assert case.help in finding['message'] and finding['range'] == case.source_range, finding
+        [note] = finding['relatedInformation']
+        assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, 2, OWNERSHIP_INITIALIZATION),
+        }, note
+
+        repaired = case.source.replace(*case.repair)
+        assert repaired != case.source
+        editor.change(unit, repaired, version + 1)
+        assert diagnostics(version + 1) == []
+    assert editor.finish() == 0
+
+
 def policy_budget_missing_limit(env):
     scope = env.scope.resolve()
     unit = scope / 'missing-limit.cpp'
@@ -1643,6 +1790,7 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_ownership_control(env)
+            policy_ownership_exit(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
