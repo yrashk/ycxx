@@ -1320,6 +1320,89 @@ def floating_literal_reports(env):
     assert editor.finish() == 0
 
 
+def portable_variant_transfer_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    include = scope / 'include'
+    shutil.copytree(POLICIES_INCLUDE, include)
+    header = include / 'ycxx' / 'ownership' / 'variant.hpp'
+    declarations = header.read_text()
+    fixture = Path(__file__).resolve().parents[1] / 'unit' / 'pipeline' / 'policies_variant_transfer.cpp'
+    source = fixture.read_text()
+    cases = (
+        ('first', 'destructor', 'the first alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('first', 'transfer', 'constructing the first alternative of a YCXX Policies variant from an rvalue may throw'),
+        ('second', 'destructor', 'the second alternative of a YCXX Policies variant has a destructor that may throw'),
+        ('second', 'transfer', 'constructing the second alternative of a YCXX Policies variant from an rvalue may throw'),
+    )
+    for side, operation, explanation in cases:
+        unit = scope / f'{side}-throwing-{operation}.cpp'
+        unit.write_text(source)
+        flags = ['-ffreestanding', '-I', str(include), '-fsyntax-only', '-DSELECT_' + side.upper() + '=1',
+                 '-DTHROWING_' + operation.upper() + '=1', unit.name]
+        (scope / 'compile_commands.json').write_text(json.dumps([{
+            'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+        }]))
+        message = f'static assertion failed: {explanation}'
+        [line] = [index for index, text in enumerate(declarations.splitlines()) if explanation in text]
+        assertion = declarations.splitlines()[line - 1]
+        column = assertion.index('static_assert')
+        marker = '     | ' + ' ' * column + '^' + '~' * (len('static_assert') - 1)
+        status, _, report = env.cxx(flags, scope, env.cold)
+        assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+        assert report.count(b': error:') == 1 and f'variant.hpp:{line}:{column + 1}: error: {message}'.encode() in report, report
+        assert assertion.encode() in report and marker.encode() in report, report
+        status, styled = terminal(env, flags)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m^~~~~~~~~~~~~' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+        for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+            status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+            records = [json.loads(row) for row in stderr.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
+            if owner == 'Build':
+                assert origin['outcome'] == 'reused', origin
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(header, declarations)
+            editor.open(unit, source)
+            published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                    and packet['params']['uri'] == header.as_uri()
+                                    and any(item['message'] == message for item in packet['params']['diagnostics']),
+                                    f'the portable variant reports the throwing {operation}')
+            assert published is not None
+            [error] = published['params']['diagnostics']
+            assert error['message'] == message and error['severity'] == 1, error
+            assert error['range'] == {'start': {'line': line - 1, 'character': column},
+                                      'end': {'line': line - 1, 'character': column + len('static_assert')}}, error
+        finally:
+            assert editor.finish() == 0
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+                    command=['cxx', '--trace-engine=interactive', *flags])
+
+        def shows_transfer_error(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            primary = [row for row in pane if '\x1b[1;31m' in row]
+            return (message in ' '.join(row.strip() for row in plain_lines(primary))
+                    and any(assertion.strip() in row for row in plain_lines(pane))
+                    and any(marker.strip() in row for row in plain_lines(primary)))
+
+        try:
+            assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(shows_transfer_error, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
 def policy_budget(env):
     scope = env.scope.resolve()
     unit = scope / 'budget.cpp'
@@ -2055,6 +2138,7 @@ def main():
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
             policy_runtime_budget_constraint(env)
+            portable_variant_transfer_reports(env)
             primary_once_warning(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
