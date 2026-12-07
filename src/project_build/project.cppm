@@ -1087,7 +1087,7 @@ std::string action_signal(int number) {
 
 pipeline::Message action_failure(const fs::path& cwd, std::string_view target, std::string_view kind,
                                  std::string_view name, const Action& action, const ActionResult& result,
-                                 std::optional<Fp128> manifest = std::nullopt, bool trace = false) {
+                                 std::optional<Fp128> manifest = std::nullopt, bool clip_stderr = false) {
   std::string_view role = "action";
   if (kind == "ExternalAction") role = "generator";
   else if (kind == "RuleWitness") role = "witness";
@@ -1143,19 +1143,77 @@ pipeline::Message action_failure(const fs::path& cwd, std::string_view target, s
         message.text = std::format("{} was terminated by {}", subject, action_signal(result.exit_status - 128));
         stderr_text = result.err;
         break;
-      case timed_out: message.text = subject + " timed out"; break;
+      case timed_out:
+        message.text = subject + " timed out";
+        break;
       case cancelled: message.text = subject + " was cancelled"; break;
       case setup_failed: message.text = std::format("{} could not run: {}", subject, result.err); break;
       case output_failed: message.text = std::format("{} could not capture tool output: {}", subject, result.err); break;
     }
   }
   message.notes.push_back({std::format("tool {:?} for build target {:?}", action.tool, target)});
+  if (result.stderr_preview) stderr_text = result.stderr_preview->text;
   const auto last = stderr_text.find_last_not_of("\r\n");
   if (last != std::string_view::npos) {
     stderr_text = stderr_text.substr(0, last + 1);
-    const bool clipped = trace && stderr_text.size() > 4096;
-    message.notes.push_back({std::format("tool stderr: {:?}{}", clipped ? stderr_text.substr(0, 4096) : stderr_text,
-                                         clipped ? " (truncated for the trace)" : "")});
+    const bool clipped = clip_stderr && stderr_text.size() > action_stderr_preview_limit;
+    const auto shown = clipped ? stderr_text.substr(0, action_stderr_preview_limit) : stderr_text;
+    const bool truncated = clipped || (result.stderr_preview && result.stderr_preview->truncated);
+    message.notes.push_back({truncated ? std::format("tool stderr: {:?} (truncated after {} bytes)", shown, action_stderr_preview_limit)
+                                       : std::format("tool stderr: {:?}", shown)});
+  }
+  return message;
+}
+
+struct WitnessDiagnostic {
+  pipeline::Message message;
+  std::optional<engine::TraceEvent> event = std::nullopt;
+
+  void finish_trace(engine::Tracer* tracer, bool current) {
+    if (!event) return;
+    if (current) {
+      message.append_trace_error(event->errors, tracer);
+      if (const auto& source = message.source)
+        event->span = {source->file, source->first.line, source->first.column, source->end.line, source->end.column};
+    } else {
+      event->outcome = engine::Outcome::stopped;
+    }
+    tracer->event(std::move(*event));
+    event.reset();
+  }
+};
+
+struct WitnessActionReport {
+  std::string_view rule;
+  std::optional<Fp128> manifest;
+  std::optional<WitnessDiagnostic> diagnostic = std::nullopt;
+};
+
+pipeline::Message witness_failure(const fs::path& cwd, std::string_view target, std::string_view label,
+                                  const Action& action, const ActionResult& result,
+                                  std::chrono::milliseconds deadline, const WitnessActionReport& witness) {
+  auto message = action_failure(cwd, target, "RuleWitness", label, action, result, std::nullopt, true);
+  message.text = diagnostics::display_diagnostic_text(message.text);
+  if (result.completion == ActionCompletion::timed_out) {
+    const auto seconds = std::chrono::duration<double>(deadline).count();
+    message.text = std::format("witness '{}' did not finish within {} seconds",
+                               diagnostics::display_diagnostic_text(label), seconds);
+    message.code = "build.witness_timeout";
+    message.help = "run the witness tool with its declared inputs and make it finish within the deadline";
+  } else if (result.completion == ActionCompletion::signalled) {
+    message.help = "run the witness tool with its declared inputs to reproduce the signal";
+  }
+
+  if (!witness.manifest) return message;
+  const auto bytes = workspace_manifest(cwd);
+  if (!bytes || fingerprint128(*bytes) != *witness.manifest) return message;
+  const auto manifest = parse_manifest(*bytes);
+  if (!manifest) return message;
+  const auto declaration = std::ranges::find(manifest->targets, witness.rule, &TargetDecl::name);
+  if (declaration == manifest->targets.end()) return message;
+  if (auto source = manifest_diagnostic_source(*bytes, declaration->name_range)) {
+    message.where = std::format("{}:{}:{}", source->file, source->first.line, source->first.column);
+    message.source = std::move(source);
   }
   return message;
 }
@@ -1231,8 +1289,13 @@ using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, Ru
     std::function_ref<bool()>, std::optional<Fp128>)>;
 using RunRulePackage = std::function<std::expected<RulePackageBuild, RuleActionFailure>(
     const RulePackageRef&, const RulePackagePlan&, Fp128, std::function_ref<bool()>)>;
-using RunRuleWitness = std::function<std::expected<WitnessEvidence, std::string>(
-    std::string_view, const GeneratorPlan&, Fp128, std::function_ref<bool()>)>;
+struct WitnessFailure {
+  std::string text;
+  std::optional<WitnessDiagnostic> diagnostic = std::nullopt;
+};
+
+using RunRuleWitness = std::function<std::expected<WitnessEvidence, WitnessFailure>(
+    std::string_view, const GeneratorPlan&, Fp128, WitnessActionReport, std::function_ref<bool()>)>;
 struct BuiltHostTools {
   std::vector<Artifact> images;
   std::vector<HostFileObservation> files;
@@ -1536,7 +1599,7 @@ std::expected<void, RuleActionFailure> prepare_project(
     const AdmitRuleValue& admit_value, const UseRuleCompiler& use_compiler,
     const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded,
     std::optional<UnknownManifestField>& planning_diagnostic, std::optional<ManifestParseEvidence>& syntax,
-    std::optional<pipeline::Message>& planning_error) {
+    std::optional<pipeline::Message>& planning_error, std::optional<WitnessDiagnostic>& execution_error) {
   const auto native_triple = prepared.native_triple;
   std::vector<RuleDemand> deferred;
   std::optional<RuleDemand> next;
@@ -1793,8 +1856,11 @@ std::expected<void, RuleActionFailure> prepare_project(
         }
       };
       if (!current_witness()) return staging_failure(changed_witness().error());
-      auto evidence = run_witness(label, invocation, witness_action, current_witness);
-      if (!evidence) return staging_failure(std::move(evidence.error()));
+      auto evidence = run_witness(label, invocation, witness_action, {demand.target, prepared.manifest}, current_witness);
+      if (!evidence) {
+        if (evidence.error().diagnostic) execution_error = std::move(evidence.error().diagnostic);
+        return staging_failure(std::move(evidence.error().text));
+      }
       observation->request.witness = RuleWitnessReport{
           field, evidence->exit_status, std::move(evidence->out), std::move(evidence->err), plan.schema};
       const auto classification_key = observation_key(*observation, toolchain.executable_build);
@@ -2337,7 +2403,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
                               std::optional<Fp128> manifest = std::nullopt,
                               std::chrono::milliseconds timeout = {},
                               std::optional<std::size_t> log_limit = std::nullopt,
-                              std::optional<fs::path> prepared_directory = std::nullopt) -> ActionResult {
+                              std::optional<fs::path> prepared_directory = std::nullopt,
+                              WitnessActionReport* witness = nullptr) -> ActionResult {
     engine::TraceEvent event;
     if (tracer) {
       event.id = session_.db().reserve_trace_id();
@@ -2347,9 +2414,12 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       if (tracer->starts()) tracer->started(event);
     }
     const auto trace_result = [&](const ActionResult& result) {
+      if (witness && result.completion != ActionCompletion::exited && result.completion != ActionCompletion::cancelled)
+        witness->diagnostic.emplace(witness_failure(cwd, target, label, action, result, timeout, *witness));
       if (!tracer) return;
       const bool witness_exit = kind == "RuleWitness" && result.completion == ActionCompletion::exited;
       event.outcome = result.exit_status == 0 || witness_exit ? engine::Outcome::executed : engine::Outcome::failed;
+      if (witness && result.completion == ActionCompletion::cancelled) event.outcome = engine::Outcome::stopped;
       event.end = std::chrono::steady_clock::now();
       if (tracer->values()) {
         if (witness_exit) event.value = std::format("exit status {}", result.exit_status);
@@ -2361,6 +2431,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         }
       }
       if (event.outcome == engine::Outcome::failed) {
+        if (witness && witness->diagnostic) {
+          // The caller must revalidate the attempt before this becomes a trace error.
+          witness->diagnostic->event = std::move(event);
+          return;
+        }
         const auto message = action_failure(cwd, target, kind, label, action, result, manifest, true);
         message.append_trace_error(event.errors, tracer);
         if (const auto& source = message.source)
@@ -2392,12 +2467,12 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     ++report.actions_executed;
     phase(BuildPhase::running_tools);
     tick();
-    auto result = execute(action, inputs, *scratch, stop.get_token(), log_limit);
+    auto result = execute(action, inputs, *scratch, stop.get_token(), log_limit, witness != nullptr);
     monitor.request_stop();
     monitor.join();
     if (timed_out && result.completion == ActionCompletion::cancelled) {
       result.completion = ActionCompletion::timed_out;
-      result.err = kind == "RuleWitness" ? "witness timed out" : "compiler capability probe timed out";
+      if (!witness) result.err = "compiler capability probe timed out";
     }
     trace_result(result);
     tick();
@@ -2439,21 +2514,26 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     return std::move(result.outputs);
   };
   const RunRuleWitness run_witness = [&](std::string_view label, const GeneratorPlan& plan, Fp128 id,
+                                         WitnessActionReport witness,
                                          std::function_ref<bool()> still_current)
-      -> std::expected<WitnessEvidence, std::string> {
+      -> std::expected<WitnessEvidence, WitnessFailure> {
     const auto known = session_.run<RuleWitnessResult>(id, poll, nullptr, tracer);
-    if (!known || cancelled()) return std::unexpected("build cancelled");
+    if (!known || cancelled()) return std::unexpected(WitnessFailure{"build cancelled"});
     if (*known) return **known;
     auto result = run_action("RuleWitness", label, plan.action, plan.inputs, std::nullopt, std::chrono::seconds(10),
-                             rule_witness_stream_limit);
-    if (cancelled()) return std::unexpected("build cancelled");
-    if (!still_current()) {
+                             rule_witness_stream_limit, std::nullopt, &witness);
+    const bool request_cancelled = cancelled();
+    if (request_cancelled || !still_current()) {
+      if (witness.diagnostic) witness.diagnostic->finish_trace(tracer, false);
+      if (request_cancelled) return std::unexpected(WitnessFailure{"build cancelled"});
       superseded = true;
-      return std::unexpected(std::format("witness '{}' changed during execution", label));
+      return std::unexpected(WitnessFailure{std::format("witness '{}' changed during execution", label)});
     }
+    if (witness.diagnostic)
+      return std::unexpected(WitnessFailure{witness.diagnostic->message.text, std::move(witness.diagnostic)});
     if (result.completion != ActionCompletion::exited)
-      return std::unexpected(std::format("witness '{}': {}", label,
-          result.err.empty() ? std::format("did not exit normally (status {})", result.exit_status) : result.err));
+      return std::unexpected(WitnessFailure{std::format("witness '{}': {}", label,
+          result.err.empty() ? std::format("did not exit normally (status {})", result.exit_status) : result.err)});
     WitnessEvidence evidence{result.exit_status, std::move(result.out), std::move(result.err)};
     apply(AdmitRuleInput<RuleWitnessReceipt>{id, evidence});
     return evidence;
@@ -2767,12 +2847,17 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     std::optional<UnknownManifestField> planning_diagnostic;
     std::optional<ManifestParseEvidence> syntax;
     std::optional<pipeline::Message> planning_error;
+    std::optional<WitnessDiagnostic> execution_error;
     auto prepared = prepare_project(cwd, target, toolchain, run_rule, run_package, run_witness, build_host_tools,
                                     receipt, admit_value,
                                     use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic,
-                                    syntax, planning_error);
-    if (cancelled()) return fail("build cancelled");
-    if (superseded || !current_rules(cwd, toolchain, planned)) continue;
+                                    syntax, planning_error, execution_error);
+    const bool request_cancelled = cancelled();
+    if (request_cancelled || superseded || !current_rules(cwd, toolchain, planned)) {
+      if (execution_error) execution_error->finish_trace(tracer, false);
+      if (request_cancelled) return fail("build cancelled");
+      continue;
+    }
     write_rule_snapshot(cwd, target, planned.rules, native_triple);
     if (watch) {
       report.watch_stamp =
@@ -2795,6 +2880,12 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         }
         report.status = 1;
         report.execution_diagnostic = std::move(*action);
+        return report;
+      }
+      if (execution_error) {
+        execution_error->finish_trace(tracer, true);
+        report.status = 1;
+        report.execution_diagnostic = std::move(execution_error->message);
         return report;
       }
       const bool plan_rejected = syntax || planning_error;
