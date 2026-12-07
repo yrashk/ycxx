@@ -4299,3 +4299,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   iteration. A published scheduler-sensitive witness can pass or fail on the same
   reference runtime without an implementation change.
   - Learned on #2912.
+
+- **Keep Pages rendering when an optional artifact download fails.** The
+  checked-in coverage inventory can render while a demo recording or playground
+  image is unavailable. Test a failed transfer followed by a successful one and
+  verify that the partial archive is removed. [#3340](https://github.com/yrashk/ycxx/issues/3340)
