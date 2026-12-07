@@ -1977,16 +1977,19 @@ def policy_deleted_constructor_reports(env):
         flags = [*options, f'-DYCXX_POLICIES_RUNTIME_CHECKS={checks}', unit.name]
         status, out, stderr = env.cxx(flags, scope, env.daemon)
         report = stderr.decode()
-        assert status == 1 and not out and report.count('error: constructing ') == len(cases), report
-        for name, header, signature, expression in cases:
+        errors = list(re.finditer(rf'^{re.escape(unit.name)}:(\d+):(\d+): error: constructing ', report, re.M))
+        assert status == 1 and not out and len(errors) == report.count('error:') == len(cases), report
+        boundaries = [error.start() for error in errors[1:]] + [len(report)]
+        for (name, header, signature, expression), error, end in zip(cases, errors, boundaries):
             [(line, statement)] = [(line, text) for line, text in enumerate(source.splitlines(), 1)
                                    if text.startswith(f'void {name}(')]
             column = statement.rindex(expression) + 1
             declared, declared_line, declared_column = declaration_of(header, signature)
             note = selection(name.partition('_')[0])
-            assert f'{unit.name}:{line}:{column}: error:' in report, report
-            assert '| ' + ' ' * (column - 1) + '^' + '~' * (len(expression) - 1) + '\n' in report, report
-            assert f'{declared}:{declared_line}:{declared_column}: note: {note}' in report, report
+            diagnostic = report[error.start():end]
+            assert (int(error[1]), int(error[2])) == (line, column), diagnostic
+            assert '| ' + ' ' * (column - 1) + '^' + '~' * (len(expression) - 1) + '\n' in diagnostic, diagnostic
+            assert f'{declared}:{declared_line}:{declared_column}: note: {note}' in diagnostic, diagnostic
         assert env.cxx([*flags[:-1], '-DSHARE_OR_TRANSFER', unit.name], scope, env.daemon) == (0, b'', b'')
 
     # A single operation keeps both source excerpts visible in the selected trace pane.
