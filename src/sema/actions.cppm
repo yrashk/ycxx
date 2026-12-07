@@ -3157,10 +3157,14 @@ public:
                bool extend_reference = false);
 
   Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
-    // An elided class prvalue may already wrap another conversion. Keep every enclosing
-    // list's displacement to the original operation, rather than placing its node at `begin`.
-    if (result.ok() && types().is_class(result.type()) && result.begin > begin && result.end < end)
-      return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    // An elided constructor may already wrap another conversion. Keep every enclosing list's
+    // displacement to that original constructor.
+    if (result.begin > begin && result.end < end) {
+      Ex inner = result;
+      while (auto group = as<ast::Paren>(inner)) inner.id = group->operand.id;
+      if (as<ast::CtorCall>(inner))
+        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    }
     if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin && result.end == end) {
       // A constructor of the entire list also includes the written type name. Only change the
       // diagnostic range on its existing demand, keeping its semantic point of instantiation.
