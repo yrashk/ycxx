@@ -8937,10 +8937,10 @@ public:
   NodeId openmp_value_operand(NodeId id);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
-  ast::SeqId<u32> openmp_shared(NodeId root, u32 offset, std::optional<u32> first_local,
-                                std::optional<OpenMpLoopLocals> loop = std::nullopt,
-                                std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
-                                std::optional<NameId> critical = std::nullopt);
+  std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
+                                   std::optional<OpenMpLoopLocals> loop = std::nullopt,
+                                   std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
+                                   std::optional<NameId> critical = std::nullopt);
   bool openmp_has_structured_body(NodeId root);
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
@@ -8954,6 +8954,7 @@ public:
     u32 threads = 0;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
+    std::vector<u32> firstprivate_locals;
   };
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);

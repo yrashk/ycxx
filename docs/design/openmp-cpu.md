@@ -226,6 +226,15 @@ indeterminate and the original object remains accessible after the region.
 [Shared clause](https://www.openmp.org/spec-html/6.1/openmpsu58.html) ·
 [Private clause](https://www.openmp.org/spec-html/6.1/openmpsu59.html)
 
+[#2826](https://github.com/yrashk/ycxx/issues/2826) accepts automatic `int`, `float`, and
+`double` objects in `firstprivate` on standalone `parallel`. The encountering task
+snapshots each referenced value before team launch. Each implicit task initializes its own
+object from that snapshot. Aliases established before the region still refer to the enclosing
+objects. An item cannot be both firstprivate and shared or private on the same construct.
+Clang compatibility mode accepts repeated firstprivate entries for the same item.
+[Firstprivate clause](https://www.openmp.org/spec-html/6.1/openmpsu60.html) ·
+[List item uniqueness](https://www.openmp.org/spec-html/6.1/openmpsu36.html)
+
 ## Worksharing without a reduction
 
 [#2752](https://github.com/yrashk/ycxx/issues/2752) allows the supported canonical `parallel for`

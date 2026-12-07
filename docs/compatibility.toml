@@ -3874,3 +3874,17 @@ clang = "Accept an unbraced if assignment and diagnose an explicit update togeth
 clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts unbraced if, braced if, and conditional assignment. It diagnoses both orders of explicit update with compare."
 limits = "The current experimental subset supports signed int ordered extrema. Equality, capture, weak, and fail remain tracked under #2723."
 evidence = ["tests/own/openmp/atomic-extrema.run.cpp", "tests/own/openmp/atomic-extrema-unbraced.run.cpp", "tests/own/openmp/atomic-extrema-unbraced-gcc.reject.cpp", "tests/own/openmp/atomic-extrema-shapes.reject.cpp"]
+
+[[divergence]]
+id = "openmp-parallel-firstprivate-repeated-item"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1, https://www.openmp.org/spec-html/6.1/openmpsu36.html, #2826"
+prior = "Standalone parallel did not accept firstprivate."
+spec = "Require each item to appear once across the firstprivate lists of a directive."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 rejects a variable twice in one list and in two separate firstprivate clauses."
+clang = "Accept repeated firstprivate entries and initialize one private copy of the item."
+clang_observed = "Clang 23.1 with -fopenmp-version=61 accepts both repeated forms and preserves the original."
+limits = "Automatic int, float, and double objects on standalone parallel."
+evidence = ["tests/own/openmp/parallel-firstprivate-duplicates.reject.cpp", "tests/own/openmp/parallel-firstprivate.run.cpp"]
