@@ -3740,7 +3740,7 @@ public:
   // `sizeof...(name)` ([expr.sizeof]/5): a template parameter pack's or a function parameter
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
-    QualType size_t_ = builtin(Builtin::unsigned_long);
+    QualType size_t_ = builtin(w_->target.size_type);
     if (auto extent = bound_pack_extent(name))
       return literal(size_t_, w_->values.integer(size_t_, extent->count), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
@@ -3750,9 +3750,10 @@ public:
       return {NodeId::none, begin, end};
     }
     auto a = template_args.at(p->depth, p->index);
-    if (a && a->kind == ast::TemplateArgKind::pack)
-      return literal(size_t_, w_->values.integer(size_t_, ins().seqs.size(a->elems)), ValueCategory::prvalue, begin, end);
-    ConstId v = ins().intern_value(ast::VDepSizeofPack{p->depth, p->index});
+    ConstId v = a && a->kind == TemplateArgKind::pack
+                    ? templates().pack_size(a->elems)
+                    : ins().intern_value(ast::VDepSizeofPack{p->depth, p->index});
+    if (!ins().values.is_dependent(v)) return literal(size_t_, v, ValueCategory::prvalue, begin, end);
     ExprInfo info{size_t_, ValueCategory::prvalue, expr_flag::dependent};
     return node(ast::Literal{info, v}, begin, end, info);
   }
