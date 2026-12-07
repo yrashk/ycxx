@@ -76,6 +76,10 @@ coverage_tests = [
     "own/openmp/loop-collapse-single-index-clang.run.cpp",
     "own/openmp/loop-collapse-single-index-gcc.run.cpp",
     "own/openmp/loop-collapse-single-index-spec.run.cpp",
+    "own/openmp/for-order-concurrent.run.cpp",
+    "own/openmp/for-order-atomic.run.cpp",
+    "own/openmp/for-order-atomic-clang.run.cpp",
+    "own/openmp/for-order-runtime-call-clang.run.cpp",
 ]
 
 [[feature]]

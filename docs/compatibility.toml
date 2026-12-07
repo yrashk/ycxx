@@ -3976,29 +3976,29 @@ evidence = ["tests/own/openmp/taskyield-parenthesized-spec.reject.cpp", "tests/o
 id = "openmp-concurrent-loop-runtime-call"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §18.4, §19.8 and §27.14, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2859"
+reference = "OpenMP 6.1 §18.4, §19.6.1, §19.8 and §27.14, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2859, #2910"
 prior = "The host did not implement the generic loop construct."
-spec = "Diagnose direct calls to the supported hosted OpenMP runtime in a default or explicitly concurrent generic loop body."
+spec = "Diagnose direct calls to the supported hosted OpenMP runtime in a concurrent loop body."
 gcc = "Diagnose the direct runtime call as in spec mode."
-gcc_observed = "GCC 16.2 diagnoses a direct omp_get_level call in both forms when generating an object."
-clang = "Accept the tested direct call in both forms."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both forms to an object."
-limits = "Direct calls in the supported parallel-bound standalone loop subset."
-evidence = ["tests/own/openmp/loop-runtime-call-spec.reject.cpp", "tests/own/openmp/loop-runtime-call-gcc.reject.cpp", "tests/own/openmp/loop-runtime-call-clang.accept.cpp"]
+gcc_observed = "GCC 16.2 diagnoses a direct omp_get_level call inside default and explicitly concurrent generic loops and in explicitly concurrent for and parallel for loops."
+clang = "Accept the tested direct runtime call."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles the tested generic forms and runs the explicit-order worksharing forms at worker caps 1, 2, and 8."
+limits = "Direct calls in supported parallel-bound loop, standalone for, and combined parallel for regions."
+evidence = ["tests/own/openmp/loop-runtime-call-spec.reject.cpp", "tests/own/openmp/loop-runtime-call-gcc.reject.cpp", "tests/own/openmp/loop-runtime-call-clang.accept.cpp", "tests/own/openmp/for-order-runtime-call-spec.reject.cpp", "tests/own/openmp/for-order-runtime-call-gcc.reject.cpp", "tests/own/openmp/for-order-runtime-call-clang.run.cpp"]
 
 [[divergence]]
 id = "openmp-concurrent-loop-atomic"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §18.4 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2859"
+reference = "OpenMP 6.1 §18.4 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2859, #2910"
 prior = "The host did not implement the generic loop construct."
 spec = "Allow the atomic construct in the supported concurrent loop body."
-gcc = "Diagnose an atomic construct inside the generic loop body."
-gcc_observed = "GCC 16.2 diagnoses a direct atomic update inside loop during object generation."
+gcc = "Diagnose an atomic construct inside the concurrent loop body."
+gcc_observed = "GCC 16.2 diagnoses a direct atomic update inside generic loop, explicitly concurrent for, and explicitly concurrent parallel for during object generation."
 clang = "Allow the atomic construct as in spec mode."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update."
-limits = "Standalone parallel-bound generic loops."
-evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp"]
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update on all three loop forms."
+limits = "Supported parallel-bound loop, standalone for, and combined parallel for regions."
+evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp", "tests/own/openmp/for-order-atomic.run.cpp", "tests/own/openmp/for-order-atomic-clang.run.cpp", "tests/own/openmp/for-order-atomic-gcc.reject.cpp"]
 
 [[divergence]]
 id = "openmp-flush-list-function-name"
@@ -4237,3 +4237,17 @@ clang = "Accept relaxed, acq_rel, and seq_cst as defaults. Diagnose acquire and 
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects acquire and release in the requirement and accepts the other three tested arguments."
 limits = "The supported hosted atomic forms and direct atomic_default_mem_order arguments."
 evidence = ["tests/own/openmp/atomic-default-acquire-spec.accept.cpp", "tests/own/openmp/atomic-default-acquire-gcc.reject.cpp", "tests/own/openmp/atomic-default-acquire-clang.reject.cpp", "tests/daemon/openmp_cpu.py"]
+
+[[divergence]]
+id = "openmp-order-modifier-missing-colon"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §18.4, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2910"
+prior = "Worksharing for and parallel for did not accept an order clause."
+spec = "Require a colon between the ordering modifier and concurrent."
+gcc = "Require the colon as in spec mode."
+gcc_observed = "GCC 16.2 rejects reproducible concurrent and unconstrained concurrent without the colon."
+clang = "Warn and recover as order(concurrent) when the colon is omitted."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns that the missing colon is ignored and compiles both tested modifiers."
+limits = "Supported for, parallel for, and parallel-bound loop order clauses."
+evidence = ["tests/own/openmp/for-order-malformed.reject.cpp", "tests/own/openmp/for-order-missing-colon-gcc.reject.cpp", "tests/own/openmp/for-order-missing-colon-clang.accept.cpp"]
