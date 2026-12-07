@@ -4591,13 +4591,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     return bad();
   };
   if (!ps_.is(Tk::kw_friend) || (ps_.kind(1) != Tk::kw_class && ps_.kind(1) != Tk::kw_struct)) return unsupported();
-  // The name, after a nested-name-specifier naming a namespace, if any.
+  // The name, after a namespace or an enclosing class if it is qualified.
   u32 next = 2;
   std::optional<EntityId> ns;
+  std::optional<EntityId> member_owner;
   if (ps_.kind(2) != Tk::identifier || ps_.kind(3) == Tk::coloncolon) {
     auto scope = ps_.nested_name(2, next);
-    if (!scope || !scope->ns || scope->type) return unsupported();
-    ns = *scope->ns;
+    if (!scope) return unsupported();
+    if (scope->ns && !scope->type) {
+      ns = scope->ns;
+    } else if (scope->type && s_.types().is_class(*scope->type)) {
+      const EntityId owner = s_.types().class_of(*scope->type);
+      if (!s_.encloses_current_class(owner)) return unsupported();
+      member_owner = owner;
+    } else {
+      return unsupported();
+    }
   }
   if (ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) != Tk::semi) return unsupported();
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
@@ -4617,7 +4626,7 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     for (const ast::TemplateParamSema& outer : s_.template_scopes[h]) {
       const bool shadowed = h + 1 < s_.template_scopes.size() &&
                             std::ranges::any_of(head, [&](const ast::TemplateParamSema& own) { return own.name == outer.name; });
-      if (outer.name != s_.no_name() && (shadowed || (!ns && outer.name == name))) {
+      if (outer.name != s_.no_name() && (shadowed || (!ns && !member_owner && outer.name == name))) {
         s_.diag(shadowed ? at : name_at, Diag::redeclared_local, outer.name);
         return bad();
       }
@@ -4625,8 +4634,15 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   // A using-directive contributes at its common ancestor ([namespace.udir]), which can
   // be outside the innermost namespace that unqualified friend lookup may consider.
   // The elaborated name is looked up as a type ([basic.lookup.elab]).
-  const std::vector<ast::DeclSema> found =
-      ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  std::vector<ast::DeclSema> found;
+  if (member_owner) {
+    auto member = s_.member_alias_template(*member_owner, name);
+    if (!member) member = q_.enclosing_earlier_member(*member_owner, name, /*type_only=*/true);
+    if (member && member->entity != EntityId::none && s_.world().entities.rec(member->entity).scope == *member_owner)
+      found.push_back(*member);
+  } else {
+    found = ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  }
   EntityId templ = EntityId::none;
   for (const ast::DeclSema& prior : found) {
     if (prior.entity == EntityId::none || (prior.flags & sema::decl_flag::friend_) ||
@@ -4642,15 +4658,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
       s_.diag(name_at, Diag::ambiguous_name, name);
       return bad();
     }
-    auto match = same_template_head(s_.world().ins.seqs.elements(prior.template_params), head);
+    const auto prior_head = s_.world().ins.seqs.elements(prior.template_params);
+    auto match = same_template_head(prior_head, head);
     if (match != true) {
       s_.diag(name_at, match ? Diag::conflicting_declaration : Diag::friend_template_head_not_supported, name);
+      return bad();
+    }
+    if (member_owner &&
+        (!std::ranges::equal(prior_head, head, {}, &ast::TemplateParamSema::type_constraint,
+                            &ast::TemplateParamSema::type_constraint) || prior.constraints != associated_constraints())) {
+      s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
     templ = prior.entity;
   }
   if (templ == EntityId::none) {
-    if (ns) {
+    if (ns || member_owner) {
       s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
