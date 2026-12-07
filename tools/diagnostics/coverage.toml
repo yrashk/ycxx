@@ -924,6 +924,7 @@ inapplicable = { lsp = "Syntax checking succeeds and does not generate function 
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''check_json(flags, text)''',
     '''check_terminal_and_trace(flags, report, caret, help_text)''',
     '''unit.write_text(original.replace('void may_throw();', 'void may_throw() noexcept;'))''',
@@ -944,6 +945,7 @@ inapplicable = { lsp = "Syntax checking succeeds and does not generate function 
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''declaration = 'void (*callback)()'''',
     '''check_json(callback_flags, report.decode())''',
     '''check_terminal_and_trace(callback_flags, report, '^~~~~~~~~~', callback_help)''',
@@ -965,6 +967,7 @@ inapplicable = { lsp = "Syntax checking succeeds and does not generate function 
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''for allocated in ('new int', 'new int[size]'):''',
     '''check_json(allocation_flags, report.decode())''',
     '''check_terminal_and_trace(allocation_flags, report, '^' + '~' * (len(allocated) - 1), allocation_help)''',
@@ -991,6 +994,7 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before func
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''check_json(flags, text)''',
     '''check_terminal_and_trace(flags, report, caret, help_text)''',
     '''assert status == result['exit_status'] == 1 and result['diagnostics'] == expected, result''',
@@ -1001,6 +1005,19 @@ assertions = [
 ]
 surfaces = ["json", "interactive"]
 
+[[route.verification]]
+commit = "48f8dfbb2c4c55699110ce1b4a7fedb658fb0e9d"
+regression = "tests/daemon/trace.py"
+assertions = [
+    '''    backend_cleanup_report(ycxx)''',
+    '''        check_stream(flags, report.decode())''',
+    """            for execution, kind, outcome in ((world.cold, 'FunctionGen', 'executed'), (world.daemon, 'Build', 'reused')):""",
+    """if f'{kind}(' in row and outcome in row and '← error here' in row""",
+    '''                status, stdout, stderr = world.cxx(['--trace-engine=stream', *options], scope, execution)''',
+    '''                assert [row.removeprefix(indentation) for row in details] == expected_lines, lines''',
+]
+surfaces = ["terminal"]
+
 [[route]]
 name = "trace.function_ir.errors"
 anchors = ["src/pipeline/back.cppm:768:3 trace-error-callback"]
@@ -1010,6 +1027,7 @@ inapplicable = { lsp = "The editor runs syntax checking, which stops before the 
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''forwarded = ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')''',
     '''check_json(flags, text)''',
     '''assert errors and all(error == expected for error in errors), (kind, records)''',
@@ -1063,6 +1081,7 @@ inapplicable = { lsp = "The editor runs syntax checking and requests no object f
 commit = "fb3fd73c380e86bbc293eae8505baa6505213850"
 regression = "tests/daemon/trace.py"
 assertions = [
+    '''    backend_cleanup_report(ycxx)''',
     '''forwarded = ('Build', 'Tu', 'Lower', 'FunctionIr', 'FunctionGen')''',
     '''check_json(flags, text)''',
     '''assert errors and all(error == expected for error in errors), (kind, records)''',
