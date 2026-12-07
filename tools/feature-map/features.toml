@@ -760,8 +760,9 @@ coverage_tests = [
   'own/scalar-allocation/floating.run.cpp',
   'own/scalar-allocation/placement/scalar_placement_runtime.run.cpp',
   'own/scalar-allocation/non-pointer-delete.reject.cpp',
+  'own/placement-new/by-value-release.run.cpp',
 ]
-note = 'Ordinary global scalar new and delete support integral and pointer objects, and single objects of class type except deletion through a virtual destructor, with syntax checking for one-dimensional scalar arrays. Linux x86-64 supports cookie-free array deletion and default-initialized scalar arrays with integer-literal arithmetic bounds in cleanup-free functions. The usual array operators, tagged overloads, and C++26 reserved placement functions support explicit calls. Runtime scalar placement new uses a visible written reserved allocator. Broader array allocation, class-specific allocation functions, constant evaluation, and exception cleanup remain open.'
+note = 'Ordinary global scalar new and delete support integral and pointer objects, and single objects of class type except deletion through a virtual destructor, with syntax checking for one-dimensional scalar arrays. Linux x86-64 supports cookie-free array deletion and default-initialized scalar arrays with integer-literal arithmetic bounds in cleanup-free functions. The usual array operators, tagged overloads, and C++26 reserved placement functions support explicit calls. Runtime scalar placement new uses a visible written reserved allocator. Linux tests exercise deallocation with by-value class arguments when initialization throws and verify that an allocation failure skips the deallocator. Broader array allocation, class-specific allocation functions, and constant evaluation remain open.'
 probe = '''
 struct S { int v; S(int x) : v(x) {} };
 int main() { S* p = new S(5); int r = p->v; delete p; int* a = new int[3]; delete[] a; return r == 5 ? 0 : 1; }

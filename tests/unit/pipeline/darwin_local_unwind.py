@@ -132,8 +132,17 @@ def main():
         compile(nonthrowing, 'nonthrowing.o')
         assert (b'__TEXT', b'__gcc_except_tab') not in Image(scope / 'nonthrowing.o', kind=1).sections
 
+        placement = sources.parents[2] / 'own' / 'placement-new' / 'by-value-release.run.cpp'
+        compile(placement, 'placement.o')
+        placement_image = Image(scope / 'placement.o', kind=1)
+        assert (b'__TEXT', b'__gcc_except_tab') in placement_image.sections
+        assert '__ZdlPv3Tag' in {name for name, _, _, _ in placement_image.symbols}
+
         # PARITY: by design: hosted arm64 Mach-O execution requires macOS.
         if host:
+            # The system linker can carry the handler LSDA (#72).
+            run(host[0], 'placement.o', '-o', 'placement')
+            run('./placement')
             for optimization in ('-O0', '-O2'):
                 run(host[0], '-std=c++20', '-pedantic-errors', '-fexceptions', '-fno-lto', optimization,
                     sources / 'peer.cpp', 'checked.o', '-o', 'hosted')

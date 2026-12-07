@@ -453,6 +453,7 @@ class Gen {
     std::uint32_t obligation = 0;
     ast::EntityId release = ast::EntityId::none;
     std::vector<ValueId> release_args{};
+    std::uint32_t release_byval = 0;
     bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
     // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
@@ -4840,6 +4841,11 @@ class Gen {
     }
   }
 
+  struct EvaluatedCallArguments {
+    std::vector<ValueId> values;
+    std::uint32_t byval = 0;
+  };
+
   ValueId new_object(At a) {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
@@ -4861,16 +4867,14 @@ class Gen {
     // program there, before a caller could observe the unreleased storage.
     const At allocation = child(a, n.allocation);
     // A placement deallocation function takes the storage and the new-placement's arguments,
-    // the values the allocation call received, each evaluated once ([expr.new]/28).
+    // the values the allocation call received, each evaluated once ([expr.new]/32).
+    // Argument objects stay alive until the full-expression or its unwind cleanup.
     const bool placement_release = n.placement && !n.reuses_storage && n.deallocation != ast::EntityId::none &&
                                    !fn_.thunk && recording();
-    std::vector<ValueId> placement_args;
+    EvaluatedCallArguments placement_args;
     ValueId storage;
     if (placement_release) {
       if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
-      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
-        if (argument_object(child(allocation, written)))
-          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
       Position here(*this, allocation.offset);
       storage = *call(allocation, std::nullopt, &placement_args);
     } else {
@@ -4906,10 +4910,10 @@ class Gen {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
         allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
-      } else if (placement_release && placement_args.size() > 1) {
+      } else if (placement_release && placement_args.values.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
-        placement_args.front() = storage;
-        allocated.release(n.deallocation, placement_args);
+        placement_args.values.front() = storage;
+        allocated.release(n.deallocation, placement_args.values, placement_args.byval);
       }
       initialize({object, t}, init, zeroed);
     }
@@ -5135,12 +5139,13 @@ class Gen {
       Ending e{place, destructor};
       record(std::move(e));
     }
-    // A call to `function`, which does not throw, with `args`.
-    void release(ast::EntityId function, std::span<const ValueId> args) {
+    // A call to `function`, which does not throw, with `args` and their by-value mask.
+    void release(ast::EntityId function, std::span<const ValueId> args, std::uint32_t byval = 0) {
       if (!gen.recording() || function == ast::EntityId::none) return;
       Ending e{};
       e.release = function;
       e.release_args.assign(args.begin(), args.end());
+      e.release_byval = byval;
       record(std::move(e));
     }
     // The storage `exc.alloc` gave an exception object, while the object is initialized
@@ -5297,7 +5302,7 @@ class Gen {
   // Discharges a release obligation: a call that does not throw ([basic.stc.dynamic.deallocation],
   // Itanium C++ ABI §3.3.3), so it leaves the landing pad as a plain call.
   void release(const Ending& e) {
-    const std::uint64_t imms[] = {word(e.release), 0, 0, 0};
+    const std::uint64_t imms[] = {word(e.release), 0, e.release_byval, 0};
     stateful(ir::Op::call, {}, e.release_args, imms, ir::bit(ir::Flag::not_constexpr));
   }
   ir::BlockId resume_pad() {
@@ -5365,9 +5370,9 @@ class Gen {
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
   // no effect. Arguments are evaluated in order, which is one of the indeterminately sequenced
   // orders the clause allows.
-  // `evaluated`, if given, receives the argument values, without the callee or the result.
+  // `evaluated`, if given, receives the values and by-value mask of the written arguments.
   std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
-                              std::vector<ValueId>* evaluated = nullptr) {
+                              EvaluatedCallArguments* evaluated = nullptr) {
     auto c = get<ast::Call>(a);
     if (a.id == fn_.cleanup_call) {
       const auto normal = b_.add_block({});
@@ -5414,7 +5419,11 @@ class Gen {
       }
       args.push_back(argument(x));
     }
-    if (evaluated) evaluated->assign(args.begin() + std::ptrdiff_t(callee_slots + (into ? 1 : 0)), args.end());
+    if (evaluated) {
+      const auto hidden_result = into ? 1 : 0;
+      evaluated->values.assign(args.begin() + std::ptrdiff_t(callee_slots + hidden_result), args.end());
+      evaluated->byval = byval >> hidden_result;
+    }
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
