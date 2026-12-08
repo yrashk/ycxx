@@ -51,7 +51,6 @@ draft/class/class.protected-1.reject.cpp errors elsewhere: 'class' not supported
 draft/class/class.union.general-1.accept.cpp preprocessing directives are not supported yet
 draft/class/class.virtual-6.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/special-1.accept.cpp 'struct' not supported yet
-draft/dcl/basic.namespace.general-1.accept.cpp preprocessing directives are not supported yet
 draft/dcl/dcl.align-4.reject.cpp errors elsewhere: 'alignas' not supported yet
 draft/dcl/dcl.ambig.res-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.ambig.res-2.reject.cpp errors elsewhere: 'template' not supported yet
@@ -148,7 +147,6 @@ draft/expr/expr.throw-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not tak
 draft/module/module.global.frag-1.accept.cpp 'template' is not supported yet	first-error: 'template' is not supported yet
 draft/module/module.interface-3.accept.cpp preprocessing directives are not supported yet
 draft/module/module.interface-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/module/module.interface-6.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.private.frag-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.reach-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.assign-1.accept.cpp 'struct' not supported yet

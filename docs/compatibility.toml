@@ -35,6 +35,57 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "global-module-fragment-text"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.pre], [module.global.frag], #319"
+prior = "The native front end rejected the module declaration."
+spec = "Reject text lines and imports in the global module fragment before macro expansion."
+gcc = "Allow declarations written in the fragment and warn under -Wglobal-module."
+clang = "Allow declarations written in the fragment without a warning."
+evidence = ["tests/daemon/compatibility.py"]
+example = '''
+module;
+int visible();
+export module example;
+export int value();
+'''
+
+[[divergence]]
+id = "module-export-after-unexported"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.interface]/6, CWG 2990, #3437"
+spec = "Reject exporting an ordinary namespace redeclaration whose introducing declaration was not exported."
+gcc = "Accept the covered explicit C++ linkage definitions following a global-fragment declaration."
+clang = "Same as gcc for these definitions."
+limits = "Covered for ordinary namespace declarations in the same translation unit."
+evidence = ["tests/unit/pipeline/named_module_interface.py"]
+example = '''
+export module example;
+extern "C++" int value();
+export extern "C++" int value() { return 42; }
+'''
+
+[[divergence]]
+id = "named-module-private-fragment"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.private.frag], #319"
+prior = "Named module declarations failed before semantic analysis."
+spec = "A primary interface unit may end with a private module fragment."
+gcc = "GCC 16.2 reports the private fragment as unimplemented."
+clang = "Clang 23.1 accepts the private fragment."
+limits = "The native interface slice diagnoses a private fragment as unsupported in every mode. Exported declarations, importer reachability, and definition rules for private fragments are tracked in #319."
+evidence = ["https://github.com/yrashk/ycxx/issues/319"]
+example = '''
+export module example;
+export int value();
+module : private;
+int value() { return 42; }
+'''
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
