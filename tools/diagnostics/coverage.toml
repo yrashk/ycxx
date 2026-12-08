@@ -4750,3 +4750,33 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "project.rule_worker.request.field_name_encoding"
+anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
+inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
+
+[[route.verification]]
+commit = "9c0b5e4cc63f8459bb240b330f79975053773113"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_invalid_manifest_field_encoding(ycxx)''',
+    '''for source, key in ((b'    "bad\\n\xff" = []', r'bad\u{a}\xff'),
+                                (b'    sources = [[{ "nested\xff" = [] }]]', r'nested\xff')):''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown''',
+    '''assert plan['outcome'] == 'failed' and plan['errors'] == expected and summary['diagnostics'] == [expected], (plan, summary)''',
+    '''assert plan['span'] == {'file': 'build.ycxx', 'line': 2, 'column': column,
+                                        'end_line': 2, 'end_column': column + 1}, plan''',
+    '''assert not any(event.get('kind') == 'RuleWorker' for event in events), events''',
+    '''status, output, report = terminal_command(ycxx, scope, colored, command, 'app')''',
+    '''assert ('\n'.join(plain_lines(report.decode().splitlines())) + '\n').startswith(expected), report''',
+    '''and any(row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0].split() == ['|', '^']''',
+    '''assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule_worker.request.other_json_decode_failures"
+anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
+inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
