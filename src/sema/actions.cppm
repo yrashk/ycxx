@@ -1178,6 +1178,9 @@ public:
   // template and the canonical arguments (§B1.5), as a function template specialization's is.
   Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
                           std::span<const WrittenTemplateArgument> written = {});
+  std::optional<std::pair<EntityId, QualType>> resolve_variable_template_id(
+      const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+      std::span<const WrittenTemplateArgument> written = {});
   Ex dependent_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
                                     bool qualified = false, bool global = false, std::span<const NameId> qualifier = {},
                                     std::span<const WrittenTemplateArgument> written = {}) {

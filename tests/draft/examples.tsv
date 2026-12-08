@@ -781,7 +781,7 @@ temp.inst-9	temp.inst	15	source/templates.tex:6987	reject	Check the diagnostic i
 temp.inst-10	temp.inst	18	source/templates.tex:7025	accept	
 temp.inst-11	temp.inst	19	source/templates.tex:7050	reject	
 temp.inst-12	temp.inst	19	source/templates.tex:7069	skip	ill-formed, no diagnostic required: no verdict to test
-temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	
+temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	Supply the omitted member definition before its explicit instantiation, as required by [temp.explicit].
 temp.explicit-2	temp.explicit	6	source/templates.tex:7176	reject	
 temp.explicit-3	temp.explicit	13	source/templates.tex:7267	accept	
 temp.expl.spec-1	temp.expl.spec	1	source/templates.tex:7310	accept	

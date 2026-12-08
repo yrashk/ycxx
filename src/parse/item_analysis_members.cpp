@@ -2679,11 +2679,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       // [basic.link]/11: the same type, cv included, except that an array's bound may be
       // given by one declaration and not another.
-      auto bound_only = [&](QualType a, QualType b) {
-        return types.is_array(a) && types.is_array(b) && types.rec(a).inner == types.rec(b).inner &&
-               (types.rec(a).bound_value == ConstId::none || types.rec(b).bound_value == ConstId::none);
-      };
-      if (!fn && p.type != sem.type && bound_only(p.type, sem.type)) {
+      if (!fn && p.type != sem.type && types.differs_only_by_missing_array_bound(p.type, sem.type)) {
         if (types.rec(sem.type).bound_value == ConstId::none) sem.type = p.type;  // the bound known before
       } else if (!fn && p.type != sem.type) {
         conflicting_type(Diag::conflicting_object_type, d.name_at, d.name, p, sem.type);
