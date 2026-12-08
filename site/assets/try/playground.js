@@ -12,6 +12,7 @@
 const ver = new URL(import.meta.url).search;
 const { WindowManager } = await import(`./wm.js${ver}`);
 const { createWasmBridge, MOUNT_PATH } = await import(`./wasm-bridge.js${ver}`);
+const { initSamplesBrowser } = await import(`./samples-browser.js${ver}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
@@ -421,18 +422,26 @@ wm.start(1);
 })();
 
 // Copy and run buttons beside the guide's commands.
+async function runInTerminal(cmd) {
+  // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
+  if (wm.narrow) wm.expand(true);
+  else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await wm.paste(cmd, { run: true });
+}
+
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-copy],[data-run]');
   if (!b) return;
   const text = b.closest('.cmd')?.querySelector('code')?.textContent ?? '';
   if (b.hasAttribute('data-run')) {
-    // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
-    if (wm.narrow) wm.expand(true);
-    else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    await wm.paste(text, { run: true });
+    await runInTerminal(text);
   } else {
     try { await navigator.clipboard.writeText(text); } catch { return; }
   }
   b.classList.add('done');
   setTimeout(() => b.classList.remove('done'), 1200);
+});
+
+initSamplesBrowser(document.getElementById('pg-samples-browser'), {
+  onEdit: (cmd) => { runInTerminal(cmd); },
 });

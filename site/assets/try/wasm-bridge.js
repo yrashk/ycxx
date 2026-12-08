@@ -463,7 +463,8 @@ export function createWasmBridge({ panel, getVm, browserFs }) {
   function startCanvasLoop() {
     if (!active?.isCanvas) return;
     active.running = true;
-    ui.playBtn.textContent = 'Pause';
+    if (ui.playBtn) ui.playBtn.textContent = 'Pause';
+    if (typeof requestAnimationFrame !== 'function') return;
     let last = 0;
     const tick = (now) => {
       if (!active?.running) return;
@@ -484,6 +485,29 @@ export function createWasmBridge({ panel, getVm, browserFs }) {
     active.rafId = requestAnimationFrame(tick);
   }
 
+  function saveCanvasSnapshot() {
+    if (!active?.isCanvas) return null;
+    const e = active.exports;
+    const w = Number(e.width()), h = Number(e.height());
+    const ptr = Number(e.framebuffer());
+    const rgba = new Uint8ClampedArray(e.memory.buffer, ptr, w * h * 4);
+    const stem = active.name.replace(/\.wasm$/, '');
+    const ppmName = `${stem}-frame.ppm`;
+    const stateName = `${stem}-state.txt`;
+    browserFs.writeFile(`/${ppmName}`, encodePpm(rgba, w, h));
+    const lines = [
+      `module: ${active.name}`,
+      `dimensions: ${w}x${h}`,
+      ...(typeof e.generation === 'function' ? [`generation: ${e.generation()}`] : []),
+      ...(typeof e.live_cells === 'function' ? [`live_cells: ${e.live_cells()}`] : []),
+      ...(typeof e.checksum === 'function' ? [`checksum: 0x${(Number(e.checksum()) >>> 0).toString(16).padStart(8, '0')}`] : []),
+    ];
+    browserFs.writeFile(`/${stateName}`, enc.encode(lines.join('\n') + '\n'));
+    renderFiles();
+    log(`Saved snapshot back to VM: ~/browser/${ppmName} and ~/browser/${stateName}`);
+    return { ppmName, stateName };
+  }
+
   async function loadIntoRunner(name, bytes, { openPanel = true, autoPlay = true } = {}) {
     stopCanvasLoop();
     const { imports, exportsDesc, instance, needsWasi } = await instantiateModule(bytes, {
@@ -499,6 +523,7 @@ export function createWasmBridge({ panel, getVm, browserFs }) {
     if (canvas) {
       if (typeof exports.init === 'function') exports.init();
       drawCanvasFrame();
+      saveCanvasSnapshot();
       if (autoPlay) startCanvasLoop();
       log(`Loaded ${name} (${formatBytes(bytes.byteLength)}) into browser canvas`);
     } else {
@@ -616,7 +641,9 @@ export function createWasmBridge({ panel, getVm, browserFs }) {
           }
           await loadIntoRunner(label, bytes, { openPanel: true, autoPlay: true });
           const w = Number(exports.width()), h = Number(exports.height());
-          return `Running ${label} (${w}x${h}) in the browser canvas below. Click cells to interact or "Save snapshot to VM" to write back to ~/browser/.\n`;
+          const stem = label.replace(/\.wasm$/, '');
+          return `Running ${label} (${w}x${h}) in the browser canvas below.\n` +
+                 `Saved initial snapshot to ~/browser/${stem}-frame.ppm and ~/browser/${stem}-state.txt; click "Save snapshot to VM" anytime to update.\n`;
         }
 
         // Explicit export call
@@ -962,25 +989,7 @@ export function createWasmBridge({ panel, getVm, browserFs }) {
       drawCanvasFrame();
     });
     panel.querySelector('[data-b="snapshot"]').addEventListener('click', () => {
-      if (!active?.isCanvas) return;
-      const e = active.exports;
-      const w = Number(e.width()), h = Number(e.height());
-      const ptr = Number(e.framebuffer());
-      const rgba = new Uint8ClampedArray(e.memory.buffer, ptr, w * h * 4);
-      const stem = active.name.replace(/\.wasm$/, '');
-      const ppmName = `${stem}-frame.ppm`;
-      const stateName = `${stem}-state.txt`;
-      browserFs.writeFile(`/${ppmName}`, encodePpm(rgba, w, h));
-      const lines = [
-        `module: ${active.name}`,
-        `dimensions: ${w}x${h}`,
-        ...(typeof e.generation === 'function' ? [`generation: ${e.generation()}`] : []),
-        ...(typeof e.live_cells === 'function' ? [`live_cells: ${e.live_cells()}`] : []),
-        ...(typeof e.checksum === 'function' ? [`checksum: 0x${(Number(e.checksum()) >>> 0).toString(16).padStart(8, '0')}`] : []),
-      ];
-      browserFs.writeFile(`/${stateName}`, enc.encode(lines.join('\n') + '\n'));
-      renderFiles();
-      log(`Saved snapshot back to VM: ~/browser/${ppmName} and ~/browser/${stateName}`);
+      saveCanvasSnapshot();
     });
     ui.canvas.addEventListener('click', (ev) => {
       if (!active?.isCanvas || typeof active.exports.on_click !== 'function') return;

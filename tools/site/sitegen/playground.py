@@ -17,6 +17,7 @@ import urllib.request
 from html import escape
 from pathlib import Path
 
+from .highlight import source_lines
 from .layout import Page, REPO_URL
 from .md import inline
 
@@ -25,6 +26,15 @@ COPY_ICON = ('<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" 
              '<path d="M10.5 5.5v-2A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>')
 DONE_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3 3 7-7"/></svg>'
 RUN_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>'
+CHEVRON_ICON = '<svg class="sb-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>'
+FOLDER_ICON = ('<svg class="sb-ico sb-ico-dir" viewBox="0 0 16 16" aria-hidden="true">'
+               '<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8z"/></svg>')
+FILE_ICON = ('<svg class="sb-ico sb-ico-file" viewBox="0 0 16 16" aria-hidden="true">'
+             '<path d="M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9 2.5V6h3.5"/></svg>')
+EDIT_ICON = ('<svg viewBox="0 0 16 16" aria-hidden="true">'
+             '<path d="M2.5 4.5 6 8l-3.5 3.5M7.5 11.5h6"/></svg>')
+EXT_ICON = ('<svg viewBox="0 0 16 16" aria-hidden="true">'
+            '<path d="M6.5 3.5h6v6M12.5 3.5 6 10M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg>')
 NEEDS = {
     'image': ('with the image', 'This runs once the playground image is published; the preview has no ycxx.'),
     'aarch64': ('soon', 'ycxx checks and traces this today; linking AArch64 Linux executables arrives with #1991.'),
@@ -87,9 +97,111 @@ def preview_image(cfg, cache, out):
     return name
 
 
+def _format_bytes(n):
+    if n < 1024:
+        return f'{n} B'
+    if n < 1048576:
+        return f'{n / 1024:.1f} KiB'
+    return f'{n / 1048576:.1f} MiB'
+
+
+def _ext_tag(name):
+    if '.' not in name:
+        return 'txt'
+    return name.rsplit('.', 1)[-1].lower()
+
+
+def _dir_sort_key(p):
+    # Inside sample project directories: README.md, build.ycxx, then subdirs, then source files.
+    if p.is_file() and p.name.lower() == 'readme.md':
+        return (0, p.name.lower())
+    if p.is_file() and p.name == 'build.ycxx':
+        return (1, p.name.lower())
+    if p.is_dir():
+        return (2, p.name.lower())
+    return (3, p.name.lower())
+
+
+def collect_samples(repo, cfg):
+    """Collect the ~/samples tree and pre-highlighted source lines.
+
+    Every top-level sample in tools/site/playground/samples must have a [[sample]] row in
+    playground.toml and vice versa: the site build fails otherwise.
+    """
+    root = Path(repo) / 'tools/site/playground/samples'
+    present = {p.name for p in root.iterdir() if p.suffix == '.cpp' or (p.is_dir() and not p.name.startswith('.'))}
+    listed = {x['path'].rstrip('/') for x in cfg['sample']}
+    if present != listed:
+        raise SystemExit(f'playground.toml: samples without a [[sample]] row: {sorted(present - listed)}; '
+                         f'rows without a sample: {sorted(listed - present)}')
+
+    files = {}
+
+    def walk_file(fp, shows_md):
+        rel = fp.relative_to(root).as_posix()
+        raw_bytes = fp.read_bytes()
+        text = raw_bytes.decode('utf-8')
+        lang, hl_lines = source_lines(rel, text)
+        files[rel] = {
+            'path': rel,
+            'lang': lang,
+            'ext': _ext_tag(fp.name),
+            'lines': len(hl_lines),
+            'bytes': len(raw_bytes),
+            'shows_html': inline(shows_md),
+            'shows_text': shows_md,
+            'html': hl_lines,
+        }
+        return {
+            'kind': 'file',
+            'name': fp.name,
+            'path': rel,
+            'ext': _ext_tag(fp.name),
+            'lines': len(hl_lines),
+            'shows': shows_md,
+        }
+
+    def walk_dir(dp, shows_md):
+        rel = dp.relative_to(root).as_posix()
+        children = []
+        count = 0
+        for child in sorted(dp.iterdir(), key=_dir_sort_key):
+            if child.name.startswith('.') or child.name == '.ycxx':
+                continue
+            if child.is_dir():
+                sub, sub_count = walk_dir(child, shows_md)
+                if sub_count:
+                    children.append(sub)
+                    count += sub_count
+            elif child.is_file():
+                children.append(walk_file(child, shows_md))
+                count += 1
+        return {
+            'kind': 'dir',
+            'name': dp.name,
+            'path': rel,
+            'shows': shows_md,
+            'file_count': count,
+            'children': children,
+        }, count
+
+    tree = []
+    for x in cfg['sample']:
+        p = root / x['path'].rstrip('/')
+        if p.is_dir():
+            node, _ = walk_dir(p, x['shows'])
+            tree.append(node)
+        else:
+            tree.append(walk_file(p, x['shows']))
+
+    default_path = next(iter(files)) if files else ''
+    return {'tree': tree, 'files': files, 'default': default_path}
+
+
 def assets(repo, cache, out, image=None):
-    """Put the SDK and a root image under out/try/. `image` is the playground image directory CI
-    built (ycxx.erofs and image.json), or None. Returns what the page needs to know."""
+    """Put the SDK, a root image, and the highlighted samples manifest under out/try/. `image` is
+    the playground image directory CI built (ycxx.erofs and image.json), or None. Returns what the
+    page needs to know."""
     cfg = load(repo)
     # Each under a name that changes with its content: the SDK under its version, the image under
     # its hash. unkernel reads the image by byte ranges through the browser's cache, which may reuse
@@ -111,6 +223,14 @@ def assets(repo, cache, out, image=None):
         info.update(image=f'image/{name}', meta=meta)
     else:
         info['image'] = 'image/' + preview_image(cfg['preview'], cache, out / 'try' / 'image')
+
+    samples = collect_samples(repo, cfg)
+    payload = json.dumps({'files': samples['files']}, separators=(',', ':')).encode('utf-8')
+    samples_hash = hashlib.sha256(payload).hexdigest()[:12]
+    samples_name = f'samples-{samples_hash}.json'
+    (out / 'try' / samples_name).write_bytes(payload)
+    info['samples_url'] = samples_name
+    info['samples'] = samples
     return info
 
 
@@ -133,26 +253,98 @@ def command(c, preview):
             f'aria-label="Run in the playground">{RUN_ICON}{DONE_ICON}</button></div>')
 
 
-def samples_list(repo, cfg):
-    """The [[sample]] rows of playground.toml, with each sample's size. Every sample in the samples
-    directory needs a row, and every row a sample: the build fails otherwise."""
-    root = Path(repo) / 'tools/site/playground/samples'
-    present = {p.name for p in root.iterdir() if p.suffix == '.cpp' or (p.is_dir() and not p.name.startswith('.'))}
-    listed = {x['path'].rstrip('/') for x in cfg['sample']}
-    if present != listed:
-        raise SystemExit(f'playground.toml: samples without a [[sample]] row: {sorted(present - listed)}; '
-                         f'rows without a sample: {sorted(listed - present)}')
-    rows = []
-    for x in cfg['sample']:
-        p = root / x['path']
-        if p.is_dir():
-            files = [f for f in p.rglob('*') if f.is_file() and '.ycxx' not in f.parts]
-            size = f'{len(files)} files'
+def _render_tree_nodes(nodes, active_path, depth=0):
+    items = []
+    for node in nodes:
+        if node['kind'] == 'dir':
+            sub = _render_tree_nodes(node['children'], active_path, depth + 1)
+            dpath = escape(node['path'])
+            search = escape(f"{node['path']} {node['shows']}".lower())
+            items.append(
+                f'<li class="sb-node sb-dir" data-dir="{dpath}" data-search="{search}" data-open="false">'
+                f'<button type="button" class="sb-row sb-dir-btn" style="--d:{depth}" aria-expanded="false">'
+                f'{CHEVRON_ICON}{FOLDER_ICON}<span class="sb-name">{escape(node["name"])}/</span>'
+                f'<span class="sb-meta">{node["file_count"]}</span></button>'
+                f'<ul class="sb-branch" hidden>{sub}</ul></li>'
+            )
         else:
-            size = f'{len(p.read_text().splitlines())} lines'
-        rows.append(f'<li><code>{escape(x["path"])}</code><span class="sample-size">{size}</span>'
-                    f'<span class="sample-what">{inline(x["shows"])}</span></li>')
+            fpath = escape(node['path'])
+            on = node['path'] == active_path
+            ext = escape(node['ext'])
+            search = escape(f"{node['path']} {node['shows']}".lower())
+            items.append(
+                f'<li class="sb-node sb-file" data-file="{fpath}" data-search="{search}">'
+                f'<button type="button" class="sb-row sb-file-btn{" on" if on else ""}" '
+                f'data-path="{fpath}" style="--d:{depth}" aria-current="{"true" if on else "false"}">'
+                f'{FILE_ICON}<span class="sb-name">{escape(node["name"])}</span>'
+                f'<span class="sb-ext sb-ext-{ext}">.{ext}</span></button></li>'
+            )
+    return ''.join(items)
+
+
+def _render_code_lines(hl_lines):
+    rows = []
+    for i, html_line in enumerate(hl_lines, 1):
+        rows.append(f'<div class="sb-line"><span class="sb-ln" aria-hidden="true">{i}</span>'
+                    f'<span class="sb-lc">{html_line}</span></div>')
     return ''.join(rows)
+
+
+def _render_breadcrumb(path):
+    parts = path.split('/')
+    segs = ['<span class="sb-bc-root">~/samples</span>']
+    acc = []
+    for i, part in enumerate(parts):
+        acc.append(part)
+        segs.append('<span class="sb-bc-sep" aria-hidden="true">/</span>')
+        if i < len(parts) - 1:
+            dpath = escape('/'.join(acc))
+            segs.append(f'<button type="button" class="sb-bc-dir" data-bc-dir="{dpath}">{escape(part)}</button>')
+        else:
+            segs.append(f'<span class="sb-bc-file">{escape(part)}</span>')
+    return ''.join(segs)
+
+
+def render_samples_browser(repo, cfg, info):
+    """Interactive two-pane sample file browser with server-rendered initial file."""
+    samples = info.get('samples') or collect_samples(repo, cfg)
+    files = samples['files']
+    default_path = samples['default']
+    cur = files[default_path]
+    tree_html = _render_tree_nodes(samples['tree'], default_path)
+    code_html = _render_code_lines(cur['html'])
+    gh_base = f'{REPO_URL}/blob/main/tools/site/playground/samples'
+    samples_url = escape(info.get('samples_url', ''))
+    total = len(files)
+    meta_text = f'{cur["lang"]} · {cur["lines"]} lines · {_format_bytes(cur["bytes"])}'
+    return (
+        f'<div id="pg-samples-browser" class="sb" data-samples-url="{samples_url}" '
+        f'data-repo-url="{escape(gh_base)}" data-active="{escape(default_path)}">'
+        f'<aside class="sb-side" aria-label="Sample files">'
+        f'<div class="sb-side-head">'
+        f'<input type="search" class="sb-filter" placeholder="Filter {total} files…" aria-label="Filter sample files" autocomplete="off" spellcheck="false">'
+        f'<span class="sb-count">{total} files</span>'
+        f'</div>'
+        f'<ul class="sb-tree" role="tree">{tree_html}</ul>'
+        f'<div class="sb-no-match" hidden>No matching files.</div>'
+        f'</aside>'
+        f'<div class="sb-main">'
+        f'<div class="sb-bar">'
+        f'<div class="sb-bc" aria-label="File path">{_render_breadcrumb(default_path)}</div>'
+        f'<div class="sb-actions">'
+        f'<button type="button" class="sb-act" data-sb-copy title="Copy source">{COPY_ICON}{DONE_ICON}<span>Copy</span></button>'
+        f'<button type="button" class="sb-act sb-act-pri" data-sb-edit title="Open in vim inside the VM">{EDIT_ICON}<span>Edit in VM</span></button>'
+        f'<a class="sb-act" data-sb-gh href="{escape(gh_base)}/{escape(default_path)}" target="_blank" rel="noopener" title="View on GitHub">{EXT_ICON}<span>GitHub</span></a>'
+        f'</div>'
+        f'</div>'
+        f'<div class="sb-info">'
+        f'<span class="sb-desc">{cur["shows_html"]}</span>'
+        f'<span class="sb-stats">{escape(meta_text)}</span>'
+        f'</div>'
+        f'<div class="sb-code-wrap" tabindex="0"><pre class="sb-code"><code>{code_html}</code></pre></div>'
+        f'</div>'
+        f'</div>'
+    )
 
 
 def try_page(repo, info):
@@ -213,9 +405,8 @@ fresh machine, and your changes last until you reload or close the page.</p>
 </div>
 <section id="samples">
 <div class="sec-head"><span class="no">Samples</span><h2>What is in <code>~/samples</code></h2></div>
-<p>Each sample's first lines say what it shows and what to try. CI builds and runs them all with ycxx and with GCC 16, and checks
-what they promise: the output, the exit status, the error, or the policy that ycxx reports.</p>
-<ul class="samples-list">{samples_list(repo, cfg)}</ul>
+<p>Browse the sample programs and project workspaces preinstalled in <code>~/samples</code>. CI builds and runs them all with ycxx and with GCC 16, checking their output, exit status, diagnostics, and policies.</p>
+{render_samples_browser(repo, cfg, info)}
 </section>
 <section id="using">
 <div class="sec-head"><span class="no">Use</span><h2>Using the playground</h2></div>
