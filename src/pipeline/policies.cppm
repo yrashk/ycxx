@@ -1784,10 +1784,16 @@ struct EffectCallContractDetails {
   std::optional<EffectHandlerSite> handler = std::nullopt;
 };
 
+struct EffectWrapperEvidence {
+  ast::Loc at;
+  ast::u32 width;
+  bool unexpected_operation = false;
+};
+
 struct EffectHandlerRestriction {
   std::string_view help;
   std::optional<EffectHandlerSite> binding = std::nullopt;
-  std::optional<ast::Loc> wrapper_body = std::nullopt;
+  std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
 };
 
 struct EffectFinding {
@@ -2349,21 +2355,42 @@ static bool effect_handler_parameter(ast::Red node, ast::u32 index) {
   return node.is<ast::LocalRef>() && node.get<ast::LocalRef>().local == index;
 }
 
-static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters) {
+static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters,
+                                std::optional<EffectHandlerSite>& unexpected_operation) {
   if (!root.is<ast::Compound>()) return false;
+  const auto record = [&](const ast::Red& statement) {
+    auto expression = statement;
+    if (statement.is<ast::ExprStmt>()) {
+      const auto child = statement.get<ast::ExprStmt>().expr;
+      if (child.id == ast::NodeId::none) return;
+      expression = effect_child(statement, child);
+    }
+    if (expression.width()) unexpected_operation = EffectHandlerSite{expression.offset(), expression.width()};
+  };
   const auto statements = root.ast().children(root.get<ast::Compound>().stmts);
   if (constructor) {
     if (parameters != 1 || statements.size() != 2) return false;
     const auto init = effect_child(root, statements[0]);
     const auto body = effect_child(root, statements[1]);
-    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>() ||
-        !body.ast().children(body.get<ast::Compound>().stmts).empty())
+    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>()) return false;
+    const auto operations = body.ast().children(body.get<ast::Compound>().stmts);
+    if (!operations.empty()) {
+      record(effect_child(body, operations.front()));
       return false;
+    }
     const auto field = init.get<ast::MemberInit>();
     return field.field == 0 && field.init.id != ast::NodeId::none &&
            effect_handler_parameter(effect_child(init, field.init), 0);
   }
-  if (statements.size() != 1) return false;
+  if (statements.size() != 1) {
+    for (auto child : statements) {
+      const auto operation = effect_child(root, child);
+      if (operation.is<ast::Return>()) continue;
+      record(operation);
+      break;
+    }
+    return false;
+  }
   const auto statement = effect_child(root, statements.front());
   if (!statement.is<ast::Return>()) return false;
   const auto value = statement.get<ast::Return>().value;
@@ -2396,7 +2423,7 @@ struct VerifyEffectHandler {
   };
   struct Value {
     bool verified = false;
-    std::optional<ast::Loc> wrapper_body = std::nullopt;
+    std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
   };
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& analysis = co_await cx.fetch<TuSema>(key.tu);
@@ -2404,7 +2431,7 @@ struct VerifyEffectHandler {
     const auto definition = std::ranges::find(unit.functions, key.operation, &FunctionDef::entity);
     const auto entity = std::ranges::find(unit.entities, key.operation, &Entity::id);
     if (definition == unit.functions.end() || definition->body.tree == ast::NodeId::none) co_return Value{};
-    const Value unverified{.wrapper_body = ast::Loc{definition->item, definition->body_offset}};
+    Value unverified{.wrapper = EffectWrapperEvidence{{definition->item, definition->body_offset}, 1}};
     if (!definition->this_type || definition->decl.contracts != ast::NodeId::none ||
         (entity != unit.entities.end() && !entity->asm_label.empty()))
       co_return unverified;
@@ -2423,9 +2450,13 @@ struct VerifyEffectHandler {
       co_return unverified;
     const auto& function = world.entities.rec(key.operation);
     const auto signature = world.types.rec(definition->decl.type);
+    std::optional<EffectHandlerSite> unexpected_operation;
     if (effect_handler_body(ast::Red(world.ins.ast, definition->body.tree),
-                            function.kind == sema::EntityKind::constructor, signature.params.size()))
+                            function.kind == sema::EntityKind::constructor, signature.params.size(), unexpected_operation))
       co_return Value{.verified = true};
+    if (unexpected_operation)
+      unverified.wrapper = EffectWrapperEvidence{
+          {definition->item, definition->body_offset + unexpected_operation->offset}, unexpected_operation->width, true};
     co_return unverified;
   }
 };
@@ -2454,7 +2485,7 @@ struct CheckEffectBody {
             .width = site.width,
             .handler_restriction = EffectHandlerRestriction{
                 .help = "use the YCXX Policies scoped handler, or keep other operations outside the wrapper",
-                .wrapper_body = wrapper.wrapper_body}}, {}};
+                .wrapper = wrapper.wrapper}}, {}};
     }
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
@@ -2898,11 +2929,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       if (const auto& binding = handler->binding)
         message.notes.push_back(related(locations, {def.item, def.body_offset + binding->offset}, binding->width,
                                         "this argument binds the local handler to its implementation"));
-      if (const auto body = handler->wrapper_body) {
-        const auto declaration = locations.signature(in, *body);
-        message.notes.push_back({"the checker could not verify this wrapper definition",
-                                 declaration ? locations.tokens(in, *declaration) : std::nullopt});
-      }
+      if (const auto& evidence = handler->wrapper)
+        message.notes.push_back(related(locations, evidence->at, evidence->width, evidence->unexpected_operation
+            ? "this extra operation prevents verification of the wrapper" : "the checker could not verify this wrapper definition"));
     }
     messages.push_back(std::move(message));
   }

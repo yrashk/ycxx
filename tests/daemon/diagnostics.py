@@ -2351,7 +2351,13 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
         {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
     ]))
     binding_note = 'this argument binds the local handler to its implementation'
-    wrapper_note = 'the checker could not verify this wrapper definition'
+    wrapper_note = 'this extra operation prevents verification of the wrapper'
+    wrapper_excerpt = '    extra();'
+    wrapper_line = altered.splitlines().index(wrapper_excerpt) + 1
+    notes = {
+        'escape.cpp': ('escape.cpp', 9, '  Scope handler(pure);', 'pure', binding_note),
+        'wrapper.cpp': (header.name, wrapper_line, wrapper_excerpt, 'extra()', wrapper_note),
+    }
 
     for name, source, excerpt, span, cause, help_text in cases:
         unit = scope / name
@@ -2367,11 +2373,16 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
         assert status == 1 and not stdout and report.count('error:') == 1, report
         assert f'{headline}\n  {line:>2} | {excerpt}\n     | {" " * (column - 1)}{caret}\n' in report, report
         assert help_line in report and f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
-        if name == 'escape.cpp':
-            assert f'escape.cpp:9:17: note: {binding_note}' in report, report
-            assert ('Scope handler(pure);\n    | ' + ' ' * 16 + '^~~~') in report, report
-        if name == 'wrapper.cpp':
-            assert f'altered-handler.hpp:' in report and f'note: {wrapper_note}' in report, report
+        note = notes.get(name)
+        if note:
+            note_file, note_line, note_excerpt, note_span, note_text = note
+            note_column = note_excerpt.index(note_span) + 1
+            note_headline = f'{note_file}:{note_line}:{note_column}: note: {note_text}'
+            note_caret = '^' + '~' * (len(note_span) - 1)
+            rows = report.splitlines()
+            index = rows.index(note_headline)
+            assert rows[index + 1].strip() == f'{note_line} | {note_excerpt}', report
+            assert rows[index + 2].partition('|')[2] == ' ' * note_column + note_caret, report
         for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
             status, _, encoded = env.cxx(['--trace-engine=json', *args], scope, execution)
             records = [json.loads(row) for row in encoded.splitlines()]
@@ -2383,16 +2394,18 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
         status, ansi = terminal(env, args)
         assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi
         assert b'\x1b[1;31m' + caret.encode() in ansi and b'\x1b[1;32mhelp' in ansi, ansi
-        note = {'escape.cpp': binding_note, 'wrapper.cpp': wrapper_note}.get(name)
         trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 420),
                     command=['cxx', '--trace-engine=interactive', *args])
 
         def selected(output):
             pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
             expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]
+            visible = [row.strip() for row in plain_lines(pane)]
             if note:
-                expected.append((note, '\x1b[1;36m'))
-            return ('Build' in [row.strip() for row in plain_lines(pane)]
+                if f'{note_line} | {note_excerpt}' not in visible:
+                    return False
+                expected.extend(((note_headline, '\x1b[1;36m'), (note_caret + '\x1b[0m', '\x1b[1;36m')))
+            return ('Build' in visible
                     and all(any(text in row and color in row for row in pane) for text, color in expected))
 
         try:
@@ -2422,18 +2435,25 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
                 assert cause in diagnostic['message'] and help_line in diagnostic['message'], diagnostic
                 if note:
                     [related] = diagnostic['relatedInformation']
-                    assert related['message'] == note, related
-                    if name == 'escape.cpp':
-                        assert related['location'] == {'uri': unit.as_uri(),
-                            'range': ownership_source_range(8 + shift, 16, 'pure')}, related
-                    else:
-                        assert related['location']['uri'] == header.as_uri(), related
+                    note_shift = shift if note_file == name else 0
+                    assert related == {'message': note_text, 'location': {
+                        'uri': (scope / note_file).as_uri(),
+                        'range': ownership_source_range(note_line - 1 + note_shift, note_column - 1, note_span),
+                    }}, related
             editor.change(unit, good, 3)
             assert editor.diagnostics(unit, 3, 'direct local handler') == []
         finally:
             assert editor.finish() == 0
         unit.write_text(good)
         assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+        if name == 'wrapper.cpp':
+            header.write_text('\n\n' + altered)
+            unit.write_text(source)
+            status, _, stderr = env.cxx(args, scope, env.daemon)
+            assert status == 1 and headline.encode() in stderr, stderr
+            assert f'{header.name}:{wrapper_line + 2}:{note_column}: note: {wrapper_note}'.encode() in stderr, stderr
+            assert note_headline.encode() not in stderr, stderr
 
     qualified = scope / 'qualified-handler.cpp'
     unused = good.replace('return handler.perform(n);', 'return n;')
