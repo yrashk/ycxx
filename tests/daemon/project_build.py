@@ -756,8 +756,16 @@ def check_invalid_manifest_field_encoding(ycxx):
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
             manifest.write_bytes(valid)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
             repaired = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
             assert repaired.returncode == 0 and json.loads(repaired.stdout)['definition'] == valid.decode(), repaired
+            (scope / 'saved.json').write_text(repaired.stdout, encoding='utf-8')
+            manifest.write_bytes(valid + unused)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
+            compared = run_client(ycxx, scope, env, 'show', 'app', '--format=json', '--against', 'saved.json')
+            assert compared.returncode == 0 and json.loads(compared.stdout)['changes'] == [], compared
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
