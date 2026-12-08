@@ -3940,6 +3940,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
 
+- **An invalid hosted diagnostics setting must reach the configuration assertion.** Check the
+  exact enabled value before including hosted headers. A freestanding build can then explain
+  the invalid setting and offer the usable compiler flags.
+  - Learned on #3163.
+
 - **A missing command argument and a missing manifest reference have different locations.**
   The target lookup once attached both reports to the manifest's first line or a single point.
   - Do: report an unknown command target with invocation context and instructions to list targets.
