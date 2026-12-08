@@ -4890,7 +4890,37 @@ name = "project.plan.unknown_field.emitted_generator"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
 
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''field_cause = "unknown field 'ouptuts' for wire.generator"''',
+    '''assert '\n'.join(related) + '\n' in report and report.endswith(f'help: {field_help}\n'), report''',
+    '''assert cached['diagnostics'] == [report] and not event_keys(replay, 'RuleWorker'), replay''',
+    '''check_expansion_views(ycxx, scope, env, report, field_cause, field_note, field_help, related=(related,))''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown''',
+    '''traced_build(ycxx, scope, env, 'repair the emitted field')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "project.plan.unknown_field.emitted_observer"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_unknown_witness_field(ycxx, scope, env, journal)''',
+    '''summary, events, watched = watch.build('reject observer with an unknown emitted field', succeeds=False)''',
+    '''assert report == event['errors'] and event['outcome'] == 'failed', event''',
+    '''assert ('<generated rule output>:5:5: note: the rule emitted the unknown field here\n'''',
+    '''assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report''',
+    '''assert publication(executable) == previous and journal_bytes(journal) == recorded''',
+    '''watch.build('repair the field emitted by the observer')''',
+]
+surfaces = ["json"]
