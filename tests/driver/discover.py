@@ -13,6 +13,7 @@ from . import pp_tokens
 KINDS = {  # file suffix -> kind
     '.accept.cpp': 'accept', '.reject.cpp': 'reject', '.pp.cpp': 'preprocess',
     '.run.cpp': 'run', '.diff.cpp': 'diff', '.incr': 'incremental',
+    '.accept.c': 'accept', '.reject.c': 'reject', '.pp.c': 'preprocess', '.run.c': 'run',
 }
 # The suites (top-level directories of tests/) and the stage of the fail-fast pyramid each
 # belongs to (DECISIONS §9.2): the core oracles, then the wider suites. Others: "rest".
@@ -37,6 +38,10 @@ class Test:
     suite: str
     kind: str
     directives: dict = field(default_factory=dict)  # key -> [values]
+
+    @property
+    def standard(self):
+        return 'c23' if self.path.suffix == '.c' else 'c++26'
 
     @property
     def stage(self):

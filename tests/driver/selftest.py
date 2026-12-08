@@ -19,6 +19,50 @@ REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
 
 
+class C23Fixtures(unittest.TestCase):
+    def test_discovery_and_stage_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            own = tests / 'own' / 'c23'
+            own.mkdir(parents=True)
+            for name in ('case.accept.c', 'case.reject.c', 'case.pp.c', 'case.run.c', 'helper.c', 'case.run.cpp'):
+                (own / name).touch()
+            cases = {test.path.name: (test.kind, test.standard, test.stage) for test in discover.discover(tests)}
+        self.assertEqual(cases, {'case.accept.c': ('accept', 'c23', 'core'),
+                                 'case.reject.c': ('reject', 'c23', 'core'),
+                                 'case.pp.c': ('preprocess', 'c23', 'core'),
+                                 'case.run.c': ('run', 'c23', 'core'),
+                                 'case.run.cpp': ('run', 'c++26', 'core')})
+
+    def test_c_driver_and_standard_for_each_operation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
+            repo = Path(tmp)
+            (repo / 'features').write_text('syntax\npreprocess\nrun\nc23-preprocess\n')
+            with (mock.patch.object(toolchain, 'load_toolchains_env'),
+                  mock.patch.object(toolchain, '_find', side_effect=lambda var, names: (var, '')),
+                  mock.patch.object(toolchain, '_version', return_value='version')):
+                c23 = toolchain.discover(repo, standard='c23')
+                cxx = toolchain.discover(repo)
+            for name, variable in (('gcc', 'YCXX_GCC'), ('clang', 'YCXX_CLANG'), ('ycxx', 'YCXX')):
+                c = c23[name]
+                with self.subTest(compiler=name):
+                    self.assertEqual(c.syntax('case.c')[:3], [variable, '-std=c23', '-fsyntax-only'])
+                    self.assertEqual(c.preprocess('case.c')[:3], [variable, '-std=c23', '-E'])
+                    self.assertEqual(c.build('case.c', 'out')[:2], [variable, '-std=c23'])
+            self.assertEqual(cxx['gcc'].syntax('case.cpp')[:3], ['YCXX_GXX', '-std=c++26', '-fsyntax-only'])
+            compiler = c23['ycxx']
+            self.assertFalse(compiler.lacks('preprocess'))
+            self.assertIn('c23-run', compiler.lacks('run'))
+            fixture = repo / 'constraint.reject.c'
+            fixture.write_text('//! error\n')
+            test = discover.Test('own/constraint.reject.c', fixture, 'own', 'reject')
+            ctx = kinds.Ctx(repo, compiler, c23, 'clang', repo / 'work', 1)
+            with mock.patch.object(kinds, 'run', side_effect=AssertionError('unsupported case invoked a compiler')):
+                code, output, _ = kinds.execute(test, ctx)
+            self.assertEqual(code, 'UNSUPPORTED')
+            self.assertIn('c23-syntax', output)
+
+
 class OpenMpExternalOracles(unittest.TestCase):
     def test_rejections_and_observations_are_distinct_from_passes(self):
         self.assertEqual(openmp_oracles.verdict(0, 'success', 'run'), 'pass')

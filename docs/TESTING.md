@@ -90,6 +90,23 @@ to record its diagnostic in an existing row. Pass exact test IDs, such as
 `draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
 diagnostic on every supported host before updating a shared row.
 
+### Independent C23 fixtures
+
+Use `.accept.c`, `.reject.c`, `.pp.c` and `.run.c` under `tests/own/c23/`.
+The driver uses `-std=c23` and selects the C oracle binaries through
+`YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
+The usual result checks apply, including located `//! error` annotations
+for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
+Use the same driver to select C and C++ fixtures together.
+
+YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
+(`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
+fixtures appear as UNSUPPORTED. The JSON report records each source
+standard, and reports the configured C oracle separately when C23 cases
+are selected. This slice covers a single C translation unit per fixture.
+Mixed-input, ABI and incremental cases are tracked in the
+[C23 epic](https://github.com/yrashk/ycxx/issues/3414).
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus

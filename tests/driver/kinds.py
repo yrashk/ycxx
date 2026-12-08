@@ -223,7 +223,7 @@ def run_verify(test, ctx, tr, flags, timeout, work=None):
         parts.append((path, src, local_flags, failed, expected, expected_errors(files, 'warning')))
 
     if test.kind == 'accept' and needs_error:
-        raise Unresolved('an accept test has //! error markers (make it a .reject.cpp)')
+        raise Unresolved(f'an accept test has //! error markers (make it a .reject{test.path.suffix})')
     if test.kind == 'reject' and not needs_error:
         raise Unresolved('a reject test needs at least one //! error marker: where must it fail?')
 
@@ -717,19 +717,23 @@ def execute(test, ctx, *, named_results=None, report_details=None):
     if ctx.cut.name != 'ycxx':
         flags = [f for f in flags if f != f'-fcompat={ctx.cut.name}']
     timeout = int(test.one('TIMEOUT', ctx.timeout))
-    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
+    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name} ({ctx.cut.standard})')
     try:
         if checks := test.named_checks(ctx.host):
             if named_results is not None:
                 named_results.update(dict.fromkeys(checks, 'NOTRUN'))
         if 'CHECK-XFAIL' in test.directives:
             check_xfails(test, ctx.cut.name, ctx.host)
+        if test.standard == 'c23':
+            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES', 'PEER', 'PEER-WITH'}
+            if unsupported := sorted(cxx_only & test.directives.keys()):
+                raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
             raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
         if test.kind != 'preprocess' and any(key in test.directives for key in ('PP-EXPECT', 'PP-MODULES')):
-            raise Unresolved('PP-EXPECT and PP-MODULES need a .pp.cpp test')
+            raise Unresolved(f'PP-EXPECT and PP-MODULES need a .pp{test.path.suffix} test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
         if 'DRAFT-UNIT' in test.directives:
             if test.kind not in ('accept', 'reject', 'run') or any(

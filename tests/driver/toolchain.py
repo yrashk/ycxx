@@ -20,7 +20,9 @@ import os, platform, re, shutil, subprocess, sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-FEATURES = ('syntax', 'preprocess', 'run', 'incremental', 'openmp-experimental')
+C23_STAGES = ('syntax', 'preprocess', 'run')
+C23_FEATURES = tuple(f'c23-{stage}' for stage in C23_STAGES)
+FEATURES = ('syntax', 'preprocess', 'run', 'incremental', 'openmp-experimental', *C23_FEATURES)
 ORACLES = ('clang', 'gcc')
 
 # file:line:col: error: ... (GCC and Clang, and the form ycxx's c++-compatible front emits,
@@ -42,6 +44,8 @@ class Compiler:
     target_flags: list = field(default_factory=list)  # --target= and --sysroot= of a cross run
     why_lacking: dict = field(default_factory=dict)  # feature -> why this run cannot use it
 
+    standard: str = 'c++26'
+
     @property
     def available(self):
         return self.exe is not None
@@ -53,14 +57,14 @@ class Compiler:
                 'clang': ['-pedantic-errors', '-fno-color-diagnostics']}.get(self.name, [])
 
     def syntax(self, src, flags=()):
-        return [self.exe, '-std=c++26', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-fsyntax-only', *self._diag_flags(), *flags, src]
 
     def preprocess(self, src, flags=()):
-        return [self.exe, '-std=c++26', *self.target_flags, '-E', *flags, src]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, '-E', *flags, src]
 
     def build(self, src, out, flags=()):
         # ycxx: the same c++-compatible command line; its interpreter will sit behind it (§4.6).
-        return [self.exe, '-std=c++26', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
+        return [self.exe, f'-std={self.standard}', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
@@ -222,7 +226,7 @@ def ycxx_xfails(repo, host=HOST):
     return out
 
 
-def discover(repo, target=None, sysroot=None, emulator=()):
+def discover(repo, target=None, sysroot=None, emulator=(), *, standard='c++26'):
     """{name: Compiler} for ycxx, clang and gcc, compiling for `target` (a triple; the host's
     when None) with `sysroot`. A cross target's programs run only through `emulator`."""
     load_toolchains_env()
@@ -240,16 +244,27 @@ def discover(repo, target=None, sysroot=None, emulator=()):
                 break
         else:
             why = f'set $YCXX or build it ({build / "bin" / "ycxx"})'
-    out['ycxx'] = Compiler('ycxx', exe, ycxx_features(repo, host), ycxx_xfails(repo, host), why_missing=why,
-                           target_flags=target_flags)
+    features = ycxx_features(repo, host)
+    if standard == 'c23':
+        features = {stage for stage in C23_STAGES if f'c23-{stage}' in features}
+    out['ycxx'] = Compiler('ycxx', exe, features, ycxx_xfails(repo, host), why_missing=why,
+                           target_flags=target_flags, standard=standard)
+    if standard == 'c23':
+        out['ycxx'].why_lacking = {
+            stage: f'ycxx cannot do "c23-{stage}" yet (tests/features/ycxx.txt)'
+            for stage in C23_STAGES if stage not in features
+        }
     if cross:
         out['ycxx'].why_lacking['openmp-experimental'] = 'experimental OpenMP requires a native x86-64 Linux build'
-    for name, var, names in (('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',))):
+    drivers = (('clang', 'YCXX_CLANG', ('clang-23',)), ('gcc', 'YCXX_GCC', ('gcc-16',))) if standard == 'c23' else (
+        ('clang', 'YCXX_CLANGXX', ('clang++-23',)), ('gcc', 'YCXX_GXX', ('g++-16',)))
+    oracle_features = C23_STAGES if standard == 'c23' else ('syntax', 'preprocess', 'run', 'incremental')
+    for name, var, names in drivers:
         exe, why = _find(var, names)
         if name == 'gcc' and cross:
             exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
-        out[name] = Compiler(name, exe, set(FEATURES) - {'openmp-experimental'}, why_missing=why,
-                             target_flags=target_flags if name == 'clang' else [])
+        out[name] = Compiler(name, exe, set(oracle_features), why_missing=why,
+                             target_flags=target_flags if name == 'clang' else [], standard=standard)
     if is_freestanding_wasm_host(host):
         for c in out.values():
             c.why_lacking['run'] = f'{target} is a freestanding target without a hosted runtime'
