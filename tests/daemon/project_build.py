@@ -1214,7 +1214,7 @@ cpp.executable "app" {{
                         and any('\x1b[1;32m' in row and help_text in row for row in pane))
 
             try:
-                assert view.read_until(lambda out: any('ProjectPlan(app) failed' in row
+                assert view.read_until(lambda out: any('ProjectPlan(app)' in row and cause in row
                                                        for row in plain_lines(Tui.frame_of(out))), timeout=15)
                 view.send(b'x')
                 assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
