@@ -1561,6 +1561,7 @@ class Browser {
       const auto at = tree_.error_origin_below(r.node);
       extra += paint(error_sgr, std::format("  (error below: {})", first_line(at ? tree_.node(*at).ev.errors : e.errors)));
     }
+    if (!e.warnings.empty()) extra += paint("1;33", "  (warnings)");
     std::vector<std::string> folds{""};
     if (!n.expanded && n.children.size() > 0) {
       const std::uint64_t below = n.subtree - 1, ran = ran_below(n);
@@ -1700,16 +1701,18 @@ class Browser {
     }
     const auto request_diagnostics = n.group ? tree_.request_diagnostics(e.id) : std::string_view{};
     const auto report = request_diagnostics.empty() ? std::string_view(e.errors) : request_diagnostics;
-    if (!report.empty()) {
-      if (e.errors.empty()) wrapped("diagnostics", "1;4");
-      else wrapped("errors", "1;4;31");
-      std::string_view emphasis = error_sgr;
-      for (auto part : report | std::views::split('\n')) {
+    const auto show_report = [&](std::string_view title, std::string_view style, std::string_view text,
+                                 std::string_view emphasis) {
+      if (text.empty()) return;
+      wrapped(title, style);
+      for (auto part : text | std::views::split('\n')) {
         const std::string_view line(part.begin(), part.end());
         wrapped(line, diagnostic_line_sgr(line, emphasis));
       }
       add("");
-    }
+    };
+    show_report(e.errors.empty() ? "diagnostics" : "errors", e.errors.empty() ? "1;4" : "1;4;31", report, error_sgr);
+    show_report("warnings", "1;4;33", e.warnings, "1;33");
     if (e.value.empty()) {
       wrapped("no value shown for this kind", "2");
     } else if (e.value != e.errors) {

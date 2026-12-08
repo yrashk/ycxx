@@ -967,19 +967,38 @@ inline constexpr Target wasm64_wasip1{
     .pmf_virtual_bit_in_adj = true,
 };
 
+inline constexpr std::array<const Target*, 7> supported_targets = {
+    &x86_64_linux,
+    &aarch64_linux,
+    &aarch64_darwin,
+    &wasm32_unknown,
+    &wasm32_wasip1,
+    &wasm64_unknown,
+    &wasm64_wasip1,
+};
+
 constexpr const Target* target_for_triple(std::string_view triple) {
-  if (triple == aarch64_darwin.triple) return &aarch64_darwin;
-  if (triple == x86_64_linux.triple || triple == x86_64_linux.multiarch) return &x86_64_linux;
-  if (triple == aarch64_linux.triple || triple == aarch64_linux.multiarch) return &aarch64_linux;
-  if (triple == wasm32_unknown.triple || triple == "wasm32") return &wasm32_unknown;
-  if (triple == wasm32_wasip1.triple || triple == "wasm32-wasi" || triple == "wasm32-unknown-wasip1" ||
-      triple == "wasm32-unknown-wasi")
+  for (const Target* target : supported_targets) {
+    if (triple == target->triple || (!target->multiarch.empty() && triple == target->multiarch)) return target;
+  }
+  if (triple == "wasm32") return &wasm32_unknown;
+  if (triple == "wasm32-wasi" || triple == "wasm32-unknown-wasip1" || triple == "wasm32-unknown-wasi")
     return &wasm32_wasip1;
-  if (triple == wasm64_unknown.triple || triple == "wasm64") return &wasm64_unknown;
-  if (triple == wasm64_wasip1.triple || triple == "wasm64-wasi" || triple == "wasm64-unknown-wasip1" ||
-      triple == "wasm64-unknown-wasi")
+  if (triple == "wasm64") return &wasm64_unknown;
+  if (triple == "wasm64-wasi" || triple == "wasm64-unknown-wasip1" || triple == "wasm64-unknown-wasi")
     return &wasm64_wasip1;
   return nullptr;
+}
+
+inline std::string format_supported_targets() {
+  std::string out;
+  for (std::size_t i = 0; i < supported_targets.size(); ++i) {
+    if (i > 0) out += (i + 1 == supported_targets.size()) ? " or " : ", ";
+    out.push_back('\'');
+    out += supported_targets[i]->triple;
+    out.push_back('\'');
+  }
+  return out;
 }
 
 constexpr bool is_deprecated_target_triple(std::string_view triple) noexcept {
