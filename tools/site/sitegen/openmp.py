@@ -46,7 +46,7 @@ def page(fm):
     how = ('Tile area uses the number of selected test programs on a log scale. Families without selected programs '
            'receive median area. Partial families with at least two checks are scored by their pass rate, capped '
            'between 10% and 90%. Hatched partial tiles use 50% in the score, with the range showing the effect '
-           'of assigning them 0% or 100%.')
+           'of assigning them 0% or 100%. The score can change as test outcomes or tile weights change.')
     body = f'''<div class="label">{escape(label)}</div>
 <h1>OpenMP support in ycxx</h1>
 <p class="lede">Use <code>-fopenmp=experimental</code> for native OpenMP on Linux x86-64.
