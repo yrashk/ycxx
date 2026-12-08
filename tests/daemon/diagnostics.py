@@ -2380,6 +2380,109 @@ def policy_effect_call_contracts(env):
     assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_checked_link_effect_modes(env):
+    from trace_tui import Tui, plain_lines
+
+    header = ('#include <ycxx/effects.hpp>\nnamespace fx = ycxx::effects;\n'
+              'namespace disk { struct Read; struct Write; }\n'
+              'using Read = fx::set<disk::Read>; using Write = fx::set<disk::Write>;\n')
+    trusted = ('[[=fx::trusted_contract<Read>{}]] int adapter(int) noexcept;\n'
+               '[[=fx::contract<Read>{}]] int run(int n) noexcept { return adapter(n); }\n'
+               'int main() { return run(5) != 6; }\n')
+    verified = '[[=fx::contract<Read>{}]] '
+    provider = 'int adapter(int n) noexcept { return n + 1; }\n'
+    caller = ('[[=fx::contract<Read>{}]] int adapter(int) noexcept;\n'
+              '[[=fx::contract<Read>{}]] int run_other(int n) noexcept { return adapter(n); }\n')
+    trusted_caller = caller.replace('contract<Read>', 'trusted_contract<Read>', 1)
+    sources = {
+        'trusted': trusted,
+        'verified-provider': verified + provider,
+        'verified-caller': caller,
+        'trusted-write': trusted_caller.replace('<Read>', '<Write>'),
+        'trusted-fixed': trusted.replace('trusted_contract', 'contract'),
+        'trusted-read': trusted_caller,
+        'unchecked-provider': provider,
+    }
+    verified_explanation = 'the trusted contract tells the caller to assume the bound without checking the definition'
+    verified_repair = 'use the same verified effect contract in both inputs and rebuild them with -fcheck-policies'
+    guide = 'https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts'
+    for suffix, target, options, header_bytes in (
+        ('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\x7fELF'),
+        ('macho', 'arm64-apple-darwin', (), b'\xcf\xfa\xed\xfe'),
+    ):
+        flags = [f'--target={target}', *options, '-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+        objects = {}
+        for name, body in sources.items():
+            source = env.scope / f'{name}-{suffix}.cpp'
+            source.write_text(header + body)
+            objects[name] = f'{name}-{suffix}.o'
+            assert env.cxx([*flags, '-c', source.name, '-o', objects[name]], env.scope, env.cold) == (0, b'', b'')
+
+        mixed_cause = "trusted effect bound for 'adapter(int)' conflicts with a verified bound"
+        cases = (
+            (('trusted', 'verified-provider'), ('trusted-fixed', 'verified-provider'), 'trusted', mixed_cause,
+             f"'{objects['verified-provider']}' supplies a definition checked against its effect bound",
+             verified_explanation, verified_repair),
+            (('trusted', 'verified-caller', 'verified-provider'), ('trusted-fixed', 'verified-caller', 'verified-provider'),
+             'trusted', mixed_cause, f"'{objects['verified-caller']}' requires a definition checked against its effect bound",
+             verified_explanation, verified_repair),
+            (('trusted', 'trusted-write', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-write',
+             "conflicting trusted effect bound for 'adapter(int)'",
+             f"'{objects['trusted']}' trusts a different effect bound for this function",
+             'callers that trust the same function must agree on its effects and their per-call limits',
+             'use one trusted effect contract for this function and rebuild both callers with -fcheck-policies'),
+        )
+        for index, (inputs, repair_inputs, highlighted, cause, note, explanation, help_text) in enumerate(cases):
+            rejected = f'policy-trust-{suffix}-{index}'
+            args = [*flags, *(objects[name] for name in inputs), '-o', rejected]
+            expected = (f'ycxx: error: {objects[highlighted]}: {cause}\n'
+                        f'note: {note}\nnote: {explanation}\nhelp: {help_text}\nsee: {guide}\n')
+            for execution, owner, outcome in ((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),
+                                              (env.daemon, 'Build', 'reused')):
+                status, stdout, report = env.cxx(['--trace-engine=json', *args], env.scope, execution)
+                assert (status, stdout) == (1, b''), report
+                events = [json.loads(line) for line in report.splitlines()]
+                [origin] = [event for event in events if event.get('error_here')]
+                [final] = [event for event in events if 'exit_status' in event]
+                assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin
+                assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events
+            for execution in (env.cold, env.daemon):
+                assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())
+            status, rendered = terminal(env, args)
+            assert (status, re.sub(rb'\x1b\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered
+            assert all(color in rendered for color in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), rendered
+
+            for execution, owner, outcome in ((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused')):
+                view = Tui(env.ycxx, env.scope, dict(execution, TERM='xterm-256color', NO_COLOR=''), size=(38, 380),
+                           command=['cxx', '--trace-engine=interactive', *args])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    shown = [row.strip() for row in plain_lines(pane)]
+                    colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)
+                    return (owner in shown and outcome in shown and f'see: {guide}' in shown
+                            and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(line), row) for row in pane)
+                                    for color, line in colored))
+
+                try:
+                    assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    view.send(b'x')
+                    assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+                finally:
+                    view.send(b'q')
+                    status, cooked = view.wait()
+                    os.close(view.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            assert not (env.scope / rejected).exists()
+
+            repaired = env.scope / f'{rejected}-repaired'
+            fixed = [*flags, *(objects[name] for name in repair_inputs), '-o', repaired.name]
+            assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')
+            assert repaired.read_bytes().startswith(header_bytes)
+            if suffix == 'elf' and sys.platform.startswith('linux') and os.uname().machine == 'x86_64':
+                subprocess.run([repaired], check=True, timeout=10)
+
+
 def policy_scoped_effect_handlers(env):
     from trace_tui import Tui, plain_lines
 
@@ -3623,6 +3726,7 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_effect_call_contracts(env)
+            policy_checked_link_effect_modes(env)
             policy_scoped_effect_handlers(env)
             policy_scoped_handler_restrictions(env)
             policy_ownership_control(env)

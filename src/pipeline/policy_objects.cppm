@@ -59,12 +59,15 @@ bool text_symbol(const obj::object& object, const obj::symbol& symbol) {
 }
 
 Message object_policy_error(std::string_view object, std::string_view code, std::string text,
-                            std::vector<DiagnosticNote> notes = {}, std::string help = {}) {
+                            std::vector<DiagnosticNote> notes = {}, std::string help = {},
+                            std::string_view documentation = {}) {
   return {.offset = std::nullopt, .text = std::format("{}: {}", object, text), .where = "ycxx",
-          .notes = std::move(notes), .code = std::string(code), .help = std::move(help)};
+          .notes = std::move(notes), .code = std::string(code), .help = std::move(help),
+          .documentation_url = std::string(documentation)};
 }
 
 constexpr std::string_view rebuild_checked_object = "recompile this object from source with -fcheck-policies";
+constexpr std::string_view checked_effect_link_guide = "https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts";
 
 }  // namespace
 
@@ -124,6 +127,7 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
     std::string_view digest;
     Location at;
     PolicyContractKind kind;
+    bool provides;
   };
   std::vector<Record> requirements;
   std::map<std::tuple<PolicyContractKind, std::size_t, std::string_view>, Record> guarantees;
@@ -192,19 +196,22 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
         malformed("a contract record must contain a valid signature and a nonempty symbol name");
         continue;
       }
-      const Record record{i, name.substr(digest_size + 1), digest, {*symbol.section, symbol.offset}, kind->contract};
+      const Record record{i, name.substr(digest_size + 1), digest, {*symbol.section, symbol.offset}, kind->contract,
+                          kind->provides};
       ++records;
       if (record.kind == PolicyContractKind::trusted_effect) {
         const auto [prior, fresh] = trusted_effects.try_emplace(record.name, record);
         if (!fresh && prior->second.digest != record.digest)
           errors.push_back(object_policy_error(object.name, "policy.link.trusted_bound_conflict",
               std::format("conflicting trusted effect bound for {}", display_contract_symbol(record.name, object.arch)),
-              {{std::format("'{}' records a different trusted bound", objects[prior->second.object].name)}},
-              "use the same trusted effect bound in both objects and rebuild them"));
+              {{std::format("'{}' trusts a different effect bound for this function", objects[prior->second.object].name)},
+               {"callers that trust the same function must agree on its effects and their per-call limits"}},
+              "use one trusted effect contract for this function and rebuild both callers with -fcheck-policies",
+              checked_effect_link_guide));
         continue;
       }
       if (record.kind == PolicyContractKind::effect) verified_effects.try_emplace(record.name, record);
-      if (kind->provides) {
+      if (record.provides) {
         if (!guarantees.try_emplace(std::tuple{record.kind, i, record.name}, record).second)
           malformed(std::format("the object records more than one {} guarantee for {}",
                                 description(record.kind), display_contract_symbol(record.name, object.arch)));
@@ -228,12 +235,18 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
           std::string(rebuild_checked_object)));
   }
   for (const auto& [name, trusted] : trusted_effects) {
-    if (const auto verified = verified_effects.find(name); verified != verified_effects.end())
+    if (const auto verified = verified_effects.find(name); verified != verified_effects.end()) {
+      const auto& other = objects[verified->second.object].name;
+      const auto verified_role = verified->second.provides
+          ? std::format("'{}' supplies a definition checked against its effect bound", other)
+          : std::format("'{}' requires a definition checked against its effect bound", other);
       errors.push_back(object_policy_error(objects[trusted.object].name, "policy.link.trusted_verified_conflict",
           std::format("trusted effect bound for {} conflicts with a verified bound",
                       display_contract_symbol(name, objects[trusted.object].arch)),
-          {{std::format("'{}' records a verified effect bound for the same symbol", objects[verified->second.object].name)}},
-          "make the caller require the verified bound and rebuild the caller"));
+          {{verified_role}, {"the trusted contract tells the caller to assume the bound without checking the definition"}},
+          "use the same verified effect contract in both inputs and rebuild them with -fcheck-policies",
+          checked_effect_link_guide));
+    }
   }
   for (const auto& call : requirements) {
     const auto kind = description(call.kind);
