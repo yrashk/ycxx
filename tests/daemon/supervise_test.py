@@ -24,7 +24,8 @@ if os.fork() == 0:
         os._exit(0)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Path(path).write_text(str(os.getpid()) + '\\n')
-    time.sleep(60)
+    if result != 'reap-live':
+        time.sleep(60)
     os._exit(0)
 os.wait()
 while not Path(path).exists():
@@ -34,6 +35,14 @@ if result == 'interrupt':
         time.sleep(60)
     except KeyboardInterrupt:
         os._exit(130)
+elif result == 'reap-live':
+    deadline = time.monotonic() + 2
+    while True:
+        pid = Path(path).read_text()
+        if pid.endswith('\\n') and not Path('/proc', pid.strip()).exists():
+            break
+        assert time.monotonic() < deadline, 'daemon still has a process entry'
+        time.sleep(0.01)
 elif result == 'sigpipe':
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     os.kill(os.getpid(), signal.SIGPIPE)
@@ -67,7 +76,8 @@ def run_case(path, result, expected):
 
 
 def main():
-    cases = [('0', 0), ('7', 7), ('sigpipe', -signal.SIGPIPE), ('interrupt', -signal.SIGTERM)]
+    cases = [('0', 0), ('7', 7), ('sigpipe', -signal.SIGPIPE),
+             ('interrupt', -signal.SIGTERM), ('reap-live', 0)]
     with tempfile.TemporaryDirectory(prefix='ycxx-reaper-') as directory, ThreadPoolExecutor(4) as pool:
         jobs = [pool.submit(run_case, Path(directory) / str(i), *case)
                 for i, case in enumerate(cases * 2)]

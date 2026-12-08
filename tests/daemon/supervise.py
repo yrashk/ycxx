@@ -82,7 +82,13 @@ def supervise(command):
                     shutdown_deadline = time.monotonic() + 17
                 elif time.monotonic() >= shutdown_deadline:
                     primary.kill()
-            time.sleep(0.02)
+            # Keep the primary wait status with Popen, but collect exited daemons
+            # immediately so tests waiting for a daemon PID to disappear can proceed.
+            child = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if child is None:
+                time.sleep(0.02)
+            elif child.si_pid != primary.pid:
+                os.waitpid(child.si_pid, 0)
     finally:
         drain()
     if interrupted is not None:
