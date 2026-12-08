@@ -3655,6 +3655,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     that module file, retaining each expected diagnostic location.
   - Learned on #2472.
 
+- **An unsupported module import can satisfy a negative fixture at the right location.**
+  The draft rejects re-exporting an implementation partition at its `export import`
+  line. ycxx's unsupported-import diagnostic appeared at the same line.
+  - Do: build an interface-partition control in the same ordered case. Check that the
+    driver can distinguish rejection of the invalid re-export from rejection of both.
+  - Learned on #2372.
+
 - **An independent guard makes constraint self-subsumption observable.** Equal constraints
   give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
   latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.

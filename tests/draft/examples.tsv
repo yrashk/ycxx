@@ -433,7 +433,7 @@ module.interface-3	module.interface	5	source/modules.tex:305	accept
 module.interface-4	module.interface	6	source/modules.tex:320	reject	
 module.interface-5	module.interface	7	source/modules.tex:346	skip	The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78).
 module.interface-6	module.interface	8	source/modules.tex:393	reject	
-module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.
+module.import-1	module.import	8	source/modules.tex:539	reject	Compare the implementation-partition re-export with an accepted interface-partition re-export. The draft and Clang reject the implementation-partition case. GCC accepts both.
 module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
 module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
 module.global.frag-1	module.global.frag	4	source/modules.tex:733	accept	
