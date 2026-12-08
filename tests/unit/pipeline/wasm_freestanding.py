@@ -1894,6 +1894,187 @@ def main():
                 p_inh = run([args.wasmtime, "--preload", f"myhost={host_wasm}", "--invoke", "spec_inherit_base", str(ta_wasm), "5"])
                 assert p_inh.stdout.strip().splitlines()[-1].strip() == "205", (triple, p_inh.stdout)
 
+        # BUG-T5-I3-A1: export_name != name must NOT pollute WASM_SYMBOL_TABLE.
+        # Covers: 1A archive non-hijacking (ycxx linker & wasm-ld), 1B cross-TU non-exported fn,
+        # 1C same-TU data variable collision, 1D weak export_name overridden by strong non-exported fn.
+        h2_lib_src = tmp / "h2_lib.cpp"
+        h2_lib_src.write_text('extern "C" int helper_fn(int x) { return x + 1000; }\n')
+        h2_tu1_src = tmp / "h2_tu1.cpp"
+        h2_tu1_src.write_text(
+            'extern "C" int helper_fn(int x);\n'
+            'extern "C" __attribute__((export_name("call_helper"))) int call_helper(int x) { return helper_fn(x); }\n'
+        )
+        h2_tu2_src = tmp / "h2_tu2.cpp"
+        h2_tu2_src.write_text(
+            'extern "C" __attribute__((export_name("helper_fn"))) int exported_impl(int x) { return x + 1; }\n'
+        )
+        p3_tu1_src = tmp / "p3_tu1.cpp"
+        p3_tu1_src.write_text(
+            'extern "C" int bar(int x) { return x + 100; }\n'
+            'extern "C" __attribute__((export_name("call_bar"))) int call_bar(int x) { return bar(x); }\n'
+        )
+        p3_tu2_src = tmp / "p3_tu2.cpp"
+        p3_tu2_src.write_text(
+            'extern "C" __attribute__((export_name("bar"))) int foo(int x) { return x + 1; }\n'
+        )
+        p4_same_src = tmp / "p4_same_tu.cpp"
+        p4_same_src.write_text(
+            'extern "C" int bar = 42;\n'
+            'extern "C" __attribute__((export_name("bar"))) int foo(int x) { return bar + x; }\n'
+        )
+        k2_weak_src = tmp / "k2_weak.cpp"
+        k2_weak_src.write_text(
+            'extern "C" __attribute__((weak, export_name("wk_exp"))) int wk_fn(int x) { return x + 1; }\n'
+        )
+        k2_strong_src = tmp / "k2_strong.cpp"
+        k2_strong_src.write_text(
+            'extern "C" int wk_fn(int x) { return x + 100; }\n'
+            'extern "C" __attribute__((export_name("call_wk"))) int call_wk(int x) { return wk_fn(x); }\n'
+        )
+        wasm_ld_bin = shutil.which("wasm-ld")
+        for triple, is_64 in (("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)):
+            def compile_obj(src, name):
+                out_o = tmp / f"{name}_{triple}.o"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                    "-c", str(src), "-o", str(out_o),
+                ])
+                validate(args.wasm_validate, out_o, is_64)
+                return out_o
+
+            # 1A: archive non-hijacking
+            h2_lib_o = compile_obj(h2_lib_src, "h2_lib")
+            h2_tu1_o = compile_obj(h2_tu1_src, "h2_tu1")
+            h2_tu2_o = compile_obj(h2_tu2_src, "h2_tu2")
+            h2_a = tmp / f"libh2_{triple}.a"
+            run([args.ycxx, "archive", "-o", str(h2_a), str(h2_lib_o)])
+            h2_wasm = tmp / f"h2_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", str(h2_tu1_o), str(h2_tu2_o), str(h2_a), "-o", str(h2_wasm),
+            ])
+            validate(args.wasm_validate, h2_wasm, is_64)
+            assert invoke(args.wasmtime, h2_wasm, "call_helper", (5,)) == "1005", (triple, "1A ycxx")
+            assert invoke(args.wasmtime, h2_wasm, "helper_fn", (5,)) == "6", (triple, "1A ycxx exp")
+            if wasm_ld_bin:
+                h2_lld = tmp / f"h2_lld_{triple}.wasm"
+                lld_cmd = [wasm_ld_bin, "--no-entry"]
+                if is_64:
+                    lld_cmd.append("-mwasm64")
+                lld_cmd.extend([str(h2_tu1_o), str(h2_tu2_o), str(h2_a), "-o", str(h2_lld)])
+                run(lld_cmd)
+                validate(args.wasm_validate, h2_lld, is_64)
+                assert invoke(args.wasmtime, h2_lld, "call_helper", (5,)) == "1005", (triple, "1A wasm-ld")
+                assert invoke(args.wasmtime, h2_lld, "helper_fn", (5,)) == "6", (triple, "1A wasm-ld exp")
+
+            # 1B: cross-TU non-exported fn with same name as export_name
+            p3_tu1_o = compile_obj(p3_tu1_src, "p3_tu1")
+            p3_tu2_o = compile_obj(p3_tu2_src, "p3_tu2")
+            p3_wasm = tmp / f"p3_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", str(p3_tu1_o), str(p3_tu2_o), "-o", str(p3_wasm),
+            ])
+            validate(args.wasm_validate, p3_wasm, is_64)
+            assert invoke(args.wasmtime, p3_wasm, "call_bar", (5,)) == "105", (triple, "1B")
+            assert invoke(args.wasmtime, p3_wasm, "bar", (5,)) == "6", (triple, "1B exp")
+
+            # 1C: same-TU data variable with same name as export_name
+            p4_o = compile_obj(p4_same_src, "p4_same")
+            p4_wasm = tmp / f"p4_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", str(p4_o), "-o", str(p4_wasm),
+            ])
+            validate(args.wasm_validate, p4_wasm, is_64)
+            assert invoke(args.wasmtime, p4_wasm, "bar", (5,)) == "47", (triple, "1C")
+
+            # 1D: weak export_name overridden by strong non-exported fn (both link orders) + un-overridden weak
+            k2_w_o = compile_obj(k2_weak_src, "k2_weak")
+            k2_s_o = compile_obj(k2_strong_src, "k2_strong")
+            for tag, objs in (("ws", (k2_w_o, k2_s_o)), ("sw", (k2_s_o, k2_w_o))):
+                k2_wasm = tmp / f"k2_{tag}_{triple}.wasm"
+                run([
+                    args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                    "-nostdlib", "-Wl,--no-entry", str(objs[0]), str(objs[1]), "-o", str(k2_wasm),
+                ])
+                validate(args.wasm_validate, k2_wasm, is_64)
+                assert invoke(args.wasmtime, k2_wasm, "call_wk", (5,)) == "105", (triple, "1D", tag)
+                k2_exps = read_wasm_exports(k2_wasm)
+                assert "wk_exp" not in k2_exps and "wk_fn" not in k2_exps, (triple, "1D", tag, sorted(k2_exps))
+            k2_only_wasm = tmp / f"k2_only_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-nostdlib", "-Wl,--no-entry", str(k2_w_o), "-o", str(k2_only_wasm),
+            ])
+            validate(args.wasm_validate, k2_only_wasm, is_64)
+            assert invoke(args.wasmtime, k2_only_wasm, "wk_exp", (5,)) == "6", (triple, "1D weak alone")
+
+        # BUG-T5-I3-A2: Out-of-line plain & template ctors/dtors, out-of-line class template members
+        # (GNU, [[clang::...]], trailing __attribute__), and out-of-line member function templates.
+        ool_attr_src = tmp / "ool_wasm_attrs.cpp"
+        ool_attr_src.write_text(
+            "struct Plain {\n"
+            "  Plain();\n"
+            "  ~Plain();\n"
+            "};\n"
+            '__attribute__((export_name("e_plain_ctor"))) Plain::Plain() {}\n'
+            '__attribute__((export_name("e_plain_dtor"))) Plain::~Plain() {}\n'
+            "template <typename T>\n"
+            "struct TBox {\n"
+            "  TBox();\n"
+            "  ~TBox();\n"
+            "  static int ool_def_gnu(T x);\n"
+            "  static int ool_def_cxx(T x);\n"
+            "  static int ool_def_trail(T x);\n"
+            "  template <typename U>\n"
+            "  static int ool_mem_tmpl(T x, U y);\n"
+            "};\n"
+            'template <typename T> __attribute__((export_name("e_tbox_ctor"))) TBox<T>::TBox() {}\n'
+            'template <typename T> TBox<T>::~TBox() __attribute__((export_name("e_tbox_dtor"))) {}\n'
+            'template <typename T> __attribute__((export_name("e_tbox_gnu")))\n'
+            "int TBox<T>::ool_def_gnu(T x) { return static_cast<int>(x) + 10; }\n"
+            'template <typename T> [[clang::export_name("e_tbox_cxx")]]\n'
+            "int TBox<T>::ool_def_cxx(T x) { return static_cast<int>(x) + 20; }\n"
+            "template <typename T>\n"
+            'int TBox<T>::ool_def_trail(T x) __attribute__((export_name("e_tbox_trail"))) {\n'
+            "  return static_cast<int>(x) + 30;\n"
+            "}\n"
+            "template <typename T> template <typename U>\n"
+            '__attribute__((export_name("e_tbox_mem_tmpl")))\n'
+            "int TBox<T>::ool_mem_tmpl(T x, U y) {\n"
+            "  return static_cast<int>(x) + static_cast<int>(y) + 40;\n"
+            "}\n"
+            'extern "C" __attribute__((export_name("driver"))) int driver() {\n'
+            "  Plain p;\n"
+            "  TBox<int> tb;\n"
+            "  return TBox<int>::ool_def_gnu(1) + TBox<int>::ool_def_cxx(1)\n"
+            "       + TBox<int>::ool_def_trail(1) + TBox<int>::ool_mem_tmpl(1, 2);\n"
+            "}\n"
+        )
+        for triple, is_64 in (("wasm32-unknown-unknown", False), ("wasm64-unknown-unknown", True)):
+            ool_wasm = tmp / f"ool_attrs_{triple}.wasm"
+            run([
+                args.ycxx, "cxx", "--no-daemon", f"--target={triple}",
+                "-std=c++26", "-ffreestanding", "-fno-exceptions", "-fno-rtti",
+                "-nostdlib", "-Wl,--no-entry", str(ool_attr_src), "-o", str(ool_wasm),
+            ])
+            validate(args.wasm_validate, ool_wasm, is_64)
+            exps = read_wasm_exports(ool_wasm)
+            for want in ("driver", "e_plain_ctor", "e_plain_dtor", "e_tbox_ctor", "e_tbox_dtor",
+                         "e_tbox_gnu", "e_tbox_cxx", "e_tbox_trail", "e_tbox_mem_tmpl"):
+                assert want in exps, (triple, want, sorted(exps))
+            assert invoke(args.wasmtime, ool_wasm, "e_plain_ctor", (1024,)) == "1024", (triple, "e_plain_ctor")
+            assert invoke(args.wasmtime, ool_wasm, "e_plain_dtor", (1024,)) == "1024", (triple, "e_plain_dtor")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_ctor", (1024,)) == "1024", (triple, "e_tbox_ctor")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_dtor", (1024,)) == "1024", (triple, "e_tbox_dtor")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_gnu", (5,)) == "15", (triple, "e_tbox_gnu")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_cxx", (5,)) == "25", (triple, "e_tbox_cxx")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_trail", (5,)) == "35", (triple, "e_tbox_trail")
+            assert invoke(args.wasmtime, ool_wasm, "e_tbox_mem_tmpl", (5, 6)) == "51", (triple, "e_tbox_mem_tmpl")
+            assert invoke(args.wasmtime, ool_wasm, "driver") == "106", (triple, "driver")
+
     print("unit.wasm_freestanding: PASS")
 
 

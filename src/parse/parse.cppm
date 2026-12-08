@@ -522,6 +522,20 @@ public:
     auto it = symbol_attrs_.find(std::to_underlying(e));
     return it == symbol_attrs_.end() ? nullptr : &it->second;
   }
+  EntityId member_pattern_entity(EntityId spec) const {
+    auto it = member_patterns_.find(std::to_underlying(spec));
+    if (it == member_patterns_.end()) return EntityId::none;
+    const MemberOf of = it->second;
+    auto cell_it = class_member_cells_.find(std::pair(of.item, std::to_underlying(of.spec)));
+    if (cell_it == class_member_cells_.end() || !item_cells_[of.item])
+      return EntityId::none;
+    const auto inst = w_->ins.seqs.elements(cell_it->second.value.decls);
+    const auto pattern = w_->ins.seqs.elements(item_cells_[of.item]->value.decls);
+    for (std::size_t i = 0; i < inst.size() && i < pattern.size(); ++i) {
+      if (inst[i].entity == spec) return pattern[i].entity;
+    }
+    return EntityId::none;
+  }
   // Whether class `c` is complete at `item` ([class.mem.general]): its definition is an earlier
   // item that does not enclose `item`.
   // A function body inside the class is a complete-class context ([class.mem.general]); past
@@ -5398,7 +5412,8 @@ private:
   void out_of_class_special(QualType cls, u32 next, u16 flags, const DeclAttributes& attributes = {});
 
   bool check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member,
-                                       Parser::Suffix& suffix, u32 name_at, bool definition);
+                                       Parser::Suffix& suffix, u32 name_at, bool definition,
+                                       DeclAttributes* trailing_out = nullptr);
 
   // `namespace N { … }` ([namespace.def]): the namespace its members belong to.
   // A namespace's or linkage block's `}` ([namespace.def], [dcl.link]): the splitter cut the item
@@ -5494,7 +5509,7 @@ private:
   }
 
   // The declarator's tokens end at the body.
-  bool finish_member_definition_declarator() {
+  bool finish_member_definition_declarator(DeclAttributes* trailing_out = nullptr) {
     const u32 at = ps_.pos();
     DeclAttributes trailing;
     ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
@@ -5502,6 +5517,7 @@ private:
       s_.diag(at, Diag::attributes_not_allowed);
       return false;
     }
+    if (trailing_out) trailing_out->merge(trailing);
     if (ps_.at_end()) return true;
     ps_.unsupported(ps_.pos());
     return false;

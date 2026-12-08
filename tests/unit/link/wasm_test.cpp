@@ -2866,6 +2866,85 @@ void test_hardening_regressions() {
             "BUG-I4-1 neg: __memory_base [undef mut, undef immut, def immut] rejected order-independently");
     }
   }
+
+  // 18. [BUG-T5-I3-A1] Weak exported function with custom Export section name overridden by strong
+  //     non-exported definition must NOT export either the custom name or symbol name (both link orders,
+  //     wasm32 & wasm64), while an un-overridden weak export survives.
+  {
+    auto make_fn_obj = [&](std::string obj_name, bool is_64, std::uint32_t bind_flags, std::string_view export_nm,
+                           std::int32_t ret_val, bool add_caller) {
+      ow::module m;
+      m.types.push_back({{}, {ow::val_type::i32()}});
+      m.imports.push_back({"env", "__linear_memory", ow::external_kind::memory, 0, {},
+                           is_64 ? ow::limits::make_64(0) : ow::limits::make_32(0), {}, {}});
+      m.functions.push_back(0);
+      m.code.push_back({{}, i32_const_expr(ret_val)});
+      m.linking.emplace();
+      m.linking->symbols.push_back({ow::symbol_kind::function, bind_flags, "wk_fn", 0, 0, 0, 0, 0});
+      if (!export_nm.empty()) {
+        m.exports.push_back({std::string(export_nm), ow::external_kind::func, 0});
+      }
+      if (add_caller) {
+        m.functions.push_back(0);
+        bytes b = {0x10};
+        ow::append_uleb32_padded5(b, 0);
+        b.push_back(0x0B);
+        m.code.push_back({{}, std::move(b)});
+        m.linking->symbols.push_back(
+            {ow::symbol_kind::function, binding_global | exported | no_strip, "call_wk", 1, 0, 0, 0, 0});
+        m.exports.push_back({"call_wk", ow::external_kind::func, 1});
+        const auto sl = ow::compute_section_layout(m);
+        const auto cl = ow::compute_code_layout(m);
+        m.relocs.push_back({"CODE", *sl.code, {{ow::reloc_type::function_index_leb, cl[1].expr_offset + 1, 0, 0}},
+                            ow::section_slot::after_linking});
+      }
+      return make_obj(std::move(obj_name), is_64, std::move(m));
+    };
+
+    for (bool is_64 : {false, true}) {
+      const std::string tag = is_64 ? "wasm64" : "wasm32";
+      auto wk_exp = make_fn_obj("wk_exp.o", is_64, binding_weak | exported | no_strip, "wk_exp", 1, false);
+      auto wk_noexp = make_fn_obj("wk_noexp.o", is_64, binding_weak, "", 2, false);
+      auto st_noexp = make_fn_obj("st_noexp.o", is_64, binding_global, "", 100, true);
+
+      lw::options opts;
+      opts.no_entry = true;
+
+      // Weak exported overridden by strong non-exported (both link orders): neither "wk_exp" nor "wk_fn" exported.
+      for (const auto& [label, pair] : std::array<std::pair<const char*, std::array<ycxx::obj::object, 2>>, 2>{
+               {{"[wk_exp,st_noexp]", {wk_exp, st_noexp}}, {"[st_noexp,wk_exp]", {st_noexp, wk_exp}}}}) {
+        auto bin = lw::link(pair, opts);
+        check(bin.has_value(), std::string("BUG-T5-I3-A1 ") + tag + " " + label + " links cleanly");
+        if (bin) {
+          auto dec = ow::read_module(*bin, "out.wasm");
+          check(dec.has_value(), std::string("BUG-T5-I3-A1 decode ") + tag + " " + label);
+          if (dec) {
+            check(find_export(*dec, "call_wk") != nullptr, std::string("BUG-T5-I3-A1 call_wk present ") + tag + " " + label);
+            check(find_export(*dec, "wk_exp") == nullptr, std::string("BUG-T5-I3-A1 wk_exp NOT exported ") + tag + " " + label);
+            check(find_export(*dec, "wk_fn") == nullptr, std::string("BUG-T5-I3-A1 wk_fn NOT exported ") + tag + " " + label);
+          }
+        }
+      }
+
+      // First weak wins: [wk_exp, wk_noexp] exports "wk_exp"; [wk_noexp, wk_exp] exports neither.
+      {
+        auto b1 = lw::link(std::array{wk_exp, wk_noexp}, opts);
+        check(b1.has_value(), std::string("BUG-T5-I3-A1 ") + tag + " [wk_exp,wk_noexp] links");
+        if (b1) {
+          auto d1 = ow::read_module(*b1, "out1.wasm");
+          check(d1 && find_export(*d1, "wk_exp") != nullptr && find_export(*d1, "wk_fn") == nullptr,
+                std::string("BUG-T5-I3-A1 ") + tag + " [wk_exp,wk_noexp] exports wk_exp only");
+        }
+        auto b2 = lw::link(std::array{wk_noexp, wk_exp}, opts);
+        check(b2.has_value(), std::string("BUG-T5-I3-A1 ") + tag + " [wk_noexp,wk_exp] links");
+        if (b2) {
+          auto d2 = ow::read_module(*b2, "out2.wasm");
+          check(d2 && find_export(*d2, "wk_exp") == nullptr && find_export(*d2, "wk_fn") == nullptr,
+                std::string("BUG-T5-I3-A1 ") + tag + " [wk_noexp,wk_exp] exports neither");
+        }
+      }
+    }
+  }
 }
 
 // ============================================================================

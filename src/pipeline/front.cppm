@@ -3414,9 +3414,13 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     std::string_view import_name =
         (sa && !sa->import_name.empty()) ? std::string_view{sa->import_name} : std::string_view{};
     if (e.is_function && (export_name.empty() || import_module.empty() || import_name.empty())) {
+      auto next_pattern = [&](EntityId cur) -> EntityId {
+        if (const EntityId t = world.entities.rec(cur).templ; t != EntityId::none) return t;
+        return program.member_pattern_entity(cur);
+      };
       int depth = 0;
-      for (EntityId tmpl = world.entities.rec(e.id).templ; tmpl != EntityId::none && depth < 16;
-           ++depth, tmpl = world.entities.rec(tmpl).templ) {
+      for (EntityId tmpl = next_pattern(e.id); tmpl != EntityId::none && depth < 16;
+           ++depth, tmpl = next_pattern(tmpl)) {
         if (const auto* tsa = program.symbol_attrs(tmpl)) {
           if (export_name.empty() && !tsa->export_name.empty()) export_name = tsa->export_name;
           if (import_module.empty() && !tsa->import_module.empty()) import_module = tsa->import_module;

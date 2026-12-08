@@ -477,6 +477,7 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const
       return bad();
     }
   }
+  DeclAttributes merged_attrs = attributes;
   {
     const u32 saved = ps_.index();
     DeclAttributes trailing;
@@ -485,11 +486,14 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const
       s_.diag(name_at, Diag::attributes_not_allowed);
       return bad();
     }
+    merged_attrs.merge(trailing);
     ps_.seek(saved);
   }
-  if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) && !finish_member_definition_declarator()) return bad();
+  if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+      !finish_member_definition_declarator(&merged_attrs))
+    return bad();
   if (specialized_destructor && !m->is_virtual) {
-    if (!check_destructor_specialization(*cr, *m, fs, name_at, definition)) return bad();
+    if (!check_destructor_specialization(*cr, *m, fs, name_at, definition, &merged_attrs)) return bad();
   } else if (mem->flags & sema::decl_flag::definition) {
     s_.diag(name_at, Diag::redefinition, m->name);
     return bad();
@@ -540,7 +544,7 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const
         return bad();
       }
     }
-    if (!finish_member_definition_declarator()) return bad();
+    if (!finish_member_definition_declarator(&merged_attrs)) return bad();
   }
   if (m->is_virtual) {
     if (const auto prior = p_->declaration(m->entity, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -594,6 +598,17 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const
       }
     }
   }
+  if (!ctor && m->is_virtual) {
+    const u32 saved = ps_.index();
+    DeclAttributes trailing;
+    ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+    if (trailing.has_any_init_priority()) {
+      s_.diag(name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
+    merged_attrs.merge(trailing);
+    ps_.seek(saved);
+  }
   // Its record, rebuilt in this frame (the declaration's lists belong to the class's item).
   ast::DeclSema sem = *mem;
   if (ctor || m->is_virtual || specialized_destructor) sem.has_written_noexcept = fs.has_noexcept;
@@ -619,9 +634,28 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
+  if (sem.entity != EntityId::none) {
+    const bool allow_general = !template_ && !member_template;
+    const bool has_wasm_fn_attrs =
+        !merged_attrs.export_name.empty() || !merged_attrs.import_module.empty() || !merged_attrs.import_name.empty();
+    if ((allow_general && (merged_attrs.used || merged_attrs.constructor_priority)) || has_wasm_fn_attrs) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      if (allow_general) {
+        sa.used |= merged_attrs.used;
+        if (merged_attrs.constructor_priority &&
+            (!sa.constructor_priority || *merged_attrs.constructor_priority != 65535u))
+          sa.constructor_priority = merged_attrs.constructor_priority;
+      }
+      if (has_wasm_fn_attrs) {
+        if (!merged_attrs.export_name.empty()) sa.export_name = merged_attrs.export_name;
+        if (!merged_attrs.import_module.empty()) sa.import_module = merged_attrs.import_module;
+        if (!merged_attrs.import_name.empty()) sa.import_name = merged_attrs.import_name;
+      }
+    }
+  }
 }
 
-auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member, Parser::Suffix& suffix, u32 name_at, bool definition) -> bool {
+auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member, Parser::Suffix& suffix, u32 name_at, bool definition, DeclAttributes* trailing_out) -> bool {
   if (member.is_deleted || (definition && (!it_->has_body() || p_->region().tokens[it_->body_begin].kind != Tk::l_brace))) {
     s_.diag(name_at, Diag::not_supported, Tk::tilde);
     return false;
@@ -647,13 +681,14 @@ auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, co
     s_.diag(name_at, Diag::conflicting_declaration, member.name);
     return false;
   }
-  if (definition) return finish_member_definition_declarator();
+  if (definition) return finish_member_definition_declarator(trailing_out);
   DeclAttributes trailing;
   ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
   if (trailing.has_any_init_priority()) {
     s_.diag(name_at, Diag::attributes_not_allowed);
     return false;
   }
+  if (trailing_out) trailing_out->merge(trailing);
   return ps_.expect(Tk::semi);
 }
 

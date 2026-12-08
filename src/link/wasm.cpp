@@ -1559,10 +1559,6 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
 
       gs.hidden |= sym.is_hidden();
       gs.is_tls |= sym.is_tls();
-      if (!sym.is_undefined()) {
-        gs.exported |= sym.is_exported();
-        gs.no_strip |= sym.is_no_strip();
-      }
       if (has_imp_info) {
         const bool incoming_explicit = imp_mod != "env" || sym.has_explicit_name();
         const bool existing_explicit = gs.has_import_info && (gs.import_module != "env" || gs.has_explicit_name);
@@ -1584,6 +1580,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       if (gs.state == sym_state::defined_common && incoming_state == sym_state::defined_common) {
         gs.common_size = std::max(gs.common_size, sym.size);
         gs.common_align_log2 = std::max(gs.common_align_log2, sym.common_alignment_log2);
+        gs.exported |= sym.is_exported();
+        gs.no_strip |= sym.is_no_strip();
         continue;
       }
       // Precedence: defined_strong > defined_weak (first wins) > defined_common > undef_strong > undef_weak.
@@ -1592,6 +1590,8 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         if (incoming_state >= sym_state::defined_common) {
           gs.def_obj = oi;
           gs.def_sym = si;
+          gs.exported = sym.is_exported();
+          gs.no_strip = sym.is_no_strip();
           if (incoming_state == sym_state::defined_common) {
             gs.common_size = sym.size;
             gs.common_align_log2 = sym.common_alignment_log2;
@@ -1842,7 +1842,10 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         if (in.sym_comdat_discarded[si]) continue;
         if (!sym.is_undefined() && sym.is_no_strip()) {
           if (in.sym_to_global[si] != none_idx) {
-            if (auto r = mark_global(in.sym_to_global[si]); !r) return r;
+            const auto& gs = global_syms[in.sym_to_global[si]];
+            if (gs.def_obj == oi && gs.def_sym == si) {
+              if (auto r = mark_global(in.sym_to_global[si]); !r) return r;
+            }
           } else {
             if (auto r = mark_local_sym(oi, si); !r) return r;
           }
@@ -2059,7 +2062,10 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
       if (in.sym_comdat_discarded[si]) continue;
       if (!sym.is_undefined() && sym.is_exported()) {
         if (in.sym_to_global[si] != none_idx) {
-          if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+          const auto& gs = global_syms[in.sym_to_global[si]];
+          if (gs.def_obj == oi && gs.def_sym == si) {
+            if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+          }
         } else {
           if (auto r = mark_local_sym(oi, si); !r) return std::unexpected(std::move(r.error()));
         }

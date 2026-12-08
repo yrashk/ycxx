@@ -152,7 +152,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     if (!def_func_by_entity.emplace(entity_key(fn.entity), fi).second) {
       return std::unexpected(CodegenError{fn.entity, "duplicate function definition"});
     }
-    const bool promoted_export = !sym->export_name.empty() && sym->export_name == sym->name;
+    const bool main_export = fn.main_argc_argv_wrapper && sym->export_name == "main";
+    const bool promoted_export = !sym->export_name.empty() && !main_export;
     if (sym->bind != obj::binding::local || promoted_export) {
       auto [it, inserted] = def_func_by_name.emplace(sym->name, fi);
       if (!inserted) {
@@ -225,10 +226,12 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     data_seg_defs.push_back(di);
   }
 
-  // Pre-register function wrappers (export_name != name and aliases) before scanning references.
+  // Pre-register function wrappers (aliases and 2-arg main wrapper) before scanning references,
+  // and reject duplicate Wasm export names within the same translation unit.
   std::vector<WrapperSpec> wrappers;
   std::unordered_map<std::string, std::size_t> wrapper_by_name;
   std::unordered_map<std::string, std::size_t> local_wrapper_by_name;
+  std::unordered_set<std::string> seen_export_names;
 
   for (std::size_t fi = 0; fi < functions.size(); ++fi) {
     const auto& fn = functions[fi];
@@ -268,11 +271,14 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     };
 
     const bool main_export = fn.main_argc_argv_wrapper && sym.export_name == "main";
-    if (!sym.export_name.empty() && sym.export_name != sym.name && !main_export) {
-      if (auto ok = register_wrapper(sym.export_name, true, true); !ok) return std::unexpected(ok.error());
+    if (!sym.export_name.empty()) {
+      if (!seen_export_names.insert(sym.export_name).second) {
+        return std::unexpected(
+            CodegenError{fn.entity, std::format("duplicate export_name '{}'", sym.export_name)});
+      }
     }
     for (const auto& alias : fn.aliases) {
-      if (alias.empty() || alias == sym.name || alias == sym.export_name) continue;
+      if (alias.empty() || alias == sym.name) continue;
       if (auto ok = register_wrapper(alias, false, false); !ok) return std::unexpected(ok.error());
     }
     if (fn.main_argc_argv_wrapper && sym.name != "main" &&
@@ -777,11 +783,15 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
   for (std::size_t fi = 0; fi < functions.size(); ++fi) {
     const auto& fn = functions[fi];
     const Symbol& sym = *lookup_sym(fn.entity);
-    const bool is_self_export = !sym.export_name.empty() && sym.export_name == sym.name;
+    const bool main_export = fn.main_argc_argv_wrapper && sym.export_name == "main";
+    const bool is_exported = !sym.export_name.empty() && !main_export;
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::function;
-    ws.flags = binding_flags(is_self_export ? export_binding(sym.bind) : sym.bind, fn.weak);
-    if (is_self_export) ws.flags |= obj::wasm::symbol_flags::exported | obj::wasm::symbol_flags::no_strip;
+    ws.flags = binding_flags(is_exported ? export_binding(sym.bind) : sym.bind, fn.weak);
+    if (is_exported) {
+      ws.flags |= obj::wasm::symbol_flags::exported | obj::wasm::symbol_flags::no_strip;
+      m.exports.push_back({sym.export_name, obj::wasm::external_kind::func, def_func_wasm_idx[fi]});
+    }
     if (sym.no_strip) ws.flags |= obj::wasm::symbol_flags::no_strip;
     ws.name = sym.name;
     ws.index = def_func_wasm_idx[fi];
@@ -789,13 +799,16 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
     symtab.push_back(std::move(ws));
   }
 
-  // 5b. Export & alias forwarding wrappers.
+  // 5b. Alias & main forwarding wrappers.
   for (std::size_t wi = 0; wi < wrappers.size(); ++wi) {
     const auto& w = wrappers[wi];
     obj::wasm::symbol_info ws;
     ws.kind = obj::wasm::symbol_kind::function;
     ws.flags = binding_flags(w.bind, w.weak);
-    if (w.exported) ws.flags |= obj::wasm::symbol_flags::exported;
+    if (w.exported) {
+      ws.flags |= obj::wasm::symbol_flags::exported;
+      m.exports.push_back({w.name, obj::wasm::external_kind::func, w.wasm_func_index});
+    }
     if (w.no_strip) ws.flags |= obj::wasm::symbol_flags::no_strip;
     ws.name = w.name;
     ws.index = w.wasm_func_index;

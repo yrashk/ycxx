@@ -975,7 +975,7 @@ l2::Function make_call_own_aliases(std::uint8_t pb) {
   const l2::Type cres[] = {l2::Type::state, l2::Type::i32};
   const std::uint64_t ind_imms[] = {0, 0, 0};
 
-  // 1. Direct call to global export_name ("custom_export_fn"): 3*x + 5
+  // 1. Direct call to global function custom_orig (exported as "custom_export_fn"): 3*x + 5
   {
     const ir::ValueId cops[] = {st, x};
     const std::uint64_t cimms[] = {static_cast<std::uint64_t>(ent::ref_custom_export), 0, 0, 0};
@@ -1129,8 +1129,8 @@ wasm::Unit build_core_unit(obj::target arch) {
     s.bind = obj::binding::global;
     u.symbols.push_back(std::move(s));
   }
-  // Distinct EntityIds referencing intra-TU wrappers (export_name, global alias, local alias) and data export_name.
-  u.symbols.push_back({ent::ref_custom_export, "custom_export_fn", obj::binding::global});
+  // Distinct EntityIds referencing intra-TU defined function, global alias, local alias, and data export_name.
+  u.symbols.push_back({ent::ref_custom_export, "custom_orig", obj::binding::global});
   u.symbols.push_back({ent::ref_aliased_fn, "aliased_fn", obj::binding::global});
   u.symbols.push_back({ent::ref_loc_ctor_c2, "loc_ctor_c2", obj::binding::local});
   u.symbols.push_back({ent::ref_exp_data_pub, "g_exp_data_pub", obj::binding::global});
@@ -1482,35 +1482,54 @@ void test_in_process_suite(obj::target arch) {
                                 "nontrapping-fptoint", "reference-types", "sign-ext"};
     check(feat_names == expected_feats, "exact baseline (+memory64 iff wasm64) target_features emitted");
 
-    // Verify intra-TU alias/export references emit ZERO duplicate/undefined symbols and local exports are consistent.
+    // Verify intra-TU alias/export references emit ZERO duplicate/undefined symbols, export_name != name
+    // is encoded in the Export section WITHOUT polluting WASM_SYMBOL_TABLE, and local exports are consistent.
     {
       int def_aliased = 0, undef_aliased = 0;
-      int def_custom_exp = 0, undef_custom_exp = 0;
+      int sym_custom_exp = 0, sym_loc_diff_pub = 0;
       int def_loc_c2 = 0, undef_loc_c2 = 0;
       int def_exp_data = 0, undef_exp_data = 0;
-      bool saw_loc_same_ok = false, saw_loc_diff_ok = false, saw_arith_no_strip = false;
+      std::optional<std::uint32_t> custom_orig_fidx, loc_diff_fidx;
+      bool saw_custom_orig_ok = false, saw_loc_same_ok = false, saw_loc_diff_ok = false, saw_arith_no_strip = false;
       for (const auto& sym : o->wasm->linking->symbols) {
         const auto nm = obj::wasm::symbol_display_name(*o->wasm, sym);
         if (nm == "aliased_fn") sym.is_undefined() ? ++undef_aliased : ++def_aliased;
-        if (nm == "custom_export_fn") sym.is_undefined() ? ++undef_custom_exp : ++def_custom_exp;
+        if (nm == "custom_export_fn") ++sym_custom_exp;
+        if (nm == "loc_export_diff_pub") ++sym_loc_diff_pub;
         if (nm == "loc_ctor_c2") sym.is_undefined() ? ++undef_loc_c2 : ++def_loc_c2;
         if (nm == "g_exp_data_pub") sym.is_undefined() ? ++undef_exp_data : ++def_exp_data;
+        if (nm == "custom_orig") {
+          saw_custom_orig_ok = !sym.is_local() && sym.is_exported() && sym.is_no_strip();
+          custom_orig_fidx = sym.index;
+        }
         if (nm == "loc_export_same") {
           saw_loc_same_ok = !sym.is_local() && sym.is_exported() && sym.is_no_strip();
         }
-        if (nm == "loc_export_diff_pub") {
+        if (nm == "loc_export_diff") {
           saw_loc_diff_ok = !sym.is_local() && sym.is_exported() && sym.is_no_strip();
+          loc_diff_fidx = sym.index;
         }
         if (nm == "arith_i32") {
           saw_arith_no_strip = sym.is_exported() && sym.is_no_strip();
         }
       }
+      bool saw_custom_exp_entry = false, saw_loc_diff_exp_entry = false;
+      for (const auto& ex : o->wasm->exports) {
+        if (ex.name == "custom_export_fn" && ex.kind == obj::wasm::external_kind::func && custom_orig_fidx &&
+            ex.index == *custom_orig_fidx)
+          saw_custom_exp_entry = true;
+        if (ex.name == "loc_export_diff_pub" && ex.kind == obj::wasm::external_kind::func && loc_diff_fidx &&
+            ex.index == *loc_diff_fidx)
+          saw_loc_diff_exp_entry = true;
+      }
       check(def_aliased == 1 && undef_aliased == 0, "aliased_fn defined once with zero spurious undef");
-      check(def_custom_exp == 1 && undef_custom_exp == 0, "custom_export_fn defined once with zero spurious undef");
+      check(sym_custom_exp == 0 && saw_custom_orig_ok && saw_custom_exp_entry,
+            "export_name != name uses Export section without polluting WASM_SYMBOL_TABLE");
+      check(sym_loc_diff_pub == 0 && saw_loc_diff_ok && saw_loc_diff_exp_entry,
+            "local export_name != name uses Export section without polluting WASM_SYMBOL_TABLE");
       check(def_loc_c2 == 1 && undef_loc_c2 == 0, "local alias loc_ctor_c2 defined once with zero spurious undef");
       check(def_exp_data == 1 && undef_exp_data == 0, "g_exp_data_pub defined once with zero spurious undef");
       check(saw_loc_same_ok, "local export_name == name promoted with exported|no_strip");
-      check(saw_loc_diff_ok, "local export_name != name promoted with exported|no_strip");
       check(saw_arith_no_strip, "global export_name == name sets exported|no_strip");
     }
 
@@ -2265,6 +2284,55 @@ void test_negative_errors() {
         check(main_ty == obj::wasm::func_type{{obj::wasm::val_type::i32(), ptr_vt}, {obj::wasm::val_type::i32()}},
               "export_name(\"main\") on 0-arg main keeps (i32, P) -> i32 signature");
       }
+    }
+  }
+  // 22. [BUG-T5-I3-A1] Function export_name != name coexists with same-TU data symbol of that name,
+  //     and duplicate export_names on distinct functions in the same TU are rejected.
+  for (const obj::target arch : {obj::target::wasm32, obj::target::wasm64}) {
+    const std::uint8_t pb = (arch == obj::target::wasm64) ? 8 : 4;
+    {
+      wasm::Unit u;
+      u.name = "exp_data_coexist.o";
+      u.functions.push_back({eid(592), make_const_i32_fn(pb, 47)});
+      wasm::Symbol sf{eid(592), "foo", obj::binding::global};
+      sf.export_name = "bar";
+      u.symbols.push_back(std::move(sf));
+      wasm::DataDef d;
+      d.entity = eid(593);
+      d.kind = wasm::DataKind::data;
+      d.align = 4;
+      d.bytes = {42, 0, 0, 0};
+      u.data.push_back(std::move(d));
+      u.symbols.push_back({eid(593), "bar", obj::binding::global});
+      auto o = wasm::codegen(u, arch);
+      check(o.has_value() && o->wasm && o->wasm->linking,
+            "BUG-T5-I3-A1: export_name('bar') on fn 'foo' coexists with same-TU data 'bar'");
+      if (o && o->wasm && o->wasm->linking) {
+        int func_bar = 0, data_bar = 0, func_foo = 0;
+        for (const auto& sym : o->wasm->linking->symbols) {
+          if (sym.name == "bar" && sym.kind == obj::wasm::symbol_kind::function) ++func_bar;
+          if (sym.name == "bar" && sym.kind == obj::wasm::symbol_kind::data) ++data_bar;
+          if (sym.name == "foo" && sym.kind == obj::wasm::symbol_kind::function && sym.is_exported()) ++func_foo;
+        }
+        check(func_bar == 0 && data_bar == 1 && func_foo == 1,
+              "BUG-T5-I3-A1: symtab keeps data 'bar' and exported func 'foo' with zero func 'bar'");
+        check(o->wasm->exports.size() == 1 && o->wasm->exports[0].name == "bar",
+              "BUG-T5-I3-A1: Export section maps func 'foo' -> 'bar'");
+      }
+    }
+    {
+      wasm::Unit u;
+      u.name = "dup_export_name.o";
+      u.functions.push_back({eid(594), make_const_i32_fn(pb, 1)});
+      u.functions.push_back({eid(595), make_const_i32_fn(pb, 2)});
+      wasm::Symbol s1{eid(594), "fn_a", obj::binding::global};
+      s1.export_name = "dup_exp";
+      wasm::Symbol s2{eid(595), "fn_b", obj::binding::global};
+      s2.export_name = "dup_exp";
+      u.symbols.push_back(std::move(s1));
+      u.symbols.push_back(std::move(s2));
+      check(!wasm::codegen(u, arch).has_value(),
+            "BUG-T5-I3-A1: duplicate export_name on two functions in same TU rejected");
     }
   }
 
