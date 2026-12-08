@@ -43,7 +43,7 @@ class SourceLocations {
   std::string at(pp::TokLoc loc);
   std::optional<DiagnosticSource> range(pp::TokLoc first, pp::TokLoc last, bool written);
   std::optional<DiagnosticSource> tokens(std::size_t first, std::size_t last);
-  std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range);
+  std::optional<DiagnosticSource> tokens(ast::Interners& in, engine::DiagnosticRange range, pp::TokLoc* origin = nullptr);
   std::optional<engine::DiagnosticRange> signature(ast::Interners& in, ast::Loc body) const;
   std::optional<SourcePosition> at(ast::Interners& in, ast::Loc loc) {
     if (const auto site = source_site(in, region_, items_, loc)) return SourcePosition{site->offset, at(*site)};
@@ -173,11 +173,30 @@ std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::
   return range(a, b, written);
 }
 
-std::optional<DiagnosticSource> SourceLocations::tokens(ast::Interners& in, engine::DiagnosticRange range) {
+std::optional<DiagnosticSource> SourceLocations::tokens(ast::Interners& in, engine::DiagnosticRange range,
+                                                        pp::TokLoc* origin) {
   for (const items::Item& it : items_.items) {
     if (in.items.add<ast::ItemId>(it.id) != ast::ItemId(range.first.item)) continue;
     const std::size_t first = std::min<std::size_t>(it.begin + range.first.offset, region_.locs.size() - 1);
-    return tokens(first, std::min(first + std::max(1u, range.tokens) - 1, region_.locs.size() - 1));
+    const auto last = std::min(first + std::max(1u, range.tokens) - 1, region_.locs.size() - 1);
+    const auto token = region_.tokens[first];
+    if (range.subtokens && first == last && token.kind == lex::Tk::omp_directive && !region_.locs[first].expansion) {
+      const auto& locations = region_.openmp_locs[token.payload];
+      const auto [begin, count] = *range.subtokens;
+      if (!count || begin >= locations.size() || count > locations.size() - begin) return tokens(first, last);
+      const auto written = std::span(locations).subspan(begin, count);
+      const auto directive = region_.site(first);
+      auto previous = directive.offset;
+      for (const auto part : written) {
+        if (part.expansion || part.file != directive.file || part.offset <= previous) return tokens(first, last);
+        previous = part.offset;
+      }
+      if (auto source = this->range(written.front(), written.back(), true)) {
+        if (origin) *origin = written.front();
+        return source;
+      }
+    }
+    return tokens(first, last);
   }
   return std::nullopt;
 }

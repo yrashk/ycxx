@@ -3809,6 +3809,9 @@ auto Sema::templates() -> Templates {
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
   };
+  t.lambda_value_default = [this](EntityId tmpl, const ast::TemplateParamSema& param, const Bindings& args) {
+    return q_->replay_lambda_value_default(*this, tmpl, param, args);
+  };
   t.array_extent_fits = [this](QualType elem, u64 bound) {
     bool record_overflow = false;
     return array_extent_fits(elem, bound, record_overflow) && !record_overflow;

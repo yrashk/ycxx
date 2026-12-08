@@ -425,11 +425,14 @@ prepend = "template<class> struct Array;\nstruct dcomplex;\ntemplate<class T> vo
 
 ["temp.deduct.general-8"]
 fingerprint = "163bb09c41fd62ff"
-reason = "Put the hard-error calls in functions and observe each substitution failure selecting the fallback."
+reason = "Check the errors at the lambda body expressions, exercise a valid default, and verify that substitution failures select the fallback."
 prepend = "struct Fallback {};\n"
 replace = [
+  {from = 'decltype([]() { T::invalid; } ());', to = "decltype([]() {\n    T::invalid;\n  } ());"},
+  {from = 'sizeof([]() { T::invalid; })>', to = "sizeof([]() {\n  T::invalid;\n})>"},
   {from = 'f(0);', to = 'void check_f() { f(0); }'},
   {from = 'g(0);', to = 'void check_g() { g(0); }'},
+  {from = 'void g(...);', to = 'Fallback g(...);'},
   {from = 'void h(...);', to = 'Fallback h(...);'},
   {from = 'void i(...);', to = 'Fallback i(...);'},
   {from = 'void j(...);', to = 'Fallback j(...);'},
@@ -437,8 +440,11 @@ replace = [
   {from = 'i(0);', to = 'static_assert(__is_same(decltype(i(0)), Fallback));'},
   {from = 'j(0);', to = 'static_assert(__is_same(decltype(j(0)), Fallback));'},
 ]
-errors = [4, 8]
-xfail = "#2349: Lambda body errors during deduction and lambdas in non-type template parameter defaults."
+append = '''
+struct ValidLambdaBody { static constexpr int invalid = 0; };
+static_assert(__is_same(decltype(g(ValidLambdaBody{})), void));
+'''
+errors = [5, 11]
 
 ["temp.deduct.call-1"]
 fingerprint = "4c480b8a463fb4a5"

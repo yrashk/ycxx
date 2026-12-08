@@ -2322,11 +2322,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   instantiation. Test `sizeof` on each side of the definition and test an element address taken
   before it. Learned on #1773.
 
+- **A scoped handler rejection can involve two different source sites.** Keep the written
+  binding argument for an invalid construction and retain the original successful binding
+  when a later use aliases the handler. If verification rejects the wrapper itself, show its
+  definition when the compiler has one. Learned on #3464.
+
 ## Evidence and tests
 
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
+
+- **A reject fixture can accept an unrelated error on the expected line.** The lambda-deduction
+  example's `sizeof` was unsupported on the line that also held the invalid lambda body.
+  The old fixture reported XPASS after the trailing-return case was fixed, even though the
+  default argument could never be used.
+  - Put the code that should trigger the diagnostic on a separate line and exercise a valid
+    use of the same mechanism. Learned on #2349.
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
@@ -3391,6 +3403,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the unknown-field error string while build and preview had the written field range and
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
 
 - **An emitted field has its own source range.** Keep the range alongside the rule's
   expansion when remapping the lowered declaration to its workspace invocation. Use both
