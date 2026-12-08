@@ -128,6 +128,15 @@ fingerprint = "a815d392590f03b7"
 reason = "Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently."
 parts = [{blocks=[1]}, {blocks=[2]}]
 
+["class.copy.elision-2"]
+fingerprint = "e54c7d7ba569924e"
+reason = "Allow the unrelated-context const copy required by [except.throw]/5, keep move selection observable with a deleted non-const copy, and check both deduced return types."
+replace = [{ from = "private:\n  Thing(const Thing&);", to = "  Thing(const Thing&);\n  Thing(Thing&) = delete;" }]
+append = '''
+static_assert(__is_same(decltype(h2(f(false))), Thing));
+static_assert(__is_same(decltype(h3(f(false))), Thing&&));
+'''
+
 ["class.virtual-9"]
 fingerprint = "2d51bb06a230d8bc"
 kind = "run"
