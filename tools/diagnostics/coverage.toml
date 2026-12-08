@@ -5978,6 +5978,42 @@ assertions = [
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
+[[route]]
+name = "project.rule_worker.request.field_name_encoding"
+anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
+inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
+
+[[route.verification]]
+commit = "5980625d93e7b1f212e792f1848bfbf9563c4583"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_invalid_manifest_field_encoding(ycxx)''',
+    '''for source, key in ((b'    "bad\\n\xff" = []', r'bad\u{a}\xff'),
+                                (b'    sources = [[{ "nested\xff" = [] }]]', r'nested\xff')):''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown''',
+    '''assert plan['outcome'] == 'failed' and plan['errors'] == expected and summary['diagnostics'] == [expected], (plan, summary)''',
+    '''assert plan['span'] == {'file': 'build.ycxx', 'line': 2, 'column': column,
+                                        'end_line': 2, 'end_column': column + 1}, plan''',
+    '''assert not any(event.get('kind') == 'RuleWorker' for event in events), events''',
+    '''headline = f"build.ycxx:2:{column}: error: rule field name '{key}' contains invalid UTF-8"''',
+    """repair = 'save the manifest as UTF-8 or replace the invalid byte in this field name'""",
+    '''for command in ('build', 'show'):
+                    status, output, report = terminal_command(ycxx, scope, colored, command, 'app')''',
+    '''assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
+                                                           b'\x1b[1;32mhelp\x1b[0m')), report''',
+    '''assert first == headline and expected.rstrip() in '\n'.join(visible), report''',
+    '''and any(visible == source_row and marker == marker_row
+                                    and '\x1b[1;31m' in styled and '^\x1b[0m' in styled''',
+    '''assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.rule_worker.request.other_json_decode_failures"
+anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
+inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
+
 [[supplemental]]
 revision = "efcbe17e5aa23fad898a575bd1d802b43b90aa01"
 anchors = ["src/link/wasm.cpp:2227:14 error-result", "src/link/wasm.cpp:2233:14 error-result"]
