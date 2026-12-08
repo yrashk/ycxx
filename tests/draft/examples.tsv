@@ -513,7 +513,7 @@ class.virtual-5	class.virtual	6	source/classes.tex:3896	reject
 class.virtual-6	class.virtual	9	source/classes.tex:3942	reject	
 class.virtual-7	class.virtual	13	source/classes.tex:4014	reject	
 class.virtual-8	class.virtual	14	source/classes.tex:4049	reject	
-class.virtual-9	class.virtual	15	source/classes.tex:4079	accept	
+class.virtual-9	class.virtual	15	source/classes.tex:4079	run	Supply A and VB2 from the preceding example and observe the call reaching VB2::f through VB1a.
 class.virtual-10	class.virtual	16	source/classes.tex:4100	accept	
 class.abstract-1	class.abstract	2	source/classes.tex:4159	accept	
 class.abstract-2	class.abstract	2	source/classes.tex:4176	reject	

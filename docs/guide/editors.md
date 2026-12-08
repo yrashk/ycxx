@@ -43,8 +43,6 @@ In checked code, construct the local handler with a directly named function and 
 `handler.perform(...)` on that variable. The checker needs the named function's effect contract.
 If a handler is used through an alias, the diagnostic shows both the use and the original binding.
 
-Applications can compose typed C++ declarations and reflection annotations.
-
 For a checked link, compile each explicit object with `-fcheck-policies` as well.
 If verification fails, the diagnostic names the object with missing or invalid evidence,
 or identifies the requiring object and the provider whose contract differs. Use the reported
@@ -62,3 +60,20 @@ YCXX shows the values used by a failed capability constraint next to its source 
 each requested bit must also appear in the granted mask.
 
 See the [YCXX Policies package](../../packages/ycxx-policies/README.md).
+
+### Declare ownership with annotations
+
+Applications can compose typed C++ declarations and reflection annotations. Place
+`resource_mode::affine` or `resource_mode::linear` on the class that owns the resource.
+An affine resource can be consumed at most once. A linear resource must be consumed or
+transferred along every checked path.
+
+Place `move_constructor::transfers` on an affine or linear class whose move constructor
+transfers ownership.
+For functions, choose `operation::creates`, `operation::observes`, `operation::consumes`,
+`operation::transfers`, or `operation::verified_observes` to match the function's contract.
+
+### Declare per-call effect limits
+
+In an effect set, `fx::at_most<Send, 1>` allows one `Send` per call and a bare `Send` allows
+unlimited uses. Choose one limit per effect. Repeating the same entry gives the same limit.

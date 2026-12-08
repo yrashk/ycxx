@@ -2715,9 +2715,10 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
-    message.source = range(locations, problem.origin.at);
+    message.source = range(locations, problem.origin.at, problem.width);
     message.code = problem.code;
     message.help = problem.help;
+    message.documentation_url = problem.documentation_url;
     for (const auto& note : problem.notes)
       message.notes.push_back(note.origin ? related(origin_locations(*note.origin), note.origin->at, 1, note.text)
                                           : DiagnosticNote{note.text});

@@ -1879,7 +1879,8 @@ public:
                                                  std::vector<engine::Diagnostic>* diags);
   // A class with virtual bases: its vcall entries' and table group's final overriders (#1780).
   // False, with a diagnostic, for a function with more than one final overrider.
-  bool virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass& out,
+  // With no output table, check the final overriders from the class hierarchy alone.
+  bool virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass* out,
                      std::vector<engine::Diagnostic>* diags);
   // The vcall entries of a dynamic class (Itanium C++ ABI §2.5.3).
   std::vector<sema::VcallEntry> vcall_entries(const sema::ClassRec& rec, const sema::DynamicClass& out);
@@ -7074,7 +7075,7 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
   }
   out.vcalls = vcall_entries(rec, out);
   if (rec.vbase_layout) {
-    if (!virtual_group(item, cls, rec, out, diags)) return std::nullopt;
+    if (!virtual_group(item, cls, rec, &out, diags)) return std::nullopt;
     return out;
   }
   // The final overrider here of a base's slot: this class's destructor, or its member that has the
@@ -7432,6 +7433,8 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
     if (rec.peer_virtual_layout == sema::PeerVirtualLayout::none && rec.peer_automatic_primary_base == EntityId::none &&
         member_declarations_valid)
       rec.dynamic = dynamic_class(item, cls, rec, members, diags);
+    if (member_declarations_valid && !rec.dynamic && !rec.vbase_layout)
+      virtual_group(item, cls, rec, nullptr, diags ? diags : &end_diags_);
   }
   // A class with virtual bases is laid out by `vbase_layout`; its virtual calls, constructors
   // and tables are not supported yet (#310), and the back end refuses to emit them.

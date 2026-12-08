@@ -98,12 +98,13 @@ struct AtomLambdaScope {
 };
 
 // [dcl.attr.annotation]: the type deduced by reflect_constant's by-value parameter, the
-// evaluated constant, and the item-relative position of the annotation's '='. Enum constants
-// use their underlying representation in the value interner, paired here with the enum type.
+// evaluated constant, and the item-relative range from the annotation's '=' through its expression.
+// Enum constants use their underlying representation in the value interner, paired with the enum type.
 struct AnnotationSema {
   QualType type;
   ConstId value;
   u32 offset;
+  u32 width = 1;
   constexpr bool operator==(const AnnotationSema&) const = default;
 };
 
