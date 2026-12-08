@@ -387,7 +387,6 @@ def incremental_warning_events(ycxx):
             # Use a fresh daemon for each surface. A second object request reuses Build
             # and would no longer reach the cached frontend event.
             world = Env(ycxx)
-            editor = None
             try:
                 unit = world.scope / 'tiny.cpp'
                 source = 'constexpr float tiny = 0x1p-150f;\n'
@@ -411,8 +410,11 @@ def incremental_warning_events(ycxx):
                     other = world.scope.resolve() / 'other.cpp'
                     other.write_text('int unrelated = 1;\n')
                     editor = Editor(world, world.scope)
-                    editor.open(other, 'int unrelated = 2;\n')
-                    assert editor.diagnostics(other, 1, 'unrelated editor revision') == []
+                    try:
+                        editor.open(other, 'int unrelated = 2;\n')
+                        assert editor.diagnostics(other, 1, 'unrelated editor revision') == []
+                    finally:
+                        assert editor.finish() == 0
                 if surface == 'json':
                     status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, world.daemon)
                     records = [json.loads(line) for line in stream.splitlines()]
@@ -473,11 +475,7 @@ def incremental_warning_events(ycxx):
                         os.close(trace.fd)
                     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(fails) and cooked, (status, cooked)
             finally:
-                try:
-                    if editor is not None:
-                        assert editor.finish() == 0
-                finally:
-                    world.close()
+                world.close()
 
 
 def main(ycxx):
