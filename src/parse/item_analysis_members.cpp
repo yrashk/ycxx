@@ -1678,7 +1678,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     // A member template's trailing return type, read again in its class for a specialization
     // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
     if (member_template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -2911,7 +2911,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // Its trailing return type, read again for a specialization whose substitution cannot form
     // it (#1884).
     if (fn && template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (fn) {  // for a later declarator of this declaration (`merge_defaults`)
       std::vector<NodeId>& own = s_.own_function_defaults[sem.entity];
       own.clear();
