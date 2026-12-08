@@ -53,6 +53,7 @@ reviewed = [
     "src/sema/diag.cppm:220:3 Diag-error",
     "src/parse/parser.cppm:8212:28 catalog-use",
     "src/sema/diag.cppm:221:3 Diag-error",
+    "src/pipeline/policies.cppm:1805:30 policy-finding",
 ]
 
 [[route]]
@@ -5278,3 +5279,116 @@ anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
 [[route]]
 name = "sema.placeholder_return.genuine_undeduced"
 anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "policy.effect_handler.indirect_binding"
+anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('indirect.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_handler.escaping_use"
+anchors = ["src/pipeline/policies.cppm:1805:30 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('escape.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+    '''expected.extend(((note_headline,''',
+    '''assert related == {'message': note_text, 'location': {''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_handler.unexpected_wrapper_operation"
+anchors = ["src/pipeline/policies.cppm:2136:25 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('wrapper.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+    '''expected.extend(((note_headline,''',
+    '''assert related == {'message': note_text, 'location': {''',
+    '''assert note_headline.encode() not in stderr, stderr''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_handler.qualified_declaration"
+anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('qualified.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_handler.destructor_cleanup"
+anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('cleanup.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_handler.implementation_type"
+anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
+
+[[route.verification]]
+commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''('implementation-type.cpp',''',
+    '''            policy_scoped_handler_restrictions(env)''',
+    '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
+    '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
+    '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
