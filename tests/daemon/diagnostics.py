@@ -3964,10 +3964,14 @@ def conflicting_namespace_declarations(env):
                 def selected(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                     rows = list(zip(plain_lines(pane), pane))
-                    return ('TuFront' in [text.strip() for text, _ in rows]
+                    plain = [text.strip() for text, _ in rows]
+                    underline = f'^{"~" * (width - 1)}'
+                    return ('TuFront' in plain
                             and any(cause in text and '\x1b[1;31m' in styled for text, styled in rows)
                             and any(note in text and '\x1b[1;36m' in styled for text, styled in rows)
-                            and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows))
+                            and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows)
+                            and any(plain[i:i + 2] == [f'{line} | {previous}', f'| {" " * first}{underline}']
+                                    and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1)))
 
                 try:
                     assert view.read_until(lambda out: b'the build has ended' in out, timeout=15), plain_lines(view.last_frame())
@@ -3991,6 +3995,8 @@ def conflicting_namespace_declarations(env):
             ('namespace metrics { int reading(); }\nlong metrics::missing();\n', 'missing'),
             ('namespace outside { int reading(); }\nnamespace metrics { using outside::reading; }\n'
              'long metrics::reading();\n', 'reading'),
+            ('namespace metrics { inline namespace A { int reading(); } '
+             'inline namespace B { double reading(); } }\nlong metrics::reading();\n', 'reading'),
         ):
             control.write_text(text)
             status, output, report = env.cxx([*options, control.name], scope, env.cold)
