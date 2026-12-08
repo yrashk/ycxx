@@ -300,8 +300,7 @@ struct OwnedVirtualTable {
 // table's offset-to-top relative to the base subobject, and the base's RTTI.
 struct ConstructionTable {
   std::int64_t offset_to_top = 0;
-  std::vector<std::int64_t> vbase_offsets{};  // in the order of the table's class's (§2.5.2)
-  std::vector<std::int64_t> vcall_offsets{};  // the one nearest the address point first (§2.5.3)
+  std::vector<std::int64_t> offsets{};  // vbase and vcall offsets, nearest the address point first
   std::uint32_t slots = 0;  // its entries, after the class's own tables' in `DynamicTable::slots`
 };
 struct ConstructionGroup {
@@ -333,10 +332,8 @@ struct DynamicTable {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
-  std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
-  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // each secondary table's, as `vbase_offsets`
-  // Each secondary table's vcall offsets (#1780), the one nearest the address point first (§2.5.3).
-  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};
+  std::vector<std::int64_t> offsets{};  // primary table, entry i is i + 3 words before its address point
+  std::vector<std::vector<std::int64_t>> secondary_offsets{};
   std::vector<ConstructionGroup> construction_groups{};
   std::vector<VttEntry> vtt{};  // empty: no VTT
 };
@@ -1440,7 +1437,8 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
       direct.push_back(std::ranges::contains(v->nonvirtual, i)
                            ? -1 : std::int32_t(std::ranges::find(v->virtual_bases, it->bases[i]) - v->virtual_bases.begin()));
     r = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, key, v->vptr ? target_ : nullptr,
-                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_),
+                                        v->primary_virtual_index(), v->embedded_virtual_bases);
   } else if (it->dynamic_primary != 0) {
     // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
     std::vector<std::uint32_t> order;
@@ -2874,9 +2872,8 @@ struct DynamicTableOut {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
-  std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
-  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // `DynamicTable::secondary_vbase_offsets`
-  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};  // `DynamicTable::secondary_vcall_offsets`
+  std::vector<std::int64_t> offsets{};  // `DynamicTable::offsets`
+  std::vector<std::vector<std::int64_t>> secondary_offsets{};
   std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
   std::vector<std::string> construction_bases{};  // their bases' type encodings
   std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
@@ -2917,9 +2914,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  std::size_t offset_count = table.vbase_offsets.size();
-  for (const auto& offsets : table.secondary_vbase_offsets) offset_count += offsets.size();
-  for (const auto& offsets : table.secondary_vcall_offsets) offset_count += offsets.size();
+  std::size_t offset_count = table.offsets.size();
+  for (const auto& offsets : table.secondary_offsets) offset_count += offsets.size();
   std::size_t construction_slots = 0;
   for (const ConstructionGroup& group : table.construction_groups)
     for (const ConstructionTable& t : group.tables) construction_slots += t.slots;
@@ -2945,17 +2941,14 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     else o.sections[pointers].emit64(0);
     for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
   };
-  // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
-  for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
-    o.sections[pointers].emit64(std::uint64_t(*offset));
-  const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
+  // Write the negative-offset components from farthest to nearest the address point (§2.5.2).
+  const auto emit_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
     for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset) o.sections[section].emit64(std::uint64_t(*offset));
   };
+  emit_offsets(pointers, table.offsets);
   emit_table(0, slots.size() - secondary_slots - construction_slots);
-  // A secondary table's vcall offsets precede its vbase offsets, each list the last first (§2.5.2).
   for (std::size_t i = 0; i < table.secondaries.size(); ++i) {
-    if (i < table.secondary_vcall_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vcall_offsets[i]);
-    if (i < table.secondary_vbase_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vbase_offsets[i]);
+    if (i < table.secondary_offsets.size()) emit_offsets(pointers, table.secondary_offsets[i]);
     emit_table(table.secondaries[i].first, table.secondaries[i].second);
   }
   // A class with virtual bases: its construction groups and VTT (§2.6), weak as the table is,
@@ -2969,7 +2962,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     const auto group_symbol = named(name);
     std::uint64_t size = 0;
     for (const ConstructionTable& t : group.tables)
-      size += rtti_address_point + rtti_pointer_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
+      size += rtti_address_point + rtti_pointer_size * (t.offsets.size() + t.slots);
     auto& defined = o.symbols[group_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
@@ -2978,8 +2971,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     if (elf && table.weak) o.comdat_groups.push_back({name, {section_index}});
     const auto base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
-      emit_vbase_offsets(section_index, t.vcall_offsets);
-      emit_vbase_offsets(section_index, t.vbase_offsets);
+      emit_offsets(section_index, t.offsets);
       o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
       for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
@@ -3892,8 +3884,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         if (!named_bases) continue;
         dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
                                   dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases), dynamic->vbase_offsets, dynamic->secondary_vbase_offsets,
-                                  dynamic->secondary_vcall_offsets, dynamic->construction_groups});
+                                  std::move(vmi_bases), dynamic->offsets, dynamic->secondary_offsets,
+                                  dynamic->construction_groups});
         for (const ConstructionGroup& group : dynamic->construction_groups)
           if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
         if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;

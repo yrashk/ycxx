@@ -976,6 +976,7 @@ struct GroupTable {
   std::vector<Subobject> overriders;          // parallel to slots
   std::vector<std::optional<u32>> vcalls;     // parallel to slots
   std::vector<Subobject> vcall_overriders;
+  std::vector<Subobject> primary_vcall_overriders;
 };
 
 struct DynamicClass {
@@ -997,6 +998,7 @@ struct DynamicClass {
   // (§2.5.2), and the final overriders of its own vcall entries, which a construction table of it
   // as a virtual base carries in Clang's form (#2489).
   std::vector<GroupTable> group;
+  std::optional<GroupTable> primary_group;  // a virtual primary can need adjusting entries
   std::vector<Subobject> vcall_overriders;
   std::optional<u32> slot_of(EntityId function, VirtualSlotKind kind = VirtualSlotKind::function) const {
     for (u32 i = 0; i < slots.size(); ++i)
@@ -1005,23 +1007,32 @@ struct DynamicClass {
   }
 };
 
-// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
-// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
-// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
-// A nearly empty virtual base that would be primary is not supported yet.
+// Itanium C++ ABI §2.4 layout for a class with virtual bases. The primary base supplies the
+// vptr at offset zero. A virtual base that is primary within a base subobject is placed there.
 struct VirtualBaseLayout {
   bool vptr = false;
+  EntityId primary_virtual = EntityId::none;
+  // The virtual base whose vcall offsets are closest to the primary table's address point.
+  EntityId primary_vcall_base = EntityId::none;
+  u32 primary_vcall_count = 0;
   std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
   std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Each virtual base placed within a nonvirtual direct base, by direct base index and local offset.
+  std::vector<std::optional<ast::VirtualBasePlacement>> embedded_virtual_bases;
   // The order a complete object constructs them in ([class.base.init]/13.1): a depth-first
   // left-to-right traversal that reaches a virtual base after its own bases.
   std::vector<EntityId> construction_order;
   // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
   // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
   std::vector<EntityId> vbase_offsets;
+  std::optional<u32> primary_virtual_index() const {
+    if (primary_virtual == EntityId::none) return std::nullopt;
+    const auto at = std::ranges::find(virtual_bases, primary_virtual);
+    return at == virtual_bases.end() ? std::nullopt : std::optional(u32(at - virtual_bases.begin()));
+  }
   std::optional<u32> vbase_index(EntityId base) const {
     const auto at = std::ranges::find(vbase_offsets, base);
-    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(primary_vcall_count + u32(at - vbase_offsets.begin()));
   }
   bool operator==(const VirtualBaseLayout&) const = default;
 };

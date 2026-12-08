@@ -7020,6 +7020,8 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     out.primary_base = true;
     out.primary = i;
   }
+  if (rec.vbase_layout && rec.vbase_layout->primary_virtual != EntityId::none)
+    out.slots = classes_.rec(rec.vbase_layout->primary_virtual).dynamic->slots;
   const auto replace_destructor = [&](EntityId destructor, bool pure) {
     bool replaced = false;
     for (auto& slot : out.slots) {
@@ -7380,23 +7382,60 @@ std::optional<sema::VirtualBaseLayout> Program::virtual_base_layout(const sema::
     }
   };
   construction(rec);
-  // [Itanium §2.4 II.1]: without a nonvirtual dynamic base, a nearly empty virtual base would
-  // be primary. Such a class, or one whose base uses one so, is not laid out yet.
+  // [Itanium §2.4 II.1]: a nearly empty virtual base supplies the vptr when there is no
+  // nonvirtual dynamic base.
   for (EntityId v : out.virtual_bases) {
     const auto* record = classes_.find(v);
     if (!record || !dynamic(*record)) continue;
-    if (record->fields.empty() && record->vbase_layout) return std::nullopt;  // perhaps nearly empty
-    const auto size = class_size(v);
-    if (!size) return std::nullopt;
-    if (*size == w_->target.pointer_size) return std::nullopt;
+    if (const auto& nested = record->vbase_layout;
+        nested && (record->fields.empty() || nested->primary_virtual != EntityId::none ||
+                   !nested->embedded_virtual_bases.empty())) return std::nullopt;
+    const auto layout = laid_out(v);
+    if (!layout) return std::nullopt;
+    if (primary || out.primary_virtual != EntityId::none || !record->polymorphic || !record->fields.empty() ||
+        layout->nvsize != w_->target.pointer_size) continue;
+    if (std::ranges::any_of(record->unnamed_bit_fields, [](const auto& field) { return field.bit_width || field.wide_bit_width; }))
+      continue;
+    if (std::ranges::all_of(layout->placed.empties, [](const auto& empty) {
+          return empty.base == 0 && empty.max_offset == 0;
+        })) {
+      // A displaced primary's empty subobjects belong to the shared virtual subobject.
+      if (!record->dynamic || !layout->placed.empties.empty()) return std::nullopt;
+      out.primary_virtual = v;
+    }
   }
-  out.vptr = !primary;
+  // An indirect primary virtual base occupies its first owner's nonvirtual subobject.
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const auto& base = rec.bases[i];
+    if (base.virtual_) continue;
+    const auto& inherited = classes_.rec(base.cls).vbase_layout;
+    if (!inherited || (inherited->primary_virtual == EntityId::none && inherited->embedded_virtual_bases.empty()))
+      continue;
+    const auto offsets = virtual_base_offsets(base.cls);
+    if (!offsets) return std::nullopt;
+    if (out.embedded_virtual_bases.empty()) out.embedded_virtual_bases.resize(out.virtual_bases.size());
+    for (std::size_t j = 0; j < inherited->virtual_bases.size(); ++j) {
+      const EntityId v = inherited->virtual_bases[j];
+      if (v != inherited->primary_virtual &&
+          (inherited->embedded_virtual_bases.empty() || !inherited->embedded_virtual_bases[j])) continue;
+      const auto position = std::ranges::find(out.virtual_bases, v);
+      if (position == out.virtual_bases.end()) return std::nullopt;
+      auto& owner = out.embedded_virtual_bases[std::size_t(position - out.virtual_bases.begin())];
+      if (!owner) owner = ast::VirtualBasePlacement{i, (*offsets)[j]};
+    }
+  }
+  out.vptr = !primary && out.primary_virtual == EntityId::none;
   if (primary) out.nonvirtual.push_back(*primary);
   for (u32 i = 0; i < rec.bases.size(); ++i)
     if (!rec.bases[i].virtual_ && i != primary) out.nonvirtual.push_back(i);
+  out.primary_vcall_base = out.primary_virtual;
   if (primary)
-    if (const auto* record = classes_.find(rec.bases[*primary].cls); record && record->vbase_layout)
+    if (const auto* record = classes_.find(rec.bases[*primary].cls); record && record->vbase_layout) {
       out.vbase_offsets = record->vbase_layout->vbase_offsets;
+      out.primary_vcall_base = record->vbase_layout->primary_vcall_base;
+    }
+  if (out.primary_vcall_base != EntityId::none)
+    out.primary_vcall_count = u32(classes_.rec(out.primary_vcall_base).dynamic->vcalls.size());
   for (EntityId v : out.virtual_bases)
     if (!std::ranges::contains(out.vbase_offsets, v)) out.vbase_offsets.push_back(v);
   return out;
