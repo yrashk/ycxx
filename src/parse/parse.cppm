@@ -211,6 +211,13 @@ public:
     // What `Probe::declared_in` keeps: `by_scope` and `by_lookup_scope` together, in item order.
     Scoped by_visible_scope;
     std::map<std::string_view, std::vector<std::pair<u32, u32>>> qualified_by_name;
+    u32 global_fragment = items::none;
+    u32 global_fragment_text = items::none;
+    u32 module_declaration = items::none;
+    u32 first_non_import = items::none;
+    bool interface_unit = false;
+    std::string module_name;
+    std::string module_partition;
   };
   // Each item's namespace, from the namespace definitions that enclose it; and the using-
   // directives and aliases at namespace scope, whose targets are resolved when their items are
@@ -320,6 +327,30 @@ public:
       return path;
     };
     for (u32 k = 0; k < its.size(); ++k) x.eff_ns[k] = home(x.ns_of[k]);
+    for (u32 k : items.top) {
+      const auto directive = its[k].kind == ItemKind::module_directive
+          ? items::module_directive(r, its[k].declaration_begin()) : std::nullopt;
+      if (x.module_declaration != items::none && x.first_non_import == items::none &&
+          (!directive || directive->kind != items::ModuleDirectiveKind::import))
+        x.first_non_import = k;
+      if (!directive) continue;
+      if (directive->kind == items::ModuleDirectiveKind::global_fragment && k == items.top.front())
+        x.global_fragment = k;
+      if (directive->kind != items::ModuleDirectiveKind::declaration || x.module_declaration != items::none) continue;
+      x.module_declaration = k;
+      x.interface_unit = directive->exported;
+      const auto colon = directive->name.find(':');
+      x.module_name = directive->name.substr(0, colon);
+      if (colon != std::string::npos) x.module_partition = directive->name.substr(colon + 1);
+    }
+    if (x.global_fragment != items::none && x.module_declaration != items::none)
+      for (u32 k : items.top) {
+        if (k >= x.module_declaration) break;
+        if (k > x.global_fragment && r.site(its[k].begin).file == 0) {
+          x.global_fragment_text = k;
+          break;
+        }
+      }
     for (auto& [k, scopes] : x.name_scopes)
       for (auto& [ns, eff] : scopes) eff = home(ns);
     for (u32 k = 0; k < its.size(); ++k) {
@@ -2133,6 +2164,20 @@ public:
   bool may_have_virtual_layouts() const { return may_have_virtual_layouts_; }
   // An item at namespace scope: in no class, whichever namespaces enclose it.
   bool in_global_scope(u32 k) const { return !in_class_[k]; }
+  bool in_module_purview(u32 k) const {
+    return ix_->module_declaration != items::none && k > ix_->module_declaration;
+  }
+  std::string_view module_name(u32 k) const {
+    return in_module_purview(k) ? std::string_view(ix_->module_name) : std::string_view{};
+  }
+  bool is_module_interface(u32 k) const { return in_module_purview(k) && ix_->interface_unit; }
+  bool is_module_partition(u32 k) const { return in_module_purview(k) && !ix_->module_partition.empty(); }
+  bool exported(u32 k) const {
+    for (; k != items::none; k = items_->items[k].parent)
+      if (r_->tokens[items_->items[k].declaration_begin()].kind == lex::Tk::kw_export) return true;
+    return false;
+  }
+  const Index& index_facts() const { return *ix_; }
   // A member of an ordinary class ([class.mem]): every class enclosing item `k` is a named or
   // unnamed class defined at namespace scope or in such a class, with no template-head and no
   // specialization (#306).
@@ -4826,6 +4871,7 @@ public:
   }
 
   void analyse();
+  void analyse_module_directive();
 
   // What a member of a local class cannot be: a template ([temp.mem]/2), or a friend function
   // defined in the class ([class.friend]/6). Diagnosed; the member is not declared.

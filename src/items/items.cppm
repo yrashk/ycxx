@@ -84,6 +84,7 @@ enum class ItemKind : u8 {
   namespace_def,   // `namespace N { … }`, members nested
   linkage_block,   // `extern "C" { … }`, members nested
   export_block,    // `export { … }`, members nested
+  module_directive, // a phase-4 module or import directive
   access_spec,     // `public:` in a class
   consteval_block, // `consteval { … }` ([dcl.pre]); the compound statement is its body
   stray,           // tokens that start no item (an unmatched `}`)
@@ -113,6 +114,17 @@ struct DeclName {
 };
 
 inline constexpr u32 none = 0xffffffffu;
+
+enum class ModuleDirectiveKind { declaration, import, global_fragment, private_fragment };
+
+struct ModuleDirectiveSyntax {
+  ModuleDirectiveKind kind;
+  bool exported;
+  std::string name;
+  u32 end;
+};
+
+std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, u32 begin);
 
 struct Item {
   ItemKind kind = ItemKind::declaration;
@@ -500,6 +512,11 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
   while (kind(j) == Tk::kw___extension__) ++j;
   at(k).gnu_extension_tokens = j - i_;
+  if (auto directive = module_directive(r_, j)) {
+    at(k).kind = ItemKind::module_directive;
+    at(k).end = i_ = directive->end;
+    return k;
+  }
   if (kind(j) == Tk::semi || (kind(j) == Tk::omp_directive &&
       r_.openmp_directives[r_.tokens[j].payload].name() == "requires")) {
     at(k).kind = ItemKind::empty;
@@ -513,6 +530,11 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     else break;
   }
   if (kind(j) == Tk::kw_export) {
+    if (kind(j + 1) == Tk::semi) {
+      at(k).kind = ItemKind::empty;
+      at(k).end = i_ = j + 2;
+      return k;
+    }
     if (kind(j + 1) == Tk::l_brace) {
       at(k).kind = ItemKind::export_block;
       at(k).end = nested(k, j + 1, scope);
@@ -1525,7 +1547,7 @@ export namespace ycxx::items {
 
 void hash_token(Hasher& h, const pp::Region& r, Tok t) {
   h.uint(static_cast<std::uint8_t>(t.kind));
-  h.uint(static_cast<std::uint8_t>(t.flags & tok_flag::continued));
+  h.uint(static_cast<std::uint8_t>(t.flags & (tok_flag::continued | tok_flag::directive)));
   if (t.kind == Tk::identifier || lex::is_literal(t.kind)) {
     std::string_view s = r.spelling(t);
     h.uint(static_cast<std::uint64_t>(s.size()));
