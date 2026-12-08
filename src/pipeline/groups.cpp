@@ -601,7 +601,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
   const bool traceable = cache && region.possibly_packed.empty() && !region.first_visibility_pragma &&
-                         !region.has_clang_attribute_pragma;
+                         !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
+                         index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())
                              .bytes(unit_source.cwd).fp(unit_source.config.fingerprint()).finish();
   GroupFacts facts(*index, items, region);

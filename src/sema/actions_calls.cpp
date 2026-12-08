@@ -248,7 +248,10 @@ auto Sema::deduce_return(const Ex* e, u32 at_) -> std::optional<QualType> {
     }
     t = types().add_cv(builtin(Builtin::void_), Types::cv(declared_return_));
   } else {
-    t = deduce_placeholder(declared_return_, *e, at_, &replaced);
+    Ex operand = *e;
+    // Give decltype the operand's category without losing the written form of the name.
+    if (implicitly_movable_local(operand)) operand.info.category = ValueCategory::xvalue;
+    t = deduce_placeholder(declared_return_, operand, at_, &replaced);
   }
   // In a discarded statement, or a branch of a dependent `if constexpr`, the operand is checked
   // against what it alone deduces.

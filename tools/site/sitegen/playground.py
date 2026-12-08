@@ -202,6 +202,7 @@ fresh machine, and your changes last until you reload or close the page.</p>
   <span class="pg-timing" id="pg-timing" hidden></span>
   <div class="pg-warm" id="pg-warm" hidden><progress class="pg-warm-bar" max="1" value="0"></progress><span class="pg-warm-msg" aria-live="polite"></span><button type="button" class="pg-warm-btn" data-act="pause">Pause</button><button type="button" class="pg-warm-btn" data-act="cancel">Cancel</button></div>
 </div>
+<div id="pg-bridge" class="pg-bridge" data-open="false"></div>
 </div>
 <section id="steps">
 <div class="sec-head"><span class="no">Steps</span><h2>Things to try</h2></div>
@@ -220,6 +221,7 @@ what they promise: the output, the exit status, the error, or the policy that yc
 <div class="sec-head"><span class="no">Use</span><h2>Using the playground</h2></div>
 <ul class="prose-list">
   <li><b>Several terminals, one machine.</b> <code>+</code> opens another shell on its own pty in the same Linux: the same files, the same processes, the same resident ycxx.</li>
+  <li><b>WebAssembly in the browser and file transfer.</b> <code>~/browser</code> (mounted at <code>/mnt/browser</code>) is shared live between the VM and the browser page. From any terminal, <code>wasm-run</code> runs a compiled <code>.wasm</code> binary natively in your browser (exported functions, live canvas, WASI, or <code>--in</code>/<code>--out</code> round-trip), <code>browser-download</code> saves any VM file to your computer, and <code>browser-upload</code> (or drag-and-drop in the panel above) loads files from your computer into the VM.</li>
   <li><b>Layouts.</b> Floating windows, or tiled: main and stack, columns, rows, grid. Drag a title bar to an edge to snap a window to half the screen, to a corner for a quarter, to the top to maximise it.</li>
   <li><b>On a phone.</b> Terminals become tabs, and a row of keys above the dock gives Esc, Tab, Ctrl, Alt, arrows and the symbols a phone keyboard hides. Tapping a terminal fills the screen above the keyboard; the dock's corner button returns to the page.</li>
   <li><b>A fresh machine each time.</b> Your changes live in the page's memory: reloading or closing the page discards them and starts the machine from scratch.</li>

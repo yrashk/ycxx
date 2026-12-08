@@ -179,7 +179,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, deprecated, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, global_module, pedantic, deprecated, count
 };
 
 struct WarningSelection {
@@ -204,13 +204,14 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
       {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
+      {"global-module", WarningFlag::global_module},
       {"pedantic", WarningFlag::pedantic},
       {"deprecated", WarningFlag::deprecated}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
                         flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
                         flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label ||
-                        flag == WarningFlag::deprecated))
+                        flag == WarningFlag::global_module || flag == WarningFlag::deprecated))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -241,6 +242,7 @@ class WarningOptions {
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
       case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
       case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
+      case lex::Warning::global_module: return promoted(WarningFlag::global_module);
       default: return warnings_as_errors_;
     }
   }
@@ -266,6 +268,7 @@ class WarningOptions {
         return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
       case lex::Warning::unused_label:
         return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::global_module: return selected(WarningFlag::global_module).value_or(true);
     }
     std::unreachable();
   }
@@ -993,6 +996,15 @@ std::expected<obj::archive::input, std::error_code> read_archive(const std::stri
 pipeline::Message link_input_problem(std::string text) {
   return {.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(text), .where = "ycxx",
           .code = "driver.link_input"};
+}
+
+constexpr std::string_view elf_magic = "\x7f" "ELF";
+
+pipeline::Message malformed_elf_input(std::string reason, bool configured = false) {
+  auto problem = link_input_problem(std::move(reason));
+  problem.help = configured ? "check the toolchain installation and the selected sysroot for an intact file"
+                            : "rebuild this link input for the selected target, or replace it with an intact file";
+  return problem;
 }
 
 pipeline::Message unreadable_link_input(std::string_view kind, std::string_view path,
@@ -1840,6 +1852,14 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           hosted->files.push_back({*input_kind, std::move(*file), as_needed});
           return true;
         }
+        if (const auto contents = file->bytes(); contents.starts_with(elf_magic)) {
+          const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(contents.data()), contents.size());
+          auto object = obj::elf::read_object(bytes, path);
+          auto reason = object ? std::format("{}: expected an ELF relocatable object or shared object", path)
+                               : std::move(object.error());
+          bad_input = malformed_elf_input(std::move(reason), configured);
+          return false;
+        }
         auto listed = hl::read_script(file->bytes());
         if (!listed || depth > 4) {
           bad_input = link_input_problem(
@@ -2103,7 +2123,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
                          ? obj::wasm::read_object(bytes, path)
                          : obj::macho::read_object(bytes, path);
       if (!o) {
-        bad_input = link_input_problem(std::move(o.error()));
+        bad_input = config.target->object_format == ast::ObjectFormat::elf && text->starts_with(elf_magic)
+            ? malformed_elf_input(std::move(o.error())) : link_input_problem(std::move(o.error()));
         break;
       }
       if (config.target->is_wasm() && o->arch != pipeline::object_target(*config.target)) {

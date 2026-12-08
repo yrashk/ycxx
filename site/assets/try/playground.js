@@ -7,9 +7,11 @@
 //   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
 // Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
 
-// wm.js with this module's own version (?v=, which covers both files), so a browser never pairs one
-// version of the two with the other from its cache (#2641).
-const { WindowManager } = await import(`./wm.js${new URL(import.meta.url).search}`);
+// wm.js and wasm-bridge.js with this module's own version (?v=, which covers all sibling files),
+// so a browser never pairs one version of them with another from its cache (#2641).
+const ver = new URL(import.meta.url).search;
+const { WindowManager } = await import(`./wm.js${ver}`);
+const { createWasmBridge, MOUNT_PATH } = await import(`./wasm-bridge.js${ver}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
@@ -114,6 +116,14 @@ async function boot() {
       It needs WebAssembly JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.`, 'error');
     throw new Error('unsupported');
   }
+  const browserFs = new sdk.MemoryFs();
+  const bridge = createWasmBridge({
+    panel: document.getElementById('pg-bridge'),
+    getVm: () => vm,
+    browserFs,
+  });
+  window.playgroundBridge = bridge;
+
   const t0 = performance.now();
   // Where the start-up's time goes, shown under the machine once it runs: the kernel's download
   // (from the browser's cache after the first visit), turning its WebAssembly into machine code,
@@ -142,6 +152,8 @@ async function boot() {
     // The visitor's changes, in memory only: every load starts from the template, and a saved
     // disk is never read (#2462).
     disks: [{ kind: 'data', template: 'bundled', mode: 'snapshot', snapshotLimit: -1 }],
+    mounts: { [MOUNT_PATH]: browserFs },
+    commands: bridge.commands,
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.what === 'kernel') {
@@ -176,6 +188,8 @@ async function boot() {
   root.dataset.bootMs = String(Math.round(marks.ready - t0));
   timing(marks);
   vmReady.resolve(instance);
+  // Ensure ~/browser points to the shared /mnt/browser mount even on older images.
+  instance.exec('/bin/sh', ['-c', '[ -e /home/user/browser ] || ln -s /mnt/browser /home/user/browser 2>/dev/null || true']).catch(() => {});
   // The boot screen stays until a terminal has its shell (or 20 s pass), showing Linux's boot.
   setTimeout(() => overlay?.classList.add('pg-gone'), 20000);
   instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));

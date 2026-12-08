@@ -4738,10 +4738,17 @@ public:
     return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an eligible local
-  // name as an xvalue.
+  Ex apply_implicit_move(Ex e) {
+    return implicitly_movable_local(e) ? implicitly_moved(e) : e;
+  }
+
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize the result from an eligible local name
+  // as an xvalue.
   Ex init_return(Ex e, QualType type) {
-    if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
+    // Reference binding and class conversions can observe the category. A built-in value
+    // conversion reads the operand, so keep its form for lowering.
+    if (types().is_reference(type) || types().is_class(type) || types().is_class(e.type()))
+      e = apply_implicit_move(e);
     return convert(e, type, e.begin);
   }
 
