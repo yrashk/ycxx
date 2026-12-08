@@ -2486,6 +2486,20 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_runtime(taskgroup.enter);
         declare_runtime(taskgroup.leave);
       }
+      if (node.is<ast::OpenMpOrdered>()) {
+        const auto ordered = node.get<ast::OpenMpOrdered>();
+        declare_runtime(ordered.enter);
+        declare_runtime(ordered.leave);
+      }
+      if (node.is<ast::OpenMpOrderedLoop>()) {
+        const auto ordered = node.get<ast::OpenMpOrderedLoop>();
+        for (const auto entity : {ordered.create, ordered.destroy, ordered.iteration, ordered.finish}) declare_runtime(entity);
+      }
+      if (node.is<ast::OpenMpScope>()) {
+        const auto scope = node.get<ast::OpenMpScope>();
+        declare_runtime(scope.completion);
+        for (const auto& reduction : ins.seqs.elements(scope.reductions)) declare_runtime(reduction.combine);
+      }
       if (node.is<ast::OpenMpWorkshare>()) {
         const auto workshare = node.get<ast::OpenMpWorkshare>();
         for (const auto entity : {workshare.rank, workshare.threads, workshare.completion}) declare_runtime(entity);
@@ -2494,6 +2508,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         const auto single = node.get<ast::OpenMpSingle>();
         declare_runtime(single.rank);
         declare_runtime(single.barrier);
+        declare_runtime(single.publish);
       }
       if (node.is<ast::OpenMpSections>()) {
         const auto sections = node.get<ast::OpenMpSections>();
@@ -2557,7 +2572,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       body.deduced = 0;
       body.deduced_type = {};
       workers.push_back({d.entity, d, body, owner.item, node.offset()});
-      if (teams) workers.back().openmp_parallel_runtime = owner.openmp_parallel_runtime;
+      workers.back().openmp_parallel_runtime = owner.openmp_parallel_runtime;
     };
     visit(ast::Red(ins.ast, owner.body.tree, owner.body_offset));
     tu.functions.insert(tu.functions.end(), std::make_move_iterator(workers.begin()), std::make_move_iterator(workers.end()));

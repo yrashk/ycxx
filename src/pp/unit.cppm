@@ -83,6 +83,8 @@ public:
                                     config.exceptions_enabled);
     if (config.openmp && config.compatibility == ast::Compatibility::clang)
       s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
+    if (config.openmp && config.compatibility == ast::Compatibility::gcc)
+      s += "#define __YCXX_OPENMP_GCC_COMPAT__ 1\n";
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
