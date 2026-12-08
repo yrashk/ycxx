@@ -2166,7 +2166,7 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
   };
   if (const auto& check = error.check_configuration) {
     diagnostics::Message message{
-        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause),
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause), .where = {},
         .code = std::string(check->code), .help = diagnostics::display_diagnostic_text(check->help),
         .documentation_url = "https://ycxx.org/guides/projects/#run-source-checks-and-policies"};
     place_in_manifest(message, check->location, check->written);
@@ -2176,7 +2176,7 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
   }
   if (const auto& path = error.source_path) {
     diagnostics::Message message{
-        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(path->cause),
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(path->cause), .where = {},
         .code = "build.invalid_source_path",
         .help = path->help, .documentation_url = "https://ycxx.org/guides/projects/#source-paths"};
     place_in_manifest(message, path->location, path->written);
