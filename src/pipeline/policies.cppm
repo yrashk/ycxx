@@ -1742,7 +1742,7 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
-    co_return OwnershipAnalysis(*universe().world_for(source_target(body.target)), flow).run();
+    co_return OwnershipAnalysis(*universe().world_for(body.target), flow).run();
   }
 };
 

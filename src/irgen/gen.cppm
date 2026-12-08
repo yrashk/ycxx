@@ -6483,6 +6483,16 @@ class Gen {
   }
   bool is_wasm_pmd_null_init(At x) {
     if (is<ast::ValueInit>(x)) return true;
+    if (is<ast::InitList>(x)) {
+      const auto& list = get<ast::InitList>(x);
+      const auto elems = ast_.children(list.elems);
+      if (cls(list.info.type) == TypeClass::record && facts_.is_union(facts_.class_entity(list.info.type)) &&
+          elems.size() != 1)
+        return false;
+      for (ast::Child c : elems)
+        if (!is_wasm_pmd_null_init(child(x, c))) return false;
+      return true;
+    }
     if (is<ast::Literal>(x)) {
       const auto lit = get<ast::Literal>(x);
       if (in_.values.is<ast::VMemberPtr>(lit.value)) {

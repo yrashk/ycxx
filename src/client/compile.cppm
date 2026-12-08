@@ -1965,8 +1965,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         break;
       }
       if (config.target->is_wasm() && o->arch != pipeline::object_target(*config.target)) {
-        bad_input = std::format("{}: object target '{}' does not match '--target={}'", path,
-                                o->arch == obj::target::wasm64 ? "wasm64" : "wasm32", config.target->triple);
+        bad_input = link_input_problem(std::format("{}: object target '{}' does not match '--target={}'", path,
+                                o->arch == obj::target::wasm64 ? "wasm64" : "wasm32", config.target->triple));
         break;
       }
       objects.push_back(std::move(*o));
@@ -1975,7 +1975,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       for (const std::string& file_path : opts->allow_undefined_files) {
         auto text = read_disk(in_cwd(r, file_path));
         if (!text) {
-          bad_input = std::format("cannot read '{}'", file_path);
+          bad_input = unreadable_link_input("allow-undefined file", file_path, text.error());
           break;
         }
         std::string_view sv = *text;

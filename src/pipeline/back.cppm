@@ -5196,17 +5196,20 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       code.reserve(fns.size());
       for (std::size_t i = 0; i < fns.size(); ++i) {
         const auto& def = *definitions[i];
+        const bool own = fns[i].piece == 0;
         wasm::CompiledFunction cf;
-        cf.entity = fns[i].fn;
+        cf.entity = code_entities[i];
         cf.code = *ms[i].get().wasm_code;
-        cf.weak = weak_definition(def);
-        if (const auto base_name = base_object_names.find(def.entity); base_name != base_object_names.end())
-          cf.aliases.push_back(base_name->second);
-        if (def.entity == tu.main && cf.code.signature.params.empty()) {
-          const auto fe = by_id.find(ir::raw(def.entity));
-          if (fe == by_id.end() || fe->second->asm_label.empty()) {
-            cf.aliases.push_back("__main_void");
-            cf.main_argc_argv_wrapper = true;
+        cf.weak = weak_definition(def, fns[i]);
+        if (own) {
+          if (const auto base_name = base_object_names.find(def.entity); base_name != base_object_names.end())
+            cf.aliases.push_back(base_name->second);
+          if (def.entity == tu.main && cf.code.signature.params.empty()) {
+            const auto fe = by_id.find(ir::raw(def.entity));
+            if (fe == by_id.end() || fe->second->asm_label.empty()) {
+              cf.aliases.push_back("__main_void");
+              cf.main_argc_argv_wrapper = true;
+            }
           }
         }
         code.push_back(std::move(cf));

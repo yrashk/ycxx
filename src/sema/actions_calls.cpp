@@ -3409,7 +3409,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     if (!r0.ok() || !r1.ok()) return invalid;
     const QualType t0 = Types::unqualified(types().canonical(r0.type()));
     const QualType t1 = Types::unqualified(types().canonical(r1.type()));
-    if (!types().is_standard_floating(t0) || t0 != t1) {
+    if (!types().is_value_floating(t0) || t0 != t1) {
       diag(r0.begin, Diag::invalid_operands, r0.type(), r1.type());
       return invalid;
     }
