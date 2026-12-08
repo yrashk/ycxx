@@ -46,6 +46,7 @@ struct LocalFunction {
   // A non-template member's trailing requires-clause, which its <encoding> ends with (`Q`).
   ast::WrittenConstraint trailing{};
   bool explicit_object = false;  // a member function with an explicit object parameter
+  std::string named_module{};
 };
 
 // The declaration named by a symbolic function template argument.
@@ -61,6 +62,7 @@ struct ObjectName {
   ast::QualType type;
   ast::EntityId scope;
   bool internal;
+  std::string named_module{};
 };
 using ObjectNames = std::function<std::optional<ObjectName>(ast::EntityId)>;
 
@@ -96,6 +98,7 @@ struct ClassName {
   // A TU-local closure in a class or namespace (`scope`), owned by no function or variable
   // (#1549): `$_N` (`private_closure_number`) in its scope's <nested-name>.
   bool closure_in_scope = false;
+  std::string named_module{};
 };
 using ClassNames = std::function<ClassName(ast::EntityId)>;
 
@@ -122,7 +125,8 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                     const ast::Target& target = ast::aarch64_darwin,
                                                     const ast::WrittenConstraint& trailing = {},
                                                     bool explicit_object = false,
-                                                    ast::EntityId inherited = ast::EntityId::none);
+                                                         ast::EntityId inherited = ast::EntityId::none,
+                                                         std::string_view named_module = {});
 
 // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
 // `inherited`: the class whose constructor an inheriting constructor inherits; `name` is then
@@ -137,6 +141,8 @@ std::expected<std::string, std::string> mangled_specialization(const ast::Intern
 
 // <substitution> for the candidate at `index`: `S_`, then `S0_` … `SZ_`, `S10_` … (§5.1.10).
 std::string substitution(std::size_t index);
+
+std::string module_initializer_name(std::string_view name, std::string_view partition);
 
 // The closure types named by a written constraint, in expression order.
 void collect_constraint_lambdas(const ast::Interners& in, ast::ConstId expression, std::vector<ast::EntityId>& closures);
@@ -153,11 +159,31 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const ast::Target& target = ast::aarch64_darwin,
                                                     const ast::WrittenConstraint& trailing = {},
                                                     bool explicit_object = false,
-                                                    ast::EntityId inherited = ast::EntityId::none);
+                                                    ast::EntityId inherited = ast::EntityId::none,
+                                                    std::string_view named_module = {});
 
 }  // namespace ycxx::pipeline
 
 namespace ycxx::pipeline {
+
+namespace {
+
+std::string module_name_encoding(std::string_view name) {
+  std::string result;
+  for (auto component : name | std::views::split('.')) {
+    const std::string_view part(component);
+    std::format_to(std::back_inserter(result), "W{}{}", part.size(), part);
+  }
+  return result;
+}
+
+}  // namespace
+
+std::string module_initializer_name(std::string_view name, std::string_view partition) {
+  std::string result = "_ZGI" + module_name_encoding(name);
+  if (!partition.empty()) result += "WP" + module_name_encoding(partition).substr(1);
+  return result;
+}
 
 void collect_constraint_lambdas(const ast::Interners& in, ast::ConstId expression, std::vector<ast::EntityId>& closures) {
   if (expression == ast::ConstId::none) return;
@@ -274,15 +300,48 @@ class Mangler {
         if (!p) return p;
         inner = "P" + *p;
         candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TBitInt>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        auto bi = in_.types.get<ast::TBitInt>(in_.types.canon(bare));
+        inner = std::format("{}{}_", bi.is_signed ? "DB" : "DU", bi.width);
+        candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TComplex>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        auto e = type(in_.types.get<ast::TComplex>(in_.types.canon(bare)).elem);
+        if (!e) return e;
+        inner = "C" + *e;
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TMemberPtr>(in_.types.canon(bare))) {
-        // <pointer-to-member-type> ::= M <class type> <member type> (Itanium §5.1.5.7).
+        // <pointer-to-member-type> ::= M <class type> <member type> (Itanium §5.1.5.7, §5.1.8).
+        // For a pointer-to-member-function, the member function type is never substituted from an
+        // earlier entry, yet still occupies a substitution slot before the whole pointer-to-member.
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
         auto p = in_.types.get<ast::TMemberPtr>(in_.types.canon(bare));
         auto owner = type(p.cls);
         if (!owner) return owner;
-        auto member = type(p.member);
-        if (!member) return member;
-        inner = "M" + *owner + *member;
+        ast::QualType member_canon = in_.canonical(p.member);
+        ast::QualType member_bare = ast::without_cv(member_canon);
+        std::string member_encoded;
+        if (in_.types.is<ast::TFunction>(in_.types.canon(member_bare))) {
+          auto f = in_.types.get<ast::TFunction>(in_.types.canon(member_bare));
+          auto sig = signature(f, true);
+          if (!sig) return sig;
+          if (std::to_underlying(f.cv) & 2) member_encoded += "V";
+          if (std::to_underlying(f.cv) & 1) member_encoded += "K";
+          if (f.noexcept_ != ast::ConstId::none && in_.values.is<ast::VInt>(f.noexcept_) &&
+              in_.values.get<ast::VInt>(f.noexcept_).bits.lo != 0)
+            member_encoded += "Do";
+          member_encoded += f.linkage == ast::LangLinkage::c ? "FY" : "F";
+          member_encoded += *sig;
+          if (f.ref != ast::RefQual::none) member_encoded += f.ref == ast::RefQual::lvalue ? "R" : "O";
+          member_encoded += "E";
+          candidates_.push_back((std::uint64_t{0xff} << 32) | candidates_.size());
+        } else {
+          auto member = type(p.member);
+          if (!member) return member;
+          member_encoded = std::move(*member);
+        }
+        inner = "M" + *owner + member_encoded;
         candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TLRef>(in_.types.canon(bare)) || in_.types.is<ast::TRRef>(in_.types.canon(bare))) {
         // <type> ::= R <type> | O <type>, a substitution candidate (§5.1.5.4).
@@ -613,7 +672,7 @@ class Mangler {
       if (!p) return p;
       r = *p;
     }
-    r += class_component(n);
+    r += module_name_encoding(n.named_module) + class_component(n);
     candidates_.push_back(key);
     return r;
   }
@@ -627,8 +686,10 @@ class Mangler {
     return "N" + components + "E";
   }
   // The <data name> part of an <encoding> (§5.1.2), sharing substitutions with its use.
-  std::expected<std::string, std::string> object_encoding(std::string_view name, ast::EntityId scope, bool internal = false) {
+  std::expected<std::string, std::string> object_encoding(std::string_view name, ast::EntityId scope, bool internal = false,
+                                                         std::string_view named_module = {}) {
     std::string component = (internal ? "L" : "") + source_name(name);
+    component = module_name_encoding(named_module) + component;
     if (scope == ast::EntityId::none) return component;
     auto p = prefix(scope);
     if (!p) return p;
@@ -698,7 +759,8 @@ class Mangler {
   std::expected<std::string, std::string> encoding(std::string_view name, ast::QualType type, ast::EntityId scope,
                                                   bool special, bool internal_name = false,
                                                   const ast::WrittenConstraint& trailing = {},
-                                                  bool explicit_object = false) {
+                                                  bool explicit_object = false,
+                                                  std::string_view named_module = {}) {
     ast::QualType c = in_.types.canon(type);
     if (!in_.types.is<ast::TFunction>(c)) return std::unexpected("not a function type");
     auto f = in_.types.get<ast::TFunction>(c);
@@ -717,7 +779,8 @@ class Mangler {
       unqualified = *code;
     }
     if (internal_name) unqualified = "L" + unqualified;
-    std::string out = unqualified;
+    const std::string module_prefix = module_name_encoding(named_module);
+    std::string out = module_prefix + unqualified;
     if (scope != ast::EntityId::none) {
       std::string local;
       std::string disc;  // a local class's discriminator, after the whole nested-name (§5.1.6)
@@ -748,7 +811,7 @@ class Mangler {
         if (!n) return n;
         unqualified = *n;
       }
-      out = local + delimit_name(cv + *p + unqualified, scope) + disc;
+      out = local + delimit_name(cv + *p + module_prefix + unqualified, scope) + disc;
     }
     auto sig = signature(f, false);
     if (!sig) return sig;
@@ -919,7 +982,7 @@ class Mangler {
   std::expected<std::string, std::string> local_encoding(const LocalFunction& f) {
     if (f.c_name) return source_name(f.name);
     if (f.spec) return specialization_encoding(f.name, *f.spec, f.scope, f.special, f.internal_name);
-    return encoding(f.name, f.type, f.scope, f.special, f.internal_name, f.trailing, f.explicit_object);
+    return encoding(f.name, f.type, f.scope, f.special, f.internal_name, f.trailing, f.explicit_object, f.named_module);
   }
 
   // <bare-function-type>: the return type when `with_return`, then the parameter types, `v` for
@@ -1060,7 +1123,7 @@ class Mangler {
       auto code = b ? builtin_code(*b) : std::nullopt;
       if (!code || !in_.values.is<ast::VInt>(a.value)) return std::unexpected("a template argument that is not a type or an integer");
       auto v = in_.values.get<ast::VInt>(a.value).bits;
-      bool neg = ast::is_signed(ast::aarch64_darwin, *b) && ast::is_negative(v);
+      bool neg = ast::is_signed(target_, *b) && ast::is_negative(v);
       out += std::format("L{}{}{}E", *code, neg ? "n" : "", ast::wide::decimal(neg ? ast::wide::neg(v) : v));
     }
     return out;
@@ -1091,7 +1154,7 @@ class Mangler {
       const auto entity = in_.values.get<ast::VEntity>(v).entity;
       const auto name = objects_ ? objects_(entity) : std::nullopt;
       if (!name) return std::unexpected("a value expression whose external name is unknown");
-      auto encoded = object_encoding(name->name, name->scope, name->internal);
+      auto encoded = object_encoding(name->name, name->scope, name->internal, name->named_module);
       if (!encoded) return encoded;
       return "L_Z" + *encoded + "E";
     }
@@ -1794,7 +1857,7 @@ class Mangler {
       return std::unexpected("an object pointer argument with a different pointee type");
     // Itanium §5.1.6.2: the address-of an entity literal. The name's prefix participates in the
     // enclosing symbol's substitution table, and qualification conversions keep the same value.
-    auto name = object_encoding(target->name, target->scope, target->internal);
+    auto name = object_encoding(target->name, target->scope, target->internal, target->named_module);
     if (!name) return name;
     return "XadL_Z" + *name + "EE";
   }
@@ -2173,10 +2236,11 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          ast::EntityId scope, bool special, const FunctionNames& functions,
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
                                                          const ast::Target& target, const ast::WrittenConstraint& trailing,
-                                                         bool explicit_object, ast::EntityId inherited) {
+                                                         bool explicit_object, ast::EntityId inherited,
+                                                         std::string_view named_module) {
   Mangler m(in, classes, functions, objects, compatibility, target);
   m.inherited_ = inherited;
-  auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object);
+  auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object, named_module);
   if (!e) return e;
   return "_Z" + *e;
 }
@@ -2200,7 +2264,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const FunctionNames& functions, const ObjectNames& objects,
                                                     ast::Compatibility compatibility, const ast::Target& target,
                                                     const ast::WrittenConstraint& trailing, bool explicit_object,
-                                                    ast::EntityId inherited) {
+                                                    ast::EntityId inherited, std::string_view named_module) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
     auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target,
@@ -2208,18 +2272,29 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
     if (!m) return m;
     return prefix + *m;
   }
-  if (scope != ast::EntityId::none && !is_function) {
+  if ((scope != ast::EntityId::none || !named_module.empty()) && !is_function) {
     // A static data member or a namespace's variable (§5.1.2).
     Mangler m(in, classes, functions, objects, compatibility, target);
-    auto encoding = m.object_encoding(name, scope);
+    auto encoding = m.object_encoding(name, scope, false, named_module);
     if (!encoding) return encoding;
     return prefix + "_Z" + *encoding;
   }
   // [basic.start.main]: only the global namespace's `main` is the program's.
-  if (!is_function || (name == "main" && scope == ast::EntityId::none) || lang == ast::LangLinkage::c)
+  // On WebAssembly, `int main(int, char**)` emits `__main_argc_argv`, while `int main()`
+  // emits `__original_main` (with `__main_void` alias and 2-arg `main` thunk in Wasm assembly).
+  if (is_function && name == "main" && scope == ast::EntityId::none) {
+    if (target.is_wasm()) {
+      const ast::QualType c = in.types.canon(type);
+      if (in.types.is<ast::TFunction>(c) && in.seqs.size(in.types.get<ast::TFunction>(c).params) > 0)
+        return prefix + "__main_argc_argv";
+      return prefix + "__original_main";
+    }
+    return prefix + "main";
+  }
+  if (!is_function || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
   auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
-                            explicit_object, inherited);
+                            explicit_object, inherited, named_module);
   if (!m) return m;
   return prefix + *m;
 }

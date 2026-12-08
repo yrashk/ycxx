@@ -312,6 +312,8 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
     layout = None
     terminal_env = dict(os.environ, TERM="xterm-256color")
     terminal_env.pop("NO_COLOR", None)
+    runtime_mode_source = root / "runtime-mode.cpp"
+    runtime_mode_source.write_text("#include <ycxx/ownership/runtime.hpp>\nusing Guard = ycxx::ownership::affine_state;\n")
     for checks in (True, False):
         mode = root / ("guarded" if checks else "unguarded")
         settings = () if checks else ("-DYCXX_POLICIES_RUNTIME_CHECKS=OFF",)
@@ -330,6 +332,20 @@ target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
         if checks:
             subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
                             "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)
+            for macro, enabled, disabled in (
+                ("YCXX_POLICIES_RUNTIME_CHECKS", b"to enable runtime guards", b"to disable them"),
+                ("YCXX_POLICIES_HOSTED_DIAGNOSTICS", b"to explain hosted guard failures on stderr",
+                 b"for trap-only guards"),
+            ):
+                syntax = [compiler, "-std=c++20", "-I", relocated / "include", "-fsyntax-only", runtime_mode_source]
+                rejected = subprocess.run([*syntax, f"-D{macro}=2"], capture_output=True, timeout=30)
+                assert rejected.returncode == 1 and b"runtime.hpp:" in rejected.stderr, rejected
+                assert f"{macro} must be 0 or 1".encode() in rejected.stderr, rejected
+                assert all(f"-D{macro}={value}".encode() in rejected.stderr and description in rejected.stderr
+                           for value, description in ((1, enabled), (0, disabled))), rejected
+                for value in (0, 1):
+                    repaired = subprocess.run([*syntax, f"-D{macro}={value}"], capture_output=True, timeout=30)
+                    assert repaired.returncode == 0 and not repaired.stderr, repaired
 
         consumers = (
             ("installed", (f"-DCMAKE_PREFIX_PATH={relocated}",)),

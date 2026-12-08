@@ -21,10 +21,13 @@ import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj.elf;
+import ycxx.obj.wasm;
 export import ycxx.link;
 export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
+export import ycxx.link.wasm;
 import :back;
+import :tuning;
 import :front;
 import :policies;
 import :policy_objects;
@@ -48,7 +51,7 @@ struct DarwinDylibInput {
 // Linux uses the pipeline's startup with `main`, or a static executable can define `_start`.
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
     std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic = nullptr,
-    std::span<const DarwinDylibInput> darwin_dylibs = {});
+    std::span<const DarwinDylibInput> darwin_dylibs = {}, const link::wasm::options* wasm_options = nullptr);
 
 // Writes bytes to `path`, replacing a regular file or a symbolic link, and makes a new file
 // executable when `executable` is set. A staging file can report the intended destination instead.
@@ -62,8 +65,12 @@ struct ProgramId {
 };
 // A program in engine traces (#245): its output's name, once a session has named it.
 void trace_describe(std::string& out, ProgramId p);
+// Synthesizes a minimal WebAssembly 64-bit reactor startup object exporting `_initialize`,
+// calling `__wasm_call_ctors` once with a double-initialization trap guard.
+obj::object wasm64_reactor_startup();
+
 struct LinkOperand {
-  enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive };
+  enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive, wasm_runtime_archive };
   Kind kind;
   std::size_t index;  // into the corresponding input vector
 };
@@ -72,7 +79,7 @@ struct ArchiveLinkInputs {
   obj::target target;
   std::vector<LinkOperand> operands;
   std::vector<obj::archive::input> archives;
-  std::vector<std::string> undefined = {};  // names referenced from the start (Darwin only)
+  std::vector<std::string> undefined = {};  // names referenced from the start (Darwin and WebAssembly)
 };
 
 // A hosted Linux link (#390, #1991): every operand in link order. A source operand names the
@@ -106,6 +113,8 @@ struct ProgramInputs {
   std::optional<std::string> dylib_install_name = std::nullopt;
   std::vector<DarwinDylibInput> darwin_dylibs = {};
   std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
+  std::optional<link::wasm::options> wasm_options = std::nullopt;
+  TuningId tuning{};
 };
 
 EffectVerification effect_link_verification(const ProgramInputs& in);
@@ -141,6 +150,7 @@ namespace {
 
 std::string_view unsupported_policy_link_mode(const ProgramInputs& in) {
   if (in.hosted_linux) return "hosted Linux links";
+  if (in.wasm_options) return "WebAssembly links";
   if (in.shared_soname || in.dylib_install_name) return "shared-library output";
   if (in.dynamic || !in.darwin_dylibs.empty()) return "links with dynamic library inputs";
   if (const auto& archive = in.archive_link) {
@@ -591,15 +601,21 @@ const std::optional<link::dylib>& libcxxabi() {
 
 std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executable(
     std::span<const obj::object> objects, std::string identifier, const link::elf::dynamic_options* dynamic,
-    std::span<const DarwinDylibInput> darwin_dylibs) {
+    std::span<const DarwinDylibInput> darwin_dylibs, const link::wasm::options* wasm_options) {
+  if (objects.empty() && wasm_options)
+    return std::unexpected(std::vector<link::error>{{"no WebAssembly input objects"}});
   const auto target = objects.empty() ? (dynamic ? obj::target::x86_64_linux : obj::target::aarch64_macos)
                                       : objects.front().arch;
   for (const auto& object : objects) {
-    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch))
+    if (object.arch != obj::target::aarch64_macos && !obj::is_elf(object.arch) && !obj::is_wasm(object.arch))
       return std::unexpected(std::vector<link::error>{{std::format("{}: unsupported executable object target", object.name)}});
-    if (object.arch != target)
+    if (object.arch != target) {
+      if (obj::is_wasm(target) || obj::is_wasm(object.arch))
+        return std::unexpected(std::vector<link::error>{{
+            std::format("{}: cannot mix objects of WebAssembly and other targets or pointer widths", object.name)}});
       return std::unexpected(std::vector<link::error>{{
           std::format("{}: cannot mix objects of arm64 Mach-O, x86-64 Linux and AArch64 Linux", object.name)}});
+    }
   }
   if (obj::is_elf(target)) {
     if (!darwin_dylibs.empty())
@@ -610,6 +626,13 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     if (auto selection = link::elf::select_comdat_groups(selected, dynamic != nullptr); !selection)
       return std::unexpected(std::vector<link::error>{{std::move(selection.error())}});
     return link_linux_executable(selected, dynamic);
+  }
+  if (obj::is_wasm(target)) {
+    if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
+    if (!darwin_dylibs.empty())
+      return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
+    return link::wasm::link_with_diagnostics(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
+        [](link::error failure) { return std::vector<link::error>{std::move(failure)}; });
   }
   if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
@@ -691,20 +714,56 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
 
 namespace {
 
+std::string diagnostic_link_symbol(std::string_view name, obj::target architecture) {
+  const auto format = architecture == obj::target::aarch64_macos ? diagnostics::CxxSymbolFormat::macho
+                                                                : diagnostics::CxxSymbolFormat::elf;
+  return diagnostics::linker_symbol_text(name, format);
+}
+
+std::string diagnostic_link_object(std::string_view name) {
+  if (name.empty()) return "an unnamed object";
+  return std::format("'{}'", diagnostics::display_diagnostic_text(name));
+}
+
 Message describe_link_error(link::error error, std::string_view output) {
+  if (const auto& symbol = error.competing_definitions) {
+    const auto name = diagnostic_link_symbol(symbol->name, symbol->architecture);
+    auto first = diagnostic_link_object(symbol->first.object);
+    if (symbol->first.index == symbol->second.index) {
+      return {.offset = std::nullopt,
+              .text = std::format("duplicate symbol {}: one linked input defines this symbol twice", name),
+              .where = {},
+              .notes = {{std::format("both definitions are in {}", first)}},
+              .code = "link.duplicate_symbol",
+              .help = "Rebuild this object with exactly one definition of this symbol."};
+    }
+    auto second = diagnostic_link_object(symbol->second.object);
+    if (first == second) {
+      first += std::format(" (input #{})", symbol->first.index + 1);
+      second += std::format(" (input #{})", symbol->second.index + 1);
+    }
+    return {.offset = std::nullopt,
+            .text = std::format("duplicate symbol {}: two linked inputs define this symbol", name),
+            .where = {},
+            .notes = {{std::format("the first definition is in {}", first)},
+                      {std::format("the second definition is in {}", second)}},
+            .code = "link.duplicate_symbol",
+            .help = "Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are "
+                    "needed, give them distinct names or internal linkage where appropriate."};
+  }
   if (!error.missing_definition)
     return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
   const auto& symbol = *error.missing_definition;
-  const auto format = obj::is_elf(symbol.architecture) ? diagnostics::CxxSymbolFormat::elf
-                                                       : diagnostics::CxxSymbolFormat::macho;
-  const auto input = symbol.object.empty() ? "an unnamed object"
-                                          : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
   const auto output_name = diagnostics::display_diagnostic_text(output);
+  const auto context = symbol.object.empty() && obj::is_wasm(symbol.architecture)
+                           ? std::format("the symbol is required while linking '{}'", output_name)
+                           : std::format("{} references this symbol while linking '{}'",
+                                         diagnostic_link_object(symbol.object), output_name);
   return {.offset = std::nullopt,
           .text = std::format("undefined symbol {}: no linked input provides a matching definition",
-                              diagnostics::linker_symbol_text(symbol.name, format)),
+                              diagnostic_link_symbol(symbol.name, symbol.architecture)),
           .where = {},
-          .notes = {{std::format("{} references this symbol while linking '{}'", input, output_name)}},
+          .notes = {{context}},
           .code = "link.undefined_symbol",
           .help = "Add the source or object file that defines this symbol. If you already linked its definition, "
                   "check that its signature and language linkage match the declaration."};
@@ -729,7 +788,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     co_return out;
   }
   const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
-    return Tu::Key{tu, in.check_policies, in.optimization};
+    return Tu::Key{tu, in.check_policies, in.optimization, in.tuning};
   });
   const auto tus = co_await cx.par_map<Tu>(compile_keys);
   for (std::size_t i = 0; i < in.tus.size(); ++i) {
@@ -799,17 +858,27 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
         case LinkOperand::Kind::object: operands.emplace_back(std::cref(in.objects[index])); break;
         case LinkOperand::Kind::archive:
         case LinkOperand::Kind::darwin_runtime_archive:
+        case LinkOperand::Kind::wasm_runtime_archive:
           operands.emplace_back(std::cref(archive_link->archives[index]));
           break;
       }
     }
-    auto selected = obj::is_elf(archive_link->target) ? link::elf::select_archive_members(operands)
-                                                                       : link::select_archive_members(operands, archive_link->undefined);
+    auto selected = obj::is_elf(archive_link->target)
+                        ? link::elf::select_archive_members(operands)
+                        : obj::is_wasm(archive_link->target)
+                              ? link::wasm::select_archive_members(operands, archive_link->undefined)
+                              : link::select_archive_members(operands, archive_link->undefined);
     if (!selected) {
       out.errors.push_back(std::move(selected.error()));
       co_return out;
     }
     objects = std::move(*selected);
+    if (obj::is_wasm(archive_link->target) && !objects.empty() && objects.front().arch != archive_link->target) {
+      out.errors.push_back(std::format("{}: archive object target '{}' does not match requested WebAssembly target",
+                                       objects.front().name,
+                                       objects.front().arch == obj::target::wasm64 ? "wasm64" : "wasm32"));
+      co_return out;
+    }
   } else {
     objects = std::move(checked_sources);
     objects.reserve(in.tus.size() + in.objects.size());
@@ -835,11 +904,21 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
   }
-  if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
-    out.errors.push_back(std::move(selection.error()));
-    co_return out;
+  if (!objects.empty() && obj::is_elf(objects.front().arch)) {
+    if (auto selection = link::elf::select_comdat_groups(objects, in.dynamic.has_value()); !selection) {
+      out.errors.push_back(std::move(selection.error()));
+      co_return out;
+    }
   }
-  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs);
+  std::optional<link::wasm::options> wasm_opts_with_direct;
+  const link::wasm::options* wasm_opts_ptr = in.wasm_options ? &*in.wasm_options : nullptr;
+  if (in.archive_link && obj::is_wasm(in.archive_link->target)) {
+    wasm_opts_with_direct = in.wasm_options ? *in.wasm_options : link::wasm::options{};
+    wasm_opts_with_direct->direct_object_count = in.tus.size() + in.objects.size();
+    wasm_opts_ptr = &*wasm_opts_with_direct;
+  }
+  auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs,
+                               wasm_opts_ptr);
   if (!image) {
     for (link::error& error : image.error()) out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
@@ -856,6 +935,96 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   out.image = std::move(*image);
   co_return out;
+}
+
+obj::object wasm64_reactor_startup() {
+  namespace ow = obj::wasm;
+  ow::module m;
+  m.types.push_back(ow::func_type{{}, {}});
+
+  ow::import_entry mem_imp;
+  mem_imp.module_name = "env";
+  mem_imp.field_name = "__linear_memory";
+  mem_imp.kind = ow::external_kind::memory;
+  mem_imp.memory = ow::limits::make_64(0);
+  m.imports.push_back(std::move(mem_imp));
+
+  ow::import_entry ctors_imp;
+  ctors_imp.module_name = "env";
+  ctors_imp.field_name = "__wasm_call_ctors";
+  ctors_imp.kind = ow::external_kind::func;
+  ctors_imp.type_index = 0;
+  m.imports.push_back(std::move(ctors_imp));
+
+  m.functions.push_back(0);  // func index 1 = _initialize
+  m.globals.push_back(ow::global_entry{{ow::val_type::i32(), true}, {0x41, 0x00, 0x0B}});
+  m.exports.push_back({"_initialize", ow::external_kind::func, 1});
+
+  ow::code_body body;
+  body.expr.push_back(0x23);  // global.get _initialize.initialized
+  const std::uint32_t g1_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x04);  // if (void)
+  body.expr.push_back(0x40);
+  body.expr.push_back(0x00);  //   unreachable (trap on double _initialize)
+  body.expr.push_back(0x0B);  // end
+  body.expr.push_back(0x41);  // i32.const 1
+  body.expr.push_back(0x01);
+  body.expr.push_back(0x24);  // global.set _initialize.initialized
+  const std::uint32_t g2_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x10);  // call __wasm_call_ctors
+  const std::uint32_t call_off = static_cast<std::uint32_t>(body.expr.size());
+  ow::append_uleb32_padded5(body.expr, 0);
+  body.expr.push_back(0x0B);  // end
+  m.code.push_back(std::move(body));
+
+  ow::linking_info linking;
+  linking.version = ow::linking_version;
+  linking.target_arch = "wasm64";
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::function,
+      .flags = ow::symbol_flags::binding_global | ow::symbol_flags::exported | ow::symbol_flags::no_strip,
+      .name = "_initialize",
+      .index = 1,
+  });
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::function,
+      .flags = ow::symbol_flags::binding_global | ow::symbol_flags::undefined,
+      .name = "__wasm_call_ctors",
+      .index = 0,
+  });
+  linking.symbols.push_back(ow::symbol_info{
+      .kind = ow::symbol_kind::global,
+      .flags = ow::symbol_flags::binding_local,
+      .name = "_initialize.initialized",
+      .index = 0,
+  });
+  m.linking = std::move(linking);
+
+  m.target_features = std::vector<ow::target_feature>{
+      {ow::feature_prefix::used, "memory64"},
+      {ow::feature_prefix::used, "mutable-globals"},
+  };
+
+  const ow::section_layout sl = ow::compute_section_layout(m);
+  const auto cl = ow::compute_code_layout(m);
+  const std::uint32_t expr_base = cl[0].expr_offset;
+  ow::reloc_section rc;
+  rc.name = "CODE";
+  rc.target_section_index = *sl.code;
+  rc.entries = {
+      {ow::reloc_type::global_index_leb, expr_base + g1_off, 2, 0},
+      {ow::reloc_type::global_index_leb, expr_base + g2_off, 2, 0},
+      {ow::reloc_type::function_index_leb, expr_base + call_off, 1, 0},
+  };
+  m.relocs.push_back(std::move(rc));
+
+  obj::object o;
+  o.name = "<ycxx WASI reactor startup>";
+  o.arch = obj::target::wasm64;
+  o.wasm = std::move(m);
+  return o;
 }
 
 }  // namespace ycxx::pipeline

@@ -70,6 +70,9 @@ variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
 `int` object or referent at the implicit barrier. In spec mode, `original(private)` explicitly
 selects the case where each implicit task has its own original object.
+Use `#pragma omp atomic compare` with an `if` or conditional assignment for signed `int`
+extrema or an equality update with a literal replacement. `fail(acquire)` selects the memory
+order when the comparison fails.
 Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
 rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)
@@ -313,10 +316,17 @@ placement argument and a visible written reserved allocation function.
 
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
+- On targets with landing pads, a throwing initializer's cleanup reuses the evaluated by-value
+  class placement arguments. Nontrivial argument objects stay alive through the cleanup call
+  and are destroyed afterward during unwinding ([#2558](https://github.com/yrashk/ycxx/issues/2558)).
 - A new-placement can pass several arguments to a user-declared global placement allocation
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+- For a single object, the global cleanup can be a function template. Its template arguments
+  can be deduced or defaulted. Spec mode calls the cleanup when exactly one function matches the
+  placement parameter types and satisfies its constraints
+  ([#2987](https://github.com/yrashk/ycxx/issues/2987)).
 
 ### Class-specific allocation functions
 
@@ -363,6 +373,17 @@ On macOS, parenthesized direct initialization works from functional conversions 
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
 operand as in `Holder h(Tag(n), Tag(n + 1));`.
 [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+
+## Named module interfaces
+
+- Compile an import-free `export module example;` interface to an object with
+  `ycxx cxx -c example.cppm -o example.o`. Ordinary namespace functions and statically initialized
+  namespace objects can use `export`, including inside an export block.
+- A partition can use the same forms supported for its interface or implementation unit.
+  Its declarations use the containing module's symbol names.
+
+Native imports and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ## Attributes and GNU extensions
 
@@ -433,8 +454,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 ### User-defined literals
 
-Both targets support cooked integer user-defined literals through namespace-scope literal
-operators with an `unsigned long long` parameter, including constant evaluation.
+Both targets support cooked integer and floating-point user-defined literals through
+namespace-scope operators with `unsigned long long` and `long double` parameters, including
+constant evaluation. A matching cooked operator takes precedence over a raw operator. A raw
+numeric operator receives the numeric spelling up to the suffix through a `const char*`.
+Digit separators and exponent signs are preserved. [#3227](https://github.com/yrashk/ycxx/issues/3227)
 Cooked string operators take a pointer to a const code unit of the matching encoding and a
 `size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
 use the same call form. String literal operator template selection remains tracked in

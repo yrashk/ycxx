@@ -112,14 +112,17 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(*sources, direct_annotations)
     syntax(rules, caller, error="verified effect bound requires a unique supported definition")
     narrower = write("narrower.cpp", metadata.replace("&run, Read", "&run, Empty"))
-    syntax(narrower, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
+    syntax(narrower, provider, caller, error="'step' may use effect")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
-    syntax(wrong_domain, provider, caller, error="effect bound of 'step' exceeds the caller's declared bound")
+    wrong_effect = "'step' may use effect 'file::Read', which the caller's contract does not allow"
+    different_domain = syntax(wrong_domain, provider, caller, error=wrong_effect)
+    assert "the called function's contract permits 'file::Read'" in different_domain, different_domain
+    assert "or allow the effect named by the callee's contract" in different_domain, different_domain
     # Each target checks the bodies in its own semantic world (#1991).
     for checked in ("--target=arm64-apple-darwin", "--target=x86_64-linux-gnu", "--target=aarch64-unknown-linux-gnu"):
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", *sources])
         invoke([*base, "--no-daemon", checked, "-fsyntax-only", narrower, provider, caller],
-               error="effect bound of 'step' exceeds the caller's declared bound")
+               error="'step' may use effect")
     conflicting = write("conflicting.cpp", """\
         #include "effects.hpp"
         using CheckedRead = fx::contract<fx::set<net::Read>>;
@@ -151,20 +154,35 @@ with tempfile.TemporaryDirectory() as directory:
         [[=CheckedEmpty{}]] int check() noexcept { BODY }
     """
     for name, declarations, body, error in (
-        ("unknown", "int unknown() noexcept;", "return unknown();", "call to 'unknown' has no declared effect bound"),
+        ("unknown", "int unknown() noexcept;", "return unknown();", "cannot verify the effects of 'unknown' because it has no effect contract"),
         ("indirect", "int unknown() noexcept;", "auto f = &unknown; return f();", "indirect call has no verified effect bound"),
         ("constructor", "struct T { T(); };", "T local; return 0;", "local object initialization or cleanup"),
         ("volatile", "volatile int status;", "return status;", "volatile access is outside the checked effect subset"),
-        ("unsafe_branch", "int unknown() noexcept;", "if (false) return unknown(); return 0;", "call to 'unknown'"),
+        ("unsafe_branch", "int unknown() noexcept;", "if (false) return unknown(); return 0;", "cannot verify the effects of 'unknown'"),
         ("discarded_branch", "int unknown() noexcept;", "if constexpr (false) return unknown(); return 0;", None),
         ("assert", "constexpr bool ok() { return true; }", "static_assert(ok()); return 0;", None),
-        ("default_arg", "using TrustedRead = fx::trusted_contract<Read>;\n"
-                        "using TrustedEmpty = fx::trusted_contract<Empty>;\n"
-                        "[[=TrustedRead{}]] int read() noexcept;\n"
-                        "[[=TrustedEmpty{}]] int callee(int = read()) noexcept;",
-         "return callee();", "effect bound of 'read' exceeds the caller's declared bound"),
     ):
         syntax(write(f"{name}.cpp", template.replace("DECLARATIONS", declarations).replace("BODY", body)), error=error)
+
+    default_call = write("default_arg.cpp", """\
+        #include "effects.hpp"
+        [[=fx::trusted_contract<Read>{}]] int read(int, int) noexcept;
+        [[=fx::trusted_contract<Empty>{}]] int callee(int = read(1, 2)) noexcept;
+        [[=fx::contract<Empty>{}]] int check() noexcept {
+          return callee();
+        }
+    """)
+    default_report = syntax(default_call, error="'read' may use effect 'file::Read'")
+    assert f"{default_call}:5:10: error:" in default_report, default_report
+    assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report, default_report
+    assert "this call evaluates a default argument that calls 'read'" in default_report, default_report
+    unchecked_default = write("unchecked_default.cpp", default_call.read_text().replace('[[=fx::trusted_contract<Read>{}]] ', ''))
+    unknown_default = syntax(unchecked_default, error="cannot verify the effects of 'read' because it has no effect contract")
+    assert f"{unchecked_default}:5:10: error:" in unknown_default, unknown_default
+    assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default, unknown_default
+    assert "this call evaluates a default argument that calls 'read'" in unknown_default, unknown_default
+    explicit_call = write("explicit_arg.cpp", default_call.read_text().replace('callee();', 'callee(0);'))
+    syntax(explicit_call)
 
     # Exceed a 64-bit rights mask without conflating distinct effect tags.
     tags = ", ".join(f"Tag<{i}>" for i in range(144))
@@ -178,8 +196,10 @@ with tempfile.TemporaryDirectory() as directory:
         [[=CheckedAll{{}}]] int check() noexcept {{ return tail(); }}
     """
     syntax(write("large.cpp", large))
-    syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
-           error="effect bound of 'tail' exceeds the caller's declared bound")
+    missing_tag = syntax(write("large_missing.cpp", large.replace(", Tag<143>>;", ">;")),
+                         error="'tail' may use effect 'Tag<143>'")
+    assert "the called function's contract permits 'Tag<143>'" in missing_tag, missing_tag
+    assert "or allow the effect named by the callee's contract" in missing_tag, missing_tag
 
     with tempfile.TemporaryDirectory(prefix="yef-", dir=runtime_root("yef-")) as sockets:
         env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_NO_DAEMON")}
@@ -198,15 +218,34 @@ with tempfile.TemporaryDirectory() as directory:
             trace = resident("--trace-engine=json")
             assert not ran(trace, "CheckEffectBody") and not ran(trace, "EffectCallsFor"), trace
             write(rules.name, metadata.replace("&adapter, Read", "&adapter, Write"))
-            error = "effect bound of 'adapter' exceeds the caller's declared bound"
+            error = "'adapter' may use effect"
             assert resident(error=error) == syntax(*sources, error=error)
             write(rules.name, metadata)
             resident()
             write(provider.name, provider_source.replace("return adapter(n);", "return foreign(n);")
                   .replace("int step", "int foreign(int) noexcept;\nint step"))
-            error = "call to 'foreign' has no declared effect bound"
+            error = "cannot verify the effects of 'foreign' because it has no effect contract"
             assert resident(error=error) == syntax(*sources, error=error)
             write(provider.name, provider_source)
+
+            remote_caller = write("caller_contract.cpp", """\
+                #include "effects.hpp"
+                [[=fx::contract<fx::set<net::Read>>{}]] int run(int) noexcept;
+            """)
+            provider_contract = textwrap.dedent("""\
+                #include "effects.hpp"
+                [[=fx::trusted_contract<Read>{}]] int adapter(int) noexcept;
+                [[=fx::contract<Read>{}]] int step(int) noexcept;
+            """)
+            remote_provider = write("provider_contract.cpp", provider_contract)
+            remote_sources = (remote_caller, remote_provider, provider, caller)
+            for inserted_lines in (0, 2):
+                remote_provider.write_text('\n' * inserted_lines + provider_contract)
+                remote_report = invoke([*base, "--daemon=require", "-fsyntax-only", *remote_sources], wrong_effect, env)
+                assert remote_report == syntax(*remote_sources, error=wrong_effect), remote_report
+                assert f"{caller}:4:10: error: {wrong_effect}" in remote_report, remote_report
+                assert f"{remote_caller}:2:3: note: this contract lists the effects" in remote_report, remote_report
+                assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'" in remote_report, remote_report
         finally:
             subprocess.run([compiler, "ctl", "shutdown"], cwd=root, env=env, capture_output=True, timeout=10)
 
@@ -258,7 +297,7 @@ with tempfile.TemporaryDirectory() as directory:
     capability = write("capability.cpp", capability_source)
     syntax(capability)
     denied = write("capability_denied.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Empty"))
-    syntax(denied, error="effect bound of 'read_store' exceeds the caller's declared bound")
+    syntax(denied, error="'read_store' may use effect")
     syntax(write("capability_over_budget.cpp", capability_source.replace("&checked_read, Twice", "&checked_read, Once")),
            error="contract allows at most 1 use of effect")
     syntax(write("capability_after_release.cpp", capability_source.replace(
@@ -371,7 +410,7 @@ with tempfile.TemporaryDirectory() as directory:
     scope_handler = write("handler.cpp", handler_source)
     syntax(scope_handler)
     syntax(write("handler_denied.cpp", handler_source.replace("fx::contract<Read>", "fx::contract<Empty>")),
-           error="effect bound of 'mediated' exceeds the caller's declared bound")
+           error="'mediated' may use effect")
 
     checked_handler_source = """\
         #include "effects.hpp"
@@ -404,12 +443,12 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(write("typed_handler.cpp", typed_handler_source))
     syntax(write("direct_handler_empty.cpp", checked_handler_source.replace("contract<Once>{}]] int checked",
                  "contract<Empty>{}]] int checked")),
-           error="effect bound of 'write' exceeds the caller's declared bound")
+           error="'write' may use effect")
     syntax(write("direct_handler_twice.cpp", checked_handler_source.replace("result += inner.perform(n);",
                  "result += inner.perform(n) + inner.perform(n);")), error="contract allows at most 1 use of effect")
     syntax(write("direct_handler_escape.cpp", checked_handler_source.replace("int result = outer.perform(n);",
                  "auto& alias = outer; int result = outer.perform(n);")),
-           error="a checked scoped handler cannot escape its local perform calls")
+           error="checked scoped handler 'outer' can only be used through a direct 'perform' call")
 
     altered_handler = checked_handler_source.replace("#include <ycxx/effects/handler.hpp>", """
         void foreign() noexcept;
@@ -839,7 +878,7 @@ with tempfile.TemporaryDirectory() as directory:
         diagnostic = link(obj_entry, obj_trusted, obj_leaf, error="conflicts with a verified bound")
         assert obj_trusted.name in diagnostic and obj_leaf.name in diagnostic, diagnostic
         diagnostic = link(obj_entry, obj_trusted, obj_stage, obj_leaf, error="conflicts with a verified bound")
-        assert f"'{obj_stage}' records a verified effect bound for the same symbol" in diagnostic, diagnostic
+        assert f"'{obj_stage}' requires a definition checked against its effect bound" in diagnostic, diagnostic
         other_trust = write("other_trust.cpp", """\
             #include "effects.hpp"
             int extra_read(int n) noexcept { return adapter(n); }
@@ -848,7 +887,7 @@ with tempfile.TemporaryDirectory() as directory:
         """)
         obj_other_trust = compile_object(other_trust, "other_trust")
         diagnostic = link(obj_entry, obj_trusted, unchecked_leaf, obj_other_trust,
-                          error="conflicting trusted effect bound")
+                          error="conflicting trusted effect contracts")
         assert obj_trusted.name in diagnostic and obj_other_trust.name in diagnostic, diagnostic
 
         stripped = root / "stripped.o"
