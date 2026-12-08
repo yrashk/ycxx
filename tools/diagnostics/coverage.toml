@@ -5288,10 +5288,13 @@ anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('indirect.cpp',''',
+    '''('indirect.cpp', good.replace(''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
@@ -5306,10 +5309,13 @@ anchors = ["src/pipeline/policies.cppm:1805:30 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('escape.cpp',''',
+    '''('escape.cpp', good.replace(''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
@@ -5326,10 +5332,13 @@ anchors = ["src/pipeline/policies.cppm:2136:25 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('wrapper.cpp',''',
+    '''('wrapper.cpp', good.replace(''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
@@ -5347,10 +5356,13 @@ anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('qualified.cpp',''',
+    '''('qualified.cpp', unused.replace(''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
@@ -5365,10 +5377,13 @@ anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('cleanup.cpp',''',
+    '''('cleanup.cpp', good.replace(''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
@@ -5383,10 +5398,13 @@ anchors = ["src/pipeline/policies.cppm:1785:34 policy-finding"]
 commit = "13fb9f7b29861dd3df13342dbe5a6623b6753338"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
-    '''('implementation-type.cpp',''',
+    '''('implementation-type.cpp', callable,''',
     '''            policy_scoped_handler_restrictions(env)''',
     '''assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report''',
     '''assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin''',
+    '''expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]''',
+    '''return ('Build' in visible''',
+    '''and all(any(text in row and color in row for row in pane) for text, color in expected))''',
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
