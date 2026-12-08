@@ -669,14 +669,73 @@ def check_manifest_field_diagnostic(ycxx):
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
                                      'end_line': 2, 'end_column': 12}, event
 
+            for options in ((), ('--tree',), ('--format=html',)):
+                shown = run_client(ycxx, scope, env, 'show', 'app', *options)
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == expected, shown
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, output, report = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output, (status, output, report)
+            assert b'\x1b[1;31m^~~~~~~\x1b[0m' in report and b'\x1b[1;32mhelp\x1b[0m' in report, report
+            status, output, report = terminal_command(ycxx, scope, colored, 'show', 'app')
+            assert status == 1 and not output, (status, output, report)
+            assert all(style in report for style in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^~~~~~~\x1b[0m',
+                                                      b'\x1b[1;32mhelp\x1b[0m')), report
+            assert '\n'.join(plain_lines(report.decode().splitlines())) + '\n' == expected, report
+
+            trace = Tui(str(ycxx), scope, colored, size=(40, 270),
+                        command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected_manifest_field(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
+                        and any('\x1b[1;31m' in row and "unknown field 'soruces'" in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and "did you mean 'sources'?" in row for row in pane))
+
+            try:
+                assert trace.read_until(lambda out: any('ProjectPlan' in row and 'soruces' in row.partition('│')[0]
+                                                        for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                trace.send(b'x')
+                assert trace.read_until(selected_manifest_field, timeout=15), plain_lines(trace.last_frame())
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
+            status, output, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output and b'\x1b[1;31m^~~~~~~\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled
+            assert '\n'.join(plain_lines(styled.decode().splitlines())).startswith(
+                expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('), styled
+            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
+                manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
+                summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
+                [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
+                [report] = summary['diagnostics']
+                assert field['errors'] == report and report.startswith(
+                    f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                shown = run_client(ycxx, scope, env, 'show', 'app')
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+                status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')
+                assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled
+                assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--tree')
+            assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
