@@ -10127,7 +10127,6 @@ public:
         return {NodeId::none, begin, pos()};
       }
       if (e && s_->types().is_void(rt)) value = *e;
-      else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
       return finish();
     }
