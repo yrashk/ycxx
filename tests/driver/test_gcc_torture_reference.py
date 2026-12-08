@@ -101,6 +101,40 @@ class InventoryContract(unittest.TestCase):
             for path, text in sources.items():
                 self.assertEqual((root / path).read_bytes(), text.encode())
 
+    def test_verification_blocks_stale_source_before_each_dispatch(self):
+        approved = f"{EXECUTE}/a-reviewed.c"
+        later = f"{EXECUTE}/z-later-direct.c"
+        compilers = {"gcc": "/synthetic/pinned/gcc", "clang": "/synthetic/pinned/clang"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = {
+                approved: SCREENED,
+                later: SCREENED,
+                f"{EXECUTE}/execute.exp": "# synthetic harness data\n",
+                "COPYING": "synthetic license record\n",
+                "COPYING3": "second synthetic license record\n",
+            }
+            verified = {path: write_fixture(root, path, text) for path, text in sources.items()}
+
+            def change_approved(source, _compiler, _timeout):
+                self.assertEqual(source, root / approved)
+                write_fixture(root, approved, "// changed after first dispatch\n" + SCREENED)
+                return {"verdict": "pass", "stages": {}}
+
+            pilot = {Path(approved).name: verified[approved]}
+            with patch.object(adapter, "PILOT_SOURCES", pilot):
+                write_fixture(root, later, "// changed before verification\n" + SCREENED)
+                with patch.object(adapter, "observe") as observe:
+                    with self.assertRaises(ValueError):
+                        adapter.run(root, PIN, verified, compilers=compilers)
+                observe.assert_not_called()
+
+                write_fixture(root, later, SCREENED)
+                with patch.object(adapter, "observe", side_effect=change_approved) as observe:
+                    with self.assertRaises(ValueError):
+                        adapter.run(root, PIN, verified, compilers=compilers)
+                observe.assert_called_once()
+
 
 class ObservationContract(unittest.TestCase):
     def test_compile_link_run_and_stopping_verdicts(self):
