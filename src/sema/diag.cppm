@@ -260,6 +260,7 @@ enum class Diag : std::uint32_t {
   deduction_guide_scope [[=message{Severity::error, "a deduction guide for '{0:n}' must be declared in the scope of the class template"}]],
   deduction_guide_template [[=message{Severity::error, "'{0:n}' does not name a class template a deduction guide can be declared for"}]],
   auto_undeduced [[=message{Severity::error, "'{0:n}' is used before its return type is deduced"}]],
+  auto_undeduced_dependency [[=message{Severity::error, "instantiating '{0:n}' failed before its return type could be deduced"}]],
   decltype_auto_alone [[=message{Severity::error, "'decltype(auto)' must be the whole declared type"}]],
   auto_not_allowed [[=message{Severity::error, "a placeholder type is not allowed here"}]],
   constrained_auto_context [[=message{Severity::error, "constrained 'auto' is not supported in this declaration"}]],

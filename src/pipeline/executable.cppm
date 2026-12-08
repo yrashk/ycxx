@@ -25,6 +25,7 @@ export import ycxx.link;
 export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
 import :back;
+import :tuning;
 import :front;
 import :policies;
 import :policy_objects;
@@ -106,6 +107,7 @@ struct ProgramInputs {
   std::optional<std::string> dylib_install_name = std::nullopt;
   std::vector<DarwinDylibInput> darwin_dylibs = {};
   std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
+  TuningId tuning{};
 };
 
 EffectVerification effect_link_verification(const ProgramInputs& in);
@@ -729,7 +731,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     co_return out;
   }
   const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
-    return Tu::Key{tu, in.check_policies, in.optimization};
+    return Tu::Key{tu, in.check_policies, in.optimization, in.tuning};
   });
   const auto tus = co_await cx.par_map<Tu>(compile_keys);
   for (std::size_t i = 0; i < in.tus.size(); ++i) {
