@@ -2218,6 +2218,23 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::module_export_internal);
     return false;
   }
+  const auto redeclaration_attachment_ok = [&](const ast::DeclSema& prior, bool c_linkage) {
+    if (prior.linkage == ast::Linkage::internal || c_linkage ||
+        s_.world().entities.rec(prior.entity).named_module == named_module)
+      return true;
+    s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
+    return false;
+  };
+  const auto export_redeclaration_ok = [&](ast::Linkage linkage) {
+    if (!exported) return true;
+    if (linkage == ast::Linkage::internal)
+      s_.diag(d.name_at, Diag::module_export_internal);
+    else if (linkage == ast::Linkage::module)
+      s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
+    else
+      return true;
+    return false;
+  };
   const auto declaration_entity = [&](sema::EntityKind kind, QualType type, ast::Linkage linkage, sema::Fp128 head) {
     sema::EntityRec record{kind, d.name, type, lang, linkage,
         {p_->id(k_), ast::make_decl_ord(ast::DeclClass::syntactic, ord)},
@@ -2609,6 +2626,9 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     if (d.qualified) {
       if (d.scope.ns) {
         if (!define_namespace_member(d, sem, fn, definition, ord, explicit_lang)) return false;
+        if (!redeclaration_attachment_ok(sem, lang == LangLinkage::c || (sem.flags & sema::decl_flag::lang_c)) ||
+            !export_redeclaration_ok(sem.linkage))
+          return false;
         // `R N::f(…)`: the namespace's earlier declarations' default arguments ([dcl.fct.default]/4).
         if (fn) {
           if (!merge_defaults(params, q_.namespace_members(*d.scope.ns, d.name), sem.entity, d)) return false;
@@ -2657,11 +2677,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::linkage_conflict, d.name);
         return false;
       }
-      if (p.linkage != ast::Linkage::internal && lang != LangLinkage::c &&
-          s_.world().entities.rec(p.entity).named_module != named_module) {
-        s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
-        return false;
-      }
+      if (!redeclaration_attachment_ok(p, lang == LangLinkage::c)) return false;
       const bool canonical_match = fn && (allocation || ordinary_friend ||
                                           (p.flags & (sema::decl_flag::friend_ | sema::decl_flag::lang_c)) ||
                                           lang == LangLinkage::c);
@@ -2696,10 +2712,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
-      if (exported && p.linkage == ast::Linkage::module) {
-        s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
-        return false;
-      }
+      if (!export_redeclaration_ok(p.linkage)) return false;
       sem.linkage = p.linkage;
       // [dcl.constexpr]/1: every declaration of a function says constexpr, or consteval, or neither.
       if (fn && (p.flags & sema::decl_flag::consteval_) != (flags & sema::decl_flag::consteval_)) {

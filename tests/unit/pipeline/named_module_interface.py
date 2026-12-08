@@ -22,7 +22,12 @@ export {
 }
 namespace demo {
   export int twice(int x) { return x + x; }
+  int local();
+  static int hidden();
 }
+int demo::local() { return 8; }
+int demo::hidden() { return 6; }
+extern "C++" int global_api::value() { return 17; }
 export extern "C++" int global_value() { return 29; }
 export extern "C" int bridge() { return value(); }
 """
@@ -37,7 +42,17 @@ INVALID = (
     ("int before;\nexport module invalid;\n", "module declaration must start"),
     ("export module invalid;\nexport module repeated;\n", "only one module declaration"),
     ("export module invalid;\nexport static int hidden;\n", "internal linkage"),
+    ("export module invalid;\nstatic int hidden();\nexport int hidden() { return 1; }\n", "internal linkage"),
+    ("export module invalid;\nstatic int hidden;\nexport extern int hidden;\n", "internal linkage"),
+    ("export module invalid;\nnamespace api { static int hidden(); }\nexport int api::hidden() { return 1; }\n",
+     "internal linkage"),
     ("export module invalid;\nint value();\nexport int value();\n", "after a declaration with module linkage"),
+    ("export module invalid;\nnamespace api { int hidden(); }\nexport int api::hidden() { return 1; }\n",
+     "after a declaration with module linkage"),
+    ('module;\n#include "global.h"\nexport module invalid;\nint global_api::value() { return 1; }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nnamespace global_api { int value() { return 1; } }\n',
+     "different module attachment"),
     ("export module invalid;\nnamespace api { int hidden(); }\nexport using api::hidden;\n",
      "names 'hidden' without external linkage"),
     ("export module invalid;\nexport namespace N { export int value(); }\n", "in another export declaration"),
@@ -54,7 +69,7 @@ def main():
     env.update(LC_ALL="C", YCXX_NO_DAEMON="1", YCXX_THREADS="1")
     with tempfile.TemporaryDirectory(prefix="ycxx-named-module-") as temporary:
         work = Path(temporary)
-        (work / "global.h").write_text('extern "C++" int global_value();\n')
+        (work / "global.h").write_text('extern "C++" int global_value();\nnamespace global_api { int value(); }\n')
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
         object_path = work / "module.o"
@@ -74,7 +89,8 @@ def main():
                 for source, names in (
                     ("interface.cppm", {"_ZGIW6sampleW4core", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
-                                        "_ZN4demoW6sampleW4core5twiceEi", "_Z12global_valuev", "bridge"}),
+                                        "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
+                                        "_ZN10global_api5valueEv", "_Z12global_valuev", "bridge"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
                 ):

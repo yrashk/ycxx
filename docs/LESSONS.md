@@ -1040,6 +1040,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     enabled through the ordered translation-unit harness.
   - Learned on #319.
 
+- **Namespace redeclaration checks need the resolved declaration.** A qualified definition
+  silently reused a global-fragment entity from named module purview. An export with no
+  written `static` silently inherited internal linkage from an earlier declaration.
+  - Check the qualified and unqualified paths against the prior entity's attachment and
+    effective linkage. Keep same-module and explicit-linkage definitions as controls.
+  - Learned on #3437.
+
 - **A class defined inside a coroutine template's body breaks the build** when an object of it
   lives across a `co_await` (an awaitable): GCC 16.2 stores it in the frame type and reports
   `-Werror=subobject-linkage` ("has a field whose type has no linkage") in every importer.
