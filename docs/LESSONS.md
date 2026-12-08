@@ -1374,6 +1374,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
+  used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
+  lookups, yet compute different sizes. Include the effective standard in contextual selection
+  and test both orders with the same resident session. Apply the same check when a fixed
+  embedding TU changes languages and preprocessing cuts off early.
+
 - **Check type identity and transport separately for extended floating types.** Binary32 and
   binary64 use the same numeric formats as `float` and `double`. A test of only the result value
   can miss a type aliasing error that changes overloads and symbols. Check type identity and
@@ -4643,3 +4649,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   request accepts a worker cap of one but reports an unsatisfied request when
   a higher cap leaves the parallel region active. Test both default fatal and
   supplied warning diagnostics. [#3402](https://github.com/yrashk/ycxx/issues/3402)
+
+- **Check the observed order of ordered regions.** Verify the complete index
+  sequence from the unchanged ARB example. Exercise skipped iterations and
+  dynamic chunks independently because completion outside the ordered block
+  also affects progress. [#2985](https://github.com/yrashk/ycxx/issues/2985)
