@@ -72,6 +72,9 @@ tools/draft-examples --oracles            # rerun Clang 23 and GCC 16 too (about
 tools/draft-examples --pin-draft SHA --pin-cwg SHA --oracles   # move the pins
 ```
 
+The policy suite runs `tools/draft-examples --check-disagreements` to verify the committed
+oracle disagreement rows and totals against the fixture markers without downloading the pins.
+
 CI checks both on macOS whenever this suite, the extractor or the driver changes
 (`.github/workflows/oracles.yml`): the regeneration must leave `tests/draft` unchanged, and the
 suite must pass with `--cxx clang` and `--cxx gcc`. A newer Clang or GCC there (a Homebrew GCC

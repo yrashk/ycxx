@@ -81,7 +81,7 @@ void print_imms(std::string& out, Op op, std::span<const std::uint64_t> words) {
       case Imm::u32: std::format_to(o, "{}", w); break;
       case Imm::pred: out += name_of(Pred(w)); break;
       case Imm::storage: out += name_of(Storage(w)); break;
-      case Imm::init: out += name_of(Init(w)); break;
+      case Imm::init: out += name_of(Init(w & 0xffu)); break;
       case Imm::order: out += name_of(MemOrder(w)); break;
       case Imm::rmw: out += name_of(Rmw(w)); break;
       case Imm::path:

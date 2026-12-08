@@ -78,6 +78,7 @@ struct FunctionInput {
   struct StaticGuard {
     ast::EntityId variable = ast::EntityId::none;
     ast::EntityId guard = ast::EntityId::none;
+    ast::EntityId atexit_destructor = ast::EntityId::none;
   };
   std::span<const StaticGuard> guards{};
   ast::EntityId guard_acquire = ast::EntityId::none, guard_release = ast::EntityId::none;
@@ -104,6 +105,8 @@ struct FunctionInput {
   std::span<const ast::QualType> handler_types{};
   ast::EntityId terminate = ast::EntityId::none;
   bool exceptions_enabled = true;  // native lowering's language mode
+  bool threadsafe_statics = true;  // `-fno-threadsafe-statics` uses inline byte guards
+  ast::Compatibility compatibility = ast::Compatibility::spec;
   std::span<const ast::EntityId> nonthrowing_functions{};  // native declarations, sorted by entity
   ast::EntityId openmp_runtime = ast::EntityId::none;
   ast::EntityId openmp_parallel_runtime = ast::EntityId::none;
@@ -141,6 +144,7 @@ struct FunctionInput {
     ast::EntityId complete = ast::EntityId::none;
     ast::EntityId base_object = ast::EntityId::none;
     std::uint32_t vtt_index = 0;
+    bool omit_user_parameters = false;  // [class.inhctor.init], Itanium C++ ABI §3.3.2
   };
   std::span<const BaseEntry> base_entries{};
   ast::EntityId vtt_table = ast::EntityId::none;
@@ -162,6 +166,8 @@ struct FunctionInput {
   std::span<const std::uint32_t> opaque_record_locals{};
   // Named record reference parameters in the thunk's enclosing frame, sorted by local index.
   std::span<const std::uint32_t> discardable_reference_parameters{};
+  // WebAssembly C1/C2/D1/D2 constructors, destructors, and thunks to D1 return `this`.
+  bool returns_this = false;
 };
 
 struct FunctionIr {
@@ -372,7 +378,7 @@ class Gen {
     ValueId ops[] = {p.ptr, v};
     if (p.bit_field) {
       std::uint64_t imms[] = {*p.bit_field};
-      stateful(ir::Op::bit_field_store, {}, ops, imms);
+      stateful(ir::Op::bit_field_store, {}, ops, imms, flags & ir::bit(ir::Flag::ordered_subobjects));
       return;
     }
     std::uint64_t imms[] = {word(ty(p.type)), 0};
@@ -381,7 +387,7 @@ class Gen {
   void store_initializer(const Place& p, ValueId value) {
     const bool ordered = p.subobject_init == SubobjectInit::scalar;
     store(p, value, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
-    if (ordered) begin_lifetime(p);
+    if (ordered && !p.bit_field) begin_lifetime(p);
   }
   // A nullptr_t initializer writes storage before the qualified object's lifetime begins.
   Place initializing_place(Place p) {
@@ -431,10 +437,12 @@ class Gen {
   // ------------------------------------------------------------------ objects and scopes
 
   Place begin_object(ast::QualType type, ir::Init init, ir::Storage storage = ir::Storage::automatic,
-                     ir::Flags flags = 0) {
+                     ir::Flags flags = 0, std::uint32_t align_override = 0) {
     ir::Ty r[] = {vty(facts_.pointer_to(type))};
+    std::uint64_t init_word = std::to_underlying(init);
+    if (align_override != 0) init_word |= (std::uint64_t(std::countr_zero(align_override)) + 1u) << 8;
     // The allocated object retains its declared cv even when an access changes the glvalue type.
-    std::uint64_t imms[] = {word(in_.canonical(type)), std::to_underlying(storage), std::to_underlying(init)};
+    std::uint64_t imms[] = {word(in_.canonical(type)), std::to_underlying(storage), init_word};
     ir::NodeId n = stateful(ir::Op::alloc, r, {}, imms, flags);
     return {b_.result(n, 1), type};
   }
@@ -452,10 +460,30 @@ class Gen {
     std::uint32_t obligation = 0;
     ast::EntityId release = ast::EntityId::none;
     std::vector<ValueId> release_args{};
+    std::uint32_t release_byval = 0;
     bool free_exception = false;  // or else `exc.free` of the exception object storage at `place`
     // A handler's exception (`place.ptr`, its `!exn`): every exit from the handler, normal or by
     // an exception, ends the catch (`catch.end`, Itanium C++ ABI §2.5.4, [except.handle]/16).
     bool end_catch = false;
+  };
+  // A try block protects the scope and full-expression levels opened inside it.
+  struct Try {
+    ir::BlockId dispatch;
+    std::size_t scopes = 0, temps = 0;
+  };
+  using CleanupStack = std::span<const std::vector<Ending>>;
+  // The stacks of a normal exit end at the level being destroyed. Only entries before
+  // `index` at that level remain live if the current destructor throws.
+  struct CleanupCursor {
+    CleanupStack scopes, temps;
+    std::span<const Try> tries;
+    std::size_t index;
+    bool temporary = false;
+  };
+  struct NormalDestruction {
+    const CleanupCursor& cursor;
+    std::optional<Ending> storage;
+    std::span<const Ending> subobjects{};
   };
   void begin_lifetime(const Place& p, ir::Flags flags = 0) {
     ValueId ops[] = {p.ptr};
@@ -467,17 +495,25 @@ class Gen {
     begin_lifetime(p);
     scopes_.back().push_back({p, destructor, ir::Storage::automatic, vacuous_local});
   }
-  void end_lifetime(const Ending& e) {
+  void end_lifetime(const Ending& e, const CleanupCursor* cursor = nullptr) {
     if (e.end_catch) {
       const ValueId exception[] = {e.place.ptr};
       stateful(ir::Op::catch__end, {}, exception);
       return;
     }
-    Cleaning cleaning(*this);
     Place p = e.place;
     if (e.vacuous_local)
       if (auto b = jump_bindings_.find(*e.vacuous_local); b != jump_bindings_.end()) p.ptr = load(b->second);
-    if (e.destructor != ast::EntityId::none) destroy(p, e.destructor);
+    if (e.destructor != ast::EntityId::none) {
+      if (cursor) {
+        const NormalDestruction destruction{*cursor, Ending{p, ast::EntityId::none, e.storage}};
+        Cleaning cleaning(*this, &destruction);
+        destroy(p, e.destructor);
+      } else {
+        Cleaning cleaning(*this);
+        destroy(p, e.destructor);
+      }
+    }
     ValueId ops[] = {p.ptr};
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(e.storage)};
@@ -498,6 +534,16 @@ class Gen {
   void destroy(const Place& p, ast::EntityId destructor) {
     if (cls(p.type) == TypeClass::array) {
       ast::QualType e = facts_.element(p.type);
+      if (normal_destruction_ && (unwinding_ || !normal_destruction_->cursor.tries.empty()) &&
+          !std::ranges::binary_search(fn_.nonthrowing_functions, destructor)) {
+        const NormalDestruction& destruction = *normal_destruction_;
+        std::vector<Ending> pending(destruction.subobjects.begin(), destruction.subobjects.end());
+        const auto outer = pending.size();
+        for (std::uint64_t i = 0; i < facts_.bound(p.type); ++i)
+          pending.push_back(subobject_ending(subobject(p, ir::Step::elem, uint32_t(i), e), destructor));
+        destroy_subobjects(pending, outer, destruction);
+        return;
+      }
       for (std::uint64_t i = facts_.bound(p.type); i-- > 0;) destroy(subobject(p, ir::Step::elem, uint32_t(i), e), destructor);
       return;
     }
@@ -509,11 +555,31 @@ class Gen {
     ValueId self[] = {p.ptr};
     call_fn(destructor, facts_.int_type(), self, ImplicitObject::constructor_or_destructor, true);
   }
+  Ending subobject_ending(Place place, ast::EntityId destructor) {
+    Ending ending{place, destructor};
+    ending.obligation = ++obligations_;
+    return ending;
+  }
+  // End only the subobjects at and after `first`. The older prefix belongs to enclosing
+  // arrays. It remains pending if a destructor in this level throws.
+  void destroy_subobjects(std::span<const Ending> pending, std::size_t first, const NormalDestruction& parent) {
+    for (std::size_t i = pending.size(); i-- > first;) {
+      const Ending& member = pending[i];
+      const NormalDestruction destruction{parent.cursor, parent.storage, pending.first(i)};
+      Cleaning cleaning(*this, &destruction);
+      destroy(member.place, member.destructor);
+    }
+  }
   // Ends the objects of the scopes above `depth`, innermost first; the scopes stay open.
   void exit_scopes(std::size_t depth) {
     for (std::size_t i = scopes_.size(); i-- > depth;)
-      for (auto p = scopes_[i].rbegin(); p != scopes_[i].rend(); ++p)
-        if (!p->obligation) end_lifetime(*p);
+      for (std::size_t j = scopes_[i].size(); j-- > 0;)
+        if (!scopes_[i][j].obligation) end_scope_object(scopes_, temps_, tries_, i, j);
+  }
+  void end_scope_object(CleanupStack scopes, CleanupStack temps, std::span<const Try> tries,
+                        std::size_t level, std::size_t entry) {
+    const CleanupCursor cursor{scopes.first(level + 1), temps, tries, entry};
+    end_lifetime(scopes[level][entry], &cursor);
   }
 
   // Full-expressions ([intro.execution]): the temporaries one materializes are destroyed at its
@@ -522,13 +588,14 @@ class Gen {
   auto full_expression(Body&& f) {
     temps_.emplace_back();
     auto r = f();
-    std::vector<Ending> ts = std::move(temps_.back());
-    temps_.pop_back();
-    for (auto t = ts.rbegin(); t != ts.rend(); ++t) {
-      if (t->obligation) continue;  // its `Obligation` has ended
-      if (t->conditional) if_nonnull(t->place.ptr, [&] { end_lifetime(*t); });
-      else end_lifetime(*t);
+    for (std::size_t j = temps_.back().size(); j-- > 0;) {
+      const Ending& temporary = temps_.back()[j];
+      if (temporary.obligation) continue;  // its `Obligation` has ended
+      const CleanupCursor cursor{scopes_, temps_, tries_, j, true};
+      if (temporary.conditional) if_nonnull(temporary.place.ptr, [&] { end_lifetime(temporary, &cursor); });
+      else end_lifetime(temporary, &cursor);
     }
+    temps_.pop_back();
     return r;
   }
   void push_scope() {
@@ -560,12 +627,12 @@ class Gen {
       entry.push_back(vty(vtt_type()));
     }
     ast::QualType rt = facts_.return_type(fty);
-    if (cls(rt) == TypeClass::record) {
+    if (cls(rt) == TypeClass::record || is_wasm_mp(rt)) {
       entry.push_back(vty(facts_.pointer_to(rt)));
       result_param_ = uint32_t(entry.size() - 1);  // 1 + its index among the value parameters
     }
     for (const ast::ParamSema& p : params) {
-      if (cls(p.type) == TypeClass::record) {
+      if (cls(p.type) == TypeClass::record || is_wasm_mp(p.type)) {
         entry.push_back(vty(facts_.pointer_to(p.type)));
         byval_params_ |= 1u << (entry.size() - 2);
       } else {
@@ -598,7 +665,7 @@ class Gen {
         slots_[i] = Place{b_.param(block_, i + first), facts_.referee(params[i].type)};
         continue;
       }
-      if (cls(params[i].type) == TypeClass::record) {
+      if (cls(params[i].type) == TypeClass::record || is_wasm_mp(params[i].type)) {
         // The caller's object: it begins and ends its lifetime there (Itanium C++ ABI §3.1.2).
         slots_[i] = Place{b_.param(block_, i + first), params[i].type};
         continue;
@@ -642,7 +709,9 @@ class Gen {
         continue;
       }
       if (cls(t) == TypeClass::array || facts_.is_reference(t) ||
-          in_.types.is<ast::TMemberPtr>(in_.types.canon(t)))
+          in_.types.is<ast::TMemberPtr>(in_.types.canon(t)) ||
+          in_.types.is<ast::TBitInt>(in_.types.canon(t)) ||
+          in_.types.is<ast::TComplex>(in_.types.canon(t)))
         continue;
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
@@ -689,7 +758,9 @@ class Gen {
       // Flowing off the end ([stmt.return]): `main` returns 0 ([basic.start.main]); any other
       // function that returns a value has undefined behaviour.
       ast::QualType ret = facts_.return_type(fty);
-      if (cls(ret) == TypeClass::void_) {
+      if (fn_.returns_this && this_) {
+        ret_(*this_);
+      } else if (cls(ret) == TypeClass::void_) {
         ret_({});
       } else if (facts_.is_main(fn_.entity)) {
         ValueId zero = int_constant(ret, 0);
@@ -912,11 +983,15 @@ class Gen {
 
   void ret_(std::optional<ValueId> v) {
     exit_scopes(0);
-    // A destructor's members are destroyed after its body, on every way out ([class.dtor]/13).
-    // A member's destructor that throws leaves the others to destroy in an order no landing pad
-    // here expresses (`Cleaning`).
-    Cleaning cleaning(*this);
-    for (At m : epilogue_) destroy(destroyed_member(m), member_destructor(m));
+    // The destructor body already ended its locals and try blocks. Only the still-live
+    // members and bases remain for the epilogue ([class.dtor]/13, [except.ctor]/3).
+    if (!epilogue_.empty()) {
+      std::vector<Ending> pending;
+      for (auto m = epilogue_.rbegin(); m != epilogue_.rend(); ++m)
+        pending.push_back(subobject_ending(destroyed_member(*m), member_destructor(*m)));
+      const CleanupCursor cursor{{}, {}, {}, 0};
+      destroy_subobjects(pending, 0, NormalDestruction{cursor, std::nullopt});
+    }
     std::vector<ValueId> ops{state_};
     if (v) ops.push_back(*v);
     emit(ir::Op::ret, {}, ops);
@@ -1267,7 +1342,7 @@ class Gen {
       return;
     }
     const auto table = pure(ir::Op::global, table_type, {}, {word(table_entity)});
-    const std::uint64_t point = fn_.address_point ? fn_.address_point : 2 * ast::x86_64_linux.pointer_size;
+    const std::uint64_t point = fn_.address_point ? fn_.address_point : std::uint64_t(2) * facts_.target().pointer_size;
     const auto header_size = int_constant(facts_.ptrdiff_type(), std::int64_t(point));
     const auto address_point = pure(ir::Op::ptr_add, table_type, {table, header_size}, {word(ty(byte))});
     store({vptr, table_type}, address_point);
@@ -1309,7 +1384,7 @@ class Gen {
     if (result_param_) args.push_back(result_->ptr);
     for (std::uint32_t i = 0, n = std::uint32_t(in_.seqs.size(fn_.decl.params)); i < n; ++i)
       args.push_back(b_.param(block_, first + i));
-    const ast::QualType result = facts_.return_type(fn_.decl.type);
+    const ast::QualType result = (fn_.returns_this && fn_.this_type) ? *fn_.this_type : facts_.return_type(fn_.decl.type);
     const auto value = call_fn(fn_.adjusted_target, result, args, ImplicitObject::constructor_or_destructor, false,
                                byval_params_, result_param_);
     ret_(value);
@@ -1363,7 +1438,9 @@ class Gen {
             call_base_constructor(p.ptr, init, *e);
             return 0;
           }
-        initialize(p, init, false);
+        const bool selection = selects_class_initializer(init);
+        SelectionGuard guard(*this, selection, true);
+        initialize(p, init, false, selection);
         return 0;
       });
       if (fn_.constructor_cleanup != ast::EntityId::none) initialized_member_ = p;
@@ -1389,7 +1466,14 @@ class Gen {
           call_base_constructor(*this_, call, *e);
           return 0;
         }
-        call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
+        if (is<ast::CtorCall>(call)) {
+          call_constructor(*this_, call, false, ir::bit(ir::Flag::not_constexpr));
+        } else {
+          const ast::QualType self = facts_.pointee(*fn_.this_type);
+          const bool selection = selects_class_initializer(call);
+          SelectionGuard guard(*this, selection, true);
+          initialize(Place{*this_, self}, call, false, selection);
+        }
         return 0;
       });
       // The object is complete: if the body throws, its destructor runs ([except.ctor]/4).
@@ -1433,7 +1517,8 @@ class Gen {
       if (result_ && r.value.id != NodeId::none) {
         const At written = strip_parens(value);
         const bool selection = !F::evaluating_constants && !fn_.thunk &&
-                               is<ast::Conditional>(written) && class_prvalue(info(written));
+                               is<ast::Conditional>(written) && class_prvalue(info(written)) &&
+                               !is_wasm_mp(info(written).type);
         const bool sequence = fn_.thunk && is<ast::OrderedBinary>(written) &&
                               get<ast::OrderedBinary>(written).op == ast::OrderedOp::comma;
         if (selection) {
@@ -1446,12 +1531,18 @@ class Gen {
           initialize(*result_, value, false, selection || sequence);
           // The selected arm's temporaries join the condition's in this full-expression.
           if (selection) begin_lifetime(*result_);
+          if (fn_.compatibility != ast::Compatibility::clang && recording()) {
+            const auto destructor = destructor_of(result_->type);
+            if (destructor != ast::EntityId::none) abandoned_result_ = subobject_ending(*result_, destructor);
+          }
           return 0;
         });
       } else if (r.value.id != NodeId::none) {
         v = full_expression([&] { return is_lvalue(value) ? std::optional(address(value)) : rvalue_or_void(value); });
       }
+      if (fn_.returns_this && this_) v = *this_;
       ret_(v);
+      abandoned_result_.reset();
       selecting_initializer_ = was_selecting;
       selecting_return_ = was_selecting_return;
     } else if (is<ast::CoReturn>(a)) {
@@ -1492,14 +1583,47 @@ class Gen {
       if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
         openmp_parallel(a);
       else unsupported(a, "an OpenMP region outside native compilation");
+    } else if (is<ast::OpenMpTeams>(a)) {
+      if constexpr (!F::evaluating_constants && requires { facts_.array_type(facts_.void_pointer_type(), 1); })
+        openmp_teams(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpBarrier>(a)) {
       call_fn(get<ast::OpenMpBarrier>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+    } else if (is<ast::OpenMpTask>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_task(a);
+      else unsupported(a, "an OpenMP task outside native compilation");
+    } else if (is<ast::OpenMpTaskwait>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_taskwait(a);
+      else unsupported(a, "an OpenMP taskwait outside native compilation");
+    } else if (is<ast::OpenMpTaskyield>(a)) {
+      call_fn(get<ast::OpenMpTaskyield>(a).runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+    } else if (is<ast::OpenMpTaskgroup>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_taskgroup(a);
+      else unsupported(a, "an OpenMP taskgroup outside native compilation");
     } else if (is<ast::OpenMpWorkshare>(a)) {
       if constexpr (!F::evaluating_constants) openmp_workshare(a);
       else unsupported(a, "an OpenMP worksharing loop outside native compilation");
+    } else if (is<ast::OpenMpUnroll>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_unroll(a);
+      else unsupported(a, "an OpenMP unroll outside native compilation");
+    } else if (is<ast::OpenMpTile>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_tile(a);
+    } else if (is<ast::OpenMpStripe>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_stripe(a);
+    } else if (is<ast::OpenMpFuse>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_fuse(a);
+    } else if (is<ast::OpenMpFlatten>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_flatten(a);
+      else unsupported(a, "an OpenMP tile outside native compilation");
+    } else if (is<ast::OpenMpSimd>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_simd(a);
+      else unsupported(a, "an OpenMP region outside native compilation");
     } else if (is<ast::OpenMpSingle>(a)) {
       if constexpr (!F::evaluating_constants) openmp_single(a);
       else unsupported(a, "an OpenMP single region outside native compilation");
+    } else if (is<ast::OpenMpSections>(a)) {
+      if constexpr (!F::evaluating_constants) openmp_sections(a);
+      else unsupported(a, "an OpenMP sections region outside native compilation");
     } else if (is<ast::OpenMpMasked>(a)) {
       if constexpr (!F::evaluating_constants) {
         const auto masked = get<ast::OpenMpMasked>(a);
@@ -1575,7 +1699,9 @@ class Gen {
           ordered = direct_aggregate && facts_.uses_local_scalar_array_layout(rec.type);
         }
       }
-      p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0);
+      const std::uint32_t align_override = ast::local_flag::decode_align(rec.flags);
+      p = begin_object(rec.type, init, ir::Storage::automatic, ordered ? ir::bit(ir::Flag::ordered_subobjects) : 0,
+                       align_override);
       if (ordered && cls(rec.type) == TypeClass::record) p.subobject_init = SubobjectInit::scalar_array_record;
     }
     debug_.vars.push_back({ir::LocalId(v.local), {last_node()}});
@@ -1583,8 +1709,9 @@ class Gen {
     // object whose lifetime has not begun.
     slots_[v.local] = Place{p.ptr, p.type};
     if (auto b = jump_bindings_.find(v.local); b != jump_bindings_.end()) store(b->second, p.ptr);
+    bool lifetime_started = false;
     if (has_init && !peer_root) {
-      selecting_initializer_ = selection;
+      SelectionGuard guard(*this, selection, true);
       full_expression([&] {
         Place destination = initializing_place(p);
         const bool record_array = v.destructor == ast::EntityId::none && cls(p.type) == TypeClass::array &&
@@ -1592,13 +1719,20 @@ class Gen {
         if (record_array && (ordered_elements || !F::evaluating_constants))
           destination.subobject_init = SubobjectInit::record_array;
         initialize(destination, initializer, zeroed, selection);
-        if (selection) begin_lifetime(p);
+        const bool pending_cleanup = recording() && !temps_.back().empty() &&
+                                     v.destructor != ast::EntityId::none && fn_.compatibility != ast::Compatibility::clang;
+        if (selection || pending_cleanup) {
+          begin_lifetime(p);
+          lifetime_started = true;
+        }
+        if (pending_cleanup) completed_local_ = Ending{p, v.destructor};
         return 0;
       });
+      completed_local_.reset();
       selecting_initializer_ = false;
     }
     bool vacuous = v.destructor == ast::EntityId::none && (!has_init || is<ast::DefaultInit>(child(a, v.init)));
-    if (selection) scopes_.back().push_back({p, v.destructor});
+    if (lifetime_started) scopes_.back().push_back({p, v.destructor});
     else start_lifetime(p, v.destructor, vacuous ? std::optional(v.local) : std::nullopt);
   }
 
@@ -1606,7 +1740,7 @@ class Gen {
     e = strip_parens(e);
     return (is<ast::Conditional>(e) ||
             (is<ast::OrderedBinary>(e) && get<ast::OrderedBinary>(e).op == ast::OrderedOp::comma)) &&
-           class_prvalue(info(e));
+           class_prvalue(info(e)) && !is_wasm_mp(info(e).type);
   }
 
   // Follow the value of a class selection so a discarded bit cast still has
@@ -1759,8 +1893,12 @@ class Gen {
   // The subobject `index` of the object `p` points to: an array element or a non-static data
   // member of type `t` ([intro.object]).
   Place subobject(const Place& p, ir::Step step, uint32_t index, ast::QualType t) {
-    if (step == ir::Step::field && facts_.bit_field_width(facts_.class_entity(p.type), index) != 0)
-      return {p.ptr, t, index};
+    if (step == ir::Step::field && facts_.bit_field_width(facts_.class_entity(p.type), index) != 0) {
+      Place bf{p.ptr, t, index};
+      if (p.subobject_init == SubobjectInit::scalar_array_record || p.subobject_init == SubobjectInit::flat_record)
+        bf.subobject_init = SubobjectInit::scalar;
+      return bf;
+    }
     std::uint64_t path[] = {1, ir::encode({step, index})};
     Place result{pure(ir::Op::ptr_member, facts_.pointer_to(t), {p.ptr}, {word(ty(t)), path[0], path[1]}), t};
     if (step == ir::Step::elem) {
@@ -1808,18 +1946,22 @@ class Gen {
     return b_.param(join, 1);
   }
 
-  void for_array_indices(ast::QualType array, auto&& emit_element) {
+  void for_index_range(std::uint64_t begin, std::uint64_t end, auto&& emit_element) {
     const ast::QualType index_type = facts_.ptrdiff_type();
-    const ValueId count = int_constant(index_type, std::int64_t(facts_.bound(array)));
+    const ValueId limit = int_constant(index_type, std::int64_t(end));
     ir::BlockId head = new_block({index_type}), body = new_block(), done = new_block();
-    br(head, {int_constant(index_type, 0)});
+    br(head, {int_constant(index_type, std::int64_t(begin))});
     enter(head);
     const ValueId index = b_.param(head, 1);
-    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, count}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
+    cond_br(pure(ir::Op::icmp, facts_.bool_type(), {index, limit}, {std::to_underlying(ir::Pred::slt)}), edge(body), edge(done));
     enter(body);
     emit_element(index);
     br(head, {arith(ast::BinaryOp::add, index_type, index, int_constant(index_type, 1))});
     enter(done);
+  }
+
+  void for_array_indices(ast::QualType array, auto&& emit_element) {
+    for_index_range(0, facts_.bound(array), emit_element);
   }
 
   Place indexed_element(Place first, ValueId index) {
@@ -1843,14 +1985,15 @@ class Gen {
     Position here(*this, e.offset);
     if (!is<ast::CtorCall>(e)) unsupported(e, "as a constructor target");
     auto c = get<ast::CtorCall>(e);
-    if (c.zero_first && !zeroed) zero_fill({object, info(e).type});
+    if (c.zero_first) {
+      const Place target{object, info(e).type};
+      if (!zeroed) zero_fill(target);
+      else if (contains_wasm_pmd(target.type)) zero_init_wasm_pmds(target);
+    }
     std::vector<ValueId> args{object};
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(e, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(e, arg), args.size(), byval));
     call_fn(c.ctor, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0, call_flags);
   }
 
@@ -1860,13 +2003,15 @@ class Gen {
     Position here(*this, e.offset);
     auto c = get<ast::CtorCall>(e);
     if (facts_.ellipsis_after(c.ctor)) unsupported(e, "a variadic constructor of a base with virtual bases");
-    if (c.zero_first) zero_fill({object, info(e).type});
+    if (c.zero_first) zero_fill({object, info(e).type}, false);
     std::vector<ValueId> args{object, vtt_entry(entry.vtt_index)};
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(e, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
+    if (!entry.omit_user_parameters) {
+      for (ast::Child arg : ast_.children(c.args))
+        args.push_back(pass_argument(child(e, arg), args.size(), byval));
+    } else if (fn_.compatibility == ast::Compatibility::clang) {
+      // Clang evaluates the written arguments even when the inherited constructor is omitted.
+      for (ast::Child arg : ast_.children(c.args)) (void)argument(child(e, arg));
     }
     call_fn(entry.base_object, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0,
             ir::bit(ir::Flag::not_constexpr));
@@ -1985,10 +2130,49 @@ class Gen {
       member_call(e, p.ptr);
       return;
     }
+    if (is_wasm_pmf(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        if (!zeroed) {
+          store_pmf(p, int_constant(pmf_ptr_word_type(), 0), int_constant(pmf_adj_word_type(), 0));
+        }
+        return;
+      }
+      auto [pv, av] = pmf_words(e);
+      store_pmf(p, pv, av);
+      return;
+    }
+    if (is_wasm_pmd(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        store_pmd(p, int_constant(pmf_adj_word_type(), -1));
+        return;
+      }
+      store_pmd(p, pmd_word(e));
+      return;
+    }
+    if (is_complex(p.type)) {
+      if (is<ast::DefaultInit>(e)) return;
+      if (is<ast::ValueInit>(e)) {
+        if (!zeroed) {
+          const ast::QualType elem = complex_elem(p.type);
+          store_complex(p, zero(elem), zero(elem));
+        }
+        return;
+      }
+      auto [re, im] = complex_parts(e);
+      store_complex(p, re, im);
+      return;
+    }
     if (is<ast::CtorCall>(e)) return call_constructor(p.ptr, e, zeroed);
     if (is<ast::ThreeWay>(e)) return three_way(p, e);
     if (is<ast::BitCast>(e) && cls(p.type) == TypeClass::record) {
       bit_cast(e, p);
+      return;
+    }
+    if (is<ast::VariadicBuiltin>(e) && cls(p.type) == TypeClass::record) {
+      ValueId src = *variadic_builtin(e);
+      copy(p, {src, p.type});
       return;
     }
     if (is<ast::InitList>(e)) {
@@ -1999,53 +2183,82 @@ class Gen {
       // A class's elements are its direct bases, then its members ([dcl.init.aggr]/2).
       ast::EntityId owner = array ? ast::EntityId::none : facts_.class_entity(p.type);
       std::vector<ast::EntityId> bases = array ? std::vector<ast::EntityId>{} : facts_.bases_of(owner);
-      uint32_t i = 0;
-      for (ast::Child c : ast_.children(get<ast::InitList>(e).elems)) {
-        At x = child(e, c);
+      const auto children = ast_.children(get<ast::InitList>(e).elems);
+      for (uint32_t i = 0; i < uint32_t(children.size());) {
+        At x = child(e, children[i]);
         if (i < bases.size()) {
           const Place base = subobject(p, ir::Step::base, std::to_underlying(bases[i]), info(x).type);
           initialize(base, x, zeroed);
           elements.destroy(base, destructor_of(base.type));
-        } else {
-          uint32_t index = i - uint32_t(bases.size());
-          ast::QualType type = info(x).type;
-          // A reference initializer is a glvalue of the referent's type. The destination
-          // field's reference type tells initialize to store its address ([dcl.init.ref]).
-          if (!array)
-            if (auto field = facts_.field_type(owner, index); field && facts_.is_reference(*field)) type = *field;
-          Place destination = subobject(p, array ? ir::Step::elem : ir::Step::field, index, type);
-          const bool select_element = select_class && (array || !facts_.potentially_overlapping_field(owner, index));
-          if (is<ast::DefaultMemberInit>(x)) {
-            Position member_location(*this, x.offset);
-            // Only a replayed default uses the destination's `this`. An explicit clause can
-            // still refer to the enclosing member function's own object.
-            ValueId receiver = p.ptr;
-            if (p.type != ast::without_cv(p.type)) {
-              ast::QualType pointer = facts_.pointer_to(ast::without_cv(p.type));
-              receiver = pure(ir::Op::ptr_cast, pointer, {receiver}, {word(ty(pointer))});
-            }
-            struct RestoreDefault {
-              Gen& gen;
-              std::optional<ValueId> receiver;
-              bool in_default;
-              ~RestoreDefault() {
-                gen.this_ = receiver;
-                gen.in_aggregate_default_ = in_default;
-              }
-            } restore{*this, std::exchange(this_, receiver), std::exchange(in_aggregate_default_, true)};
-            pinned([&] {
-              initialize(initializing_place(destination), child(x, get<ast::DefaultMemberInit>(x).init), false, select_element);
+          ++i;
+          continue;
+        }
+        uint32_t index = i - uint32_t(bases.size());
+        ast::QualType type = info(x).type;
+        // A reference initializer is a glvalue of the referent's type. The destination
+        // field's reference type tells initialize to store its address ([dcl.init.ref]).
+        if (!array)
+          if (auto field = facts_.field_type(owner, index); field && facts_.is_reference(*field)) type = *field;
+        // When the enclosing array was already allocated zeroed and this element's ValueInit or
+        // DefaultInit is a no-op (no subobject-init tracking, no destructor, no Wasm -1 PMD null),
+        // skip emitting a dead `ptr_member` node per element.
+        if (array && zeroed && p.subobject_init == SubobjectInit::none &&
+            destructor_of(type) == ast::EntityId::none &&
+            (is<ast::DefaultInit>(x) || (is<ast::ValueInit>(x) && !contains_wasm_pmd(type)))) {
+          ++i;
+          continue;
+        }
+        // Coalesce contiguous ValueInit / null-PMD elements containing Wasm PMDs into one counted
+        // loop so large arrays such as `HasPMD a[2000] = {};`, `Pmd a[2000] = {};`, or
+        // `Pmd m[40][50] = {};` stay compact.
+        if (array && (p.subobject_init == SubobjectInit::none || p.subobject_init == SubobjectInit::record_array) &&
+            is_wasm_pmd_null_init(x) && destructor_of(type) == ast::EntityId::none && contains_wasm_pmd(type)) {
+          uint32_t end = i + 1;
+          while (end < uint32_t(children.size()) && is_wasm_pmd_null_init(child(e, children[end]))) ++end;
+          if (end - i >= 2) {
+            const ast::QualType elem_type = facts_.element(p.type);
+            const Place first = subobject(p, ir::Step::elem, 0, elem_type);
+            for_index_range(index, index + (end - i), [&](ValueId idx) {
+              const Place elem = indexed_element(first, idx);
+              if (zeroed || is_wasm_pmd(elem_type)) zero_init_wasm_pmds(elem);
+              else zero_fill(elem);
             });
-          } else {
-            initialize(destination, x, zeroed, select_element);
+            i = end;
+            continue;
           }
-          elements.destroy(destination, destructor_of(type));
-          // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
-          // scalar member before initialization of the complete aggregate finishes.
-          if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
-            TypeClass kind = cls(type);
-            if (kind == TypeClass::bool_ || kind == TypeClass::integer) begin_lifetime(destination);
+        }
+        Place destination = subobject(p, array ? ir::Step::elem : ir::Step::field, index, type);
+        const bool select_element = select_class && (array || !facts_.potentially_overlapping_field(owner, index));
+        if (is<ast::DefaultMemberInit>(x)) {
+          Position member_location(*this, x.offset);
+          // Only a replayed default uses the destination's `this`. An explicit clause can
+          // still refer to the enclosing member function's own object.
+          ValueId receiver = p.ptr;
+          if (p.type != ast::without_cv(p.type)) {
+            ast::QualType pointer = facts_.pointer_to(ast::without_cv(p.type));
+            receiver = pure(ir::Op::ptr_cast, pointer, {receiver}, {word(ty(pointer))});
           }
+          struct RestoreDefault {
+            Gen& gen;
+            std::optional<ValueId> receiver;
+            bool in_default;
+            ~RestoreDefault() {
+              gen.this_ = receiver;
+              gen.in_aggregate_default_ = in_default;
+            }
+          } restore{*this, std::exchange(this_, receiver), std::exchange(in_aggregate_default_, true)};
+          pinned([&] {
+            initialize(initializing_place(destination), child(x, get<ast::DefaultMemberInit>(x).init), false, select_element);
+          });
+        } else {
+          initialize(destination, x, zeroed, select_element);
+        }
+        elements.destroy(destination, destructor_of(type));
+        // [basic.life], [dcl.init.aggr]: a later default can read an earlier initialized
+        // scalar member before initialization of the complete aggregate finishes.
+        if (!array && bases.empty() && !destination.bit_field && destination.subobject_init != SubobjectInit::scalar) {
+          TypeClass kind = cls(type);
+          if (kind == TypeClass::bool_ || kind == TypeClass::integer) begin_lifetime(destination);
         }
         ++i;
       }
@@ -2078,8 +2291,8 @@ class Gen {
         return;
       }
       if (p.subobject_init == SubobjectInit::scalar) {
-        if (value && !zeroed) store_initializer(p, zero(p.type));
-        else begin_lifetime(p);
+        if (value && (!zeroed || p.bit_field)) store_initializer(p, zero(p.type));
+        else if (!p.bit_field) begin_lifetime(p);
         return;
       }
       if (!value) return;
@@ -2089,9 +2302,13 @@ class Gen {
         if (p.subobject_init == SubobjectInit::flat_record) {
           const auto owner = facts_.class_entity(p.type);
           for (uint32_t i = 0; auto type = facts_.field_type(owner, i); ++i)
-            if (cls(*type) == TypeClass::bool_ || cls(*type) == TypeClass::integer)
-              begin_lifetime(subobject(p, ir::Step::field, i, *type));
+            if (cls(*type) == TypeClass::bool_ || cls(*type) == TypeClass::integer) {
+              const Place field = subobject(p, ir::Step::field, i, *type);
+              if (field.bit_field) store_initializer(field, zero(*type));
+              else begin_lifetime(field);
+            }
         }
+        if (contains_wasm_pmd(p.type)) zero_init_wasm_pmds(p);
         return;
       }
       // A flat record element's integral fields are initialized one at a time, in order.
@@ -2118,17 +2335,40 @@ class Gen {
   // An argument: a glvalue binds a reference parameter, so it passes its object's address.
   ValueId argument(At a) { return is_lvalue(a) ? address(a) : rvalue(a); }
 
+  struct SelectionGuard {
+    Gen& gen;
+    bool selecting;
+    bool selecting_return;
+    SelectionGuard(Gen& g, bool active, bool require_checked)
+        : gen(g), selecting(g.selecting_initializer_), selecting_return(g.selecting_return_) {
+      if (active) {
+        gen.selecting_initializer_ = true;
+        if (require_checked) gen.selecting_return_ = true;
+      }
+    }
+    ~SelectionGuard() {
+      gen.selecting_initializer_ = selecting;
+      gen.selecting_return_ = selecting_return;
+    }
+  };
+
   // A temporary ([class.temporary]): initialized from a prvalue, ended with the full-expression
   // or, when a reference it is bound to extends it, with that reference's scope.
   Place materialize_value(At site, At value, ast::QualType type,
                           ast::EntityId destructor = ast::EntityId::none,
                           uint32_t extended = 0, bool select_class = false) {
     Position here(*this, site.offset);
-    if (extended == 1 && (selecting_initializer_ || branches_ > 0))
-      unsupported(site, "requiring lifetime extension in a conditional operand or class initializer selection");
+    if (extended == 1 && (selecting_initializer_ || branches_ > 0 || in_static_init_))
+      unsupported(site, in_static_init_
+                            ? "requiring lifetime extension in a static or namespace-scope initializer"
+                            : "requiring lifetime extension in a conditional operand or class initializer selection");
     bool zeroed = value_initializes(value);
     Place p = begin_object(type, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
-    initialize(p, value, zeroed, select_class);
+    {
+      const bool selection = select_class || selects_class_initializer(value);
+      SelectionGuard guard(*this, selection, !select_class);
+      initialize(p, value, zeroed, selection);
+    }
     begin_lifetime(p);
     Ending end{p, destructor, ir::Storage::temporary};
     if (extended == 1) scopes_.back().push_back(end);
@@ -2167,15 +2407,29 @@ class Gen {
     stateful(ir::Op::copy, {}, ops, imms);
   }
   // Zero-initializes ([dcl.init.general]) an object whose storage was not allocated zero: copies
-  // the representation of one that is.
-  void zero_fill(const Place& p) {
+  // the representation of one that is. Because `ir::Op::copy` copies only a record's non-virtual
+  // size (`nvsize`), a complete record with virtual bases also copies each virtual base subobject
+  // from the same zeroed temporary.
+  void zero_fill(const Place& p, bool complete = true) {
     const Place zeros = begin_object(p.type, ir::Init::zero, ir::Storage::temporary);
     begin_lifetime(zeros);
     copy(p, zeros);
+    if constexpr (!F::evaluating_constants) {
+      if (complete && cls(p.type) == TypeClass::record) {
+        const ast::EntityId owner = facts_.class_entity(p.type);
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          const std::uint32_t key = std::to_underlying(vbase);
+          copy(subobject(p, ir::Step::base, key, vbase_type),
+               subobject(zeros, ir::Step::base, key, vbase_type));
+        }
+      }
+    }
     ValueId ops[] = {zeros.ptr};
     stateful(ir::Op::obj__end, {}, ops);
     std::uint64_t imms[] = {std::to_underlying(ir::Storage::temporary)};
     stateful(ir::Op::dealloc, {}, ops, imms);
+    if (contains_wasm_pmd(p.type, complete)) zero_init_wasm_pmds(p, complete);
   }
   ValueId zero(ast::QualType t) {
     if (in_.types.is<ast::TMemberPtr>(in_.types.canon(t))) throw Unsupported{"value-initializing a pointer to member"};
@@ -2243,6 +2497,13 @@ class Gen {
   // *(char*)&guard = 1; atexit(destructor); }`. Startup runs on one thread, so the unit needs no
   // `__cxa_guard_acquire`; a peer's acquire and release read and set the same byte (Itanium C++
   // ABI §2.8, §3.3.3).
+  struct StaticInitGuard {
+    Gen& gen;
+    bool prev;
+    explicit StaticInitGuard(Gen& g) : gen(g), prev(std::exchange(g.in_static_init_, true)) {}
+    ~StaticInitGuard() { gen.in_static_init_ = prev; }
+  };
+
   void static_init(At a) {
     auto si = get<ast::StaticInit>(a);
     Place p{pure(ir::Op::global, facts_.pointer_to(si.type), {}, {word(si.variable)}), si.type};
@@ -2261,6 +2522,7 @@ class Gen {
     if (si.init.id != NodeId::none) {
       if (facts_.is_reference(si.type) && materializes_temporary(ast_, si.init.id))
         throw Unsupported{"a materialized temporary in a namespace-scope reference initializer"};
+      StaticInitGuard static_guard(*this);
       pinned([&] {
         full_expression([&] {
           initialize(p, child(a, si.init), false);
@@ -2323,7 +2585,8 @@ class Gen {
                              (s.value == ast::ConstId::none && s.init.id != NodeId::none);
     const auto g = needs_guard ? std::ranges::find(fn_.guards, rec.entity, &FunctionInput::StaticGuard::variable)
                                : fn_.guards.end();
-    if (needs_guard && (g == fn_.guards.end() || fn_.guard_acquire == ast::EntityId::none)) {
+    const bool inline_guard = !facts_.target().threads || !fn_.threadsafe_statics;
+    if (needs_guard && (g == fn_.guards.end() || (!inline_guard && fn_.guard_acquire == ast::EntityId::none))) {
       // Constant evaluation has no guard or exit registration. A usable object is already
       // constant-initialized. Otherwise, passing the declaration is not constant ([expr.const]).
       if (s.usable_in_constant_expressions) return;
@@ -2341,6 +2604,33 @@ class Gen {
       enter(runtime);
     }
     if (!needs_guard) return;
+    if (inline_guard) {
+      // Single-threaded targets or `-fno-threadsafe-statics`: test/set byte 0 of the guard inline
+      // with zero `__cxa_guard_*` runtime calls.
+      const auto byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+      const Place guard_byte{pure(ir::Op::global, facts_.pointer_to(byte), {}, {word(g->guard)}), byte};
+      const ValueId fresh = pure(ir::Op::icmp, facts_.bool_type(), {load(guard_byte), int_constant(byte, 0)},
+                                 {std::to_underlying(ir::Pred::eq)});
+      ir::BlockId init_b = new_block(), join = new_block();
+      cond_br(fresh, edge(init_b), edge(join));
+      enter(init_b);
+      const Place p = static_place(rec);
+      if (s.init.id != NodeId::none && s.value == ast::ConstId::none) {
+        StaticInitGuard static_guard(*this);
+        full_expression([&] {
+          initialize(p, child(a, s.init), false);
+          return 0;
+        });
+      }
+      if (s.destructor != ast::EntityId::none) {
+        const ast::EntityId dtor = g->atexit_destructor != ast::EntityId::none ? g->atexit_destructor : s.destructor;
+        at_exit(p, dtor, fn_.atexit, fn_.dso);
+      }
+      store(guard_byte, int_constant(byte, 1));
+      br(join);
+      enter(join);
+      return;
+    }
     ast::QualType vp = facts_.pointer_to(facts_.int_type());
     ValueId guard[] = {pure(ir::Op::global, vp, {}, {word(g->guard)})};
     ValueId first = *call_fn(fn_.guard_acquire, facts_.int_type(), guard);
@@ -2355,12 +2645,16 @@ class Gen {
       Obligation guarded(*this);
       guarded.release(fn_.guard_abort, guard);
       Unmodeled unguarded(*this, fn_.guard_abort == ast::EntityId::none);
+      StaticInitGuard static_guard(*this);
       full_expression([&] {
         initialize(p, child(a, s.init), false);
         return 0;
       });
     }
-    if (s.destructor != ast::EntityId::none) at_exit(p, s.destructor, fn_.atexit, fn_.dso);
+    if (s.destructor != ast::EntityId::none) {
+      const ast::EntityId dtor = g->atexit_destructor != ast::EntityId::none ? g->atexit_destructor : s.destructor;
+      at_exit(p, dtor, fn_.atexit, fn_.dso);
+    }
     call_fn(fn_.guard_release, facts_.int_type(), guard, ImplicitObject::none, true);
     br(join);
     enter(join);
@@ -2401,20 +2695,42 @@ class Gen {
     return pure(ir::Op::ptr_cast, pointer, {value}, {word(ty(pointer))});
   }
 
-  ValueId openmp_environment(At a, ast::SeqId<std::uint32_t> shared, std::optional<Place> trip = std::nullopt) {
-    const auto captures = in_.seqs.elements(shared);
+  Place global_place(ast::EntityId entity, ast::QualType type) {
+    if (openmp_reduction_global_ && openmp_reduction_global_->first == entity)
+      return openmp_reduction_global_->second;
+    return {pure(ir::Op::global, facts_.pointer_to(type), {}, {word(entity)}), type};
+  }
+
+  Place openmp_task_reduction_original(At a, ast::OpenMpTaskReductionItem item) {
+    if (item.global != ast::EntityId::none) return global_place(item.global, facts_.int_type());
+    const auto original = slots_[item.local];
+    if (!original) unsupported(a, "an OpenMP task reduction without original storage");
+    return *original;
+  }
+
+  ValueId openmp_environment(At a, std::span<const std::uint32_t> captures, std::optional<Place> controls = std::nullopt,
+                             std::span<const std::uint32_t> firstprivate = {}) {
     const auto opaque = facts_.void_pointer_type();
     const auto opaque_pointee = facts_.pointee(opaque);
-    const std::uint32_t prefix = trip ? 1 : 0;
-    const auto size = std::max<std::size_t>(1, captures.size() + prefix);
+    const std::uint32_t prefix = controls ? 1 : 0;
+    const auto size = std::max<std::size_t>(1, captures.size() + firstprivate.size() + prefix);
     const auto environment = begin_object(facts_.array_type(opaque, size), ir::Init::indeterminate);
     start_lifetime(environment);
     const auto first = subobject(environment, ir::Step::elem, 0, opaque);
-    if (trip) store(first, openmp_pointer(trip->ptr, opaque_pointee));
+    if (controls) store(first, openmp_pointer(controls->ptr, opaque_pointee));
     for (std::uint32_t i = 0; i < captures.size(); ++i) {
       if (!slots_[captures[i]]) unsupported(a, "an OpenMP shared variable without storage");
       const auto entry = subobject(environment, ir::Step::elem, i + prefix, opaque);
       store(entry, openmp_pointer(slots_[captures[i]]->ptr, opaque_pointee));
+    }
+    for (std::uint32_t i = 0; i < firstprivate.size(); ++i) {
+      const auto original = slots_[firstprivate[i]];
+      if (!original) unsupported(a, "an OpenMP firstprivate variable without original storage");
+      const auto snapshot = begin_object(original->type, ir::Init::indeterminate);
+      store(snapshot, load(*original));
+      start_lifetime(snapshot);
+      const auto entry = subobject(environment, ir::Step::elem, i + captures.size() + prefix, opaque);
+      store(entry, openmp_pointer(snapshot.ptr, opaque_pointee));
     }
     return openmp_pointer(first.ptr, opaque_pointee);
   }
@@ -2423,12 +2739,17 @@ class Gen {
     const auto directive = get<ast::OpenMpFor>(a);
     const At control = child(a, directive.loop);
     const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
     const auto integer = facts_.int_type();
     push_scope();
-    const auto trip = begin_object(integer, ir::Init::indeterminate);
-    store(trip, full_expression([&] { return rvalue(child(control, loop.bound)); }));
-    start_lifetime(trip);
-    const auto environment = openmp_environment(a, directive.shared, trip);
+    const auto controls = begin_object(facts_.array_type(integer, 2), ir::Init::indeterminate);
+    start_lifetime(controls);
+    const auto first = subobject(controls, ir::Step::elem, 0, integer);
+    const auto bound = subobject(controls, ir::Step::elem, 1, integer);
+    store(first, full_expression([&] { return rvalue(child(bounds, endpoints.initial)); }));
+    store(bound, full_expression([&] { return rvalue(child(bounds, endpoints.bound)); }));
+    const auto environment = openmp_environment(a, in_.seqs.elements(directive.shared), controls);
     if (loop.has_reduction()) {
       if (!slots_[loop.reduction] || fn_.openmp_runtime == ast::EntityId::none)
         unsupported(a, "an OpenMP reduction without a runtime binding");
@@ -2438,23 +2759,221 @@ class Gen {
     } else {
       openmp_launch(a, environment, directive.worker, directive.threads);
     }
+    if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
+      const auto original = slots_[loop.induction];
+      if (!original) unsupported(a, "an OpenMP lastprivate index without original storage");
+      const auto range = openmp_range(load(first), load(bound), loop, endpoints.step);
+      if (loop.lastprivate_index == ast::OpenMpLastprivateIndex::including_empty) {
+        openmp_store_final_index(*original, range);
+      } else {
+        const auto copy = new_block(), done = new_block();
+        const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+        cond_br(openmp_less(zero, range.count), edge(copy), edge(done));
+        enter(copy);
+        openmp_store_final_index(*original, range);
+        br(done);
+        enter(done);
+      }
+    }
     pop_scope();
   }
 
-  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads) {
+  void openmp_launch(At a, ValueId environment, ast::EntityId worker, std::uint32_t threads,
+                     std::optional<ValueId> enabled = std::nullopt, ast::EntityId conditional = ast::EntityId::none) {
     if (fn_.openmp_parallel_runtime == ast::EntityId::none)
       unsupported(a, "an OpenMP parallel region without a runtime binding");
     const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
-    const ValueId args[] = {environment, pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)}),
-                            int_constant(number_type, threads)};
+    const auto entry = pure(ir::Op::func_addr, facts_.void_pointer_type(), {}, {word(worker)});
+    auto requested = int_constant(number_type, threads);
+    if (conditional != ast::EntityId::none) {
+      const ValueId args[] = {environment, entry, requested, *enabled};
+      call_fn(conditional, facts_.int_type(), args, ImplicitObject::none, true);
+      return;
+    }
+    if (enabled) requested = pure(ir::Op::select, number_type, {*enabled, requested, int_constant(number_type, 1)});
+    const ValueId args[] = {environment, entry, requested};
     call_fn(fn_.openmp_parallel_runtime, facts_.int_type(), args, ImplicitObject::none, true);
   }
 
   void openmp_parallel(At a) {
     const auto region = get<ast::OpenMpParallel>(a);
     push_scope();
-    openmp_launch(a, openmp_environment(a, region.shared), region.worker, region.threads);
+    std::optional<ValueId> enabled;
+    auto runtime = ast::EntityId::none;
+    const auto body = child(a, region.body);
+    if (is<ast::OpenMpParallelConditionBody>(body)) {
+      const auto configured = get<ast::OpenMpParallelConditionBody>(body);
+      enabled = full_expression([&] { return condition(child(body, configured.condition)); });
+      runtime = configured.runtime;
+    }
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared), std::nullopt,
+                                                in_.seqs.elements(region.firstprivate_locals));
+    openmp_launch(a, environment, region.worker, region.threads, enabled, runtime);
     pop_scope();
+  }
+
+  void openmp_teams(At a) {
+    const auto region = get<ast::OpenMpTeams>(a);
+    const auto number_type = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+    const auto opaque = facts_.void_pointer_type();
+    push_scope();
+    const auto environment = openmp_environment(a, in_.seqs.elements(region.shared));
+    const ValueId args[] = {environment, pure(ir::Op::func_addr, opaque, {}, {word(region.worker)}),
+                            int_constant(number_type, region.teams), int_constant(number_type, region.thread_limit)};
+    call_fn(region.runtime, facts_.int_type(), args, ImplicitObject::none, true);
+    pop_scope();
+  }
+
+  Place openmp_task_slot(Place environment, std::uint32_t index, ast::QualType type) {
+    const auto position = indexed_element(environment, int_constant(facts_.ptrdiff_type(), index));
+    return {openmp_pointer(position.ptr, type), type};
+  }
+
+  std::vector<ValueId> openmp_dependence_arguments(At a, ast::SeqId<ast::OpenMpDependence> dependences) {
+    std::vector<std::uint32_t> reads, writes, mutexes;
+    for (const auto& dependence : in_.seqs.elements(dependences)) {
+      using enum ast::OpenMpDependenceKind;
+      switch (dependence.kind) {
+      case read: reads.push_back(dependence.local); break;
+      case write: writes.push_back(dependence.local); break;
+      case mutex: mutexes.push_back(dependence.local); break;
+      }
+    }
+    const auto opaque = facts_.void_pointer_type();
+    const auto size = facts_.size_type();
+    std::vector<ValueId> arguments;
+    arguments.reserve(mutexes.empty() ? 4 : 6);
+    const auto append = [&](std::span<const std::uint32_t> locals) {
+      arguments.push_back(openmp_pointer(openmp_environment(a, locals), opaque));
+      arguments.push_back(int_constant(size, static_cast<std::int64_t>(locals.size())));
+    };
+    append(reads);
+    append(writes);
+    if (!mutexes.empty()) append(mutexes);
+    return arguments;
+  }
+
+  void openmp_taskwait(At a) {
+    const auto wait = get<ast::OpenMpTaskwait>(a);
+    if (in_.seqs.size(wait.dependences) == 0) {
+      call_fn(wait.runtime, facts_.int_type(), {}, ImplicitObject::none, true);
+      return;
+    }
+    push_scope();
+    const auto args = openmp_dependence_arguments(a, wait.dependences);
+    call_fn(wait.runtime, facts_.int_type(), args, ImplicitObject::none, true);
+    pop_scope();
+  }
+
+  void openmp_task(At a) {
+    const auto task = get<ast::OpenMpTask>(a);
+    auto body = child(a, task.body);
+    const auto reduction = is<ast::OpenMpTaskReductionBody>(body) ? std::optional(get<ast::OpenMpTaskReductionBody>(body))
+                                                                   : std::nullopt;
+    if (reduction) body = child(body, reduction->body);
+    const auto final_body = is<ast::OpenMpTaskFinalBody>(body) ? std::optional(get<ast::OpenMpTaskFinalBody>(body))
+                                                             : std::nullopt;
+    const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
+                                                          : std::nullopt;
+    std::optional<OpenMpRange> range;
+    std::optional<ir::BlockId> done;
+    std::optional<ValueId> loop_immediate, loop_final;
+    std::optional<ast::OpenMpTaskloopControl> taskloop_control;
+    std::uint32_t taskloop_grainsize = 0;
+    if (taskloop) {
+      const auto controls = child(body, taskloop->control);
+      taskloop_control = get<ast::OpenMpTaskloopControl>(controls);
+      taskloop_grainsize = taskloop->grainsize;
+      if (taskloop_control->immediate.id != ast::NodeId::none)
+        loop_immediate = full_expression([&] { return rvalue(child(controls, taskloop_control->immediate)); });
+      if (taskloop_control->final.id != ast::NodeId::none)
+        loop_final = full_expression([&] { return rvalue(child(controls, taskloop_control->final)); });
+      const auto control = child(controls, taskloop_control->loop);
+      const auto loop = get<ast::OpenMpLoop>(control);
+      const auto bounds = child(control, loop.bounds);
+      const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+      const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+      const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
+      range = openmp_range(initial, bound, loop, endpoints.step);
+      const auto submit = new_block();
+      done = new_block();
+      const auto nonempty = openmp_less(int_constant(facts_.ptrdiff_type(), 0), range->count);
+      if (taskloop->lastprivate_index == ast::OpenMpLastprivateIndex::including_empty) {
+        const auto copy_initial = new_block();
+        cond_br(nonempty, edge(submit), edge(copy_initial));
+        enter(copy_initial);
+        const auto original = slots_[loop.induction];
+        if (!original) unsupported(a, "an OpenMP taskloop lastprivate index without original storage");
+        store(*original, initial);
+        br(*done);
+      } else cond_br(nonempty, edge(submit), edge(*done));
+      enter(submit);
+    }
+    const auto shared = in_.seqs.elements(task.shared);
+    const auto firstprivate = in_.seqs.elements(task.firstprivate_locals);
+    const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                      : std::vector<std::uint32_t>{};
+    const auto opaque = facts_.void_pointer_type();
+    const auto opaque_pointee = facts_.pointee(opaque);
+    const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
+    const auto count = prefix + shared.size() + firstprivate.size() + lastprivate.size() + reduction.has_value();
+    push_scope();
+    const auto storage = begin_object(facts_.array_type(opaque, std::max<std::size_t>(1, count)),
+                                      ir::Init::indeterminate);
+    start_lifetime(storage);
+    const auto environment = subobject(storage, ir::Step::elem, 0, opaque);
+    std::uint32_t i = prefix;
+    for (const auto local : shared) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task shared variable without storage");
+      store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+    }
+    // Store copies inline because the runtime retains the buffer past the generating statement.
+    for (const auto local : firstprivate) {
+      if (!slots_[local]) unsupported(a, "an OpenMP task firstprivate variable without original storage");
+      const auto original = *slots_[local];
+      store(openmp_task_slot(environment, i++, original.type), load(original));
+    }
+    if (!lastprivate.empty()) {
+      const auto wide = facts_.ptrdiff_type();
+      const auto end = arith(ast::BinaryOp::add, wide, range->first, range->count);
+      store(openmp_task_slot(environment, 2, wide), end);
+      for (const auto local : lastprivate) {
+        if (!slots_[local]) unsupported(a, "an OpenMP taskloop lastprivate variable without original storage");
+        store(openmp_task_slot(environment, i++, opaque), openmp_pointer(slots_[local]->ptr, opaque_pointee));
+      }
+    }
+    if (reduction) {
+      const auto original = openmp_task_reduction_original(a, reduction->item);
+      const ValueId argument[] = {original.ptr};
+      const auto sum = *call_fn(reduction->find, facts_.pointer_to(facts_.int_type()), argument);
+      store(openmp_task_slot(environment, i, opaque), openmp_pointer(sum, opaque_pointee));
+    }
+    std::array<ValueId, 11> args{
+        openmp_pointer(environment.ptr, opaque_pointee),
+        int_constant(facts_.size_type(), static_cast<std::int64_t>(count * facts_.pointer_size())),
+        pure(ir::Op::func_addr, opaque, {}, {word(task.worker)})};
+    std::size_t argument_count = 3;
+    if (final_body || loop_immediate || loop_final || in_.seqs.size(task.dependences) != 0) {
+      const auto dependences = openmp_dependence_arguments(a, task.dependences);
+      std::ranges::copy(dependences, args.begin() + argument_count);
+      argument_count += dependences.size();
+    }
+    if (final_body) {
+      args[argument_count++] = full_expression([&] { return rvalue(child(body, final_body->condition)); });
+      args[argument_count++] = int_constant(facts_.bool_type(), final_body->immediate);
+    } else if (loop_immediate || loop_final) {
+      const auto disabled = int_constant(facts_.bool_type(), 0);
+      args[argument_count++] = loop_final.value_or(disabled);
+      args[argument_count++] = loop_immediate.value_or(disabled);
+    }
+    const auto arguments = std::span(args).first(argument_count);
+    if (taskloop_control) openmp_submit_taskloop(*taskloop_control, taskloop_grainsize, *range, environment, task.submit, arguments);
+    else call_fn(task.submit, facts_.int_type(), arguments, ImplicitObject::none, true);
+    pop_scope();
+    if (done) {
+      br(*done);
+      enter(*done);
+    }
   }
 
   Place openmp_capture(Place environment, std::uint32_t index, ast::QualType type) {
@@ -2475,8 +2994,39 @@ class Gen {
     return pure(ir::Op::icmp, facts_.bool_type(), {lhs, rhs}, {std::to_underlying(ir::Pred::slt)});
   }
 
-  void openmp_iterations(At statement, Place index, ValueId begin, ValueId end, std::uint32_t initial) {
-    const auto integer = facts_.int_type();
+  struct OpenMpRange {
+    ValueId first;
+    ValueId count;
+    std::int64_t step = 1;
+  };
+
+  struct OpenMpInterval {
+    ValueId begin;
+    ValueId end;
+  };
+
+  void openmp_iteration_body(At statement, ir::BlockId next, ir::BlockId exit) {
+    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
+    substmt(statement);
+    loops_.pop_back();
+    if (live_) br(next);
+  }
+
+  ValueId openmp_induction(ValueId first, ValueId iteration, std::int64_t step) {
+    const auto wide = facts_.ptrdiff_type();
+    if (step != 1) iteration = arith(ast::BinaryOp::mul, wide, iteration, int_constant(wide, step));
+    return arith(ast::BinaryOp::add, wide, first, iteration);
+  }
+
+  void openmp_iteration(At statement, Place index, ValueId iteration, ValueId first,
+                        ir::BlockId next, ir::BlockId exit, std::int64_t step = 1) {
+    const auto induction = openmp_induction(first, iteration, step);
+    store(index, pure(ir::Op::iconv, facts_.int_type(), {induction}));
+    openmp_iteration_body(statement, next, exit);
+  }
+
+  void openmp_iterations(At statement, Place index, ValueId begin, ValueId end, ValueId first,
+                         std::int64_t step = 1) {
     const auto wide = facts_.ptrdiff_type();
     const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
     br(head, {begin});
@@ -2484,72 +3034,592 @@ class Gen {
     const auto iteration = b_.param(head, 1);
     cond_br(openmp_less(iteration, end), edge(body), edge(exit));
     enter(body);
-    const auto induction = initial == 0 ? iteration
-        : arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, initial));
-    store(index, pure(ir::Op::iconv, integer, {induction}));
-    loops_.push_back({next, exit, scopes_.size(), scopes_.size()});
-    substmt(statement);
-    loops_.pop_back();
-    if (live_) br(next);
+    openmp_iteration(statement, index, iteration, first, next, exit, step);
     enter(next);
     br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
     enter(exit);
   }
 
-  void openmp_cyclic_chunks(At statement, Place index, ValueId count, ValueId rank, ValueId threads,
-                            const ast::OpenMpLoop& loop) {
+  ValueId openmp_group_count(ValueId count, const ast::OpenMpLoop& loop) {
+    if (loop.unroll_factor == 1) return count;
     const auto wide = facts_.ptrdiff_type();
-    const auto chunk = int_constant(wide, loop.chunk);
+    const auto rounded = arith(ast::BinaryOp::add, wide, count, int_constant(wide, loop.unroll_factor - 1));
+    return arith(ast::BinaryOp::div, wide, rounded, int_constant(wide, loop.unroll_factor));
+  }
+
+  void openmp_iteration_groups(At statement, Place index, ValueId begin, ValueId end, OpenMpRange range,
+                               const ast::OpenMpLoop& loop) {
+    if (loop.unroll_factor == 1) {
+      openmp_iterations(statement, index, begin, end, range.first, range.step);
+      return;
+    }
+    const auto wide = facts_.ptrdiff_type();
+    const auto factor = int_constant(wide, loop.unroll_factor);
+    const auto head = new_block({wide}), body = new_block(), advance = new_block(), exit = new_block();
+    br(head, {begin});
+    enter(head);
+    const auto group = b_.param(head, 1);
+    cond_br(openmp_less(group, end), edge(body), edge(exit));
+    enter(body);
+    const auto start = arith(ast::BinaryOp::mul, wide, group, factor);
+    for (std::uint32_t lane = 0; lane < loop.unroll_factor; ++lane) {
+      const auto iteration = lane == 0 ? start : arith(ast::BinaryOp::add, wide, start, int_constant(wide, lane));
+      const auto run = new_block();
+      const auto next = lane + 1 == loop.unroll_factor ? advance : new_block();
+      cond_br(openmp_less(iteration, range.count), edge(run), edge(advance));
+      enter(run);
+      openmp_iteration(statement, index, iteration, range.first, next, exit);
+      if (next != advance) enter(next);
+    }
+    enter(advance);
+    br(head, {arith(ast::BinaryOp::add, wide, group, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  void openmp_cyclic_chunks(ValueId groups, ValueId rank, ValueId threads, std::uint32_t size,
+                            std::function_ref<void(OpenMpInterval)> visit) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto chunk = int_constant(wide, size);
     const auto stride = arith(ast::BinaryOp::mul, wide, threads, chunk);
     const auto head = new_block({wide}), body = new_block(), exit = new_block();
     br(head, {arith(ast::BinaryOp::mul, wide, rank, chunk)});
     enter(head);
     const auto begin = b_.param(head, 1);
-    cond_br(openmp_less(begin, count), edge(body), edge(exit));
+    cond_br(openmp_less(begin, groups), edge(body), edge(exit));
     enter(body);
     const auto past_chunk = arith(ast::BinaryOp::add, wide, begin, chunk);
-    const auto end = pure(ir::Op::select, wide, {openmp_less(count, past_chunk), count, past_chunk});
-    openmp_iterations(statement, index, begin, end, loop.initial);
+    const auto end = pure(ir::Op::select, wide, {openmp_less(groups, past_chunk), groups, past_chunk});
+    visit({begin, end});
     br(head, {arith(ast::BinaryOp::add, wide, begin, stride)});
     enter(exit);
   }
 
-  ValueId openmp_count(ValueId bound, const ast::OpenMpLoop& loop) {
+  OpenMpRange openmp_range(ValueId initial, ValueId bound, const ast::OpenMpLoop& loop, std::uint32_t step) {
     const auto wide = facts_.ptrdiff_type();
-    auto count = pure(ir::Op::iconv, wide, {bound});
-    if (loop.initial != 0) count = arith(ast::BinaryOp::sub, wide, count, int_constant(wide, loop.initial));
+    const auto first = pure(ir::Op::iconv, wide, {initial});
+    const auto limit = pure(ir::Op::iconv, wide, {bound});
+    auto count = arith(ast::BinaryOp::sub, wide, limit, first);
     if (loop.inclusive) count = arith(ast::BinaryOp::add, wide, count, int_constant(wide, 1));
     const auto zero = int_constant(wide, 0);
-    return pure(ir::Op::select, wide, {openmp_less(count, zero), zero, count});
+    count = pure(ir::Op::select, wide, {openmp_less(count, zero), zero, count});
+    if (step != 1) {
+      const auto rounded = arith(ast::BinaryOp::add, wide, count, int_constant(wide, step - 1));
+      count = arith(ast::BinaryOp::div, wide, rounded, int_constant(wide, step));
+    }
+    return {first, count, step};
   }
 
-  void openmp_partition(At body, Place index, ValueId count, ValueId rank, ValueId threads,
-                        const ast::OpenMpLoop& loop) {
+  OpenMpRange openmp_range(At control) {
+    const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+    const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
+    return openmp_range(initial, bound, loop, endpoints.step);
+  }
+
+  void openmp_submit_taskloop(const ast::OpenMpTaskloopControl& control, std::uint32_t grainsize, OpenMpRange range,
+                              Place environment, ast::EntityId submit, std::span<const ValueId> arguments) {
     const auto wide = facts_.ptrdiff_type();
-    rank = pure(ir::Op::iconv, wide, {rank});
-    threads = pure(ir::Op::iconv, wide, {threads});
-    if (loop.chunk != 0) {
-      openmp_cyclic_chunks(body, index, count, rank, threads, loop);
-      return;
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    const auto [count, length, remainder] = [&] {
+      if (grainsize != 0) {
+        const auto grain = int_constant(wide, grainsize);
+        const auto before_last = arith(ast::BinaryOp::sub, wide, range.count, one);
+        const auto complete_grains = arith(ast::BinaryOp::div, wide, before_last, grain);
+        return std::tuple{arith(ast::BinaryOp::add, wide, complete_grains, one), grain, zero};
+      }
+      const auto request = control.requested_tasks ? int_constant(wide, control.requested_tasks)
+          : pure(ir::Op::iconv, wide, {*call_fn(control.threads, integer, {})});
+      const auto tasks = pure(ir::Op::select, wide, {openmp_less(range.count, request), range.count, request});
+      const auto balanced_length = arith(ast::BinaryOp::div, wide, range.count, tasks);
+      const auto extra_tasks = arith(ast::BinaryOp::rem, wide, range.count, tasks);
+      return std::tuple{tasks, balanced_length, extra_tasks};
+    }();
+    const auto limit = grainsize != 0 ? std::optional(arith(ast::BinaryOp::add, wide, range.first, range.count))
+                                       : std::nullopt;
+    const auto head = new_block({wide, wide});
+    const auto body = new_block();
+    const auto exit = new_block();
+    br(head, {zero, range.first});
+    enter(head);
+    const auto task_index = b_.param(head, 1);
+    const auto begin = b_.param(head, 2);
+    cond_br(openmp_less(task_index, count), edge(body), edge(exit));
+    enter(body);
+    auto chunk_length = length;
+    if (!limit) {
+      const auto extra = pure(ir::Op::iconv, wide, {openmp_less(task_index, remainder)});
+      chunk_length = arith(ast::BinaryOp::add, wide, length, extra);
     }
-    const auto quotient = arith(ast::BinaryOp::div, wide, count, threads);
-    const auto remainder = arith(ast::BinaryOp::rem, wide, count, threads);
+    auto end = arith(ast::BinaryOp::add, wide, begin, chunk_length);
+    if (limit) end = pure(ir::Op::select, wide, {openmp_less(end, *limit), end, *limit});
+    store(openmp_task_slot(environment, 0, wide), begin);
+    store(openmp_task_slot(environment, 1, wide), end);
+    call_fn(submit, integer, arguments, ImplicitObject::none, true);
+    br(head, {arith(ast::BinaryOp::add, wide, task_index, one), end});
+    enter(exit);
+  }
+
+  OpenMpInterval openmp_static_interval(ValueId groups, ValueId rank, ValueId threads) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto quotient = arith(ast::BinaryOp::div, wide, groups, threads);
+    const auto remainder = arith(ast::BinaryOp::rem, wide, groups, threads);
     const auto extra = openmp_less(rank, remainder);
     const auto tail = pure(ir::Op::select, wide, {extra, rank, remainder});
     const auto begin = arith(ast::BinaryOp::add, wide, arith(ast::BinaryOp::mul, wide, rank, quotient), tail);
     const auto length = arith(ast::BinaryOp::add, wide, quotient, pure(ir::Op::iconv, wide, {extra}));
-    openmp_iterations(body, index, begin, arith(ast::BinaryOp::add, wide, begin, length), loop.initial);
+    return {begin, arith(ast::BinaryOp::add, wide, begin, length)};
+  }
+
+  void openmp_partition(At body, Place index, OpenMpRange range, ValueId rank, ValueId threads,
+                        const ast::OpenMpLoop& loop) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto groups = openmp_group_count(range.count, loop);
+    rank = pure(ir::Op::iconv, wide, {rank});
+    threads = pure(ir::Op::iconv, wide, {threads});
+    if (loop.chunk != 0) {
+      openmp_cyclic_chunks(groups, rank, threads, loop.chunk, [&](OpenMpInterval interval) {
+        openmp_iteration_groups(body, index, interval.begin, interval.end, range, loop);
+      });
+      return;
+    }
+    const auto interval = openmp_static_interval(groups, rank, threads);
+    openmp_iteration_groups(body, index, interval.begin, interval.end, range, loop);
+  }
+
+  void openmp_unroll(At a) {
+    const auto unroll = get<ast::OpenMpUnroll>(a);
+    const auto control = child(a, unroll.loop);
+    const auto loop = get<ast::OpenMpLoop>(control);
+    const auto bounds = child(control, loop.bounds);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(bounds);
+    const auto body = child(a, unroll.body);
+    const auto wide = facts_.ptrdiff_type();
+    push_scope();
+    const auto initial = full_expression([&] { return rvalue(child(bounds, endpoints.initial)); });
+    const auto previous = slots_[loop.induction];
+    const auto index = openmp_scalar_slot(loop.induction, facts_.int_type());
+    if (unroll.full) {
+      if (unroll.full_count != 0) {
+        const auto first = pure(ir::Op::iconv, wide, {initial});
+        const auto exit = new_block();
+        for (std::uint32_t i = 0; i < unroll.full_count; ++i) {
+          const auto next = i + 1 == unroll.full_count ? exit : new_block();
+          openmp_iteration(body, index, int_constant(wide, i), first, next, exit);
+          enter(next);
+        }
+      }
+    } else {
+      const auto bound = full_expression([&] { return rvalue(child(bounds, endpoints.bound)); });
+      const auto range = openmp_range(initial, bound, loop, endpoints.step);
+      openmp_iteration_groups(body, index, int_constant(wide, 0), openmp_group_count(range.count, loop), range, loop);
+    }
+    slots_[loop.induction] = previous;
+    pop_scope();
+  }
+
+  ValueId openmp_lastprivate_selected(ValueId count, ValueId rank, ValueId threads, std::uint32_t chunk,
+                                      ast::OpenMpLastprivateIndex mode) {
+    const auto wide = facts_.ptrdiff_type();
+    rank = pure(ir::Op::iconv, wide, {rank});
+    threads = pure(ir::Op::iconv, wide, {threads});
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    ValueId owner;
+    if (chunk != 0) {
+      const auto last_iteration = arith(ast::BinaryOp::sub, wide, count, one);
+      const auto last_chunk = arith(ast::BinaryOp::div, wide, last_iteration, int_constant(wide, chunk));
+      owner = arith(ast::BinaryOp::rem, wide, last_chunk, threads);
+    } else {
+      const auto participating = pure(ir::Op::select, wide, {openmp_less(count, threads), count, threads});
+      owner = arith(ast::BinaryOp::sub, wide, participating, one);
+    }
+    const auto empty_owner = mode == ast::OpenMpLastprivateIndex::including_empty
+                                 ? zero : int_constant(wide, -1);
+    owner = pure(ir::Op::select, wide, {openmp_less(zero, count), owner, empty_owner});
+    return pure(ir::Op::icmp, facts_.bool_type(), {rank, owner}, {std::to_underlying(ir::Pred::eq)});
+  }
+
+  void openmp_store_final_index(Place original, OpenMpRange range) {
+    const auto final = openmp_induction(range.first, range.count, range.step);
+    store(original, pure(ir::Op::iconv, facts_.int_type(), {final}));
+  }
+
+  void openmp_publish_lastprivate_index(Place original, OpenMpRange range, ValueId rank, ValueId threads,
+                                        const ast::OpenMpLoop& loop) {
+    const auto selected = openmp_lastprivate_selected(range.count, rank, threads, loop.chunk, loop.lastprivate_index);
+    const auto copy = new_block(), join = new_block();
+    cond_br(selected, edge(copy), edge(join));
+    enter(copy);
+    openmp_store_final_index(original, range);
+    br(join);
+    enter(join);
+  }
+
+  ValueId openmp_collapsed_count(ValueId outer, ValueId inner) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto zero = int_constant(wide, 0);
+    const auto one = int_constant(wide, 1);
+    const auto divisor = pure(ir::Op::select, wide, {openmp_less(zero, outer), outer, one});
+    const auto limit = arith(ast::BinaryOp::div, wide, int_constant(wide, std::numeric_limits<std::int64_t>::max()),
+                             divisor);
+    const auto overflow = new_block(), valid = new_block();
+    cond_br(openmp_less(limit, inner), edge(overflow), edge(valid));
+    enter(overflow);
+    emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::explicit_trap));
+    live_ = false;
+    enter(valid);
+    return arith(ast::BinaryOp::mul, wide, outer, inner);
+  }
+
+  void openmp_collapsed_iteration(At statement, ValueId iteration, OpenMpRange outer, OpenMpRange inner,
+                                  Place outer_index, Place inner_index, ir::BlockId next, ir::BlockId exit) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto row = arith(ast::BinaryOp::div, wide, iteration, inner.count);
+    const auto column = arith(ast::BinaryOp::rem, wide, iteration, inner.count);
+    const auto outer_value = openmp_induction(outer.first, row, outer.step);
+    const auto inner_value = openmp_induction(inner.first, column, inner.step);
+    store(outer_index, pure(ir::Op::iconv, integer, {outer_value}));
+    store(inner_index, pure(ir::Op::iconv, integer, {inner_value}));
+    openmp_iteration_body(statement, next, exit);
+  }
+
+  void openmp_collapsed_iterations(At statement, OpenMpInterval interval, OpenMpRange outer, OpenMpRange inner,
+                                   Place outer_index, Place inner_index) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto head = new_block({wide}), body = new_block(), next = new_block(), exit = new_block();
+    br(head, {interval.begin});
+    enter(head);
+    const auto iteration = b_.param(head, 1);
+    cond_br(openmp_less(iteration, interval.end), edge(body), edge(exit));
+    enter(body);
+    openmp_collapsed_iteration(statement, iteration, outer, inner, outer_index, inner_index, next, exit);
+    enter(next);
+    br(head, {arith(ast::BinaryOp::add, wide, iteration, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  ValueId openmp_ceil_count(ValueId count, std::uint32_t size) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto rounded = arith(ast::BinaryOp::add, wide, count, int_constant(wide, size - 1));
+    return arith(ast::BinaryOp::div, wide, rounded, int_constant(wide, size));
+  }
+
+  void openmp_tile_axis(OpenMpRange axis, std::uint32_t size, OpenMpInterval tiles,
+                        std::function_ref<void(OpenMpRange)> body) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto step = int_constant(wide, size);
+    const auto head = new_block({wide}), visit = new_block(), exit = new_block();
+    br(head, {tiles.begin});
+    enter(head);
+    const auto tile = b_.param(head, 1);
+    cond_br(openmp_less(tile, tiles.end), edge(visit), edge(exit));
+    enter(visit);
+    const auto offset = arith(ast::BinaryOp::mul, wide, tile, step);
+    const auto next = arith(ast::BinaryOp::add, wide, offset, step);
+    const auto end = pure(ir::Op::select, wide, {openmp_less(axis.count, next), axis.count, next});
+    const auto first = openmp_induction(axis.first, offset, axis.step);
+    const auto count = arith(ast::BinaryOp::sub, wide, end, offset);
+    body({first, count, axis.step});
+    br(head, {arith(ast::BinaryOp::add, wide, tile, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  void openmp_tile(At a, const ast::OpenMpWorkshare* workshare = nullptr) {
+    const auto tile = get<ast::OpenMpTile>(a);
+    const auto controls = child(a, tile.loops);
+    const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+    const auto outer = child(controls, loops.outer);
+    const auto inner = child(controls, loops.inner);
+    const auto outer_loop = get<ast::OpenMpLoop>(outer);
+    const auto outer_local = outer_loop.induction;
+    const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+    const auto integer = facts_.int_type();
+    push_scope();
+    const auto outer_range = openmp_range(outer);
+    const auto inner_range = openmp_range(inner);
+    const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+    const auto outer_index = openmp_scalar_slot(outer_local, integer);
+    const auto inner_index = openmp_scalar_slot(inner_local, integer);
+    const auto wide = facts_.ptrdiff_type();
+    const auto zero = int_constant(wide, 0);
+    const auto sizes = in_.seqs.elements(tile.sizes);
+    struct TileAxes {
+      OpenMpRange rows;
+      OpenMpRange columns;
+    };
+    std::vector<TileAxes> inputs(sizes.size());
+    TileAxes grid{outer_range, inner_range};
+    // Each successive transform takes the grid produced by the transform below it.
+    for (std::size_t level = sizes.size(); level > 0;) {
+      --level;
+      inputs[level] = grid;
+      grid = {{zero, openmp_ceil_count(grid.rows.count, sizes[level].rows)},
+              {zero, openmp_ceil_count(grid.columns.count, sizes[level].columns)}};
+    }
+    const auto row_tiles = grid.rows.count;
+    const OpenMpInterval column_tiles{zero, grid.columns.count};
+    const auto to_interval = [&](OpenMpRange axis) {
+      return OpenMpInterval{axis.first, arith(ast::BinaryOp::add, wide, axis.first, axis.count)};
+    };
+    const auto emit_tile = [&](this auto&& self, std::size_t level, OpenMpInterval rows, OpenMpInterval columns) -> void {
+      const auto& input = inputs[level];
+      const auto size = sizes[level];
+      openmp_tile_axis(input.rows, size.rows, rows, [&](OpenMpRange row_range) {
+        openmp_tile_axis(input.columns, size.columns, columns, [&](OpenMpRange column_range) {
+          if (level + 1 < sizes.size()) {
+            self(level + 1, to_interval(row_range), to_interval(column_range));
+            return;
+          }
+          const auto count = openmp_collapsed_count(row_range.count, column_range.count);
+          openmp_collapsed_iterations(child(a, tile.body), {zero, count},
+                                       row_range, column_range, outer_index, inner_index);
+        });
+      });
+    };
+    const auto visit_tiles = [&](OpenMpInterval interval) { emit_tile(0, interval, column_tiles); };
+    if (workshare) {
+      const auto rank = pure(ir::Op::iconv, wide, {*call_fn(workshare->rank, integer, {})});
+      const auto threads = pure(ir::Op::iconv, wide, {*call_fn(workshare->threads, integer, {})});
+      if (outer_loop.chunk) openmp_cyclic_chunks(row_tiles, rank, threads, outer_loop.chunk, visit_tiles);
+      else visit_tiles(openmp_static_interval(row_tiles, rank, threads));
+    } else {
+      visit_tiles({zero, row_tiles});
+    }
+    slots_[outer_local] = original_outer;
+    slots_[inner_local] = original_inner;
+    pop_scope();
+  }
+
+  void openmp_stripe_axis(OpenMpRange axis, std::uint32_t size, std::function_ref<void(OpenMpRange)> visit) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto zero = int_constant(wide, 0);
+    const auto width = int_constant(wide, size);
+    const auto active = pure(ir::Op::select, wide, {openmp_less(axis.count, width), axis.count, width});
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {zero});
+    enter(head);
+    const auto offset = b_.param(head, 1);
+    cond_br(openmp_less(offset, active), edge(body), edge(exit));
+    enter(body);
+    const auto remaining = arith(ast::BinaryOp::sub, wide, axis.count, offset);
+    const auto first = openmp_induction(axis.first, offset, axis.step);
+    visit({first, openmp_ceil_count(remaining, size), axis.step * size});
+    br(head, {arith(ast::BinaryOp::add, wide, offset, int_constant(wide, 1))});
+    enter(exit);
+  }
+
+  void openmp_stripe(At a) {
+    const auto stripe = get<ast::OpenMpStripe>(a);
+    const auto controls = child(a, stripe.loops);
+    const auto statement = child(a, stripe.body);
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+    push_scope();
+    if (stripe.sizes.columns == 0) {
+      const auto axis = openmp_range(controls);
+      const auto local = get<ast::OpenMpLoop>(controls).induction;
+      const auto original = slots_[local];
+      const auto index = openmp_scalar_slot(local, integer);
+      openmp_stripe_axis(axis, stripe.sizes.rows, [&](OpenMpRange group) {
+        openmp_iterations(statement, index, zero, group.count, group.first, group.step);
+      });
+      slots_[local] = original;
+    } else {
+      const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+      const auto outer = child(controls, loops.outer), inner = child(controls, loops.inner);
+      const auto outer_range = openmp_range(outer), inner_range = openmp_range(inner);
+      const auto outer_local = get<ast::OpenMpLoop>(outer).induction;
+      const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+      const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+      const auto outer_index = openmp_scalar_slot(outer_local, integer);
+      const auto inner_index = openmp_scalar_slot(inner_local, integer);
+      openmp_stripe_axis(outer_range, stripe.sizes.rows, [&](OpenMpRange rows) {
+        openmp_stripe_axis(inner_range, stripe.sizes.columns, [&](OpenMpRange columns) {
+          const auto count = openmp_collapsed_count(rows.count, columns.count);
+          openmp_collapsed_iterations(statement, {zero, count}, rows, columns, outer_index, inner_index);
+        });
+      });
+      slots_[outer_local] = original_outer;
+      slots_[inner_local] = original_inner;
+    }
+    pop_scope();
+  }
+
+  void openmp_fuse(At a) {
+    const auto fuse = get<ast::OpenMpFuse>(a);
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    push_scope();
+    for (const auto loop : ast_.children(fuse.before)) stmt(child(a, loop));
+    if (!live_) {
+      pop_scope();
+      return;
+    }
+    struct FusedLoop {
+      At body;
+      OpenMpRange range;
+      std::uint32_t local;
+      std::optional<Place> original;
+      Place index;
+    };
+    std::vector<FusedLoop> loops;
+    auto count = zero;
+    for (const auto edge : ast_.children(fuse.loops)) {
+      const auto loop = child(a, edge);
+      const auto entry = get<ast::OpenMpFuseLoop>(loop);
+      const auto control = child(loop, entry.control);
+      const auto range = openmp_range(control);
+      const auto local = get<ast::OpenMpLoop>(control).induction;
+      const auto original = slots_[local];
+      loops.push_back({child(loop, entry.body), range, local, original, openmp_scalar_slot(local, integer)});
+      count = pure(ir::Op::select, wide, {openmp_less(count, range.count), range.count, count});
+    }
+    const auto head = new_block({wide}), body = new_block(), exit = new_block();
+    br(head, {zero});
+    enter(head);
+    const auto index = b_.param(head, 1);
+    cond_br(openmp_less(index, count), edge(body), edge(exit));
+    enter(body);
+    for (const auto& loop : loops) {
+      const auto visit = new_block(), next = new_block();
+      cond_br(openmp_less(index, loop.range.count), edge(visit), edge(next));
+      enter(visit);
+      openmp_iteration(loop.body, loop.index, index, loop.range.first, next, exit, loop.range.step);
+      enter(next);
+    }
+    br(head, {arith(ast::BinaryOp::add, wide, index, int_constant(wide, 1))});
+    enter(exit);
+    for (const auto& loop : loops) slots_[loop.local] = loop.original;
+    for (const auto loop : ast_.children(fuse.after)) stmt(child(a, loop));
+    pop_scope();
+  }
+
+  void openmp_flatten(At a) {
+    const auto flatten = get<ast::OpenMpFlatten>(a);
+    const auto controls = child(a, flatten.loops);
+    const auto loops = get<ast::OpenMpCollapsedLoop>(controls);
+    const auto outer = child(controls, loops.outer), inner = child(controls, loops.inner);
+    const auto statement = child(a, flatten.body);
+    const auto wide = facts_.ptrdiff_type();
+    const auto integer = facts_.int_type();
+    const auto zero = int_constant(wide, 0);
+    push_scope();
+    const auto outer_range = openmp_range(outer), inner_range = openmp_range(inner);
+    const auto outer_local = get<ast::OpenMpLoop>(outer).induction;
+    const auto inner_local = get<ast::OpenMpLoop>(inner).induction;
+    const auto original_outer = slots_[outer_local], original_inner = slots_[inner_local];
+    const auto outer_index = openmp_scalar_slot(outer_local, integer);
+    const auto inner_index = openmp_scalar_slot(inner_local, integer);
+    const auto count = openmp_collapsed_count(outer_range.count, inner_range.count);
+    if (flatten.unroll_factor == 1) {
+      openmp_collapsed_iterations(statement, {zero, count}, outer_range, inner_range, outer_index, inner_index);
+    } else {
+      const auto head = new_block({wide}), exit = new_block();
+      br(head, {zero});
+      enter(head);
+      const auto group = b_.param(head, 1);
+      for (std::uint32_t lane = 0; lane < flatten.unroll_factor; ++lane) {
+        const auto iteration = lane == 0 ? group : arith(ast::BinaryOp::add, wide, group, int_constant(wide, lane));
+        const auto run = new_block(), next = new_block();
+        cond_br(openmp_less(iteration, count), edge(run), edge(exit));
+        enter(run);
+        openmp_collapsed_iteration(statement, iteration, outer_range, inner_range, outer_index, inner_index, next, exit);
+        enter(next);
+      }
+      br(head, {arith(ast::BinaryOp::add, wide, group, int_constant(wide, flatten.unroll_factor))});
+      enter(exit);
+    }
+    slots_[outer_local] = original_outer;
+    slots_[inner_local] = original_inner;
+    pop_scope();
+  }
+
+  void openmp_collapsed_copyout(ValueId selected, std::optional<Place> outer, OpenMpRange outer_range,
+                                std::optional<Place> inner, OpenMpRange inner_range) {
+    const auto copy = new_block(), join = new_block();
+    cond_br(selected, edge(copy), edge(join));
+    enter(copy);
+    if (outer) openmp_store_final_index(*outer, outer_range);
+    if (inner) {
+      // An empty outer loop never initializes the inner index in sequential execution.
+      const auto inner_copy = new_block();
+      cond_br(openmp_less(int_constant(facts_.ptrdiff_type(), 0), outer_range.count), edge(inner_copy), edge(join));
+      enter(inner_copy);
+      openmp_store_final_index(*inner, inner_range);
+    }
+    br(join);
+    enter(join);
+  }
+
+  void openmp_collapsed_workshare(At a, const ast::OpenMpWorkshare& directive, At control) {
+    const auto loops = get<ast::OpenMpCollapsedLoop>(control);
+    const auto outer_control = child(control, loops.outer);
+    const auto inner_control = child(control, loops.inner);
+    const auto outer_loop = get<ast::OpenMpLoop>(outer_control);
+    const auto inner_loop = get<ast::OpenMpLoop>(inner_control);
+    const auto integer = facts_.int_type();
+    const auto wide = facts_.ptrdiff_type();
+    push_scope();
+    const auto outer_range = openmp_range(outer_control);
+    const auto inner_range = openmp_range(inner_control);
+    const auto count = openmp_collapsed_count(outer_range.count, inner_range.count);
+    const auto rank = *call_fn(directive.rank, integer, {});
+    const auto threads = *call_fn(directive.threads, integer, {});
+    const auto outer_original = slots_[outer_loop.induction], inner_original = slots_[inner_loop.induction];
+    const auto outer_index = openmp_scalar_slot(outer_loop.induction, integer);
+    const auto inner_index = openmp_scalar_slot(inner_loop.induction, integer);
+    const auto private_locals = in_.seqs.elements(directive.private_locals);
+    std::vector<std::optional<Place>> enclosing;
+    enclosing.reserve(private_locals.size());
+    for (const auto local : private_locals) enclosing.push_back(slots_[local]);
+    openmp_bind_private(directive.private_locals);
+    const auto interval = openmp_static_interval(count, pure(ir::Op::iconv, wide, {rank}),
+                                                  pure(ir::Op::iconv, wide, {threads}));
+    openmp_collapsed_iterations(child(a, directive.body), interval, outer_range, inner_range, outer_index, inner_index);
+    const bool copy_outer = outer_loop.lastprivate_index != ast::OpenMpLastprivateIndex::none;
+    const bool copy_inner = inner_loop.lastprivate_index != ast::OpenMpLastprivateIndex::none;
+    if (copy_outer || copy_inner) {
+      if ((copy_outer && !outer_original) || (copy_inner && !inner_original))
+        unsupported(a, "an OpenMP lastprivate index without original storage");
+      const auto mode = copy_outer ? outer_loop.lastprivate_index : inner_loop.lastprivate_index;
+      const auto selected = openmp_lastprivate_selected(count, rank, threads, 0, mode);
+      openmp_collapsed_copyout(selected, copy_outer ? outer_original : std::nullopt, outer_range,
+                              copy_inner ? inner_original : std::nullopt, inner_range);
+    }
+    for (std::size_t i = 0; i < private_locals.size(); ++i) slots_[private_locals[i]] = enclosing[i];
+    slots_[outer_loop.induction] = outer_original;
+    slots_[inner_loop.induction] = inner_original;
+    pop_scope();
+    call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
   }
 
   void openmp_workshare(At a) {
     const auto directive = get<ast::OpenMpWorkshare>(a);
     const At control = child(a, directive.loop);
+    if (is<ast::OpenMpTile>(control)) {
+      openmp_tile(control, &directive);
+      if (directive.completion != ast::EntityId::none)
+        call_fn(directive.completion, facts_.int_type(), {}, ImplicitObject::none, true);
+      return;
+    }
+    if (is<ast::OpenMpCollapsedLoop>(control)) {
+      openmp_collapsed_workshare(a, directive, control);
+      return;
+    }
     const auto loop = get<ast::OpenMpLoop>(control);
     const auto integer = facts_.int_type();
     push_scope();
-    const auto count = openmp_count(full_expression([&] { return rvalue(child(control, loop.bound)); }), loop);
-    const auto rank = *call_fn(directive.rank, integer, {});
-    const auto threads = *call_fn(directive.threads, integer, {});
+    const auto range = openmp_range(control);
+    const auto rank = directive.rank == ast::EntityId::none ? int_constant(integer, 0)
+                                                            : *call_fn(directive.rank, integer, {});
+    const auto threads = directive.threads == ast::EntityId::none ? int_constant(integer, 1)
+                                                                  : *call_fn(directive.threads, integer, {});
     const auto index = begin_object(integer, ir::Init::indeterminate);
     start_lifetime(index);
     const auto enclosing_index = slots_[loop.induction];
@@ -2564,9 +3634,14 @@ class Gen {
     if (loop.has_reduction()) {
       original = slots_[loop.reduction];
       if (!original) unsupported(a, "an OpenMP reduction without original storage");
-      accumulator = openmp_int_slot(loop.reduction);
+      accumulator = openmp_scalar_slot(loop.reduction, original->type, loop.reduction_identity);
     }
-    openmp_partition(child(a, directive.body), index, count, rank, threads, loop);
+    openmp_partition(child(a, directive.body), index, range, rank, threads, loop);
+
+    if (loop.lastprivate_index != ast::OpenMpLastprivateIndex::none) {
+      if (!enclosing_index) unsupported(a, "an OpenMP lastprivate index without original storage");
+      openmp_publish_lastprivate_index(*enclosing_index, range, rank, threads, loop);
+    }
 
     std::optional<ValueId> partial;
     if (accumulator) {
@@ -2577,17 +3652,21 @@ class Gen {
     slots_[loop.induction] = enclosing_index;
     pop_scope();
     if (partial) {
-      const ValueId args[] = {original->ptr, *partial};
-      call_fn(directive.completion, integer, args, ImplicitObject::none, true);
+      std::array<ValueId, 3> args{original->ptr, *partial};
+      const bool logical = loop.logical_reduction != ast::OpenMpLogicalReduction::none;
+      if (logical) {
+        const auto zero = int_constant(facts_.ptrdiff_type(), 0);
+        args[2] = loop.logical_reduction == ast::OpenMpLogicalReduction::preserve_empty
+            ? openmp_less(zero, range.count) : int_constant(facts_.bool_type(), 1);
+      }
+      call_fn(directive.completion, integer, std::span(args).first(logical ? 3 : 2), ImplicitObject::none, true);
     } else if (directive.completion != ast::EntityId::none) {
       call_fn(directive.completion, integer, {}, ImplicitObject::none, true);
     }
   }
 
-  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
-    const auto integer = facts_.int_type();
-    const auto rank = *call_fn(rank_query, integer, {});
-    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, int_constant(integer, filter)},
+  void openmp_rank_body(At statement, ValueId rank, ValueId owner) {
+    const auto selected = pure(ir::Op::icmp, facts_.bool_type(), {rank, owner},
                                {std::to_underlying(ir::Pred::eq)});
     const auto body = new_block(), join = new_block();
     cond_br(selected, edge(body), edge(join));
@@ -2597,11 +3676,57 @@ class Gen {
     enter(join);
   }
 
+  void openmp_selected_thread(At statement, ast::EntityId rank_query, int filter) {
+    const auto integer = facts_.int_type();
+    const auto rank = *call_fn(rank_query, integer, {});
+    openmp_rank_body(statement, rank, int_constant(integer, filter));
+  }
+
   void openmp_single(At a) {
     const auto single = get<ast::OpenMpSingle>(a);
     openmp_selected_thread(child(a, single.body), single.rank, 0);
     if (single.barrier != ast::EntityId::none)
       call_fn(single.barrier, facts_.int_type(), {}, ImplicitObject::none, true);
+  }
+
+  void openmp_sections(At a) {
+    const auto sections = get<ast::OpenMpSections>(a);
+    const auto sequences = ast_.children(sections.sequences);
+    const auto integer = facts_.int_type();
+    push_scope();
+    const auto private_locals = in_.seqs.elements(sections.private_locals);
+    const auto firstprivate_locals = in_.seqs.elements(sections.firstprivate_locals);
+    std::vector<std::pair<std::uint32_t, std::optional<Place>>> enclosing;
+    enclosing.reserve(private_locals.size() + firstprivate_locals.size());
+    for (const auto local : private_locals) enclosing.emplace_back(local, slots_[local]);
+    openmp_bind_private(sections.private_locals);
+    for (const auto local : firstprivate_locals) {
+      const auto original = slots_[local];
+      if (!original) unsupported(a, "an OpenMP sections firstprivate item without original storage");
+      enclosing.emplace_back(local, original);
+      const auto object = begin_object(original->type, ir::Init::indeterminate);
+      store(object, load(*original));
+      start_lifetime(object);
+      slots_[local] = object;
+    }
+    if (!sequences.empty()) {
+      const auto rank = *call_fn(sections.rank, integer, {});
+      const auto threads = *call_fn(sections.threads, integer, {});
+      const auto zero = int_constant(integer, 0);
+      const auto one = int_constant(integer, 1);
+      ValueId owner = zero;
+      for (const auto sequence : sequences) {
+        openmp_rank_body(child(a, sequence), rank, owner);
+        const auto next = pure(ir::Op::add, integer, {owner, one});
+        const auto wrap = pure(ir::Op::icmp, facts_.bool_type(), {next, threads},
+                               {std::to_underlying(ir::Pred::eq)});
+        owner = pure(ir::Op::select, integer, {wrap, zero, next});
+      }
+    }
+    if (sections.barrier != ast::EntityId::none)
+      call_fn(sections.barrier, integer, {}, ImplicitObject::none, true);
+    for (const auto& [local, original] : enclosing) slots_[local] = original;
+    pop_scope();
   }
 
   void openmp_critical(At a) {
@@ -2614,6 +3739,23 @@ class Gen {
     call_fn(critical.leave, facts_.int_type(), argument, ImplicitObject::none, true);
   }
 
+  void openmp_taskgroup(At a) {
+    const auto group = get<ast::OpenMpTaskgroup>(a);
+    const auto opaque = facts_.void_pointer_type();
+    const auto handle = [&] {
+      if (group.reduction.local == ast::OpenMpLoop::no_reduction && group.reduction.global == ast::EntityId::none)
+        return *call_fn(group.enter, opaque, {});
+      const auto original = openmp_task_reduction_original(a, group.reduction);
+      const ValueId argument[] = {original.ptr};
+      return *call_fn(group.enter, opaque, argument);
+    }();
+    substmt(child(a, group.body));
+    if (live_) {
+      const ValueId argument[] = {handle};
+      call_fn(group.leave, facts_.int_type(), argument, ImplicitObject::none, true);
+    }
+  }
+
   void openmp_bind_private(ast::SeqId<std::uint32_t> locals) {
     for (const auto local : in_.seqs.elements(locals)) {
       const auto type = in_.seqs.at(fn_.body.locals, local).type;
@@ -2623,13 +3765,30 @@ class Gen {
     }
   }
 
-  Place openmp_int_slot(std::uint32_t local) {
-    const auto integer = facts_.int_type();
-    const auto place = begin_object(integer, ir::Init::indeterminate);
-    store(place, int_constant(integer, 0));
+  Place openmp_scalar_slot(std::uint32_t local, ast::QualType type, std::int32_t initial = 0) {
+    const auto place = begin_object(type, ir::Init::indeterminate);
+    store(place, int_constant(type, initial));
     start_lifetime(place);
     slots_[local] = place;
     return place;
+  }
+
+  void openmp_copy_taskloop_lastprivate(Place environment, std::uint32_t offset,
+                                       std::span<const std::uint32_t> locals,
+                                       std::uint32_t induction, ValueId end) {
+    const auto wide = facts_.ptrdiff_type();
+    const auto last_end = load(openmp_task_slot(environment, 2, wide));
+    const auto is_last = pure(ir::Op::icmp, facts_.bool_type(), {end, last_end}, {std::to_underlying(ir::Pred::eq)});
+    const auto copy = new_block(), done = new_block();
+    cond_br(is_last, edge(copy), edge(done));
+    enter(copy);
+    for (const auto local : locals) {
+      const auto private_value = *slots_[local];
+      const auto value = local == induction ? pure(ir::Op::iconv, private_value.type, {end}) : load(private_value);
+      store(openmp_capture(environment, offset++, private_value.type), value);
+    }
+    br(done);
+    enter(done);
   }
 
   void openmp_worker(At a, std::uint32_t first) {
@@ -2637,25 +3796,107 @@ class Gen {
     const auto opaque = facts_.void_pointer_type();
     const auto integer = facts_.int_type();
     const Place environment{openmp_pointer(b_.param(block_, first), opaque), opaque};
+    if (is<ast::OpenMpTeams>(region)) {
+      const auto teams = get<ast::OpenMpTeams>(region);
+      openmp_bind_shared(environment, teams.shared, 0);
+      openmp_bind_private(teams.private_locals);
+      substmt(child(region, teams.body));
+      if (live_) ret_(int_constant(integer, 0));
+      return;
+    }
+    if (is<ast::OpenMpTask>(region)) {
+      const auto task = get<ast::OpenMpTask>(region);
+      auto body = child(region, task.body);
+      const auto reduction = is<ast::OpenMpTaskReductionBody>(body) ? std::optional(get<ast::OpenMpTaskReductionBody>(body))
+                                                                     : std::nullopt;
+      if (reduction) body = child(body, reduction->body);
+      const auto taskloop = is<ast::OpenMpTaskloopBody>(body) ? std::optional(get<ast::OpenMpTaskloopBody>(body))
+                                                            : std::nullopt;
+      const auto lastprivate = taskloop ? in_.seqs.elements(taskloop->lastprivate_locals)
+                                        : std::vector<std::uint32_t>{};
+      const std::uint32_t prefix = taskloop ? 2u + !lastprivate.empty() : 0u;
+      openmp_bind_shared(environment, task.shared, prefix);
+      openmp_bind_private(task.private_locals);
+      auto index = prefix + static_cast<std::uint32_t>(in_.seqs.elements(task.shared).size());
+      for (const auto local : in_.seqs.elements(task.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_task_slot(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
+      std::optional<Place> partial, accumulator;
+      if (reduction) {
+        if (reduction->item.global != ast::EntityId::none) {
+          partial = begin_object(integer, ir::Init::zero);
+          start_lifetime(*partial);
+          openmp_reduction_global_.emplace(reduction->item.global, *partial);
+        } else {
+          partial = openmp_scalar_slot(reduction->item.local, integer);
+        }
+        accumulator = openmp_capture(environment, index + static_cast<std::uint32_t>(lastprivate.size()), integer);
+        const ValueId arguments[] = {partial->ptr, accumulator->ptr};
+        call_fn(reduction->bind, integer, arguments, ImplicitObject::none, true);
+      }
+      if (taskloop) {
+        const auto controls = child(body, taskloop->control);
+        const auto loop = get<ast::OpenMpLoop>(child(controls, get<ast::OpenMpTaskloopControl>(controls).loop));
+        const auto wide = facts_.ptrdiff_type();
+        const auto induction = openmp_scalar_slot(loop.induction, integer);
+        const auto begin = load(openmp_task_slot(environment, 0, wide));
+        const auto end = load(openmp_task_slot(environment, 1, wide));
+        openmp_iterations(child(body, taskloop->body), induction, begin, end, int_constant(wide, 0));
+        if (!lastprivate.empty()) openmp_copy_taskloop_lastprivate(environment, index, lastprivate, loop.induction, end);
+      } else {
+        if (is<ast::OpenMpTaskFinalBody>(body)) body = child(body, get<ast::OpenMpTaskFinalBody>(body).body);
+        substmt(body);
+      }
+      if (live_ && partial) {
+        const ValueId values[] = {accumulator->ptr, load(*partial)};
+        const ir::Ty result[] = {vty(integer)};
+        const std::uint64_t update[] = {word(integer), std::to_underlying(ir::Rmw::add),
+                                        std::to_underlying(ir::MemOrder::relaxed)};
+        stateful(ir::Op::atomic__rmw, result, values, update, access_flags(accumulator->type));
+      }
+      if (live_) ret_(int_constant(integer, 0));
+      openmp_reduction_global_.reset();
+      return;
+    }
     if (is<ast::OpenMpParallel>(region)) {
       const auto parallel = get<ast::OpenMpParallel>(region);
       openmp_bind_shared(environment, parallel.shared, 0);
       openmp_bind_private(parallel.private_locals);
-      substmt(child(region, parallel.body));
+      auto index = static_cast<std::uint32_t>(in_.seqs.elements(parallel.shared).size());
+      for (const auto local : in_.seqs.elements(parallel.firstprivate_locals)) {
+        const auto type = in_.seqs.at(fn_.body.locals, local).type;
+        const auto object = begin_object(type, ir::Init::indeterminate);
+        store(object, load(openmp_capture(environment, index++, type)));
+        start_lifetime(object);
+        slots_[local] = object;
+      }
+      auto body = child(region, parallel.body);
+      if (is<ast::OpenMpParallelConditionBody>(body))
+        body = child(body, get<ast::OpenMpParallelConditionBody>(body).body);
+      substmt(body);
       if (live_) ret_(int_constant(integer, 0));
       return;
     }
     const auto directive = get<ast::OpenMpFor>(region);
-    const auto loop = get<ast::OpenMpLoop>(child(region, directive.loop));
+    const auto control = child(region, directive.loop);
+    const auto loop = get<ast::OpenMpLoop>(control);
+    const auto endpoints = get<ast::OpenMpLoopBounds>(child(control, loop.bounds));
     const auto rank = b_.param(block_, first + 1);
     const auto threads = b_.param(block_, first + 2);
-    const auto count = openmp_count(load(openmp_capture(environment, 0, integer)), loop);
+    const auto controls = openmp_capture(environment, 0, integer);
+    const auto initial = load(controls);
+    const auto bound = load(indexed_element(controls, int_constant(facts_.ptrdiff_type(), 1)));
+    const auto range = openmp_range(initial, bound, loop, endpoints.step);
     openmp_bind_shared(environment, directive.shared, 1);
     openmp_bind_private(directive.private_locals);
     std::optional<Place> reduction;
-    if (loop.has_reduction()) reduction = openmp_int_slot(loop.reduction);
-    const auto index = openmp_int_slot(loop.induction);
-    openmp_partition(child(region, directive.body), index, count, rank, threads, loop);
+    if (loop.has_reduction()) reduction = openmp_scalar_slot(loop.reduction, integer);
+    const auto index = openmp_scalar_slot(loop.induction, integer);
+    openmp_partition(child(region, directive.body), index, range, rank, threads, loop);
     ret_(reduction ? load(*reduction) : int_constant(integer, 0));
   }
 
@@ -2663,7 +3904,8 @@ class Gen {
   // increment block, which `continue` reaches. A variable the condition declares lives for one
   // iteration ([stmt.while]/2), through the increment ([stmt.for]/1): `break` and a false
   // condition end it, `continue` goes to the block that ends it.
-  void loop(At a, ast::Child init, ast::Child cond, ast::Child incr, ast::Child body, bool body_first) {
+  void loop(At a, ast::Child init, ast::Child cond, ast::Child incr, ast::Child body, bool body_first,
+            std::optional<Place> entered = std::nullopt) {
     push_scope();  // a for-init-statement's scope ([stmt.for])
     if (init.id != NodeId::none) stmt(child(a, init));
     bool decl = cond.id != NodeId::none && is<ast::CondDecl>(child(a, cond));
@@ -2686,6 +3928,7 @@ class Gen {
       br(body_b);
     }
     enter(body_b);
+    if (entered) store(*entered, int_constant(facts_.bool_type(), 1));
     loops_.push_back({next, exit, outer, scopes_.size()});
     substmt(child(a, body));
     loops_.pop_back();
@@ -2702,6 +3945,78 @@ class Gen {
     }
     if (decl) drop_scope();
     enter(exit);
+    pop_scope();
+  }
+
+  void openmp_simd(At a) {
+    const auto simd = get<ast::OpenMpSimd>(a);
+    const auto statement = child(a, simd.loop);
+    const auto control = get<ast::For>(statement);
+    if (simd.condition.id != NodeId::none)
+      full_expression([&] {
+        discard(child(a, simd.condition));
+        return 0;
+      });
+    const bool predeclared = simd.induction != ast::OpenMpSimd::no_induction;
+    if (!predeclared && simd.data.id == NodeId::none) {
+      stmt(statement);
+      return;
+    }
+    push_scope();
+    std::optional<Place> original_index, index;
+    if (predeclared) {
+      // Keep aliases of a predeclared index bound to its original storage until copy-out.
+      original_index = slots_[simd.induction];
+      if (!original_index) unsupported(a, "an OpenMP SIMD index without original storage");
+      index = openmp_scalar_slot(simd.induction, original_index->type);
+    }
+    std::vector<std::pair<std::uint32_t, std::optional<Place>>> originals;
+    std::vector<std::uint32_t> lastprivate;
+    std::optional<Place> original_reduction, partial;
+    auto reduction = ast::OpenMpLoop::no_reduction;
+    if (simd.data.id != NodeId::none) {
+      const auto data = get<ast::OpenMpSimdData>(child(a, simd.data));
+      for (const auto local : in_.seqs.elements(data.private_locals)) originals.emplace_back(local, slots_[local]);
+      openmp_bind_private(data.private_locals);
+      lastprivate = in_.seqs.elements(data.lastprivate_locals);
+      reduction = data.reduction;
+      if (reduction != ast::OpenMpLoop::no_reduction) {
+        original_reduction = slots_[reduction];
+        if (!original_reduction) unsupported(a, "an OpenMP SIMD reduction without original storage");
+        partial = begin_object(original_reduction->type, ir::Init::zero);
+        start_lifetime(*partial);
+        slots_[reduction] = partial;
+      }
+    }
+    std::optional<Place> entered;
+    if (simd.index == ast::OpenMpLastprivateIndex::nonempty || !lastprivate.empty() || partial) {
+      const auto type = facts_.bool_type();
+      entered = begin_object(type, ir::Init::indeterminate);
+      store(*entered, int_constant(type, 0));
+      start_lifetime(*entered);
+    }
+    loop(statement, control.init, control.condition, control.increment, control.body, false, entered);
+    if (simd.index == ast::OpenMpLastprivateIndex::including_empty) store(*original_index, load(*index));
+    if (entered) {
+      const auto copy = new_block();
+      const auto done = new_block();
+      cond_br(load(*entered), edge(copy), edge(done));
+      enter(copy);
+      if (simd.index == ast::OpenMpLastprivateIndex::nonempty) store(*original_index, load(*index));
+      for (const auto& [local, original] : originals) {
+        if (!std::ranges::binary_search(lastprivate, local)) continue;
+        if (!original) unsupported(a, "an OpenMP SIMD lastprivate item without original storage");
+        store(*original, load(*slots_[local]));
+      }
+      if (partial)
+        store(*original_reduction, arith(ast::BinaryOp::add, original_reduction->type,
+                                        load(*original_reduction), load(*partial)));
+      br(done);
+      enter(done);
+    }
+    for (const auto& [local, original] : originals) slots_[local] = original;
+    if (original_reduction) slots_[reduction] = original_reduction;
+    if (predeclared) slots_[simd.induction] = original_index;
     pop_scope();
   }
 
@@ -2814,6 +4129,7 @@ class Gen {
     ir::BlockId from;
     std::vector<std::uint32_t> path;
     std::vector<std::vector<Ending>> scopes;
+    std::vector<Try> tries;
     uint32_t loc;
   };
   LabelInfo& label_info(ast::NameId n) {
@@ -2821,12 +4137,13 @@ class Gen {
     if (fresh) it->second.block = new_block();
     return it->second;
   }
-  void jump_scopes(At a, std::span<const std::uint32_t> path, std::span<const std::vector<Ending>> scopes, const LabelInfo& l) {
+  void jump_scopes(At a, std::span<const std::uint32_t> path, CleanupStack scopes,
+                   std::span<const Try> tries, const LabelInfo& l) {
     std::size_t k = 0;
     while (k < path.size() && k < l.path.size() && path[k] == l.path[k]) ++k;
     for (std::size_t i = scopes.size(); i-- > 0;)
       for (std::size_t j = scopes[i].size(); j-- > (i < k ? l.scopes[i].size() : 0);)
-        if (!scopes[i][j].obligation) end_lifetime(scopes[i][j]);
+        if (!scopes[i][j].obligation) end_scope_object(scopes, {}, tries, i, j);
     for (std::size_t i = 0; i < l.scopes.size(); ++i)
       for (std::size_t j = i < k ? scopes[i].size() : 0; j < l.scopes[i].size(); ++j)
         if (!l.scopes[i][j].obligation) begin_bypassed(a, l.scopes[i][j]);
@@ -2835,13 +4152,13 @@ class Gen {
     auto g = get<ast::Goto>(a);
     LabelInfo& l = label_info(g.label);
     if (l.placed) {
-      jump_scopes(a, scope_ids_, scopes_, l);
+      jump_scopes(a, scope_ids_, scopes_, tries_, l);
       br(l.block, {}, ir::bit(ir::Flag::not_constexpr));  // a goto is never constant ([expr.const])
       return;
     }
     ir::BlockId from = new_block();
     br(from, {}, ir::bit(ir::Flag::not_constexpr));
-    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, loc_});
+    gotos_.push_back({a, g.label, from, scope_ids_, scopes_, tries_, loc_});
   }
   void label(At a) {
     auto s = get<ast::Label>(a);
@@ -2859,7 +4176,7 @@ class Gen {
       }
       enter(g->from);
       Position at(*this, g->loc);
-      jump_scopes(g->at, g->path, g->scopes, l);
+      jump_scopes(g->at, g->path, g->scopes, g->tries, l);
       br(l.block);
       g = gotos_.erase(g);
     }
@@ -2895,7 +4212,13 @@ class Gen {
     }
     const auto expr = info(a);
     if (expr.category == ast::ValueCategory::prvalue) {
-      if (class_prvalue(expr) && has_bit_cast_result(written)) {
+      if (is_wasm_pmf(expr.type)) {
+        (void)pmf_words(a);
+      } else if (is_wasm_pmd(expr.type)) {
+        (void)pmd_word(a);
+      } else if (is_complex(expr.type)) {
+        (void)complex_parts(a);
+      } else if (class_prvalue(expr) && has_bit_cast_result(written)) {
         materialize_value(written, written, expr.type, ast::EntityId::none, /*extended=*/0, /*select_class=*/true);
       } else {
         rvalue_or_void(a);
@@ -3127,6 +4450,10 @@ class Gen {
         case ast::BuiltinOp::ffsg:
         case ast::BuiltinOp::clrsbg:
           return bit_operation(b.op, child(a, args[0]), args.size() > 1 ? std::optional{child(a, args[1])} : std::nullopt);
+        case ast::BuiltinOp::bswap16:
+        case ast::BuiltinOp::bswap32:
+        case ast::BuiltinOp::bswap64:
+          return byte_swap(b.op, t, child(a, args[0]));
         case ast::BuiltinOp::ctz_gcc_zero:
         case ast::BuiltinOp::clz:
         case ast::BuiltinOp::clzll: {
@@ -3214,6 +4541,44 @@ class Gen {
           }
           return std::nullopt;
         }
+        case ast::BuiltinOp::wasm_memory_size: {
+          (void)rvalue(child(a, args[0]));
+          const ir::Ty result[] = {vty(t)};
+          return b_.result(stateful(ir::Op::wasm_memory_size, result, {}), 1);
+        }
+        case ast::BuiltinOp::wasm_memory_grow: {
+          (void)rvalue(child(a, args[0]));
+          const ValueId ops[] = {rvalue(child(a, args[1]))};
+          const ir::Ty result[] = {vty(t)};
+          return b_.result(stateful(ir::Op::wasm_memory_grow, result, ops), 1);
+        }
+        case ast::BuiltinOp::wasm_memory_copy: {
+          const ValueId dst = rvalue(child(a, args[0]));
+          const ValueId ops[] = {dst, rvalue(child(a, args[1])), rvalue(child(a, args[2]))};
+          stateful(ir::Op::wasm_memory_copy, {}, ops);
+          return dst;
+        }
+        case ast::BuiltinOp::wasm_memory_fill: {
+          const ValueId dst = rvalue(child(a, args[0]));
+          const ValueId ops[] = {dst, rvalue(child(a, args[1])), rvalue(child(a, args[2]))};
+          stateful(ir::Op::wasm_memory_fill, {}, ops);
+          return dst;
+        }
+        case ast::BuiltinOp::wasm_fp_sqrt:
+        case ast::BuiltinOp::wasm_fp_ceil:
+        case ast::BuiltinOp::wasm_fp_floor:
+        case ast::BuiltinOp::wasm_fp_trunc:
+        case ast::BuiltinOp::wasm_fp_nearest: {
+          const std::uint64_t sub =
+              b.op == ast::BuiltinOp::wasm_fp_sqrt    ? 0u
+              : b.op == ast::BuiltinOp::wasm_fp_ceil  ? 1u
+              : b.op == ast::BuiltinOp::wasm_fp_floor ? 2u
+              : b.op == ast::BuiltinOp::wasm_fp_trunc ? 3u
+                                                      : 4u;
+          return pure(ir::Op::wasm_fp_unary, t, {rvalue(child(a, args[0]))}, {sub});
+        }
+        case ast::BuiltinOp::wasm_fp_copysign:
+          return pure(ir::Op::wasm_fp_copysign, t, {rvalue(child(a, args[0])), rvalue(child(a, args[1]))});
         case ast::BuiltinOp::return_address:
         case ast::BuiltinOp::frame_address: {
           // Sema gave the level as an `unsigned int` literal.
@@ -3227,6 +4592,7 @@ class Gen {
         case ast::BuiltinOp::coro_resume:
         case ast::BuiltinOp::coro_destroy:
         case ast::BuiltinOp::coro_promise: return coroutine_builtin(b.op, t, a, args);
+        case ast::BuiltinOp::complex:
         case ast::BuiltinOp::trap:
         case ast::BuiltinOp::unreachable: std::unreachable();
       }
@@ -3260,6 +4626,17 @@ class Gen {
     const ast::QualType element = ast::without_cv(ty(object));
     if (operation.op == ast::AtomicOp::floating_update) {
       openmp_floating_update(operation, object, element, info(child(a, args[1])).type, values[0], values[1]);
+      return std::nullopt;
+    }
+    if (operation.op == ast::AtomicOp::integer_conditional_update) {
+      if (ir::Rmw(operation.update) == ir::Rmw::xchg) {
+        const ValueId operands[]{values[0], values[2], values[1]};
+        const ir::Ty results[]{vty(element), vty(facts_.bool_type())};
+        const std::uint64_t orders[]{word(element), operation.order, operation.failure_order};
+        stateful(ir::Op::atomic__cmpxchg, results, operands, orders, access_flags(object));
+      } else {
+        openmp_integer_extremum(operation, object, element, values[0], values[1]);
+      }
       return std::nullopt;
     }
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
@@ -3317,9 +4694,34 @@ class Gen {
         return as_element(pure(arithmetic, integer, {old, values[1]}));
       }
       case ast::AtomicOp::fence:
+      case ast::AtomicOp::integer_conditional_update:
       case ast::AtomicOp::floating_update: std::unreachable();
     }
     std::unreachable();
+  }
+
+  void openmp_integer_extremum(ast::AtomicCall operation, ast::QualType object, ast::QualType integer,
+                               ValueId address, ValueId operand) {
+    const auto flags = access_flags(object);
+    const ir::Ty load_results[]{vty(integer)};
+    const ValueId load_args[]{address};
+    const std::uint64_t access[]{word(integer), operation.failure_order};
+    const auto read = stateful(ir::Op::atomic__load, load_results, load_args, access, flags);
+    const auto retry = new_block({integer}), update = new_block(), done = new_block();
+    br(retry, {b_.result(read, 1)});
+    enter(retry);
+    const auto expected = b_.param(retry, 1);
+    const bool maximum = ir::Rmw(operation.update) == ir::Rmw::max;
+    const auto improves = pure(ir::Op::icmp, facts_.bool_type(), {maximum ? expected : operand, maximum ? operand : expected},
+                               {std::to_underlying(ir::Pred::slt)});
+    cond_br(improves, edge(update), edge(done));
+    enter(update);
+    const ir::Ty results[]{vty(integer), vty(facts_.bool_type())};
+    const ValueId args[]{address, expected, operand};
+    const std::uint64_t orders[]{word(integer), operation.order, operation.failure_order};
+    const auto cas = stateful(ir::Op::atomic__cmpxchg, results, args, orders, flags);
+    cond_br(b_.result(cas, 2), edge(done), edge(retry, {b_.result(cas, 1)}));
+    enter(done);
   }
 
   void openmp_floating_update(ast::AtomicCall operation, ast::QualType object, ast::QualType storage,
@@ -3534,6 +4936,32 @@ class Gen {
     }
   }
 
+  // `__builtin_bswap16`, `__builtin_bswap32` and `__builtin_bswap64`, lowered to pure L1
+  // integer shifts and masks so constant evaluation and all backends support them uniformly.
+  ValueId byte_swap(ast::BuiltinOp op, ast::QualType result, At operand) {
+    const ValueId v = rvalue(operand);
+    if (op == ast::BuiltinOp::bswap16) {
+      const ast::QualType u32 = ast::builtin(facts_.interners(), ast::Builtin::unsigned_int);
+      const ValueId x = pure(ir::Op::iconv, u32, {v});
+      const ValueId hi = pure(ir::Op::shl, u32, {pure(ir::Op::and_, u32, {x, int_constant(u32, 0x00ff)}), int_constant(u32, 8)});
+      const ValueId lo = pure(ir::Op::and_, u32, {pure(ir::Op::lshr, u32, {x, int_constant(u32, 8)}), int_constant(u32, 0x00ff)});
+      return pure(ir::Op::iconv, result, {pure(ir::Op::or_, u32, {hi, lo})});
+    }
+    if (op == ast::BuiltinOp::bswap32) {
+      const ValueId b0 = pure(ir::Op::shl, result, {pure(ir::Op::and_, result, {v, int_constant(result, 0x0000'00ff)}), int_constant(result, 24)});
+      const ValueId b1 = pure(ir::Op::shl, result, {pure(ir::Op::and_, result, {v, int_constant(result, 0x0000'ff00)}), int_constant(result, 8)});
+      const ValueId b2 = pure(ir::Op::and_, result, {pure(ir::Op::lshr, result, {v, int_constant(result, 8)}), int_constant(result, 0x0000'ff00)});
+      const ValueId b3 = pure(ir::Op::lshr, result, {v, int_constant(result, 24)});
+      return pure(ir::Op::or_, result, {pure(ir::Op::or_, result, {b0, b1}), pure(ir::Op::or_, result, {b2, b3})});
+    }
+    const auto mask = [&](ValueId z, std::int64_t m) { return pure(ir::Op::and_, result, {z, int_constant(result, m)}); };
+    const auto shl = [&](ValueId z, std::int64_t n) { return pure(ir::Op::shl, result, {z, int_constant(result, n)}); };
+    const auto shr = [&](ValueId z, std::int64_t n) { return pure(ir::Op::lshr, result, {z, int_constant(result, n)}); };
+    const ValueId x1 = pure(ir::Op::or_, result, {shl(mask(v, 0x00ff'00ff'00ff'00ff), 8), mask(shr(v, 8), 0x00ff'00ff'00ff'00ff)});
+    const ValueId x2 = pure(ir::Op::or_, result, {shl(mask(x1, 0x0000'ffff'0000'ffff), 16), mask(shr(x1, 16), 0x0000'ffff'0000'ffff)});
+    return pure(ir::Op::or_, result, {shl(x2, 32), shr(x2, 32)});
+  }
+
   // `__builtin_issignaling` of a binary128 value from `bits`, its encoding: as for binary64, with
   // the high 64 bits, of which the lowest is set when any of the low 64 bits is.
   ValueId binary128_signaling(ValueId bits) {
@@ -3609,7 +5037,8 @@ class Gen {
         const ast::Builtin same = rep.width == 8    ? ast::Builtin::unsigned_char
                                   : rep.width == 16 ? ast::Builtin::unsigned_short
                                   : rep.width == 32 ? ast::Builtin::unsigned_int
-                                                    : ast::Builtin::unsigned_long_long;
+                                  : rep.width == 64 ? ast::Builtin::unsigned_long_long
+                                                    : ast::Builtin::unsigned_int128;
         const ast::QualType bits = ast::builtin(facts_.interners(), same);
         value = arithmetic(type, bits, value);
         type = bits;
@@ -3633,6 +5062,12 @@ class Gen {
       const auto owner = facts_.class_entity(from_type);
       for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
         add_object(subobject(from, ir::Step::field, i, *field), *field);
+    } else if (is_wasm_pmf(from_type)) {
+      auto [pv, av] = pmf_words(operand);
+      add_field(pmf_ptr_word_type(), pv);
+      add_field(pmf_adj_word_type(), av);
+    } else if (is_wasm_pmd(from_type)) {
+      add_field(pmf_adj_word_type(), pmd_word(operand));
     } else {
       ValueId value = is_lvalue(operand) ? load_glvalue(operand, from_type) : rvalue(operand);
       ast::QualType type = from_type;
@@ -3649,7 +5084,7 @@ class Gen {
         type = byte;
       } else if (cls(from_type) == TypeClass::pointer) {
         // A pointer source is its address, which is never a constant ([bit.cast]/3).
-        const ast::QualType address = ast::builtin(facts_.interners(), ast::Builtin::unsigned_long_long);
+        const ast::QualType address = ast::builtin(facts_.interners(), facts_.target().size_type);
         value = pure(ir::Op::ptr_to_int, address, {value});
         type = address;
       }
@@ -3799,6 +5234,10 @@ class Gen {
         stateful(ir::Op::va_start, {}, cursor);
         return std::nullopt;
       case ast::VaOp::arg: {
+        if (cls(builtin.info.type) == TypeClass::record || is_complex(builtin.info.type)) {
+          ir::Ty result[] = {vty(facts_.pointer_to(builtin.info.type))};
+          return b_.result(stateful(ir::Op::va_arg, result, cursor, {}, ir::bit(ir::Flag::in_place)), 1);
+        }
         ir::Ty result[] = {vty(builtin.info.type)};
         return b_.result(stateful(ir::Op::va_arg, result, cursor), 1);
       }
@@ -3882,7 +5321,18 @@ class Gen {
       case ast::ConversionKind::pointer_to_integral: return pure(ir::Op::ptr_to_int, t, {rvalue(from)});
       case ast::ConversionKind::integral_to_pointer: return pure(ir::Op::int_to_ptr, t, {rvalue(from)});
       case ast::ConversionKind::reinterpret: return pure(ir::Op::ptr_reinterpret, t, {rvalue(from)}, {word(ty(t))});
-      case ast::ConversionKind::boolean: return pure(ir::Op::tobool, t, {rvalue(from)});
+      case ast::ConversionKind::real_to_complex: unsupported(a, "as a scalar");
+      case ast::ConversionKind::boolean:
+        if (is_wasm_pmf(info(from).type)) {
+          auto [pv, av] = pmf_words(from);
+          return pmf_nonnull(pv, av);
+        }
+        if (is_wasm_pmd(info(from).type)) {
+          const ValueId off = pmd_word(from);
+          return pure(ir::Op::icmp, t, {off, int_constant(pmf_adj_word_type(), -1)},
+                      {std::to_underlying(ir::Pred::ne)});
+        }
+        return pure(ir::Op::tobool, t, {rvalue(from)});
       case ast::ConversionKind::array_to_pointer: {
         Place arr = lvalue(from);
         ast::QualType elem = facts_.element(arr.type);
@@ -3961,6 +5411,13 @@ class Gen {
     ast::QualType t = u.info.type;
     At o = child(a, u.operand);
     switch (u.op) {
+      case ast::UnaryOp::real_part:
+      case ast::UnaryOp::imag_part:
+        if (is_complex(info(o).type)) {
+          auto [re, im] = complex_parts(o);
+          return u.op == ast::UnaryOp::real_part ? re : im;
+        }
+        return u.op == ast::UnaryOp::real_part ? rvalue(o) : zero(t);
       case ast::UnaryOp::plus: return rvalue(o);
       case ast::UnaryOp::minus: {
         ValueId v = rvalue(o);
@@ -4033,6 +5490,40 @@ class Gen {
   std::optional<ValueId> binary(At a) {
     auto bn = get<ast::Binary>(a);
     At l = child(a, bn.lhs), r = child(a, bn.rhs);
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_wasm_pmf(info(l).type) || is_wasm_pmf(info(r).type))) {
+      auto [ap, aa] = pmf_words(l);
+      auto [bp, ba] = pmf_words(r);
+      const ast::QualType bt = bn.info.type;
+      const ValueId a_nz = pmf_nonnull(ap, aa), b_nz = pmf_nonnull(bp, ba);
+      const ValueId one = int_constant(bt, 1);
+      const ValueId a_null = pure(ir::Op::xor_, bt, {a_nz, one});
+      const ValueId b_null = pure(ir::Op::xor_, bt, {b_nz, one});
+      const ValueId both_null = pure(ir::Op::and_, bt, {a_null, b_null});
+      const ValueId ptr_eq = pure(ir::Op::icmp, bt, {ap, bp}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId adj_eq = pure(ir::Op::icmp, bt, {aa, ba}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId both_eq = pure(ir::Op::and_, bt, {pure(ir::Op::and_, bt, {a_nz, b_nz}),
+                                                       pure(ir::Op::and_, bt, {ptr_eq, adj_eq})});
+      const ValueId eq_res = pure(ir::Op::or_, bt, {both_null, both_eq});
+      return bn.op == ast::BinaryOp::eq ? eq_res : pure(ir::Op::xor_, bt, {eq_res, one});
+    }
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_wasm_pmd(info(l).type) || is_wasm_pmd(info(r).type))) {
+      const ValueId a_off = pmd_word(l);
+      const ValueId b_off = pmd_word(r);
+      const ir::Pred p = bn.op == ast::BinaryOp::eq ? ir::Pred::eq : ir::Pred::ne;
+      return pure(ir::Op::icmp, bn.info.type, {a_off, b_off}, {std::to_underlying(p)});
+    }
+    if ((bn.op == ast::BinaryOp::eq || bn.op == ast::BinaryOp::ne) &&
+        (is_complex(info(l).type) || is_complex(info(r).type))) {
+      auto [ar, ai] = complex_parts(l);
+      auto [br, bi] = complex_parts(r);
+      const ast::QualType bt = bn.info.type;
+      const ValueId re_eq = pure(ir::Op::fcmp, bt, {ar, br}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId im_eq = pure(ir::Op::fcmp, bt, {ai, bi}, {std::to_underlying(ir::Pred::eq)});
+      const ValueId eq_res = pure(ir::Op::and_, bt, {re_eq, im_eq});
+      return bn.op == ast::BinaryOp::eq ? eq_res : pure(ir::Op::xor_, bt, {eq_res, int_constant(bt, 1)});
+    }
     ValueId x{}, y{};
     unsequenced(std::array{l, r}, [&](std::size_t i, At o) { (i ? y : x) = rvalue(o); });
     ast::QualType t = bn.info.type, ot = info(l).type;
@@ -4099,6 +5590,11 @@ class Gen {
     }
   }
 
+  struct EvaluatedCallArguments {
+    std::vector<ValueId> values;
+    std::uint32_t byval = 0;
+  };
+
   ValueId new_object(At a) {
     auto n = get<ast::NewObject>(a);
     At init = child(a, n.init);
@@ -4120,16 +5616,14 @@ class Gen {
     // program there, before a caller could observe the unreleased storage.
     const At allocation = child(a, n.allocation);
     // A placement deallocation function takes the storage and the new-placement's arguments,
-    // the values the allocation call received, each evaluated once ([expr.new]/28).
+    // the values the allocation call received, each evaluated once ([expr.new]/32).
+    // Argument objects stay alive until the full-expression or its unwind cleanup.
     const bool placement_release = n.placement && !n.reuses_storage && n.deallocation != ast::EntityId::none &&
                                    !fn_.thunk && recording();
-    std::vector<ValueId> placement_args;
+    EvaluatedCallArguments placement_args;
     ValueId storage;
     if (placement_release) {
       if (!is<ast::Call>(allocation)) unsupported(allocation, "as an allocation");
-      for (ast::Child written : ast_.children(get<ast::Call>(allocation).args))
-        if (argument_object(child(allocation, written)))
-          unsupported(child(allocation, written), "as a new-placement argument of class type whose release follows");
       Position here(*this, allocation.offset);
       storage = *call(allocation, std::nullopt, &placement_args);
     } else {
@@ -4165,10 +5659,10 @@ class Gen {
         const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
         const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
         allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
-      } else if (placement_release && placement_args.size() > 1) {
+      } else if (placement_release && placement_args.values.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
-        placement_args.front() = storage;
-        allocated.release(n.deallocation, placement_args);
+        placement_args.values.front() = storage;
+        allocated.release(n.deallocation, placement_args.values, placement_args.byval);
       }
       initialize({object, t}, init, zeroed);
     }
@@ -4236,14 +5730,19 @@ class Gen {
     const At bound = child(a, n.bound);
     const ast::QualType size_type = info(bound).type;
     const std::uint64_t element = in_.values.get<ast::VInt>(get<ast::Literal>(size_argument).value).bits.lo;
+    ValueId count_val{};
     ValueId bytes;
     if (is<ast::Literal>(bound) && in_.values.is<ast::VInt>(get<ast::Literal>(bound).value)) {
-      bytes = int_constant(size_type, std::int64_t(in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo * element));
+      const std::uint64_t n_elems = in_.values.get<ast::VInt>(get<ast::Literal>(bound).value).bits.lo;
+      count_val = int_constant(size_type, std::int64_t(n_elems));
+      bytes = int_constant(size_type, std::int64_t(n_elems * element));
     } else {
-      const ValueId count = rvalue(bound);
-      const ValueId most = int_constant(size_type, std::int64_t(~std::uint64_t{0} / element));
-      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count, most}, {std::to_underlying(ir::Pred::ule)});
-      const ValueId product = arith(ast::BinaryOp::mul, size_type, count, int_constant(size_type, std::int64_t(element)));
+      count_val = rvalue(bound);
+      const std::uint32_t w = facts_.integer(size_type).width;
+      const std::uint64_t size_max = w < 64 ? (std::uint64_t{1} << w) - 1 : ~std::uint64_t{0};
+      const ValueId most = int_constant(size_type, std::int64_t(size_max / element));
+      const ValueId fits = pure(ir::Op::icmp, facts_.bool_type(), {count_val, most}, {std::to_underlying(ir::Pred::ule)});
+      const ValueId product = arith(ast::BinaryOp::mul, size_type, count_val, int_constant(size_type, std::int64_t(element)));
       bytes = pure(ir::Op::select, size_type, {fits, product, int_constant(size_type, -1)});
     }
     std::vector<ValueId> args{bytes};
@@ -4260,13 +5759,31 @@ class Gen {
     // ([dcl.init.general]/9). The allocator returned the array address, or null from a
     // non-throwing allocation function, which leaves the elements uninitialized ([expr.new]/20).
     const At init = child(a, n.element_init);
+    const ValueId result = pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
     if (is<ast::ValueInit>(init)) {
-      if (may_throw) zero_bytes(storage, bytes, ir::Pred::ult, size_type);
-      else if_nonnull(storage, [&] { zero_bytes(storage, bytes, ir::Pred::ult, size_type); });
+      const ast::QualType elem_type = facts_.pointee(n.info.type);
+      auto init_storage = [&] {
+        zero_bytes(storage, bytes, ir::Pred::ult, size_type);
+        if (contains_wasm_pmd(elem_type)) {
+          const Place first{result, elem_type};
+          ir::BlockId head = new_block({size_type}), body = new_block(), done = new_block();
+          br(head, {int_constant(size_type, 0)});
+          enter(head);
+          const ValueId idx = b_.param(head, 1);
+          cond_br(pure(ir::Op::icmp, facts_.bool_type(), {idx, count_val}, {std::to_underlying(ir::Pred::ult)}),
+                  edge(body), edge(done));
+          enter(body);
+          zero_init_wasm_pmds(indexed_element(first, idx));
+          br(head, {arith(ast::BinaryOp::add, size_type, idx, int_constant(size_type, 1))});
+          enter(done);
+        }
+      };
+      if (may_throw) init_storage();
+      else if_nonnull(storage, init_storage);
     } else if (!is<ast::DefaultInit>(init)) {
       unsupported(a, "with this initializer");
     }
-    return pure(ir::Op::ptr_cast, n.info.type, {storage}, {word(ty(n.info.type))});
+    return result;
   }
 
   void if_nonnull(ValueId addr, auto&& body) {
@@ -4340,12 +5857,20 @@ class Gen {
   bool noexcept_function() { return !potentially_throwing_type(fn_.decl.type); }
   bool coroutine_function_ = false;
 
-  // While emitting the end of objects' lifetimes, normally or on an unwind edge, a throwing
-  // destructor would leave the others in an order no landing pad here expresses.
+  // A normal destructor can unwind to the earlier objects the closing level still owns.
+  // Without a cursor, this destruction has no model for that exceptional path yet.
   struct Cleaning {
     Gen& gen;
-    explicit Cleaning(Gen& g) : gen(g) { ++gen.cleaning_; }
-    ~Cleaning() { --gen.cleaning_; }
+    const NormalDestruction* previous;
+    bool unmodeled;
+    explicit Cleaning(Gen& g, const NormalDestruction* destruction = nullptr)
+        : gen(g), previous(std::exchange(g.normal_destruction_, destruction)), unmodeled(!destruction) {
+      gen.cleaning_ += unmodeled;
+    }
+    ~Cleaning() {
+      gen.cleaning_ -= unmodeled;
+      gen.normal_destruction_ = previous;
+    }
   };
   // Code whose partially built objects an exception would also have to destroy or release, and
   // that records no `Obligation` for them: a class array initialized element by element in a
@@ -4386,12 +5911,13 @@ class Gen {
       Ending e{place, destructor};
       record(std::move(e));
     }
-    // A call to `function`, which does not throw, with `args`.
-    void release(ast::EntityId function, std::span<const ValueId> args) {
+    // A call to `function`, which does not throw, with `args` and their by-value mask.
+    void release(ast::EntityId function, std::span<const ValueId> args, std::uint32_t byval = 0) {
       if (!gen.recording() || function == ast::EntityId::none) return;
       Ending e{};
       e.release = function;
       e.release_args.assign(args.begin(), args.end());
+      e.release_byval = byval;
       record(std::move(e));
     }
     // The storage `exc.alloc` gave an exception object, while the object is initialized
@@ -4419,16 +5945,20 @@ class Gen {
   // among them. Each object is recorded once its initialization has completed ([except.ctor]/2,
   // [class.temporary]).
   // From a try block's: the levels opened inside it (`Try`).
+  static void append_pending(std::vector<Ending>& out, CleanupStack stack, std::size_t from,
+                             std::optional<std::size_t> last_count = {}) {
+    for (std::size_t i = from; i < stack.size(); ++i) {
+      std::span<const Ending> level = stack[i];
+      if (last_count && i + 1 == stack.size()) level = level.first(*last_count);
+      for (const Ending& e : level)
+        if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
+          out.push_back(e);
+    }
+  }
   std::vector<Ending> pending_cleanups(std::size_t scopes = 0, std::size_t temps = 0) const {
     std::vector<Ending> out;
-    auto add = [&](const std::vector<std::vector<Ending>>& stack, std::size_t from) {
-      for (std::size_t i = from; i < stack.size(); ++i)
-        for (const Ending& e : stack[i])
-          if (e.destructor != ast::EntityId::none || e.release != ast::EntityId::none || e.free_exception || e.end_catch)
-            out.push_back(e);
-    };
-    add(scopes_, scopes);
-    add(temps_, temps);
+    append_pending(out, scopes_, scopes);
+    append_pending(out, temps_, temps);
     return out;
   }
   // Whether exceptional obligations are recorded: the frame has landing pads, or a try block's
@@ -4439,7 +5969,10 @@ class Gen {
   // objects, or nowhere when none is pending and the exception leaves the function.
   std::optional<ir::BlockId> unwind_destination(bool may_throw) {
     throws_ = throws_ || may_throw;
-    if (may_throw && !tries_.empty()) {
+    if (!may_throw) return std::nullopt;
+    if (in_unwind_cleanup_) return terminate_pad(/*match_all=*/true);
+    if (normal_destruction_) return destruction_unwind(*normal_destruction_);
+    if (!tries_.empty()) {
       const Try& t = tries_.back();
       if (handler_init_terminate_pad_ == t.dispatch) {
         // In particular, leave any temporary used as a constructor argument alive.
@@ -4453,7 +5986,7 @@ class Gen {
       handled_ = true;
       return landing_pad(pending_cleanups(t.scopes, t.temps), t.dispatch);
     }
-    if (!unwinding_ || !may_throw) return std::nullopt;
+    if (!unwinding_) return std::nullopt;
     if (cleaning_ || unmodeled_) {
       unwind_incomplete_ = true;
       return std::nullopt;
@@ -4461,6 +5994,40 @@ class Gen {
     const auto pending = pending_cleanups();
     if (pending.empty()) return std::nullopt;
     return landing_pad(pending, resume_pad());
+  }
+
+  std::optional<ir::BlockId> destruction_unwind(const NormalDestruction& destruction) {
+    const CleanupCursor& cursor = destruction.cursor;
+    const Try* target = nullptr;
+    for (const Try& t : cursor.tries | std::views::reverse) {
+      if (cursor.temporary ? cursor.temps.size() > t.temps : cursor.scopes.size() > t.scopes) {
+        target = &t;
+        break;
+      }
+    }
+    if (!target && !unwinding_) return std::nullopt;
+    if (cleaning_ || unmodeled_) {
+      if (target)
+        throw Unsupported{"an exception a handler catches here would need cleanup that landing pads do not express"};
+      unwind_incomplete_ = true;
+      return std::nullopt;
+    }
+    if (target) handled_ = true;
+    if (target && handler_init_terminate_pad_ == target->dispatch) return target->dispatch;
+    std::vector<Ending> pending;
+    // GCC destroys the abandoned result after the remaining objects. The draft destroys it
+    // first, following reverse order of construction ([except.ctor]/2).
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::gcc) pending.push_back(*abandoned_result_);
+    const std::optional<std::size_t> last = cursor.index;
+    append_pending(pending, cursor.scopes, target ? target->scopes : 0, cursor.temporary ? std::nullopt : last);
+    append_pending(pending, cursor.temps, target ? target->temps : 0, cursor.temporary ? last : std::nullopt);
+    if (!target && pending.empty() && destruction.subobjects.empty() && !abandoned_result_ && !completed_local_)
+      return std::nullopt;
+    if (destruction.storage) pending.push_back(*destruction.storage);
+    pending.insert(pending.end(), destruction.subobjects.begin(), destruction.subobjects.end());
+    if (abandoned_result_ && fn_.compatibility == ast::Compatibility::spec) pending.push_back(*abandoned_result_);
+    if (completed_local_) pending.push_back(*completed_local_);
+    return landing_pad(pending, target ? target->dispatch : resume_pad());
   }
 
   // A landing pad ends the newest pending object, then goes on to the pad of the rest, the last
@@ -4486,6 +6053,7 @@ class Gen {
     enter(pad);
     const ValueId exception = b_.param(pad, 1);
     const Ending& newest = pending.back();
+    const bool saved_unwind_cleanup = std::exchange(in_unwind_cleanup_, true);
     if (newest.free_exception) {
       const ValueId storage[] = {newest.place.ptr};
       stateful(ir::Op::exc__free, {}, storage);
@@ -4495,6 +6063,7 @@ class Gen {
       destroy(newest.place, newest.destructor);
     } else if (newest.conditional) if_nonnull(newest.place.ptr, [&] { end_lifetime(newest); });
     else end_lifetime(newest);
+    in_unwind_cleanup_ = saved_unwind_cleanup;
     br(rest, {exception});
     block_ = saved_block;
     state_ = saved_state;
@@ -4505,7 +6074,7 @@ class Gen {
   // Discharges a release obligation: a call that does not throw ([basic.stc.dynamic.deallocation],
   // Itanium C++ ABI §3.3.3), so it leaves the landing pad as a plain call.
   void release(const Ending& e) {
-    const std::uint64_t imms[] = {word(e.release), 0, 0, 0};
+    const std::uint64_t imms[] = {word(e.release), 0, e.release_byval, 0};
     stateful(ir::Op::call, {}, e.release_args, imms, ir::bit(ir::Flag::not_constexpr));
   }
   ir::BlockId resume_pad() {
@@ -4573,9 +6142,9 @@ class Gen {
   // A call to a named function ([expr.call]). The callee is not evaluated: naming a function has
   // no effect. Arguments are evaluated in order, which is one of the indeterminately sequenced
   // orders the clause allows.
-  // `evaluated`, if given, receives the argument values, without the callee or the result.
+  // `evaluated`, if given, receives the values and by-value mask of the written arguments.
   std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
-                              std::vector<ValueId>* evaluated = nullptr) {
+                              EvaluatedCallArguments* evaluated = nullptr) {
     auto c = get<ast::Call>(a);
     if (a.id == fn_.cleanup_call) {
       const auto normal = b_.add_block({});
@@ -4606,23 +6175,26 @@ class Gen {
     std::optional<ast::QualType> through;
     if (c.function == ast::EntityId::none) {
       At callee = child(a, c.callee);
+      At unwrapped = strip_parens(callee);
+      if (is<ast::OrderedBinary>(unwrapped)) {
+        const auto ob = get<ast::OrderedBinary>(unwrapped);
+        if ((ob.op == ast::OrderedOp::dot_star || ob.op == ast::OrderedOp::arrow_star) &&
+            is_wasm_pmf(info(child(unwrapped, ob.rhs)).type))
+          return pmf_call(a, c, unwrapped, into);
+      }
       through = facts_.pointee(info(callee).type);
       args.push_back(rvalue(callee));
     }
     if (into) args.push_back(*into);
     const std::size_t callee_slots = through ? 1 : 0;
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      // An argument object of class type: sema materialized it ([expr.call]/7).
-      if (argument_object(x)) {
-        const std::size_t index = args.size() - callee_slots;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-      }
-      args.push_back(argument(x));
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - callee_slots, byval));
+    if (evaluated) {
+      const auto hidden_result = into ? 1 : 0;
+      evaluated->values.assign(args.begin() + std::ptrdiff_t(callee_slots + hidden_result), args.end());
+      evaluated->byval = byval >> hidden_result;
     }
-    if (evaluated) evaluated->assign(args.begin() + std::ptrdiff_t(callee_slots + (into ? 1 : 0)), args.end());
     if (through) return call_pointer(*through, result_type(c.info), args, byval, into ? 1 : 0);
     if (c.builtin != ast::LibraryBuiltin::none) return library_builtin(a, c, args);
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::none, false, byval, into ? 1 : 0);
@@ -4775,14 +6347,12 @@ class Gen {
     std::vector<ValueId> args{load({slot, c.callee}), receiver};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      if (argument_object(x)) {
-        const std::size_t index = args.size() - 1;
-        if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
-        byval |= 1u << index;
-      }
-      args.push_back(argument(x));
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - 1, byval));
+    if (!into && facts_.returns_this(selection.function)) {
+      const ast::QualType void_ptr = facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_));
+      (void)call_pointer(facts_.pointee(c.callee), void_ptr, args, byval, 0);
+      return std::nullopt;
     }
     return call_pointer(facts_.pointee(c.callee), result_type(c.info), args, byval, into ? 2 : 0);
   }
@@ -4821,10 +6391,10 @@ class Gen {
       auto c = get<ast::AssignmentCall>(a);
       if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
       At rhs = child(a, c.rhs);
-      ValueId value = argument(rhs);
+      uint32_t byval = 0;
+      ValueId value = pass_argument(rhs, into ? 2 : 1, byval);
       std::vector<ValueId> args{rvalue(child(a, c.object))};
       if (into) args.push_back(*into);
-      const uint32_t byval = argument_object(rhs) ? 1u << args.size() : 0;
       args.push_back(value);
       return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
     }
@@ -4833,22 +6403,34 @@ class Gen {
     std::vector<ValueId> args{rvalue(child(a, c.object))};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(a, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
-    }
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size(), byval));
     return call_fn(c.function, result_type(c.info), args, ImplicitObject::member, false, byval, into ? 2 : 0);
   }
-  // A call whose result is a class object of its own, which a hidden argument names
+  // A call whose result is a class object (or Wasm member pointer) of its own, which a hidden argument names
   // ([stmt.return]); a call returning a reference to a class is a glvalue.
   bool class_prvalue(const ast::ExprInfo& i) {
-    return i.category == ast::ValueCategory::prvalue && cls(i.type) == TypeClass::record;
+    return i.category == ast::ValueCategory::prvalue && (cls(i.type) == TypeClass::record || is_wasm_mp(i.type));
   }
   // An argument object for a parameter of class type, which sema marks ([expr.call]/7).
   bool argument_object(At x) {
     x = strip_parens(x);
     return is<ast::Materialize>(x) && get<ast::Materialize>(x).extended == 2;
+  }
+  // Lower a single call argument, materializing by-value Wasm member-pointer / record arguments and setting `byval`.
+  ValueId pass_argument(At x, std::size_t index, uint32_t& byval) {
+    if (argument_object(x)) {
+      if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+      byval |= 1u << index;
+      return argument(x);
+    }
+    if ((is_wasm_mp(info(x).type) || (facts_.target().is_wasm() && cls(info(x).type) == TypeClass::record)) &&
+        !is_lvalue(x)) {
+      if (index >= 32) throw Unsupported{"a call with more than 32 arguments"};
+      byval |= 1u << index;
+      return materialize_value(x, x, info(x).type).ptr;
+    }
+    return argument(x);
   }
   At strip_parens(At a) {
     while (is<ast::Paren>(a)) a = child(a, get<ast::Paren>(a).operand);
@@ -4859,6 +6441,486 @@ class Gen {
     return i.category == ast::ValueCategory::prvalue ? i.type : facts_.pointer_to(i.type);
   }
   enum class ImplicitObject { none, member, constructor_or_destructor };
+
+  // WebAssembly pointer-to-member helpers:
+  // - PMF: `{ ptr: uintptr_t, adj: ptrdiff_t }` with virtual flag in `adj & 1` and `this` adjust in `adj >> 1`.
+  // - PMD: `ptrdiff_t` byte offset with `-1` for null.
+  bool is_member_fn_ptr(ast::QualType q) const {
+    const ast::QualType c = in_.types.canon(q);
+    return in_.types.is<ast::TMemberPtr>(c) &&
+           in_.types.is<ast::TFunction>(in_.types.canon(in_.types.get<ast::TMemberPtr>(c).member));
+  }
+  bool is_member_data_ptr(ast::QualType q) const {
+    const ast::QualType c = in_.types.canon(q);
+    return in_.types.is<ast::TMemberPtr>(c) &&
+           !in_.types.is<ast::TFunction>(in_.types.canon(in_.types.get<ast::TMemberPtr>(c).member));
+  }
+  bool is_complex(ast::QualType q) const { return in_.types.is<ast::TComplex>(in_.types.canon(q)); }
+  ast::QualType complex_elem(ast::QualType q) const { return in_.types.get<ast::TComplex>(in_.types.canon(q)).elem; }
+  bool is_wasm_pmf(ast::QualType q) const { return facts_.target().is_wasm() && is_member_fn_ptr(q); }
+  bool is_wasm_pmd(ast::QualType q) const { return facts_.target().is_wasm() && is_member_data_ptr(q); }
+  bool is_wasm_mp(ast::QualType q) const { return is_wasm_pmf(q) || is_wasm_pmd(q) || is_complex(q); }
+  bool contains_pmd_subobject(ast::QualType q, bool complete = true) {
+    if (is_member_data_ptr(q)) return true;
+    const TypeClass kind = cls(q);
+    if (kind == TypeClass::array)
+      return facts_.bound(q) > 0 && contains_pmd_subobject(facts_.element(q), true);
+    if (kind == TypeClass::record) {
+      const ast::EntityId owner = facts_.class_entity(q);
+      if (facts_.is_union(owner)) {
+        const auto first = facts_.field_type(owner, 0);
+        return first && !facts_.is_reference(*first) && contains_pmd_subobject(*first, true);
+      }
+      for (const ast::EntityId base : facts_.bases_of(owner)) {
+        if (facts_.virtual_base_index(owner, base).has_value()) continue;
+        const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
+        if (contains_pmd_subobject(base_type, false)) return true;
+      }
+      if (complete) {
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          if (contains_pmd_subobject(vbase_type, false)) return true;
+        }
+      }
+      for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+        if (!facts_.is_reference(*field) && contains_pmd_subobject(*field, true)) return true;
+    }
+    return false;
+  }
+  bool is_wasm_pmd_null_init(At x) {
+    if (is<ast::ValueInit>(x)) return true;
+    if (is<ast::InitList>(x)) {
+      const auto& list = get<ast::InitList>(x);
+      const auto elems = ast_.children(list.elems);
+      if (cls(list.info.type) == TypeClass::record && facts_.is_union(facts_.class_entity(list.info.type)) &&
+          elems.size() != 1)
+        return false;
+      for (ast::Child c : elems)
+        if (!is_wasm_pmd_null_init(child(x, c))) return false;
+      return true;
+    }
+    if (is<ast::Literal>(x)) {
+      const auto lit = get<ast::Literal>(x);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        return mp.field == ast::VMemberPtr::null_field && is_wasm_pmd(lit.info.type);
+      }
+    }
+    return false;
+  }
+  bool contains_wasm_pmd(ast::QualType q, bool complete = true) {
+    if constexpr (F::evaluating_constants) {
+      return false;
+    } else {
+      return facts_.target().is_wasm() && contains_pmd_subobject(q, complete);
+    }
+  }
+  // Itanium ABI / Wasm: a null pointer-to-data-member has representation -1, not 0.
+  // After all-zero byte initialization, store -1 into every PMD leaf subobject (recursing through
+  // non-union direct non-virtual bases as non-complete subobjects, all transitive virtual bases
+  // once from the enclosing complete object, non-reference fields and union first members as
+  // complete objects, and compact counted loops for arrays).
+  void zero_init_wasm_pmds(const Place& p, bool complete = true) {
+    if (!contains_wasm_pmd(p.type, complete)) return;
+    if (is_wasm_pmd(p.type)) {
+      store_pmd(p, int_constant(pmf_adj_word_type(), -1));
+      return;
+    }
+    const TypeClass kind = cls(p.type);
+    if (kind == TypeClass::array) {
+      const ast::QualType elem = facts_.element(p.type);
+      const Place first = subobject(p, ir::Step::elem, 0, elem);
+      for_array_indices(p.type, [&](ValueId index) {
+        zero_init_wasm_pmds(indexed_element(first, index), true);
+      });
+      return;
+    }
+    if (kind == TypeClass::record) {
+      const ast::EntityId owner = facts_.class_entity(p.type);
+      if (facts_.is_union(owner)) {
+        if (const auto first = facts_.field_type(owner, 0);
+            first && !facts_.is_reference(*first) && contains_wasm_pmd(*first, true))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, 0, *first), true);
+        return;
+      }
+      for (const ast::EntityId base : facts_.bases_of(owner)) {
+        if (facts_.virtual_base_index(owner, base).has_value()) continue;
+        const ast::QualType base_type = facts_.interners().intern_type(ast::TClass{base});
+        if (contains_wasm_pmd(base_type, false))
+          zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(base), base_type), false);
+      }
+      if (complete) {
+        for (const ast::EntityId vbase : facts_.virtual_bases_of(owner)) {
+          const ast::QualType vbase_type = facts_.interners().intern_type(ast::TClass{vbase});
+          if (contains_wasm_pmd(vbase_type, false))
+            zero_init_wasm_pmds(subobject(p, ir::Step::base, std::to_underlying(vbase), vbase_type), false);
+        }
+      }
+      for (uint32_t i = 0; const auto field = facts_.field_type(owner, i); ++i)
+        if (!facts_.is_reference(*field) && contains_wasm_pmd(*field, true))
+          zero_init_wasm_pmds(subobject(p, ir::Step::field, i, *field), true);
+    }
+  }
+  ast::QualType pmf_ptr_word_type() const { return ast::builtin(facts_.interners(), facts_.target().size_type); }
+  ast::QualType pmf_adj_word_type() const { return facts_.ptrdiff_type(); }
+
+  void store_complex(const Place& p, ValueId re_val, ValueId im_val) {
+    const ast::QualType elem = complex_elem(p.type);
+    const ast::QualType elem_ptr = facts_.pointer_to(elem);
+    const ValueId p0 = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+    const ir::Flags fl = access_flags(p.type);
+    store({p0, elem}, re_val, fl);
+    const ValueId p1 = pure(ir::Op::ptr_add, elem_ptr, {p0, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+    store({p1, elem}, im_val, fl);
+  }
+  std::pair<ValueId, ValueId> load_complex(const Place& p) {
+    const ast::QualType elem = complex_elem(p.type);
+    const ast::QualType elem_ptr = facts_.pointer_to(elem);
+    const ValueId p0 = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+    const ir::Flags fl = access_flags(p.type);
+    const ValueId re = load({p0, elem}, fl);
+    const ValueId p1 = pure(ir::Op::ptr_add, elem_ptr, {p0, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+    const ValueId im = load({p1, elem}, fl);
+    return {re, im};
+  }
+  std::pair<ValueId, ValueId> complex_parts(At e) {
+    if (is<ast::Paren>(e)) return complex_parts(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return complex_parts(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return complex_parts(arg); });
+    const ast::QualType cty = info(e).type;
+    const ast::QualType elem = complex_elem(cty);
+    if (is<ast::BuiltinCall>(e) && get<ast::BuiltinCall>(e).op == ast::BuiltinOp::complex) {
+      const auto args = ast_.children(get<ast::BuiltinCall>(e).args);
+      return {rvalue(child(e, args[0])), rvalue(child(e, args[1]))};
+    }
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::real_to_complex) return {rvalue(from), zero(elem)};
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_complex(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return complex_parts(from);
+    }
+    if (is<ast::Unary>(e)) {
+      const auto u = get<ast::Unary>(e);
+      auto [re, im] = complex_parts(child(e, u.operand));
+      if (u.op == ast::UnaryOp::minus) return {pure(ir::Op::fneg, elem, {re}), pure(ir::Op::fneg, elem, {im})};
+      return {re, im};
+    }
+    if (is<ast::Binary>(e)) {
+      const auto bn = get<ast::Binary>(e);
+      auto [ar, ai] = complex_parts(child(e, bn.lhs));
+      auto [br, bi] = complex_parts(child(e, bn.rhs));
+      switch (bn.op) {
+        case ast::BinaryOp::add:
+          return {pure(ir::Op::fadd, elem, {ar, br}), pure(ir::Op::fadd, elem, {ai, bi})};
+        case ast::BinaryOp::sub:
+          return {pure(ir::Op::fsub, elem, {ar, br}), pure(ir::Op::fsub, elem, {ai, bi})};
+        case ast::BinaryOp::mul: {
+          const ValueId ac = pure(ir::Op::fmul, elem, {ar, br});
+          const ValueId bd = pure(ir::Op::fmul, elem, {ai, bi});
+          const ValueId ad = pure(ir::Op::fmul, elem, {ar, bi});
+          const ValueId bc = pure(ir::Op::fmul, elem, {ai, br});
+          return {pure(ir::Op::fsub, elem, {ac, bd}), pure(ir::Op::fadd, elem, {ad, bc})};
+        }
+        case ast::BinaryOp::div: {
+          const ValueId cc = pure(ir::Op::fmul, elem, {br, br});
+          const ValueId dd = pure(ir::Op::fmul, elem, {bi, bi});
+          const ValueId denom = pure(ir::Op::fadd, elem, {cc, dd});
+          const ValueId ac = pure(ir::Op::fmul, elem, {ar, br});
+          const ValueId bd = pure(ir::Op::fmul, elem, {ai, bi});
+          const ValueId bc = pure(ir::Op::fmul, elem, {ai, br});
+          const ValueId ad = pure(ir::Op::fmul, elem, {ar, bi});
+          return {pure(ir::Op::fdiv, elem, {pure(ir::Op::fadd, elem, {ac, bd}), denom}),
+                  pure(ir::Op::fdiv, elem, {pure(ir::Op::fsub, elem, {bc, ad}), denom})};
+        }
+        default: break;
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e)) return {zero(elem), zero(elem)};
+    if (is_lvalue(e)) return load_complex(lvalue(e));
+    if (is<ast::VariadicBuiltin>(e)) {
+      ValueId src = *variadic_builtin(e);
+      return load_complex({src, cty});
+    }
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, cty);
+      return load_complex(tmp);
+    }
+    unsupported(e, "as a complex value");
+  }
+
+  void store_pmd(const Place& p, ValueId off_val) {
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ast::QualType slot_ptr_t = facts_.pointer_to(adj_t);
+    store({pure(ir::Op::ptr_cast, slot_ptr_t, {p.ptr}, {word(ty(slot_ptr_t))}), adj_t}, off_val, access_flags(p.type));
+  }
+  ValueId load_pmd(const Place& p) {
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ast::QualType slot_ptr_t = facts_.pointer_to(adj_t);
+    return load({pure(ir::Op::ptr_cast, slot_ptr_t, {p.ptr}, {word(ty(slot_ptr_t))}), adj_t}, access_flags(p.type));
+  }
+  ValueId pmd_word(At e) {
+    if (is<ast::Paren>(e)) return pmd_word(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return pmd_word(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return pmd_word(arg); });
+    const ast::QualType adj_t = pmf_adj_word_type();
+    if (is<ast::OrderedBinary>(e)) {
+      const auto ob = get<ast::OrderedBinary>(e);
+      if (ob.op == ast::OrderedOp::comma) {
+        discard(child(e, ob.lhs));
+        return pmd_word(child(e, ob.rhs));
+      }
+    }
+    if (is<ast::Literal>(e)) {
+      const auto lit = get<ast::Literal>(e);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        if (mp.field == ast::VMemberPtr::null_field) return int_constant(adj_t, -1);
+        const auto t_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(lit.info.type));
+        const ast::QualType cls_ptr = facts_.pointer_to(t_mp.cls);
+        const ast::QualType field_ptr = facts_.pointer_to(t_mp.member);
+        const ValueId null_cls = constant(cls_ptr, facts_.null_constant(cls_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::field, mp.field})};
+        const ValueId field_addr = pure(ir::Op::ptr_member, field_ptr, {null_cls}, {word(ty(t_mp.member)), path[0], path[1]});
+        ValueId off = pure(ir::Op::ptr_to_int, adj_t, {field_addr});
+        if (mp.adjustment != 0) off = pure(ir::Op::add, adj_t, {off, int_constant(adj_t, mp.adjustment)});
+        return off;
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e)) return int_constant(adj_t, -1);
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::null_pointer) {
+        if (is_nullptr(info(from).type)) discard(from);
+        return int_constant(adj_t, -1);
+      }
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_pmd(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return pmd_word(from);
+      if (c.conversion == ast::ConversionKind::base_to_derived) {
+        const ValueId v = pmd_word(from);
+        const auto dst_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(c.info.type));
+        const auto src_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(from).type));
+        const ast::QualType dst_ptr = facts_.pointer_to(dst_mp.cls);
+        const ast::QualType src_ptr = facts_.pointer_to(src_mp.cls);
+        const ValueId null_dst = constant(dst_ptr, facts_.null_constant(dst_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
+        const ValueId base_addr = pure(ir::Op::ptr_member, src_ptr, {null_dst}, {word(ty(src_mp.cls)), path[0], path[1]});
+        const ValueId delta = pure(ir::Op::ptr_to_int, adj_t, {base_addr});
+        const ValueId added = pure(ir::Op::add, adj_t, {v, delta});
+        const ValueId nonnull = pure(ir::Op::icmp, facts_.bool_type(), {v, int_constant(adj_t, -1)},
+                                     {std::to_underlying(ir::Pred::ne)});
+        return pure(ir::Op::select, adj_t, {nonnull, added, v});
+      }
+    }
+    if (is_lvalue(e)) return load_pmd(lvalue(e));
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, info(e).type);
+      return load_pmd(tmp);
+    }
+    unsupported(e, "as a pointer-to-data-member value");
+  }
+
+  void store_pmf(const Place& p, ValueId ptr_val, ValueId adj_val) {
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_t = facts_.pointer_to(byte);
+    const ast::QualType ptr_slot_t = facts_.pointer_to(ptr_t);
+    const ast::QualType adj_slot_t = facts_.pointer_to(adj_t);
+    store({pure(ir::Op::ptr_cast, ptr_slot_t, {p.ptr}, {word(ty(ptr_slot_t))}), ptr_t}, ptr_val);
+    const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {p.ptr}, {word(ty(bytes_t))});
+    const ValueId next = pure(ir::Op::ptr_add, bytes_t, {raw, int_constant(adj_t, facts_.target().pointer_size)},
+                              {word(ty(byte))});
+    store({pure(ir::Op::ptr_cast, adj_slot_t, {next}, {word(ty(adj_slot_t))}), adj_t}, adj_val);
+  }
+  std::pair<ValueId, ValueId> load_pmf(const Place& p) {
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_t = facts_.pointer_to(byte);
+    const ast::QualType ptr_slot_t = facts_.pointer_to(ptr_t);
+    const ast::QualType adj_slot_t = facts_.pointer_to(adj_t);
+    const ValueId pv = load({pure(ir::Op::ptr_cast, ptr_slot_t, {p.ptr}, {word(ty(ptr_slot_t))}), ptr_t});
+    const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {p.ptr}, {word(ty(bytes_t))});
+    const ValueId next = pure(ir::Op::ptr_add, bytes_t, {raw, int_constant(adj_t, facts_.target().pointer_size)},
+                              {word(ty(byte))});
+    const ValueId av = load({pure(ir::Op::ptr_cast, adj_slot_t, {next}, {word(ty(adj_slot_t))}), adj_t});
+    return {pv, av};
+  }
+  ValueId pmf_nonnull(ValueId ptr_val, ValueId adj_val) {
+    const ast::QualType bt = facts_.bool_type();
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    const ValueId p_nz = pure(ir::Op::icmp, bt, {ptr_val, int_constant(ptr_t, 0)}, {std::to_underlying(ir::Pred::ne)});
+    const ValueId v_bit = pure(ir::Op::and_, adj_t, {adj_val, int_constant(adj_t, 1)});
+    const ValueId v_nz = pure(ir::Op::icmp, bt, {v_bit, int_constant(adj_t, 0)}, {std::to_underlying(ir::Pred::ne)});
+    return pure(ir::Op::or_, bt, {p_nz, v_nz});
+  }
+  std::pair<ValueId, ValueId> pmf_words(At e) {
+    if (is<ast::Paren>(e)) return pmf_words(child(e, get<ast::Paren>(e).operand));
+    if (is<ast::DefaultArg>(e)) return pinned([&] { return pmf_words(child(e, get<ast::DefaultArg>(e).arg)); });
+    if (is<ast::DefaultSourceContext>(e))
+      return with_default_source(e, [&](At arg) { return pmf_words(arg); });
+    const ast::QualType ptr_t = pmf_ptr_word_type(), adj_t = pmf_adj_word_type();
+    if (is<ast::OrderedBinary>(e)) {
+      const auto ob = get<ast::OrderedBinary>(e);
+      if (ob.op == ast::OrderedOp::comma) {
+        discard(child(e, ob.lhs));
+        return pmf_words(child(e, ob.rhs));
+      }
+    }
+    if (is<ast::Conditional>(e)) {
+      const auto c = get<ast::Conditional>(e);
+      const ValueId cv = rvalue(child(e, c.condition));
+      const ir::BlockId then_b = new_block(), else_b = new_block();
+      cond_br(cv, edge(then_b), edge(else_b));
+      struct PmfArm {
+        ir::BlockId block = ir::BlockId(ir::none);
+        ValueId state = ValueId(ir::none);
+        std::optional<std::pair<ValueId, ValueId>> words;
+        std::vector<Ending> temporaries{};
+        bool reaches_join = false;
+      };
+      auto eval = [&](ir::BlockId entry, At arm_e) -> PmfArm {
+        enter(entry);
+        temps_.emplace_back();
+        std::optional<std::pair<ValueId, ValueId>> words;
+        if (cls(info(arm_e).type) == TypeClass::void_) {
+          discard(arm_e);
+          if (live_) {
+            emit(ir::Op::unreachable, {}, {});
+            live_ = false;
+          }
+        } else {
+          words = pmf_words(arm_e);
+        }
+        PmfArm arm{block_, state_, words, std::move(temps_.back()), live_};
+        temps_.pop_back();
+        if (!arm.reaches_join) arm.temporaries.clear();
+        if (!arm.temporaries.empty() && temps_.empty()) throw Unsupported{"a temporary outside a full-expression"};
+        return arm;
+      };
+      ++branches_;
+      PmfArm arms[] = {eval(then_b, child(e, c.then_)), eval(else_b, child(e, c.else_))};
+      --branches_;
+      std::vector<ir::Ty> parameters{ir::Ty::state(), vty(ptr_t), vty(adj_t)};
+      for (const auto& arm : arms)
+        for (const auto& temporary : arm.temporaries)
+          parameters.push_back(vty(facts_.pointer_to(temporary.place.type)));
+      const ir::BlockId join = b_.add_block(parameters);
+      for (const auto& arm : arms) {
+        if (!arm.reaches_join || !arm.words) continue;
+        block_ = arm.block;
+        state_ = arm.state;
+        ir::SuccRef next{join, {state_, arm.words->first, arm.words->second}};
+        for (const auto& source : arms)
+          for (const auto& temporary : source.temporaries)
+            next.args.push_back(&arm == &source ? temporary.place.ptr : zero(facts_.pointer_to(temporary.place.type)));
+        emit(ir::Op::br, {}, {}, {}, 0, std::span(&next, 1));
+      }
+      enter(join);
+      uint32_t index = 3;
+      for (auto& arm : arms)
+        for (auto& temporary : arm.temporaries) {
+          temporary.place.ptr = b_.param(join, index++);
+          temporary.conditional = true;
+          temps_.back().push_back(temporary);
+        }
+      return {b_.param(join, 1), b_.param(join, 2)};
+    }
+    if (is<ast::Literal>(e)) {
+      const auto lit = get<ast::Literal>(e);
+      if (in_.values.is<ast::VMemberPtr>(lit.value)) {
+        const auto& mp = in_.values.get<ast::VMemberPtr>(lit.value);
+        if (mp.function == ast::EntityId::none) return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+        if (mp.virtual_slot != ast::VMemberPtr::null_field) {
+          const std::int64_t byte_off = std::int64_t(mp.virtual_slot) * facts_.target().pointer_size;
+          return {int_constant(ptr_t, byte_off), int_constant(adj_t, (mp.adjustment << 1) | 1)};
+        }
+        const ast::QualType member_fn = in_.types.get<ast::TMemberPtr>(in_.types.canon(lit.info.type)).member;
+        const ValueId fn_ptr = pure(ir::Op::func_addr, facts_.pointer_to(member_fn), {}, {word(mp.function)});
+        return {pure(ir::Op::ptr_to_int, ptr_t, {fn_ptr}), int_constant(adj_t, mp.adjustment << 1)};
+      }
+    }
+    if (is<ast::ValueInit>(e) || is<ast::DefaultInit>(e))
+      return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+    if (is<ast::ImplicitConversion>(e)) {
+      const auto c = get<ast::ImplicitConversion>(e);
+      const At from = child(e, c.operand);
+      if (c.conversion == ast::ConversionKind::null_pointer) {
+        if (is_nullptr(info(from).type)) discard(from);
+        return {int_constant(ptr_t, 0), int_constant(adj_t, 0)};
+      }
+      if (c.conversion == ast::ConversionKind::lvalue_to_rvalue) return load_pmf(lvalue(from));
+      if (c.conversion == ast::ConversionKind::qualification) return pmf_words(from);
+      if (c.conversion == ast::ConversionKind::base_to_derived) {
+        auto [pv, av] = pmf_words(from);
+        const auto dst_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(c.info.type));
+        const auto src_mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(from).type));
+        const ast::QualType dst_ptr = facts_.pointer_to(dst_mp.cls);
+        const ast::QualType src_ptr = facts_.pointer_to(src_mp.cls);
+        const ValueId null_dst = constant(dst_ptr, facts_.null_constant(dst_ptr));
+        const std::uint64_t path[] = {1, ir::encode({ir::Step::base, std::to_underlying(c.function)})};
+        const ValueId base_addr = pure(ir::Op::ptr_member, src_ptr, {null_dst}, {word(ty(src_mp.cls)), path[0], path[1]});
+        const ValueId delta = pure(ir::Op::ptr_to_int, adj_t, {base_addr});
+        const ValueId shifted = pure(ir::Op::shl, adj_t, {delta, int_constant(adj_t, 1)});
+        const ValueId added = pure(ir::Op::add, adj_t, {av, shifted});
+        const ValueId nonnull = pmf_nonnull(pv, av);
+        return {pv, pure(ir::Op::select, adj_t, {nonnull, added, av})};
+      }
+    }
+    if (is_lvalue(e)) return load_pmf(lvalue(e));
+    if (is<ast::Call>(e) || member_call_expression(e)) {
+      Place tmp = materialize_value(e, e, info(e).type);
+      return load_pmf(tmp);
+    }
+    unsupported(e, "as a pointer-to-member-function value");
+  }
+  std::optional<ValueId> pmf_call(At a, const ast::Call& c, At access, std::optional<ValueId> into) {
+    const auto ob = get<ast::OrderedBinary>(access);
+    const At obj_expr = child(access, ob.lhs);
+    const At pmf_expr = child(access, ob.rhs);
+    const ValueId raw_obj = ob.op == ast::OrderedOp::arrow_star ? rvalue(obj_expr) : address(obj_expr);
+    auto [pmf_ptr, pmf_adj] = pmf_words(pmf_expr);
+    const auto mp = in_.types.get<ast::TMemberPtr>(in_.types.canon(info(pmf_expr).type));
+    const ast::QualType owner_ptr = facts_.pointer_to(mp.cls);
+    const auto mfn = in_.types.get<ast::TFunction>(in_.types.canon(mp.member));
+    std::vector<ast::QualType> fn_params{owner_ptr};
+    for (ast::QualType pt : in_.seqs.elements(mfn.params)) fn_params.push_back(pt);
+    const ast::QualType fn_ty = facts_.interners().intern_type(
+        ast::TFunction{mfn.ret, facts_.interners().intern_seq(std::span<const ast::QualType>(fn_params)),
+                       mfn.noexcept_, mfn.variadic, ast::Cv::none, ast::RefQual::none, mfn.linkage});
+    const ast::QualType fn_ptr_ty = facts_.pointer_to(fn_ty);
+    const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+    const ast::QualType bytes_ty = facts_.pointer_to(byte);
+    const ast::QualType adj_t = pmf_adj_word_type();
+    const ValueId this_delta = pure(ir::Op::ashr, adj_t, {pmf_adj, int_constant(adj_t, 1)});
+    const ValueId obj_bytes = pure(ir::Op::ptr_cast, bytes_ty, {raw_obj}, {word(ty(bytes_ty))});
+    const ValueId adj_bytes = pure(ir::Op::ptr_add, bytes_ty, {obj_bytes, this_delta}, {word(ty(byte))});
+    const ValueId adj_this = pure(ir::Op::ptr_cast, owner_ptr, {adj_bytes}, {word(ty(owner_ptr))});
+    const ValueId is_virt = pure(ir::Op::icmp, facts_.bool_type(),
+                                 {pure(ir::Op::and_, adj_t, {pmf_adj, int_constant(adj_t, 1)}), int_constant(adj_t, 0)},
+                                 {std::to_underlying(ir::Pred::ne)});
+    const ir::BlockId virt_b = new_block(), nonvirt_b = new_block(), call_b = new_block({fn_ptr_ty});
+    cond_br(is_virt, edge(virt_b), edge(nonvirt_b));
+    enter(virt_b);
+    const ast::QualType vptr_ty = facts_.pointer_to(bytes_ty);
+    const ValueId vptr = load({pure(ir::Op::ptr_cast, vptr_ty, {adj_bytes}, {word(ty(vptr_ty))}), bytes_ty});
+    const ValueId vslot = pure(ir::Op::ptr_add, bytes_ty, {vptr, pmf_ptr}, {word(ty(byte))});
+    const ast::QualType fn_slot_ty = facts_.pointer_to(fn_ptr_ty);
+    const ValueId vfn = load({pure(ir::Op::ptr_cast, fn_slot_ty, {vslot}, {word(ty(fn_slot_ty))}), fn_ptr_ty});
+    br(call_b, {vfn});
+    enter(nonvirt_b);
+    const ValueId nfn = pure(ir::Op::int_to_ptr, fn_ptr_ty, {pmf_ptr});
+    br(call_b, {nfn});
+    enter(call_b);
+    std::vector<ValueId> args{b_.param(call_b, 1), adj_this};
+    if (into) args.push_back(*into);
+    uint32_t byval = 0;
+    for (ast::Child arg : ast_.children(c.args))
+      args.push_back(pass_argument(child(a, arg), args.size() - 1, byval));
+    return call_pointer(fn_ty, result_type(c.info), args, byval, into ? 2 : 0);
+  }
 
   // A call to `f`. An implicit object argument precedes the parameters. The arguments following
   // the parameters match the ellipsis ([expr.call]/12), and sema has already promoted them.
@@ -4874,8 +6936,10 @@ class Gen {
       throw Unsupported{"a potentially throwing call in a class initializer selection"};
     std::vector<ir::Ty> results;
     if (args.size() > 32) throw Unsupported{"a call with more than 32 arguments"};
+    const bool abi_returns_this = !result_arg && facts_.returns_this(f);
     bool has_value = !void_ && !result_arg && cls(result) != TypeClass::void_;
     if (has_value) results.push_back(vty(result));
+    else if (abi_returns_this) results.push_back(vty(facts_.pointer_to(ast::builtin(facts_.interners(), ast::Builtin::void_))));
     std::size_t through_ellipsis = 0;
     std::size_t hidden = (object != ImplicitObject::none ? 1 : 0) + (result_arg ? 1 : 0);
     const auto named = facts_.ellipsis_after(f);
@@ -5003,7 +7067,7 @@ class Gen {
       // A function designator's address is the function's ([conv.func], [expr.unary.op]).
       if (cls(t) == TypeClass::function) return {pure(ir::Op::func_addr, ptr, {}, {word(d.entity)}), t};
       // A namespace-scope variable: its address is a constant of the entity ([basic.stc.static]).
-      return {pure(ir::Op::global, ptr, {}, {word(d.entity)}), t};
+      return global_place(d.entity, t);
     }
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
@@ -5017,6 +7081,15 @@ class Gen {
       auto u = get<ast::Unary>(a);
       At o = child(a, u.operand);
       if (u.op == ast::UnaryOp::deref) return {rvalue(o), t};
+      if ((u.op == ast::UnaryOp::real_part || u.op == ast::UnaryOp::imag_part) && is_complex(info(o).type)) {
+        Place p = lvalue(o);
+        const ast::QualType elem = complex_elem(p.type);
+        const ast::QualType elem_ptr = facts_.pointer_to(elem);
+        ValueId slot = pure(ir::Op::ptr_cast, elem_ptr, {p.ptr}, {word(ty(elem_ptr))});
+        if (u.op == ast::UnaryOp::imag_part)
+          slot = pure(ir::Op::ptr_add, elem_ptr, {slot, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
+        return {slot, t};
+      }
       if (u.op == ast::UnaryOp::pre_inc || u.op == ast::UnaryOp::pre_dec) {
         Place p = lvalue(o);
         store(p, step(p.type, load(p), u.op == ast::UnaryOp::pre_inc, info(o).bit_width));
@@ -5058,8 +7131,20 @@ class Gen {
         discard(child(a, o.lhs));
         return lvalue(child(a, o.rhs));
       }
-      if (o.op == ast::OrderedOp::dot_star || o.op == ast::OrderedOp::arrow_star)
+      if (o.op == ast::OrderedOp::dot_star || o.op == ast::OrderedOp::arrow_star) {
+        const At lhs_e = child(a, o.lhs), rhs_e = child(a, o.rhs);
+        if (is_wasm_pmd(info(rhs_e).type)) {
+          const ValueId base_ptr = o.op == ast::OrderedOp::arrow_star ? rvalue(lhs_e) : address(lhs_e);
+          const ValueId off = pmd_word(rhs_e);
+          const ast::QualType byte = ast::builtin(facts_.interners(), ast::Builtin::unsigned_char);
+          const ast::QualType bytes_t = facts_.pointer_to(byte);
+          const ValueId raw = pure(ir::Op::ptr_cast, bytes_t, {base_ptr}, {word(ty(bytes_t))});
+          const ValueId shifted = pure(ir::Op::ptr_add, bytes_t, {raw, off}, {word(ty(byte))});
+          const ast::QualType res_ptr = facts_.pointer_to(o.info.type);
+          return {pure(ir::Op::ptr_cast, res_ptr, {shifted}, {word(ty(res_ptr))}), o.info.type};
+        }
         unsupported(a, "with a pointer-to-member value");
+      }
     }
     unsupported(a, "as a glvalue");
   }
@@ -5071,6 +7156,24 @@ class Gen {
     auto s = get<ast::Assign>(a);
     // An array is assigned as a whole only in a defaulted or implicit assignment operator's definition.
     if (cls(s.info.type) == TypeClass::record || s.op == ast::AssignOp::trivial_class_copy) return assign_class(a);
+    if (is_wasm_pmf(s.info.type) && s.op == ast::AssignOp::assign) {
+      auto [pv, av] = pmf_words(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_pmf(p, pv, av);
+      return p;
+    }
+    if (is_wasm_pmd(s.info.type) && s.op == ast::AssignOp::assign) {
+      const ValueId off = pmd_word(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_pmd(p, off);
+      return p;
+    }
+    if (is_complex(s.info.type) && s.op == ast::AssignOp::assign) {
+      auto [re, im] = complex_parts(child(a, s.rhs));
+      Place p = lvalue(child(a, s.lhs));
+      store_complex(p, re, im);
+      return p;
+    }
     ValueId v = rvalue(child(a, s.rhs));
     At rhs = child(a, s.rhs);
     Place p = lvalue(child(a, s.lhs));
@@ -5120,10 +7223,14 @@ class Gen {
     // A call's result is an object of its own, the temporary it initializes ([stmt.return]).
     if (is_lvalue(rhs)) {
       src = lvalue(rhs);
-    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs)) {
+    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || selects_class_initializer(rhs)) {
       bool zeroed = value_initializes(rhs);
       temp = begin_object(t, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
-      initialize(*temp, rhs, zeroed);
+      {
+        const bool selection = selects_class_initializer(rhs);
+        SelectionGuard guard(*this, selection, true);
+        initialize(*temp, rhs, zeroed, selection);
+      }
       ValueId ops[] = {temp->ptr};
       std::uint64_t imms[] = {word(ty(t))};
       stateful(ir::Op::obj__begin, {}, ops, imms);
@@ -5162,6 +7269,7 @@ class Gen {
   std::map<ast::NameId, LabelInfo> labels_;
   std::vector<PendingGoto> gotos_;                 // before their labels
   std::vector<std::optional<Place>> slots_;  // by local index
+  std::optional<std::pair<ast::EntityId, Place>> openmp_reduction_global_;
   const std::set<uint32_t>* planned_bypasses_;
   ConstantByteCapture* capture_;
   std::set<uint32_t> bypassed_locals_;       // discovered from scope transitions during first emission
@@ -5184,6 +7292,8 @@ class Gen {
   std::optional<Coroutine> coroutine_;
   std::vector<std::vector<Ending>> temps_;   // the open full-expressions' temporaries
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
+  std::optional<Ending> abandoned_result_;  // a completed result while its return still cleans up
+  std::optional<Ending> completed_local_;    // completed just before its initializer's temporary cleanup
   std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
   bool selecting_initializer_ = false;      // class initializer selection and its cleanup
@@ -5195,19 +7305,17 @@ class Gen {
     return selecting_initializer_ && fn_.exceptions_enabled && (fn_.hosted_catch || fn_.cleanup_call != ast::NodeId::none);
   }
   bool selecting_return_ = false;           // a return selection requires checked class copies
+  bool in_static_init_ = false;              // evaluating a static or namespace-scope dynamic initializer
   bool in_aggregate_default_ = false;        // evaluating a selected default member initializer
   bool unwinding_ = false;                   // calls may unwind to landing pads (FunctionInput)
   bool catching_ = false;                    // try blocks get handlers (`FunctionInput::catches`)
   bool handled_ = false;                     // and a call or throw unwinds to one
-  // An open try block: its handler's block, and the scope and temporary levels opened inside it.
-  struct Try {
-    ir::BlockId dispatch;
-    std::size_t scopes = 0, temps = 0;
-  };
   std::vector<Try> tries_;
   bool throws_ = false;                      // FunctionIr::throws
   bool unwind_incomplete_ = false;           // and something the pads cannot express may throw
   int cleaning_ = 0;                         // ending objects' lifetimes (`Cleaning`)
+  const NormalDestruction* normal_destruction_ = nullptr;
+  bool in_unwind_cleanup_ = false;
   int unmodeled_ = 0;                        // building objects the stacks do not record (`Unmodeled`)
   std::uint32_t obligations_ = 0;            // the last `Obligation` entry's id
   std::map<std::vector<PadKey>, ir::BlockId> pads_;

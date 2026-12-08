@@ -189,11 +189,17 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   if (t.operating_system == ast::OperatingSystem::linux_) {
     for (std::string_view macro : {"__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__"})
       def(macro, 1);
-    // GCC 16 and Clang 23 define it for C++ on Linux, hosted or not, and glibc declares the GNU
-    // and C23 names libycxx's <cstdlib> uses (strfromd) only under it (#1914). Every -fcompat
-    // mode: the name is reserved ([lex.name]), so the draft leaves it to the implementation.
+  }
+  if (t.operating_system == ast::OperatingSystem::wasi) {
+    def("__wasi__", 1);
+    def("__wasip1__", 1);
+  }
+  if (t.operating_system == ast::OperatingSystem::linux_ || t.object_format == ast::ObjectFormat::wasm) {
+    // GCC 16 and Clang 23 define _GNU_SOURCE for C++ on Linux and WebAssembly, hosted or not
+    // (#1914, #2549). Every -fcompat mode: the name is reserved ([lex.name]).
     def("_GNU_SOURCE", 1);
   }
+  if (t.no_math_errno) def("__NO_MATH_ERRNO__", 1);
   def("__USER_LABEL_PREFIX__", t.object_format == ast::ObjectFormat::macho ? "_" : "");
   if (t.architecture == ast::Architecture::aarch64) {
     def("__aarch64__", 1);
@@ -204,6 +210,30 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   }
   if (t.architecture == ast::Architecture::x86_64) {
     for (std::string_view macro : {"__amd64", "__amd64__", "__x86_64", "__x86_64__"}) def(macro, 1);
+  }
+  if (t.architecture == ast::Architecture::wasm32 || t.architecture == ast::Architecture::wasm64) {
+    def("__wasm", 1);
+    def("__wasm__", 1);
+    if (t.architecture == ast::Architecture::wasm32) {
+      def("__wasm32", 1);
+      def("__wasm32__", 1);
+    } else {
+      def("__wasm64", 1);
+      def("__wasm64__", 1);
+    }
+    for (std::string_view macro : {"__wasm_bulk_memory__", "__wasm_bulk_memory_opt__", "__wasm_multivalue__",
+                                   "__wasm_mutable_globals__", "__wasm_nontrapping_fptoint__",
+                                   "__wasm_reference_types__", "__wasm_sign_ext__"})
+      def(macro, 1);
+    def("__FLOAT128__", 1);
+    def("__BITINT_MAXWIDTH__", 128);
+    for (std::string_view macro : {"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+                                   "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8"})
+      def(macro, 1);
+  }
+  if (t.pointer_size == 4 && t[Builtin::int_].size == 4 && t[Builtin::long_].size == 4) {
+    def("_ILP32", 1);
+    def("__ILP32__", 1);
   }
   if (t.pointer_size == 8 && t[Builtin::long_].size == 8) {
     def("_LP64", 1);
@@ -378,8 +408,8 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__PIC__", level);
     def("__pic__", level);
   }
-  def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", 2 * t.pointer_size));
-  def("__STDCPP_THREADS__", 1);
+  def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", t.default_new_alignment));
+  if (t.threads) def("__STDCPP_THREADS__", 1);
   // [cpp.predefined]/2: advertise the extended types the compiler and target support.
   if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
     def("__STDCPP_FLOAT32_T__", 1);

@@ -348,9 +348,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
           if (const auto policy = policy_alias(world, annotation.type); policy && policy->active)
-            r.policy_aliases.push_back({*policy, location});
+            r.policy_aliases.push_back({*policy, location, annotation.width});
           else if (is_policy_annotation(world, annotation.type))
-            r.policy_annotations.push_back({decls[i].entity, decls[i].type, annotation.type, annotation.value, location});
+            r.policy_annotations.push_back({decls[i].entity, decls[i].type, annotation.type, annotation.value,
+                                            location, annotation.width});
         }
       }
       if (const ast::BodySema* body = program.analysed_body(k); body && body->tree != ast::NodeId::none && it.has_body())
@@ -600,7 +601,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
   const bool traceable = cache && region.possibly_packed.empty() && !region.first_visibility_pragma &&
-                         !region.has_clang_attribute_pragma;
+                         !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
+                         index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())
                              .bytes(unit_source.cwd).fp(unit_source.config.fingerprint()).finish();
   GroupFacts facts(*index, items, region);

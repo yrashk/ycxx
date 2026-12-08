@@ -1,0 +1,32 @@
+# Named module units
+
+The front end and project discovery share a parser for directives marked in phase 4. The
+front end uses item boundaries to check the declaration's position and identify the module
+purview. The project graph retains source sites for inspection and continues to resolve
+configured providers independently of semantic analysis.
+
+The first native slice covers interfaces and partitions that require no imports. An
+ordinary namespace function or object attached to a named module carries that module in
+its semantic identity. A partition's entities use the containing module's name. Linkage
+specifications preserve global module attachment. Internal-linkage declarations stay
+translation-unit-local. GCC and Clang use the same `W` name components for module-owned
+namespace functions and objects.
+
+An import-free unit with no dynamic initialization emits an empty initializer. In the
+GCC 16.2 and Clang 23.1 object probes, the initializer for `sample.core:one.two` is
+`_ZGIW6sampleW4coreWP3oneW3two`. The first partition component starts with `WP`. Later
+components use `W`. Ordinary declarations within the partition use only `W6sampleW4core`.
+
+An implementation unit without a partition needs the implicit import of its primary
+interface. Import resolution and the interface value consumed by semantic lookup are
+tracked in [#319](https://github.com/yrashk/ycxx/issues/319). As described in
+[the query-engine design](query-engine.md#b10-textual-inclusion-modules-odr), a named
+interface has its own preprocessing configuration and declarations. An importer depends
+on the configured provider and its interface value. Header units and their macro deltas
+are covered by [#320](https://github.com/yrashk/ycxx/issues/320).
+
+For project builds, `ModuleProviders` supplies the configured translation-unit IDs and
+resolved edges. `ModuleProviderReport` adds physical source sites for diagnostics and
+inspection. The IDs in `ycxx show --format=json` are local to the report. The configured
+provider fixture under `examples/project-build/module-providers` exercises conditional
+providers and a diamond.
