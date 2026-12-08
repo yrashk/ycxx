@@ -12,6 +12,19 @@ import :unicode;
 
 export namespace ycxx::lex {
 
+// The selected source standard determines the language. Linkage remains a property of a
+// declaration, and target and compatibility choices remain independent TU inputs.
+enum class SourceLanguage : u8 { cxx, c };
+enum class SourceStandard : u8 { cxx26 = 0, c23 = 1 };
+
+constexpr SourceLanguage source_language(SourceStandard standard) {
+  switch (standard) {
+    case SourceStandard::cxx26: return SourceLanguage::cxx;
+    case SourceStandard::c23: return SourceLanguage::c;
+  }
+  std::unreachable();
+}
+
 // Where bytes were removed: a position `pos` at or after `at` in the shorter text is `pos + shift`
 // in the longer text, up to the next gap.
 struct Gap {

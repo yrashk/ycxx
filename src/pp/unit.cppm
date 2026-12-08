@@ -35,7 +35,7 @@ class Session {
 public:
   explicit Session(Host& host, Config cfg = {})
       : files(host), build_time(now()), config(std::move(cfg)), config_fp(config.fingerprint()) {
-    files.proposals = config.proposals;
+    files.proposals = config.source_proposals();
   }
   Session(const Session&) = delete;
 
@@ -122,6 +122,19 @@ public:
 
   Tree run(FileId main, std::string_view presumed) {
     Tree t;
+    // Until C23 preprocessing is implemented (#3418), reject embedded C requests before
+    // emitting builtins or preprocessing any input with C++ rules.
+    if (lex::source_language(s_->config.standard) == lex::SourceLanguage::c) {
+      auto rejected = std::make_shared<FileRegion>();
+      rejected->file = main;
+      rejected->presumed = s_->spellings.name(presumed);
+      rejected->files.push_back(main);
+      rejected->file_names.push_back(rejected->presumed);
+      rejected->diags.emplace_back().kind = lex::LexDiag::unavailable_c23;
+      rejected->fatal = true;
+      t.main = std::move(rejected);
+      return t;
+    }
     FileId b = s_->files.id("<built-in>");
     s_->files.set_content(b, s_->builtin_text());
     t.builtins = enter_root(b, "<built-in>", t.builtins_bindings);
