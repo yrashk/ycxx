@@ -278,6 +278,7 @@ struct PlanningError {
   std::optional<InvalidCheckConfiguration> check_configuration{};
   std::optional<InvalidRuleFieldName> rule_field_encoding{};
   std::optional<diagnostics::Message> diagnostic{};
+  std::optional<SourceRange> diagnostic_range{};
 };
 
 struct WatchObservations {
@@ -968,7 +969,7 @@ class Planner {
       return std::move(plan_);
     }
     if (kind != Primitive::executable && !(inspection_ && kind == Primitive::library))
-      fail(root.location, "build requires a cpp.executable target");
+      reject_root_kind(*declarations_.find(target)->second, kind);
     CxxTraversal traversal{plan_.sources, true};
     const auto& native = cxx_target(root, kind, traversal);
     if (kind == Primitive::executable && plan_.sources.empty()) fail(root.location, "build has no C++ source files");
@@ -1241,6 +1242,38 @@ class Planner {
       if (declaration.kind == "cpp.host_executable") return Primitive::host_executable;
     }
     return Primitive::unknown;
+  }
+
+  [[noreturn]] void reject_root_kind(const TargetDecl& declaration, Primitive kind) const {
+    auto rule = std::format("uses rule '{}'", declaration.kind);
+    auto help = inspection_ ? "run 'ycxx show --targets' to choose an inspectable target"
+                            : "run 'ycxx show --targets' to choose an executable target";
+    auto guide = "https://ycxx.org/guides/projects/#build-a-workspace";
+    if (kind == Primitive::host_executable) {
+      rule = "is a host executable";
+      help = "use this host executable as a generator input, or select an application target to build";
+      guide = "https://ycxx.org/guides/projects/#generators-and-host-tools";
+    } else if (kind == Primitive::library) {
+      rule = "is a library";
+      help = "build an executable target that lists this library in 'deps'";
+    } else if (kind == Primitive::unknown) {
+      rule = std::format("uses unrecognized rule '{}'", declaration.kind);
+      help = "check the rule name and import its package in 'build.ycxx'";
+    }
+
+    const auto at = declaration.location;
+    const auto operation = inspection_ ? "inspected" : "built";
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = diagnostics::display_diagnostic_text(
+            std::format("target '{}' {} and cannot be {} directly", declaration.name, rule, operation)),
+        .where = std::format("build.ycxx:{}:{}", at.line, at.column),
+        .code = "build.target_kind",
+        .help = help,
+        .documentation_url = guide};
+    throw PlanningError{.message = std::format("{}: {}", message.where, message.text),
+                        .diagnostic = std::move(message),
+                        .diagnostic_range = SourceRange{at, at.offset, at.offset + declaration.kind.size()}};
   }
 
   [[noreturn]] void missing_target(std::string_view name, SourceLocation at, std::optional<SourceRange> reference) {
@@ -2212,7 +2245,16 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
                             std::string_view snapshot) {
   if (!diagnostic) return;
   if (error.diagnostic) {
-    *diagnostic = error.diagnostic;
+    auto message = *error.diagnostic;
+    if (error.diagnostic_range && error.diagnostic_range->end <= snapshot.size() &&
+        std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(error.diagnostic_range->first);
+      message.source = source.range(*error.diagnostic_range);
+      const auto first = message.source->first;
+      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+    }
+    *diagnostic = std::move(message);
     return;
   }
   const auto place_in_manifest = [&](diagnostics::Message& message, SourceLocation at,
