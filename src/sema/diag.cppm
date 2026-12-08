@@ -93,6 +93,25 @@ enum class Diag : std::uint32_t {
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
+  module_declaration_position [[=message{Severity::error, "a module declaration must start the translation unit or follow its global module fragment"}]],
+  module_repeated_declaration [[=message{Severity::error, "a translation unit can contain only one module declaration"}]],
+  module_fragment_position [[=message{Severity::error, "a global module fragment must start a module unit"}]],
+  module_global_text_gcc [[=message{Severity::warning, "global module fragment declarations should come from an included file", lex::Warning::global_module}]],
+  module_import_unsupported [[=message{Severity::error, "loading named module '{0:n}' is not supported yet"}]],
+  module_import_position [[=message{Severity::error, "a module import must appear at global namespace scope and precede other module declarations"}]],
+  module_partition_import_position [[=message{Severity::error, "a partition import must follow a named module declaration"}]],
+  module_self_import [[=message{Severity::error, "a module unit cannot import its own primary interface by name"}]],
+  module_implicit_import_unsupported [[=message{Severity::error, "a module implementation unit requires loading the primary interface of '{0:n}'"}]],
+  module_private_fragment_unsupported [[=message{Severity::error, "private module fragments are not supported yet"}]],
+  module_export_position [[=message{Severity::error, "an export declaration must appear at namespace scope in a module interface purview"}]],
+  module_export_nested [[=message{Severity::error, "an export declaration cannot appear in another export declaration"}]],
+  module_export_internal [[=message{Severity::error, "an export declaration cannot introduce a name with internal linkage"}]],
+  module_export_redeclaration [[=message{Severity::error, "cannot export '{0:n}' after a declaration with module linkage"}]],
+  module_export_after_unexported [[=message{Severity::error, "cannot export '{0:n}' after a non-exported declaration"}]],
+  module_export_using_linkage [[=message{Severity::error, "an exported using-declaration names '{0:n}' without external linkage"}]],
+  module_attachment_conflict [[=message{Severity::error, "declaration of '{0:n}' has different module attachment from its previous declaration"}]],
+  module_declaration_kind_unsupported [[=message{Severity::error, "this kind of declaration in a named module is not supported yet"}]],
+  module_main [[=message{Severity::error, "'main' cannot be attached to a named module"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
   openmp_standalone_substatement [[=message{Severity::error, "a standalone OpenMP directive cannot be an immediate substatement"}]],
   openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, order(concurrent), data sharing, num_threads, or integer reduction(+:variable)"}]],
@@ -825,6 +844,25 @@ enum class Diag : std::uint32_t {
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::module_declaration_position: return {"module.declaration_position", "module.unit"};
+    case Diag::module_repeated_declaration: return {"module.repeated_declaration", "module.unit"};
+    case Diag::module_fragment_position: return {"module.fragment_position", "module.global.frag"};
+    case Diag::module_global_text_gcc: return {"pp.global_module_text", "cpp.pre"};
+    case Diag::module_import_unsupported: return {"module.import_unsupported", "module.import"};
+    case Diag::module_import_position: return {"module.import_position", "module.import"};
+    case Diag::module_partition_import_position: return {"module.partition_import_position", "module.import"};
+    case Diag::module_self_import: return {"module.self_import", "module.import"};
+    case Diag::module_implicit_import_unsupported: return {"module.implicit_import_unsupported", "module.unit"};
+    case Diag::module_private_fragment_unsupported: return {"module.private_fragment_unsupported", "module.private.frag"};
+    case Diag::module_export_position: return {"module.export_position", "module.interface"};
+    case Diag::module_export_nested: return {"module.nested_export", "module.interface"};
+    case Diag::module_export_internal: return {"module.export_internal", "module.interface"};
+    case Diag::module_export_redeclaration: return {"module.export_redeclaration", "module.interface"};
+    case Diag::module_export_after_unexported: return {"module.export_after_unexported", "module.interface"};
+    case Diag::module_export_using_linkage: return {"module.export_using_linkage", "module.interface"};
+    case Diag::module_attachment_conflict: return {"module.attachment_conflict", "basic.link"};
+    case Diag::module_declaration_kind_unsupported: return {"module.declaration_kind_unsupported", "module.unit"};
+    case Diag::module_main: return {"module.main", "basic.start.main"};
     case Diag::openmp_flush_extra_tokens:
     case Diag::openmp_taskyield_extra_tokens:
     case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};

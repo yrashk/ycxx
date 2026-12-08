@@ -632,6 +632,27 @@ void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index
 // with `__cxa_atexit` (Itanium C++ ABI §3.3.5). Named like Clang's, with internal linkage.
 void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, QualType fn_type, ast::NodeId root,
                        ast::ItemId item);
+
+// Both peer ABIs call this entry from importers. A module with no dynamic
+// initialization and no imports has no work to perform at the entry.
+template <class Declare>
+void empty_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
+                              Declare& declare) {
+  ast::Interners& in = world.ins;
+  const auto name = in.names.intern(module_initializer_name(index.module_name, index.module_partition));
+  const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
+  const auto entity = world.entities.entity({sema::EntityKind::function, name, type, ast::LangLinkage::c});
+  ast::DeclSema declaration{};
+  declaration.kind = ast::DeclKind::function;
+  declaration.entity = entity;
+  declaration.type = type;
+  const ast::ItemId item = index.ids[index.module_declaration];
+  declare(declaration, ast::Loc{item, 0});
+  ast::Builder builder(in);
+  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list({})}, 0), 0});
+  init_function_def(world, tu, entity, type, root.id, item);
+}
+
 template <class Declare, class R>
 void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dynamic> dynamic,
                    const std::map<EntityId, std::uint32_t>& var_init_priorities,
@@ -715,8 +736,8 @@ void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, Qua
   ast::DeclSema d{};
   d.kind = ast::DeclKind::function;
   d.type = fn_type;
-  d.linkage = ast::Linkage::internal;
-  d.storage = ast::Storage::static_;
+  d.linkage = world.entities.rec(fn).linkage;
+  if (d.linkage == ast::Linkage::internal) d.storage = ast::Storage::static_;
   d.access = ast::Access::public_;
   d.flags = sema::decl_flag::definition;
   d.attributes = ins.intern_seq(std::span<const ast::NodeId>{});
@@ -3885,7 +3906,13 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       tu.init_functions.push_back({f.entity, slot, found->second});
     }
   }
-  init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
+  if (index.module_declaration == items::none) {
+    init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
+  } else if (dynamic.empty()) {
+    empty_module_initializer(world, tu, index, declare);
+  } else {
+    tu.module_dynamic_initialization = ast::Loc{dynamic.front().item, 0};
+  }
   std::ranges::stable_sort(tu.init_functions, {}, &InitFunction::priority);
   auto unwind_provider = [&](EntityId callee) {
     return !defined.contains(callee) && !noexcept_declarations.contains(callee) && asm_label(callee).empty();

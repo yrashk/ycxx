@@ -1041,6 +1041,25 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     only that it compiles. Reduce a module ICE to two files with `g++-16 -fmodules` first.
   - Learned on #14.
 
+- **A draft example can state its verdict only in the surrounding prose.** The extractor treated
+  [cpp.pre]'s alias named `module` example as an acceptance case because its code block has no
+  error marker. The prose says it is an invalid preprocessing file. GCC also accepts it in an
+  invocation with modules disabled.
+  - Do: use the surrounding prose for the expected verdict and compare the peers with modules
+    enabled through the ordered translation-unit harness.
+  - Learned on #319.
+
+- **Namespace redeclaration checks need the resolved declaration.** A qualified definition
+  silently reused a global-fragment entity from named module purview. An export with no
+  written `static` silently inherited internal linkage from an earlier declaration.
+  - Check the qualified and unqualified paths against the prior entity's attachment and
+    effective linkage. Keep same-module and explicit-linkage definitions as controls.
+  - Internal linkage keeps its module attachment even when the object symbol has no module
+    component. Inherited C linkage does not put a redeclaration inside a linkage specification.
+  - CWG 2990 restores the export restriction for redeclarations with explicit linkage as well.
+    Check the introducing declaration in spec mode and keep the peer outcomes as controls.
+  - Learned on #3437.
+
 - **A class defined inside a coroutine template's body breaks the build** when an object of it
   lives across a `co_await` (an awaitable): GCC 16.2 stores it in the frame type and reports
   `-Werror=subobject-linkage` ("has a field whose type has no linkage") in every importer.
@@ -2337,6 +2356,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   with a written return type may use the signature without needing the body. Learned on #3450.
 
 ## Evidence and tests
+
+- **Module coverage claims need the tested stage and witness.** A provider can pass syntax
+  checking and fail during interface emission. A standard-library consumer can demonstrate
+  one global name and one absent macro.
+  - Record syntax, interface or object emission, and separate consumption at the stage that
+    ran. Name the exact declarations or macros used in a probe. Learned on #2864.
 
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
@@ -3765,6 +3790,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: verify the source range and related locations at the earliest failing query in JSON
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
+
+- **A test launcher change can invalidate diagnostics proof markers.** The daemon supervisor
+  kept the original script and arguments, but CMake now resolves the Python command through
+  a variable.
+  - Do: compare the generated CTest commands, repin only the affected registration assertions,
+    and run the strict committed audit. Keep the fixture assertions and their reporting credit.
+  - Learned on #3579.
+- **An unclassified hosted link input can still be a binary file.** A short ELF header can
+  prevent the linker from identifying the object kind even though the format signature is
+  present.
+  - Do: keep the input in binary diagnosis and preserve the reader's reason. Verify that text
+    linker scripts still resolve their inputs and that recompiling the bad object repairs the link.
+  - Learned on #3581.
+- **Qualified definitions can fail to match an earlier declaration for one specific reason.** An
+  exact function-type lookup folds return mismatches into failed name lookup.
+  - Do: retain the earlier declaration only if every other type component matches. Keep an
+    exact overload ahead of diagnostic evidence, and check a name reached through a using-declaration.
+  - Learned on #3591.
 
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that

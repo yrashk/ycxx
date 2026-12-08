@@ -3,4 +3,3 @@
 // Harness: Check the export in the textual header and all three invalid exports within the interface unit.
 // DRAFT-UNIT: module.interface-1.a.h @include
 // DRAFT-UNIT: module.interface-1.unit-2.cpp M
-// XFAIL: ycxx Named module compilation is unsupported (#319).

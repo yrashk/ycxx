@@ -374,6 +374,17 @@ On macOS, parenthesized direct initialization works from functional conversions 
 operand as in `Holder h(Tag(n), Tag(n + 1));`.
 [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
 
+## Named module interfaces
+
+- Compile an import-free `export module example;` interface to an object with
+  `ycxx cxx -c example.cppm -o example.o`. Ordinary namespace functions and statically initialized
+  namespace objects can use `export`, including inside an export block.
+- A partition can use the same forms supported for its interface or implementation unit.
+  Its declarations use the containing module's symbol names.
+
+Native imports and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
+
 ## Attributes and GNU extensions
 
 The facts in this section apply on macOS unless they name another platform.
