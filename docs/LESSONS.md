@@ -4643,3 +4643,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   request accepts a worker cap of one but reports an unsatisfied request when
   a higher cap leaves the parallel region active. Test both default fatal and
   supplied warning diagnostics. [#3402](https://github.com/yrashk/ycxx/issues/3402)
+
+- **Check the observed order of ordered regions.** Verify the complete index
+  sequence from the unchanged ARB example. Exercise skipped iterations and
+  dynamic chunks independently because completion outside the ordered block
+  also affects progress. [#2985](https://github.com/yrashk/ycxx/issues/2985)

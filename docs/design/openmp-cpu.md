@@ -808,3 +808,68 @@ The owner of the last logical iteration publishes the selected induction values 
 the worksharing barrier. When the logical iteration space is empty, spec mode uses the
 sequential post-loop values and preserves an inner index that would never be assigned.
 Compatibility modes follow the stable reference behaviors recorded in the ledger.
+
+## Host scope reductions
+
+A compound `scope` region binds to the current team, including when the directive
+appears in a function called by each participant. The host slice supports addition
+reductions on `int` and `float` list items, including local references and static
+storage. Lowering binds each item to zero-initialized private storage and restores
+the original binding after the associated block. The CPU runtime combines each
+partial into the original using a relaxed atomic update. The existing team barrier
+makes the combined result visible unless the region specifies `nowait`.
+[OpenMP 6.1 §19.2](https://www.openmp.org/spec-html/6.1/openmpse114.html)
+
+## Single-region private broadcasts
+
+`single copyprivate` can broadcast scalar and pointer values between the binding
+team's implicit tasks. The selected task publishes the addresses of its private
+items after executing the structured block. The other tasks copy those values into
+their own private storage, including inside orphaned functions. The team completes
+the copies before the selected task can reuse or release its storage. The pinned
+GCC and Clang configurations reject `copyprivate` together with `nowait`. The
+experimental spec mode currently supports the barrier form.
+[OpenMP 6.1 §10.2](https://www.openmp.org/spec-html/6.1/openmpse60.html)
+
+## Lexically nested host parallel regions
+
+An outlined parallel worker can launch another standalone parallel region directly.
+The outer worker forwards the inner region's shared addresses, firstprivate inputs,
+and condition operands. Nested teams use the existing task-local controls and
+contention-group limits, including serialization at the maximum active level.
+GCC and Clang compatibility modes expose the legacy `omp_set_nested` routine. An
+on request in GCC mode selects its maximum of 255 active levels, while Clang
+mode preserves an existing level limit greater than one. The Clang-compatible
+routine emits a deprecation diagnostic.
+[OpenMP 6.1 §18.1](https://www.openmp.org/spec-html/6.1/openmpse107.html)
+
+## Dynamic scheduling on combined host loops
+
+For `parallel for schedule(dynamic)`, the encountering thread creates a shared
+logical iteration cursor initialized to zero. The default chunk is one. A
+worker claims its next chunk with a relaxed atomic fetch-add and clips the tail
+to the loop's logical iteration count. The loop uses the existing integer
+induction and reduction lowering. Each invocation owns its cursor, so concurrent
+or repeated invocations have independent scheduling state.
+[OpenMP 6.1 §19.6.3](https://www.openmp.org/spec-html/6.1/openmpsu126.html)
+
+## Runtime strides on combined host loops
+
+An increasing combined host loop may use an invariant local signed `int` as
+its increment. The encountering task evaluates the stride along with the initial
+value and bound, then passes those values to the workers. The logical trip count
+and index reconstruction use widened arithmetic for both static and dynamic
+chunks. Direct writes to the stride are diagnosed alongside writes to the other
+loop controls.
+[OpenMP 6.1 §6.4.1](https://www.openmp.org/spec-html/6.1/openmpsu48.html)
+
+## Block-associated ordered regions
+
+A combined host loop with `ordered` gives each invocation its own logical
+iteration state. Workers publish the current logical iteration in their running
+team participant, so an `ordered` region in a called function resolves to the same
+loop. The region waits until earlier iterations have completed their ordered
+regions or passed the end of iterations that contain none. The runtime records
+out-of-order completions in a bitset and advances the next ordered iteration under
+the team mutex. Other parts of the loop body can execute concurrently.
+[OpenMP 6.1 §23.10.2](https://www.openmp.org/spec-html/6.1/openmpsu160.html)

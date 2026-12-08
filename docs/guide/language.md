@@ -63,8 +63,15 @@ to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
+Use `schedule(dynamic)` to let workers claim chunks as they finish, optionally with a positive
+decimal chunk size. An increasing combined loop can advance by an invariant signed `int`, such
+as `i += stride`. Add `ordered` to the loop directive and place `#pragma omp ordered` before the
+block that needs to run in iteration order.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+Use `single copyprivate` to broadcast private scalar or pointer values and `scope reduction`
+to combine contributions from the current team. A standalone `parallel` region can contain
+another standalone `parallel` region. The active-level limit and `OMP_THREAD_LIMIT` still apply.
 On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
 variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
@@ -576,6 +583,9 @@ member functions, function templates, lambdas and generic lambdas, with:
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+A move-eligible local or parameter named in `co_return` is passed to `promise.return_value`
+as an xvalue. [#2691](https://github.com/yrashk/ycxx/issues/2691)
 
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
 `operator new` that takes the coroutine's arguments after the size when there is one. When the
