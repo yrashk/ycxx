@@ -286,6 +286,8 @@ or reject test with any warning marker must get warnings exactly at its warning 
   `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original
   source locations. A generated case can set `diagnostics_from = [2]` on the reporting unit
   to use markers from the second translation unit in its ordered list.
+  Add `gcc` or `clang` after the source file to assign those locations to an additional step
+  for that compiler. In the generator, use `oracle_diagnostics_from = { gcc = [2] }` on that step.
 - Proposal tests: with `FLAGS: -fproposal=<list>`, an oracle compiles the output of
   `ycxx rewrite --keep-lines` (which keeps lines and names the test in `#line` directives) with
   `-I` the support headers, and GCC also gets `-freflection` (docs/design/p2688-match.md).

@@ -839,6 +839,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   then check that the importing module can instantiate the call. Remove the associated function
   once as a control and verify that both oracles diagnose the dependent call. This confirms
   that the ordered harness exercises lookup across the module boundary.
+
+- **An ordered module check needs a diagnostic at the measured step.** The peer expected
+  failures for the dependent ADL example also accepted a deliberate error in the first
+  provider. Record each peer's required diagnostic location and continue through header-unit
+  preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
   - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency

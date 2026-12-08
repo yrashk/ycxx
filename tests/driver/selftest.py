@@ -408,6 +408,18 @@ class Fixtures(unittest.TestCase):
                     primary.write_text(deferred)
                     self.assertIn('needs an ordered reject test', check('UNRESOLVED'))
 
+                    provider.write_text(source + ' //! error\n')
+                    importer.write_text('import Fixture;\nvoid use() { call(0); }\n')
+                    extra = chapter / 'extra.cpp'
+                    extra.write_text('import Fixture;\nvoid extra() { ' +
+                                     ('call(0);' if name == 'clang' else '') + ' }\n')
+                    primary.write_text(units + '// DRAFT-UNIT: extra.cpp\n' + deferred +
+                                       '// DRAFT-DIAGNOSTICS: extra.cpp provider.cpp clang\n')
+                    output = check('PASS')
+                    self.assertIn('compile extra.cpp', output)
+                    first = output.count('1 error location(s) expected, 1 error(s) reported')
+                    self.assertEqual(first, 2 if name == 'clang' else 1)
+
     def test_preprocess_expectations_use_tokens_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -623,6 +635,11 @@ endif()
             'translation_units': units, 'files': {fixture: 'import Fixture;\n'},
         })
         self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first}', directives)
+        _, directives, _, _ = extractor['case_artifacts'](example, {
+            'translation_units': [provider, importer, {'fixture': fixture, 'oracle_diagnostics_from': {'gcc': [1]}}],
+            'files': {fixture: 'import Fixture;\n'},
+        })
+        self.assertIn(f'// DRAFT-DIAGNOSTICS: {fixture} {first} gcc', directives)
 
     def test_markers(self):
         text = 'a //! error\n//! error@+1:5\nb\nc //! error@1 //! error@-1:2\n'

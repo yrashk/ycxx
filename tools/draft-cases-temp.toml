@@ -160,10 +160,16 @@ xfail = 'Named module compilation is unsupported (#319).'
 
 ["temp.dep.candidate-4"]
 fingerprint = "79ffb695a0782104"
-reason = 'Check ADL after a textual global-fragment include and after a translated header-unit include. The textual consumer diagnoses dog in A. The header-unit consumer accepts.'
+reason = 'Check ADL after a textual global-fragment include and after a translated header-unit include. The textual consumer diagnoses dog in A and the header-unit consumer accepts in spec mode. Pinned GCC also diagnoses dog in the second consumer. Pinned Clang accepts the first consumer, then needs a direct header import in the second.'
+files = { 'temp.dep.candidate-4.clang-direct.cpp' = '''
+#if defined(__clang__)
+import "temp.dep.candidate-4.bar.h";
+#include "temp.dep.candidate-4.unit-8.cpp"
+#endif
+''' }
 translation_units = [
   { blocks = [1], module = 'A', replace = [
-    { from = 'dog(t, t);            // #2', to = 'dog(t, t);            //! error: dog not found at #2 in the textual-header instantiation' },
+    { from = 'dog(t, t);            // #2', to = 'dog(t, t);            //! error[ycxx] //! error[gcc]' },
   ] },
   { blocks = [2], module = 'B' },
   { blocks = [3], header = 'foo.h' },
@@ -176,11 +182,12 @@ translation_units = [
   { blocks = [6], header_unit = 'bar.h' },
   { blocks = [7], module = 'C2', replace = [
     { from = '#include "bar.h"', to = '#include "temp.dep.candidate-4.bar.h"' },
+    { from = 'g(bar{ }, t);', to = 'g(bar{ }, t);        //! error[clang]: definition of bar needs a direct import' },
   ] },
-  { blocks = [8] },
+  { blocks = [8], diagnostics_from = [7], oracle_diagnostics_from = { gcc = [1] } },
+  { fixture = 'temp.dep.candidate-4.clang-direct.cpp' },
 ]
 xfail = 'Named module compilation and header-unit reachability remain incomplete (#319, #320, #3086).'
-oracle_xfails = { gcc = 'Rejects the header-unit consumer because dog is not found (#3086).', clang = 'Accepts the textual consumer and requires a direct header import in the header-unit consumer (#3086).' }
 
 ["temp.pre-1"]
 fingerprint = "09b9bdcfd08764b6"
