@@ -433,6 +433,8 @@ struct Ex {
   u32 begin = 0;
   u32 end = 0;
   ExprInfo info{};
+  // A named function whose return deduction failed before its possible call was parsed.
+  std::optional<u32> failed_callee = std::nullopt;
   bool ok() const { return id != NodeId::none; }
   u32 width() const { return end - begin; }
   QualType type() const { return info.type; }
@@ -5583,8 +5585,13 @@ public:
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
       if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));  // [dcl.fct.def.delete]
+      const auto before = diag_count();
       auto mt = deduced_function(m.entity, m.type, begin);
-      if (!mt) return fail;
+      if (!mt) {
+        if (diag_count() > before && diags_->back().id == diag_id(Diag::auto_undeduced_dependency))
+          fail.failed_callee = begin;
+        return fail;
+      }
       ExprInfo info{*mt, ValueCategory::lvalue, 0};
       return node(ast::DeclRef{info, m.entity}, begin, end, info);
     }
@@ -6985,7 +6992,7 @@ public:
   }
 
   Ex paren(Ex e, u32 begin, u32 end) {
-    if (!e.ok()) return {NodeId::none, begin, end};
+    if (!e.ok()) return {NodeId::none, begin, end, {}, e.failed_callee};
     // A parenthesized member function name is that name ([expr.prim.paren]): only a call may follow.
     if (is_bound_member(e)) {
       parenthesized_overloads_.insert(std::to_underlying(e.id));
