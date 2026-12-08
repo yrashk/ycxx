@@ -1,3 +1,18 @@
+["class.abstract-3"]
+fingerprint = "fe6fad25667a0096"
+reason = "Supply the preceding example's pure virtual declarations and check the abstract and concrete alternatives."
+prepend = '''
+class shape {
+public:
+  virtual void rotate(int) = 0;
+  virtual void draw() = 0;
+};
+'''
+append = '''
+static_assert(__is_abstract(ab_circle));
+static_assert(!__is_abstract(circle));
+'''
+
 ["class.ctor.general-2"]
 fingerprint = "c98300f037dfab09"
 reason = "Declare the example's complex type and print function, and put the statements in a function."

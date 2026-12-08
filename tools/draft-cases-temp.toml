@@ -1,3 +1,12 @@
+["temp.param-7"]
+fingerprint = "964aafa652a5acc6"
+reason = "Compile the equivalent declarations separately and check that both default arguments are available."
+xfail = "The redeclaration of A is rejected even though the earlier declaration supplies T2's default (#1721)."
+parts = [
+  {blocks = [1], append = 'static_assert(__is_same(A<>, A<int, int>));'},
+  {blocks = [2], append = 'static_assert(__is_same(A<>, A<int, int>));'},
+]
+
 ["temp.deduct.call-7"]
 fingerprint = "e66a76bd6d116c05"
 reason = "The opening comment explains the non-deduced context."
