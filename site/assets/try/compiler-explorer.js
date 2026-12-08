@@ -1,0 +1,528 @@
+// ycxx.org/try (#3671): Godbolt-style compiler explorer helpers, --trace-engine=json parser,
+// IR/ASM/WAT/diagnostic highlighters, and bottom-split VM terminal for the ~/samples browser.
+
+import { disassembleWasm, matchWasmDisasm } from './wasm-disasm.js';
+
+export const HOST_TARGET = 'aarch64-unknown-linux-gnu';
+
+export const TARGETS = [
+  { id: 'aarch64-unknown-linux-gnu', label: 'aarch64-unknown-linux-gnu (VM native)', kind: 'native' },
+  { id: 'x86_64-pc-linux-gnu', label: 'x86_64-pc-linux-gnu', kind: 'cross' },
+  { id: 'arm64-apple-darwin', label: 'arm64-apple-darwin', kind: 'cross' },
+  { id: 'wasm32-unknown-unknown', label: 'wasm32-unknown-unknown (browser)', kind: 'wasm' },
+  { id: 'wasm64-unknown-unknown', label: 'wasm64-unknown-unknown (browser)', kind: 'wasm' },
+  { id: 'wasm32-wasip1', label: 'wasm32-wasip1', kind: 'wasm' },
+  { id: 'wasm64-wasip1', label: 'wasm64-wasip1', kind: 'wasm' },
+];
+
+const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+export function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function shellQuote(s) {
+  return /^[A-Za-z0-9_./:-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`;
+}
+
+export function formatNs(ns) {
+  if (!ns || ns < 1000) return `${ns || 0} ns`;
+  if (ns < 1e6) return `${(ns / 1e3).toFixed(1)} µs`;
+  if (ns < 1e9) return `${(ns / 1e6).toFixed(1)} ms`;
+  return `${(ns / 1e9).toFixed(2)} s`;
+}
+
+export function formatBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / 1048576).toFixed(1)} MiB`;
+}
+
+function shortKind(kind) {
+  const parts = String(kind || '').split('::');
+  return parts[parts.length - 1];
+}
+
+function cleanCodegenValue(text) {
+  const lines = [];
+  for (const raw of String(text || '').split('\n')) {
+    if (raw.startsWith('tuning_fingerprint=') || raw.startsWith('tuning_graph=')) continue;
+    if (raw.startsWith('code_hex=')) {
+      const hex = raw.slice('code_hex='.length).trim();
+      for (let off = 0; off < hex.length; off += 32) {
+        const chunk = hex.slice(off, off + 32).match(/.{1,2}/g) || [];
+        const addr = (off / 2).toString(16).padStart(4, '0');
+        lines.push(`  ${addr}:  ${chunk.join(' ')}`);
+      }
+      continue;
+    }
+    lines.push(raw);
+  }
+  return lines.join('\n').trimEnd();
+}
+
+const STAGE_MAP = {
+  FunctionIr: 'l1',
+  Lower: 'l2',
+  Codegen: 'code',
+};
+
+export function parseEngineTrace(text, sourceName = '') {
+  const events = [];
+  let summary = null;
+  let result = null;
+
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line.startsWith('{')) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if ('kind' in obj && 'outcome' in obj) {
+      events.push(obj);
+    } else if ('summary' in obj) {
+      summary = obj.summary;
+    } else if ('exit_status' in obj) {
+      result = obj;
+    } else if ('restart' in obj) {
+      events.length = 0;
+      summary = null;
+    }
+  }
+
+  const byFn = new Map();
+  const baseName = sourceName ? sourceName.split('/').pop() : '';
+
+  for (const e of events) {
+    const kind = shortKind(e.kind);
+    const stage = STAGE_MAP[kind];
+    if (!stage || !e.value) continue;
+    const span = e.span || {};
+    if (baseName && span.file && !span.file.endsWith(baseName)) continue;
+    const line = span.line || 0;
+    const id = `${e.key}@${line}`;
+    let fn = byFn.get(id);
+    if (!fn) {
+      fn = {
+        id,
+        name: e.key,
+        line,
+        endLine: span.end_line || line,
+        l1: null,
+        l2: null,
+        l2Opt: null,
+        code: null,
+        outcomes: {},
+        durations: {},
+      };
+      byFn.set(id, fn);
+    }
+    if (span.end_line && span.end_line > fn.endLine) fn.endLine = span.end_line;
+    fn[stage] = stage === 'code' ? cleanCodegenValue(e.value) : String(e.value).trimEnd();
+    fn.outcomes[stage] = e.outcome;
+    fn.durations[stage] = e.duration_ns || 0;
+  }
+
+  const functions = [...byFn.values()].sort((a, b) => (a.line - b.line) || a.name.localeCompare(b.name));
+  // Disambiguate overloaded names (e.g. `area` on line 10 vs line 11) with line numbers.
+  const nameCounts = new Map();
+  for (const f of functions) nameCounts.set(f.name, (nameCounts.get(f.name) || 0) + 1);
+  for (const f of functions) {
+    f.label = (nameCounts.get(f.name) > 1 && f.line) ? `${f.name} (L${f.line})` : f.name;
+  }
+
+  // Interesting queries for the Engine Trace tab (executed/cutoff/failed + policy checks + functions).
+  const queryLog = [];
+  for (const e of events) {
+    const kind = shortKind(e.kind);
+    if (e.outcome === 'input') continue;
+    const span = e.span || {};
+    const inSource = !baseName || !span.file || span.file.endsWith(baseName);
+    if (e.outcome === 'executed' || e.outcome === 'cutoff' || e.outcome === 'failed' ||
+        (STAGE_MAP[kind] && inSource) || kind.includes('Policy') || kind.includes('Effect')) {
+      queryLog.push({
+        kind,
+        key: String(e.key || '').slice(0, 120),
+        outcome: e.outcome,
+        line: inSource ? (span.line || 0) : 0,
+        ns: e.duration_ns || 0,
+      });
+    }
+  }
+
+  return {
+    functions,
+    summary,
+    exitStatus: result ? result.exit_status : null,
+    diagnostics: result?.diagnostics || '',
+    queryLog,
+    eventCount: events.length,
+  };
+}
+
+export function attachWasmDisasm(parsed, wasmBytes) {
+  const disasm = disassembleWasm(wasmBytes);
+  if (!disasm.functions.length) return;
+  for (const fn of parsed.functions) {
+    const m = matchWasmDisasm(disasm, fn.name);
+    if (m) {
+      fn.wat = m.wat;
+      fn.wasmName = m.name;
+    }
+  }
+  parsed.wasmFunctions = disasm.functions;
+}
+
+// ---- Syntax highlighters for IR, ASM, WAT, and Diagnostics --------------------------------------
+
+const IR_TOKEN = /(?<c>;[^\n]*)|(?<lbl>\^\d+)|(?<val>%\d+)|(?<sym>\[[@#][^\]]+\])|(?<ty>!state\b|\b(?:i1|i8|i16|i32|i64|f32|f64|ptr|void|T\d+)\b)|(?<kw>\b(?:func|alloca|alloc|load|store|call|ret|br|cond_br|switch|phi|const|add|sub|mul|sdiv|udiv|srem|urem|and|or|xor|shl|ashr|lshr|icmp|fcmp|trunc|zext|sext|bitcast|ptr_member|gep|select|unreachable|not_constexpr|nsw|nuw|obj\.begin|obj\.end|automatic|indeterminate)\b)|(?<n>\b-?\d+\b)/g;
+
+export function highlightIr(text) {
+  let out = '', pos = 0;
+  for (const m of String(text || '').matchAll(IR_TOKEN)) {
+    out += escapeHtml(text.slice(pos, m.index));
+    const g = m.groups;
+    let cls = null;
+    if (g.c) cls = 't-c';
+    else if (g.lbl || g.kw) cls = 't-k';
+    else if (g.val) cls = 't-v';
+    else if (g.ty || g.sym) cls = 't-s';
+    else if (g.n) cls = 't-n';
+    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    pos = m.index + m[0].length;
+  }
+  return out + escapeHtml(text.slice(pos));
+}
+
+const ASM_TOKEN = /(?<c>;[^\n]*|\/\/[^\n]*)|(?<addr>^\s*[0-9a-f]+:)|(?<imm>#-?(?:0x[0-9a-f]+|\d+))|(?<reg>\b(?:x(?:[0-9]|[12][0-9]|30|zr)|w(?:[0-9]|[12][0-9]|30|zr)|[sdqhv](?:[0-9]|[12][0-9]|3[01])|sp|lr|fp|pc|r(?:ax|bx|cx|dx|si|di|bp|sp|[89]|1[0-5])|e(?:ax|bx|cx|dx|si|di|bp|sp)|xmm\d+)\b)|(?<op>\b(?:stp|ldp|str[bh]?|ldr[bh]?|stur|ldur|add[s]?|sub[s]?|mul|sdiv|udiv|madd|msub|mov[zk]?|orr|and|eor|lsl|lsr|asr|cmp|cmn|tst|cset|csel|adrp?|bl[r]?|br|ret|cbn?z|tbn?z|b(?:\.[a-z]{2})?|fadd|fsub|fmul|fdiv|fcmp|fmov|scvtf|fcvtzs|push|pop|lea|call|jmp|j[a-z]{1,2}|nop)\b)|(?<sym><[^>]+>)/gm;
+
+export function highlightAsm(text) {
+  let out = '', pos = 0;
+  for (const m of String(text || '').matchAll(ASM_TOKEN)) {
+    out += escapeHtml(text.slice(pos, m.index));
+    const g = m.groups;
+    let cls = null;
+    if (g.c || g.addr) cls = 't-c';
+    else if (g.op) cls = 't-k';
+    else if (g.reg) cls = 't-v';
+    else if (g.imm) cls = 't-n';
+    else if (g.sym) cls = 't-s';
+    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    pos = m.index + m[0].length;
+  }
+  return out + escapeHtml(text.slice(pos));
+}
+
+const WAT_TOKEN = /(?<c>;;[^\n]*)|(?<sym>\$[A-Za-z0-9_.$:<>\-]+)|(?<ty>\b(?:i32|i64|f32|f64|v128|funcref|externref)(?![.\w]))|(?<op>\b(?:func|param|result|local|block|loop|if|else|end|br|br_if|br_table|return|call|call_indirect|drop|select|nop|unreachable|local\.[a-z]+|global\.[a-z]+|memory\.[a-z]+|(?:i32|i64|f32|f64)\.[a-z0-9_]+)\b)|(?<n>\b-?(?:0x[0-9a-f]+|\d+(?:\.\d+)?)\b)/g;
+
+export function highlightWat(text) {
+  let out = '', pos = 0;
+  for (const m of String(text || '').matchAll(WAT_TOKEN)) {
+    out += escapeHtml(text.slice(pos, m.index));
+    const g = m.groups;
+    let cls = null;
+    if (g.c) cls = 't-c';
+    else if (g.op) cls = 't-k';
+    else if (g.sym) cls = 't-v';
+    else if (g.ty) cls = 't-s';
+    else if (g.n) cls = 't-n';
+    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    pos = m.index + m[0].length;
+  }
+  return out + escapeHtml(text.slice(pos));
+}
+
+export function highlightDiagnostics(text) {
+  return String(text || '').split('\n').map((line) => {
+    const esc = escapeHtml(line);
+    if (/:\s*error:/.test(line) || /^error:/.test(line) || /^ycxx:\s*error:/.test(line)) {
+      return esc.replace(/(error:)/, '<span class="sb-d-err">$1</span>');
+    }
+    if (/:\s*warning:/.test(line) || /^warning:/.test(line)) {
+      return esc.replace(/(warning:)/, '<span class="sb-d-warn">$1</span>');
+    }
+    if (/:\s*note:/.test(line) || /^note:/.test(line)) {
+      return esc.replace(/(note:)/, '<span class="sb-d-note">$1</span>');
+    }
+    if (/^\s*help:/.test(line)) {
+      return esc.replace(/(help:)/, '<span class="sb-d-help">$1</span>');
+    }
+    if (/^\s*\|\s*\^+~*/.test(line)) {
+      return esc.replace(/(\^+~*)/, '<span class="sb-d-err">$1</span>');
+    }
+    return esc;
+  }).join('\n');
+}
+
+// ---- Command planning from sample metadata ------------------------------------------------------
+
+export function allowedTargetsFor(meta) {
+  const allIds = TARGETS.map((t) => t.id);
+  const spec = meta?.targets;
+  if (!spec || spec === 'all') return allIds;
+  if (spec === 'host') return [HOST_TARGET];
+  if (Array.isArray(spec)) return spec.filter((t) => allIds.includes(t));
+  return [HOST_TARGET];
+}
+
+export function defaultTargetFor(meta) {
+  const allowed = allowedTargetsFor(meta);
+  if (meta?.default_target && allowed.includes(meta.default_target)) return meta.default_target;
+  return allowed[0] || HOST_TARGET;
+}
+
+export function buildCompilerInvocation({ entry, action, target, srcPath, outPath }) {
+  const meta = entry.try || {};
+  const isWasm = target.startsWith('wasm');
+  const isHost = target === HOST_TARGET;
+  const extraFlags = [...(meta.flags || [])];
+
+  if (action === 'policy') {
+    const policyFlags = meta.policy_flags?.length ? meta.policy_flags : ['-I/opt/ycxx/include'];
+    const args = ['cxx', '-fcheck-policies', '-fsyntax-only', ...policyFlags, '--trace-engine=json', srcPath];
+    return { args, mode: 'policy', link: false };
+  }
+
+  if (action === 'syntax') {
+    const args = ['cxx', `--target=${target}`, '-fsyntax-only', ...extraFlags.filter((f) => !f.startsWith('-Wl,')), '--trace-engine=json', srcPath];
+    return { args, mode: 'syntax', link: false };
+  }
+
+  // Compile or Compile & Run
+  if (isWasm) {
+    const hasNoStdlib = extraFlags.includes('-nostdlib');
+    const isFreestanding = target.endsWith('-unknown-unknown');
+    const link = action === 'run' || isFreestanding;
+    const args = ['cxx', `--target=${target}`];
+    if (link) {
+      if (isFreestanding && !hasNoStdlib) args.push('-nostdlib');
+      args.push(...extraFlags);
+      if (isFreestanding && !extraFlags.some((f) => f.startsWith('-Wl,--no-entry'))) args.push('-Wl,--no-entry');
+      if (isFreestanding && !extraFlags.some((f) => f.startsWith('-Wl,--export'))) args.push('-Wl,--export-dynamic');
+      args.push('--trace-engine=json', srcPath, '-o', outPath);
+    } else {
+      args.push(...extraFlags.filter((f) => !f.startsWith('-Wl,')), '-c', '--trace-engine=json', srcPath, '-o', outPath);
+    }
+    return { args, mode: action, link, isWasm: true };
+  }
+
+  if (isHost && !meta.compile_only) {
+    const args = ['cxx', `--target=${target}`, ...extraFlags, '--trace-engine=json', srcPath, '-o', outPath];
+    return { args, mode: action, link: true, isWasm: false };
+  }
+
+  // Cross target (e.g. x86_64-pc-linux-gnu or arm64-apple-darwin) or library translation unit: -c
+  const args = ['cxx', `--target=${target}`, ...extraFlags.filter((f) => !f.startsWith('-Wl,')), '-c', '--trace-engine=json', srcPath, '-o', outPath];
+  return { args, mode: action, link: false, isWasm: false };
+}
+
+export async function saveSampleToVm(getVm, relPath, text) {
+  const vm = await getVm();
+  const absPath = `/home/user/samples/${relPath}`;
+  const res = await vm.exec('/bin/sh', ['-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', '--', absPath], {
+    input: enc.encode(text),
+  });
+  if (res.exitCode !== 0) {
+    throw new Error((res.stderr || `cannot write ${absPath}`).trim());
+  }
+  return absPath;
+}
+
+export async function runCompilerInVm({ getVm, entry, action, target }) {
+  const vm = await getVm();
+  const relPath = entry.path;
+  const stem = relPath.split('/').pop().replace(/\.[^.]+$/, '');
+  const isWasm = target.startsWith('wasm');
+  const srcPath = `/home/user/samples/${relPath}`;
+
+  const outDir = isWasm ? '/mnt/browser' : '/tmp/ycxx-explorer/out';
+  if (!isWasm) await vm.exec('/bin/mkdir', ['-p', outDir]);
+  const ext = isWasm ? '.wasm' : (target === HOST_TARGET ? '' : '.o');
+  const outPath = `${outDir}/${stem}${ext}`;
+
+  const inv = buildCompilerInvocation({ entry, action, target, srcPath, outPath });
+  const t0 = performance.now();
+  const res = await vm.exec('/usr/local/bin/ycxx', inv.args, { cwd: '/home/user/samples' });
+  const wallMs = performance.now() - t0;
+
+  const stderrText = typeof res.stderr === 'string' ? res.stderr : dec.decode(res.stderr || new Uint8Array(0));
+  const stdoutText = typeof res.stdout === 'string' ? res.stdout : dec.decode(res.stdout || new Uint8Array(0));
+  const parsed = parseEngineTrace(stderrText, relPath);
+  const exitCode = parsed.exitStatus ?? res.exitCode;
+
+  // Fallback diagnostics if ycxx exited before emitting JSON trace.
+  if (!parsed.diagnostics && exitCode !== 0) {
+    const plain = stderrText.split('\n').filter((l) => !l.trim().startsWith('{')).join('\n').trim();
+    if (plain) parsed.diagnostics = plain;
+  }
+
+  let wasmBytes = null;
+  if (exitCode === 0 && isWasm && action !== 'syntax' && action !== 'policy') {
+    const cat = await vm.exec('/bin/cat', [outPath], { encoding: 'buffer' });
+    if (cat.exitCode === 0 && cat.stdout?.byteLength >= 8) {
+      wasmBytes = cat.stdout;
+      attachWasmDisasm(parsed, wasmBytes);
+    }
+  }
+
+  return {
+    cmdDisplay: `ycxx ${inv.args.map(shellQuote).join(' ')}`,
+    exitCode,
+    wallMs,
+    stdout: stdoutText,
+    outPath,
+    srcPath,
+    wasmBytes,
+    parsed,
+    link: inv.link,
+  };
+}
+
+// ---- Embedded bottom-split terminal (shares VM, isolated from top desktop terminals) ------------
+
+export class SplitTerminal {
+  constructor(container, { getVm, engine }) {
+    this.container = container;
+    this.getVm = getVm;
+    this.engine = engine;
+    this.body = container?.querySelector('.sb-term-body') || null;
+    this.statusEl = container?.querySelector('.sb-term-status') || null;
+    this.term = null;
+    this.fit = null;
+    this.pty = null;
+    this.readyPromise = null;
+    this.resizeObs = null;
+    this.openState = false;
+  }
+
+  isOpen() { return this.openState; }
+
+  show() {
+    if (!this.container) return;
+    this.openState = true;
+    this.container.hidden = false;
+    this.ensureStarted();
+    this._scheduleFit();
+  }
+
+  hide() {
+    if (!this.container) return;
+    this.openState = false;
+    this.container.hidden = true;
+  }
+
+  toggle() {
+    if (this.openState) this.hide();
+    else this.show();
+  }
+
+  clear() {
+    if (this.term?.clear) this.term.clear();
+    if (this.pty) this.pty.write('\x0c');
+  }
+
+  _scheduleFit() {
+    if (!this.fit) return;
+    requestAnimationFrame(() => {
+      try {
+        this.fit.fit();
+        if (this.pty && this.term) this.pty.resize?.(this.term.cols, this.term.rows);
+      } catch { /* container hidden or initializing */ }
+    });
+  }
+
+  ensureStarted() {
+    if (this.readyPromise) return this.readyPromise;
+    if (!this.body || !this.engine) return Promise.resolve(false);
+    this.readyPromise = (async () => {
+      if (this.statusEl) this.statusEl.textContent = 'starting shell…';
+      const dark = document.documentElement.dataset.theme === 'dark' ||
+        (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      const theme = dark
+        ? { background: '#0d1116', foreground: '#dce3ea', cursor: '#ffa23a', selectionBackground: '#264f78' }
+        : { background: '#ffffff', foreground: '#14171c', cursor: '#b85800', selectionBackground: '#d7e3f5' };
+
+      const term = new this.engine.Terminal({
+        fontFamily: '"Martian Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+        fontSize: 12.5,
+        cursorBlink: true,
+        scrollback: 2000,
+        theme,
+      });
+      const fit = new this.engine.FitAddon();
+      term.loadAddon(fit);
+      term.open(this.body);
+      this.term = term;
+      this.fit = fit;
+      try { fit.fit(); } catch { /* ignore */ }
+
+      const vm = await this.getVm();
+      const env = { YCXX_PLAYGROUND: '1', MC_SKIN: 'modarin256-defbg' };
+      const pty = await vm.spawn(undefined, undefined, {
+        cols: Math.max(40, term.cols || 80),
+        rows: Math.max(8, term.rows || 14),
+        env,
+      });
+      this.pty = pty;
+      if (this.statusEl) {
+        this.statusEl.textContent = pty.pts != null ? `pts/${pty.pts} · same VM` : 'ready · same VM';
+      }
+
+      const reader = pty.output.getReader();
+      const text = this.engine.wantsText ? new TextDecoder() : null;
+      (async () => {
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const chunk = text ? text.decode(value, { stream: true }) : value;
+            await new Promise((resolve) => term.write(chunk, resolve));
+          }
+        } catch { /* pty closed */ }
+      })();
+
+      if (pty.ended) {
+        pty.ended.then(() => {
+          if (this.pty !== pty) return;
+          this.readyPromise = null;
+          this.pty = null;
+          if (this.statusEl) this.statusEl.textContent = 'shell exited (click Terminal to restart)';
+          term.write('\r\n\x1b[2m── shell exited ──\x1b[0m\r\n');
+        }).catch(() => {});
+      }
+
+      this._send = (data) => { if (this.pty) this.pty.write(data); };
+      term.onData((data) => { if (this.pty) this.pty.write(data); });
+      term.onResize?.(({ cols, rows }) => { if (this.pty) this.pty.resize?.(cols, rows); });
+
+      if (typeof ResizeObserver === 'function') {
+        this.resizeObs = new ResizeObserver(() => this._scheduleFit());
+        this.resizeObs.observe(this.body);
+      }
+
+      this._scheduleFit();
+      // Give bash a brief moment to print its initial prompt before sending automated commands.
+      await new Promise((r) => setTimeout(r, 250));
+      return true;
+    })().catch((err) => {
+      this.readyPromise = null;
+      if (this.statusEl) this.statusEl.textContent = `error: ${err.message}`;
+      return false;
+    });
+    return this.readyPromise;
+  }
+
+  async runCommand(cmd) {
+    this.show();
+    const ok = await this.ensureStarted();
+    if (!ok || !this._send) return false;
+    this._send(`${cmd}\r`);
+    this.term?.focus?.();
+    return true;
+  }
+}

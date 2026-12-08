@@ -1,22 +1,24 @@
-// ycxx.org/try (#3669): interactive syntax-highlighted browser for ~/samples.
-//
-// The initial tree and first file are server-rendered by tools/site/sitegen/playground.py; this
-// module fetches the pre-highlighted samples-<hash>.json manifest once and handles folder
-// expand/collapse, instant filtering, keyboard navigation, copy, edit-in-VM, and #sample= links.
+// ycxx.org/try (#3671): Godbolt-style ~/samples explorer with CodeMirror 6 (Normal & Vim modes,
+// auto-saved to the live VM), target selector, L1/L2/ASM/Engine Trace inspector, and an embedded
+// bottom-split VM terminal.
 
-function formatBytes(n) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} KiB`;
-  return `${(n / 1048576).toFixed(1)} MiB`;
-}
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import {
+  HOST_TARGET,
+  TARGETS,
+  SplitTerminal,
+  allowedTargetsFor,
+  defaultTargetFor,
+  escapeHtml,
+  formatBytes,
+  formatNs,
+  highlightAsm,
+  highlightDiagnostics,
+  highlightIr,
+  highlightWat,
+  runCompilerInVm,
+  saveSampleToVm,
+  shellQuote,
+} from './compiler-explorer.js';
 
 function renderBreadcrumb(path) {
   const parts = path.split('/');
@@ -35,19 +37,38 @@ function renderBreadcrumb(path) {
   return segs.join('');
 }
 
-function renderCodeLines(htmlLines) {
-  const out = new Array(htmlLines.length);
-  for (let i = 0; i < htmlLines.length; i += 1) {
-    out[i] = `<div class="sb-line"><span class="sb-ln" aria-hidden="true">${i + 1}</span><span class="sb-lc">${htmlLines[i]}</span></div>`;
-  }
-  return out.join('');
+const YCXX_BUILD_KEYWORDS = new Set([
+  'cpp', 'library', 'executable', 'test', 'package', 'target', 'module', 'sources', 'headers',
+  'public_include_dirs', 'include_dirs', 'deps', 'defines', 'flags', 'cflags', 'cxxflags',
+  'ldflags', 'std', 'output', 'name', 'true', 'false', 'glob', 'exclude',
+]);
+
+function makeBuildYcxxLang(StreamLanguage) {
+  return StreamLanguage.define({
+    token(stream) {
+      if (stream.eatSpace()) return null;
+      if (stream.match(/^#.*/)) return 'comment';
+      if (stream.match(/^"(?:\\.|[^"\\])*"/) || stream.match(/^'(?:\\.|[^'\\])*'/)) return 'string';
+      if (stream.match(/^\d+(?:\.\d+)?/)) return 'number';
+      if (stream.match(/^[A-Za-z_][\w-]*/)) {
+        return YCXX_BUILD_KEYWORDS.has(stream.current()) ? 'keyword' : 'variableName';
+      }
+      stream.next();
+      return null;
+    },
+  });
 }
 
-function shellQuote(s) {
-  return /^[A-Za-z0-9_./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+function outcomeBadge(outcome) {
+  if (!outcome) return '';
+  const cls = outcome === 'reused' ? 'sb-oc-hit'
+    : outcome === 'cutoff' ? 'sb-oc-cut'
+    : outcome === 'failed' ? 'sb-oc-err'
+    : 'sb-oc-run';
+  return `<span class="sb-oc ${cls}">${escapeHtml(outcome)}</span>`;
 }
 
-export function initSamplesBrowser(root, { onEdit } = {}) {
+export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   if (!root) return null;
 
   const url = root.dataset.samplesUrl;
@@ -59,11 +80,29 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
   const bcEl = root.querySelector('.sb-bc');
   const descEl = root.querySelector('.sb-desc');
   const statsEl = root.querySelector('.sb-stats');
-  const codeWrapEl = root.querySelector('.sb-code-wrap');
-  const codeEl = root.querySelector('.sb-code code');
+  const editorHost = root.querySelector('.sb-editor-host');
+  const saveStateEl = root.querySelector('.sb-save-state');
+  const resetBtn = root.querySelector('[data-sb-reset]');
   const copyBtn = root.querySelector('[data-sb-copy]');
-  const editBtn = root.querySelector('[data-sb-edit]');
   const ghLink = root.querySelector('[data-sb-gh]');
+  const filesToggleBtn = root.querySelector('[data-sb-files]');
+  const termToggleBtn = root.querySelector('[data-sb-term]');
+  const keymapBtns = [...root.querySelectorAll('[data-sb-keymap]')];
+
+  const targetSel = root.querySelector('.sb-target');
+  const actBtns = Object.fromEntries(
+    [...root.querySelectorAll('[data-sb-act]')].map((b) => [b.dataset.sbAct, b]),
+  );
+
+  const tabBtns = [...root.querySelectorAll('[data-sb-tab]')];
+  const runStatusEl = root.querySelector('.sb-run-status');
+  const fnBarEl = root.querySelector('.sb-fn-bar');
+  const fnSelEl = root.querySelector('.sb-fn-select');
+  const fnMetaEl = root.querySelector('.sb-fn-meta');
+  const inspectBodyEl = root.querySelector('.sb-inspect-body');
+
+  const termWrap = root.querySelector('.sb-term');
+  const splitTerm = new SplitTerminal(termWrap, { getVm, engine });
 
   const fileNodes = [...treeEl.querySelectorAll('.sb-file')];
   const dirNodes = [...treeEl.querySelectorAll('.sb-dir')];
@@ -72,7 +111,314 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
   for (const d of dirNodes) savedOpen.set(d, d.dataset.open === 'true');
 
   let activePath = root.dataset.active || '';
+  let activeEntry = null;
   let manifestPromise = null;
+  let manifestData = null;
+
+  // Per-file editor buffers and save state
+  const buffers = new Map();
+  const dirtyPaths = new Set();
+  let saveTimer = null;
+  let savingPromise = Promise.resolve();
+
+  // Inspector state
+  let activeTab = 'output';
+  let lastRun = null; // { action, target, result, runNote, wasmBytes }
+  let selectedFnId = '__all__';
+  let busy = false;
+
+  // CodeMirror 6 state
+  let cmMod = null;
+  let cmView = null;
+  let langComp = null;
+  let keymapComp = null;
+  let setHighlightEffect = null;
+  let buildYcxxLang = null;
+  let suppressDocChange = false;
+  let keymapMode = 'normal';
+  try {
+    if (localStorage.getItem('ycxx-samples-keymap') === 'vim') keymapMode = 'vim';
+  } catch { /* optional */ }
+
+  function updateKeymapUi() {
+    for (const b of keymapBtns) {
+      const on = b.dataset.sbKeymap === keymapMode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
+  updateKeymapUi();
+
+  function setSaveState(state, text) {
+    if (!saveStateEl) return;
+    saveStateEl.dataset.state = state;
+    saveStateEl.textContent = text;
+  }
+
+  function setRunStatus(status, text) {
+    if (!runStatusEl) return;
+    runStatusEl.dataset.status = status;
+    runStatusEl.textContent = text;
+  }
+
+  function updateDirtyIndicators() {
+    for (const li of fileNodes) {
+      li.classList.toggle('sb-dirty', dirtyPaths.has(li.dataset.file));
+    }
+    if (resetBtn) resetBtn.hidden = !dirtyPaths.has(activePath);
+  }
+
+  function currentSource() {
+    if (cmView) return cmView.state.doc.toString();
+    if (buffers.has(activePath)) return buffers.get(activePath);
+    if (activeEntry?.raw != null) return activeEntry.raw;
+    return [...editorHost.querySelectorAll('.sb-lc')].map((el) => el.textContent).join('\n') + '\n';
+  }
+
+  function highlightEditorLines(startLine, endLine) {
+    if (!cmView || !setHighlightEffect) return;
+    const total = cmView.state.doc.lines;
+    if (!startLine || startLine < 1 || startLine > total) {
+      cmView.dispatch({ effects: setHighlightEffect.of(null) });
+      return;
+    }
+    const clampedEnd = Math.min(total, Math.max(startLine, endLine || startLine));
+    const lineObj = cmView.state.doc.line(startLine);
+    cmView.dispatch({
+      effects: [
+        setHighlightEffect.of({ from: startLine, to: clampedEnd }),
+        cmMod.EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+      ],
+    });
+  }
+
+  async function flushSave(path = activePath) {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!path || !buffers.has(path) || !getVm) return;
+    const text = buffers.get(path);
+    setSaveState('saving', 'saving to VM…');
+    const op = saveSampleToVm(getVm, path, text)
+      .then(() => {
+        if (path === activePath) setSaveState('saved', 'saved to VM');
+      })
+      .catch((err) => {
+        if (path === activePath) setSaveState('error', `save failed: ${err.message}`);
+      });
+    savingPromise = savingPromise.then(() => op, () => op);
+    return op;
+  }
+
+  function scheduleSave(path) {
+    if (saveTimer) clearTimeout(saveTimer);
+    setSaveState('pending', 'modified · saving…');
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      flushSave(path);
+    }, 450);
+  }
+
+  function langExtFor(ext) {
+    if (!cmMod) return [];
+    if (['cpp', 'cc', 'cxx', 'cppm', 'ixx', 'h', 'hpp', 'hh'].includes(ext)) return cmMod.cpp();
+    if (ext === 'md') return cmMod.markdown();
+    if (ext === 'ycxx' && buildYcxxLang) return buildYcxxLang;
+    return [];
+  }
+
+  function keymapExtFor(mode) {
+    if (!cmMod) return [];
+    return mode === 'vim' ? [cmMod.vim()] : [];
+  }
+
+  async function mountCodeMirror(initialText, ext) {
+    if (!cmMod) {
+      const modUrl = new URL('../assets/vendor/codemirror/codemirror.mjs', location.href).href;
+      cmMod = await import(modUrl);
+      buildYcxxLang = makeBuildYcxxLang(cmMod.StreamLanguage);
+
+      // Wire Vim `:w` to flush immediately to the VM.
+      try {
+        cmMod.Vim?.defineEx?.('write', 'w', () => { flushSave(activePath); });
+      } catch { /* optional */ }
+    }
+    if (cmView) return cmView;
+
+    langComp = new cmMod.Compartment();
+    keymapComp = new cmMod.Compartment();
+    setHighlightEffect = cmMod.StateEffect.define();
+
+    const hlLineDeco = cmMod.Decoration.line({ class: 'cm-sb-hl' });
+    const highlightField = cmMod.StateField.define({
+      create() { return cmMod.Decoration.none; },
+      update(decos, tr) {
+        for (const e of tr.effects) {
+          if (e.is(setHighlightEffect)) {
+            if (!e.value) return cmMod.Decoration.none;
+            const builder = new cmMod.RangeSetBuilder();
+            const from = Math.max(1, e.value.from);
+            const to = Math.min(tr.state.doc.lines, e.value.to);
+            for (let ln = from; ln <= to; ln += 1) {
+              builder.add(tr.state.doc.line(ln).from, tr.state.doc.line(ln).from, hlLineDeco);
+            }
+            return builder.finish();
+          }
+        }
+        return tr.docChanged ? decos.map(tr.changes) : decos;
+      },
+      provide: (f) => cmMod.EditorView.decorations.from(f),
+    });
+
+    const t = cmMod.tags;
+    const siteHighlight = cmMod.HighlightStyle.define([
+      { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.definitionKeyword, t.moduleKeyword, t.modifier], color: 'var(--code-k)' },
+      { tag: [t.typeName, t.standard(t.typeName), t.bool], color: 'var(--code-k)' },
+      { tag: [t.processingInstruction, t.meta], color: 'var(--code-k)' },
+      { tag: [t.string, t.character, t.special(t.string), t.regexp], color: 'var(--code-s)' },
+      { tag: [t.number, t.integer, t.float], color: 'var(--code-s)' },
+      { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: 'var(--code-c)', fontStyle: 'italic' },
+      { tag: [t.function(t.variableName), t.function(t.propertyName), t.definition(t.variableName)], color: 'var(--code-f)' },
+      { tag: [t.className, t.namespace, t.macroName, t.attributeName], color: 'var(--code-v)' },
+      { tag: [t.heading], color: 'var(--code-k)', fontWeight: '700' },
+      { tag: [t.link, t.url], color: 'var(--accent)' },
+      { tag: [t.monospace], color: 'var(--code-s)' },
+    ]);
+
+    const editorTheme = cmMod.EditorView.theme({
+      '&': {
+        height: '100%',
+        backgroundColor: 'var(--code-bg)',
+        color: 'var(--fg)',
+        fontFamily: 'var(--mono)',
+        fontSize: '12.5px',
+      },
+      '.cm-scroller': {
+        overflow: 'auto',
+        fontFamily: 'var(--mono)',
+        lineHeight: '1.62',
+      },
+      '.cm-content': {
+        padding: '10px 0',
+        caretColor: 'var(--accent)',
+      },
+      '.cm-gutters': {
+        backgroundColor: 'var(--surface)',
+        color: 'var(--faint)',
+        borderRight: '1px solid var(--rule)',
+        fontVariantNumeric: 'tabular-nums',
+      },
+      '.cm-activeLineGutter': {
+        backgroundColor: 'color-mix(in srgb, var(--accent) 10%, transparent)',
+        color: 'var(--fg)',
+      },
+      '.cm-activeLine': {
+        backgroundColor: 'color-mix(in srgb, var(--fg) 3.5%, transparent)',
+      },
+      '.cm-cursor, .cm-dropCursor': {
+        borderLeftColor: 'var(--accent)',
+        borderLeftWidth: '2px',
+      },
+      '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
+        backgroundColor: 'color-mix(in srgb, var(--accent) 22%, transparent)',
+      },
+      '.cm-panels': {
+        backgroundColor: 'var(--surface)',
+        color: 'var(--fg)',
+        borderTop: '1px solid var(--rule)',
+      },
+      '.cm-vim-panel': {
+        padding: '4px 10px',
+        fontFamily: 'var(--mono)',
+        fontSize: '12px',
+      },
+      '.cm-vim-panel input': {
+        color: 'var(--fg)',
+        fontFamily: 'var(--mono)',
+      },
+    });
+
+    const customKeys = cmMod.keymap.of([
+      {
+        key: 'Mod-s',
+        run: () => {
+          flushSave(activePath);
+          return true;
+        },
+      },
+      {
+        key: 'Mod-Enter',
+        run: () => {
+          triggerPrimaryAction();
+          return true;
+        },
+      },
+    ]);
+
+    const state = cmMod.EditorState.create({
+      doc: initialText,
+      extensions: [
+        keymapComp.of(keymapExtFor(keymapMode)),
+        cmMod.lineNumbers(),
+        cmMod.highlightActiveLineGutter(),
+        cmMod.highlightSpecialChars(),
+        cmMod.history(),
+        cmMod.foldGutter(),
+        cmMod.drawSelection(),
+        cmMod.EditorState.allowMultipleSelections.of(true),
+        cmMod.indentOnInput(),
+        cmMod.bracketMatching(),
+        cmMod.closeBrackets(),
+        cmMod.rectangularSelection(),
+        cmMod.crosshairCursor(),
+        cmMod.highlightActiveLine(),
+        cmMod.highlightSelectionMatches(),
+        cmMod.syntaxHighlighting(siteHighlight),
+        editorTheme,
+        highlightField,
+        langComp.of(langExtFor(ext)),
+        customKeys,
+        cmMod.keymap.of([
+          ...cmMod.closeBracketsKeymap,
+          ...cmMod.defaultKeymap,
+          ...cmMod.searchKeymap,
+          ...cmMod.historyKeymap,
+          ...cmMod.foldKeymap,
+          cmMod.indentWithTab,
+        ]),
+        cmMod.EditorView.updateListener.of((update) => {
+          if (!update.docChanged || suppressDocChange) return;
+          const text = update.state.doc.toString();
+          buffers.set(activePath, text);
+          const orig = activeEntry?.raw ?? '';
+          if (text !== orig) dirtyPaths.add(activePath);
+          else dirtyPaths.delete(activePath);
+          updateDirtyIndicators();
+          scheduleSave(activePath);
+        }),
+      ],
+    });
+
+    editorHost.innerHTML = '';
+    cmView = new cmMod.EditorView({ state, parent: editorHost });
+    return cmView;
+  }
+
+  function setEditorContent(text, ext) {
+    if (!cmView) return;
+    suppressDocChange = true;
+    cmView.dispatch({
+      changes: { from: 0, to: cmView.state.doc.length, insert: text },
+      effects: [
+        langComp.reconfigure(langExtFor(ext)),
+        setHighlightEffect.of(null),
+      ],
+    });
+    cmView.scrollDOM.scrollTop = 0;
+    cmView.scrollDOM.scrollLeft = 0;
+    suppressDocChange = false;
+  }
 
   function loadManifest() {
     if (!manifestPromise) {
@@ -81,6 +427,10 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return r.json();
         })
+        .then((d) => {
+          manifestData = d;
+          return d;
+        })
         .catch((err) => {
           manifestPromise = null;
           throw err;
@@ -88,6 +438,8 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
     }
     return manifestPromise;
   }
+
+  // ---- File tree navigation & filtering ---------------------------------------------------------
 
   function setDirOpen(dirLi, open, { persist = true } = {}) {
     dirLi.dataset.open = open ? 'true' : 'false';
@@ -118,13 +470,54 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
     }
   }
 
+  function configureControlsForEntry(entry) {
+    const meta = entry.try || {};
+    const actions = meta.actions || [];
+    const allowed = allowedTargetsFor(meta);
+    const defTarget = defaultTargetFor(meta);
+
+    // Populate target selector (show all 7 targets; disable unsupported ones with explanation).
+    targetSel.innerHTML = '';
+    for (const t of TARGETS) {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      const ok = allowed.includes(t.id);
+      opt.disabled = !ok;
+      opt.textContent = ok ? t.label : `${t.id} (unavailable for this sample)`;
+      targetSel.append(opt);
+    }
+    targetSel.value = defTarget;
+    targetSel.disabled = actions.length === 0 || (actions.length === 1 && actions[0] === 'project');
+
+    const primary = actions[0] || '';
+    for (const [name, btn] of Object.entries(actBtns)) {
+      const show = actions.includes(name);
+      btn.hidden = !show;
+      btn.classList.toggle('sb-act-pri', name === primary);
+    }
+    syncRunButtonWithTarget();
+  }
+
+  function syncRunButtonWithTarget() {
+    const runBtn = actBtns.run;
+    if (!runBtn || runBtn.hidden) return;
+    const target = targetSel.value;
+    const canRun = target === HOST_TARGET || target === 'wasm32-unknown-unknown' || target === 'wasm64-unknown-unknown';
+    runBtn.disabled = !canRun || busy;
+    runBtn.title = canRun
+      ? (target.startsWith('wasm') ? 'Compile to WebAssembly and run in your browser' : 'Compile and run in the explorer split terminal')
+      : `Cross-target ${target} cannot execute directly here; use Compile to inspect L1/L2/ASM`;
+  }
+
   async function selectFile(filePath, { scrollTree = false, updateHash = false } = {}) {
     if (!filePath) return false;
+    if (saveTimer && activePath && activePath !== filePath) {
+      await flushSave(activePath);
+    }
     expandAncestors(filePath);
     markActive(filePath);
     if (scrollTree) {
-      const activeBtn = treeEl.querySelector('.sb-file-btn.on');
-      activeBtn?.scrollIntoView({ block: 'nearest' });
+      treeEl.querySelector('.sb-file-btn.on')?.scrollIntoView({ block: 'nearest' });
     }
     let data;
     try {
@@ -135,21 +528,333 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
     }
     const entry = data.files?.[filePath];
     if (!entry) return false;
-    // Guard against a newer selection winning while fetch was in flight.
     if (activePath !== filePath) return true;
 
+    activeEntry = entry;
     bcEl.innerHTML = renderBreadcrumb(entry.path);
     descEl.innerHTML = entry.shows_html;
     statsEl.textContent = `${entry.lang} · ${entry.lines} ${entry.lines === 1 ? 'line' : 'lines'} · ${formatBytes(entry.bytes)}`;
-    codeEl.innerHTML = renderCodeLines(entry.html);
-    codeWrapEl.scrollTop = 0;
-    codeWrapEl.scrollLeft = 0;
     if (ghLink && repoUrl) ghLink.href = `${repoUrl}/${entry.path}`;
+    configureControlsForEntry(entry);
+
+    const text = buffers.has(filePath) ? buffers.get(filePath) : entry.raw;
+    if (cmView) {
+      setEditorContent(text, entry.ext);
+    } else {
+      mountCodeMirror(text, entry.ext).catch((err) => {
+        console.warn('CodeMirror did not load; falling back to static view', err);
+      });
+    }
+    updateDirtyIndicators();
+    setSaveState(dirtyPaths.has(filePath) ? 'saved' : 'synced', dirtyPaths.has(filePath) ? 'saved to VM' : 'synced with VM');
+
     if (updateHash && location.hash.startsWith('#sample=')) {
       history.replaceState(null, '', `#sample=${encodeURIComponent(entry.path)}`);
     }
     return true;
   }
+
+  // ---- Inspector rendering ----------------------------------------------------------------------
+
+  function setActiveTab(tabName) {
+    activeTab = tabName;
+    for (const b of tabBtns) {
+      const on = b.dataset.sbTab === tabName;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+    renderInspector();
+  }
+
+  function populateFunctionPicker(functions) {
+    if (!functions?.length) {
+      fnBarEl.hidden = true;
+      fnSelEl.innerHTML = '';
+      fnMetaEl.textContent = '';
+      return;
+    }
+    fnSelEl.innerHTML = '';
+    const allOpt = document.createElement('option');
+    allOpt.value = '__all__';
+    allOpt.textContent = `All functions (${functions.length})`;
+    fnSelEl.append(allOpt);
+    for (const f of functions) {
+      const opt = document.createElement('option');
+      opt.value = f.id;
+      opt.textContent = f.label;
+      fnSelEl.append(opt);
+    }
+    if (!functions.some((f) => f.id === selectedFnId)) selectedFnId = '__all__';
+    fnSelEl.value = selectedFnId;
+  }
+
+  function renderFunctionsStage(stageKey) {
+    const fns = lastRun?.result?.parsed?.functions || [];
+    const target = lastRun?.target || '';
+    const isWasm = target.startsWith('wasm');
+
+    if (!fns.length) {
+      fnBarEl.hidden = true;
+      const why = lastRun.action === 'syntax' || lastRun.action === 'policy'
+        ? `<code>-fsyntax-only</code> stops after the front end / policy checker — click <strong>Compile</strong> or <strong>Compile &amp; Run</strong> to inspect L1 IR, L2 IR, and assembly.`
+        : lastRun.result.exitCode !== 0
+          ? `Compilation failed (exit ${lastRun.result.exitCode}); check the <strong>Output</strong> tab for diagnostics.`
+          : `No function ${stageKey.toUpperCase()} entries were emitted in this trace.`;
+      inspectBodyEl.innerHTML = `<div class="sb-empty"><p>${why}</p></div>`;
+      return;
+    }
+
+    fnBarEl.hidden = false;
+    const shown = selectedFnId === '__all__' ? fns : fns.filter((f) => f.id === selectedFnId);
+    if (shown.length === 1 && shown[0].line) {
+      const f = shown[0];
+      fnMetaEl.innerHTML = `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''} ${outcomeBadge(f.outcomes[stageKey === 'asm' ? 'code' : stageKey])}`;
+    } else {
+      fnMetaEl.textContent = `${fns.length} function${fns.length === 1 ? '' : 's'} · click a header to highlight source`;
+    }
+
+    const cards = [];
+    for (const f of shown) {
+      const stageOutcome = f.outcomes[stageKey === 'asm' ? 'code' : stageKey];
+      const stageNs = f.durations[stageKey === 'asm' ? 'code' : stageKey];
+      let codeHtml = '';
+      if (stageKey === 'l1') {
+        codeHtml = f.l1 ? highlightIr(f.l1) : '<span class="t-c">; not emitted</span>';
+      } else if (stageKey === 'l2') {
+        const body = f.l2Opt || f.l2;
+        codeHtml = body ? highlightIr(body) : '<span class="t-c">; not emitted</span>';
+      } else if (stageKey === 'asm') {
+        if (isWasm && f.wat) {
+          const metaHead = f.code ? `<span class="t-c">${escapeHtml(f.code.split('\n').map((l) => `;; ${l}`).join('\n'))}</span>\n` : '';
+          codeHtml = metaHead + highlightWat(f.wat);
+        } else if (f.code) {
+          codeHtml = highlightAsm(f.code);
+        } else {
+          codeHtml = '<span class="t-c">; not emitted</span>';
+        }
+      }
+      const lineTag = f.line ? `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''}` : '';
+      cards.push(
+        `<div class="sb-fn-card" data-fn-line="${f.line}" data-fn-end="${f.endLine}">` +
+        `<button type="button" class="sb-fn-head" data-fn-focus="${escapeHtml(f.id)}">` +
+        `<span class="sb-fn-name">${escapeHtml(f.label)}</span>` +
+        `<span class="sb-fn-right">${lineTag ? `<span class="sb-fn-loc">${lineTag}</span>` : ''}` +
+        `${outcomeBadge(stageOutcome)}` +
+        `${stageNs ? `<span class="sb-fn-time">${formatNs(stageNs)}</span>` : ''}</span>` +
+        `</button>` +
+        `<pre class="sb-ir-pre"><code>${codeHtml}</code></pre>` +
+        `</div>`,
+      );
+    }
+    inspectBodyEl.innerHTML = `<div class="sb-fn-list">${cards.join('')}</div>`;
+  }
+
+  function renderOutputTab() {
+    fnBarEl.hidden = true;
+    const { result, action, target, runNote, wasmCanvasReady } = lastRun;
+    const ok = result.exitCode === 0;
+    const badgeCls = ok ? 'sb-badge-ok' : 'sb-badge-err';
+    const label = action === 'policy'
+      ? (ok ? 'Policy check passed' : `Policy check reported issues (exit ${result.exitCode})`)
+      : action === 'syntax'
+        ? (ok ? 'Syntax check passed' : `Syntax errors (exit ${result.exitCode})`)
+        : (ok ? `Compiled cleanly (${target})` : `Build failed (exit ${result.exitCode})`);
+
+    const sum = result.parsed?.summary;
+    const cacheInfo = sum ? ` · ${sum.executed} executed, ${sum.reused} reused` : '';
+    const blocks = [];
+    blocks.push(
+      `<div class="sb-out-head"><span class="sb-badge ${badgeCls}">${escapeHtml(label)}</span>` +
+      `<span class="sb-out-time">${Math.round(result.wallMs)} ms${escapeHtml(cacheInfo)}</span></div>`,
+    );
+    blocks.push(`<div class="sb-out-cmd"><code>$ ${escapeHtml(result.cmdDisplay)}</code></div>`);
+
+    if (result.parsed?.diagnostics) {
+      blocks.push(`<div class="sb-out-sec"><h5>Diagnostics</h5><pre class="sb-diag-pre">${highlightDiagnostics(result.parsed.diagnostics)}</pre></div>`);
+    }
+    if (runNote) {
+      blocks.push(`<div class="sb-out-sec"><h5>Execution</h5><pre class="sb-run-pre">${escapeHtml(runNote)}</pre></div>`);
+    }
+    if (wasmCanvasReady) {
+      blocks.push(
+        `<div class="sb-out-actions"><button type="button" class="sb-act sb-act-pri" data-sb-scroll-wasm>View live Browser Wasm Runner ↑</button></div>`,
+      );
+    }
+    if (ok && !result.parsed?.diagnostics && !runNote) {
+      const fns = result.parsed?.functions?.length || 0;
+      blocks.push(
+        `<div class="sb-out-ok">No diagnostics.${fns ? ` Inspect ${fns} compiled function${fns === 1 ? '' : 's'} in the <strong>L1 IR</strong>, <strong>L2 IR</strong>, <strong>ASM</strong>, and <strong>Trace</strong> tabs.` : ' Check the <strong>Trace</strong> tab for engine queries.'}</div>`,
+      );
+    }
+    inspectBodyEl.innerHTML = `<div class="sb-out">${blocks.join('')}</div>`;
+  }
+
+  function renderTraceTab() {
+    fnBarEl.hidden = true;
+    const parsed = lastRun?.result?.parsed;
+    const sum = parsed?.summary;
+    if (!sum) {
+      inspectBodyEl.innerHTML = '<div class="sb-empty"><p>No engine trace summary was captured for this run.</p></div>';
+      return;
+    }
+    const mem = sum.memory || {};
+    const stats = [
+      ['Wall time', formatNs(sum.total_ns)],
+      ['Executed', String(sum.executed ?? 0)],
+      ['Reused (hits)', String(sum.reused ?? 0)],
+      ['Cutoff', String(sum.cutoff ?? 0)],
+      ['Events', String(sum.events ?? parsed.eventCount)],
+      ...(mem.process_peak_bytes ? [['Peak RSS', formatBytes(mem.process_peak_bytes)]] : []),
+    ];
+    const statHtml = stats.map(([k, v]) => `<div class="sb-stat-card"><span>${escapeHtml(k)}</span><b>${escapeHtml(v)}</b></div>`).join('');
+
+    const byKind = (sum.histogram?.by_kind || []).slice(0, 18);
+    const kindRows = byKind.map((k) =>
+      `<tr><td><code>${escapeHtml(k.kind)}</code></td><td class="num">${k.executions ?? 0}</td>` +
+      `<td class="num">${k.hits ?? 0}</td><td class="num">${formatNs(k.self_ns)}</td>` +
+      `<td class="num">${formatBytes(k.alloc_bytes)}</td></tr>`,
+    ).join('');
+
+    const qRows = (parsed.queryLog || []).slice(0, 80).map((q) =>
+      `<tr><td><code>${escapeHtml(q.kind)}</code></td><td class="sb-q-key">${escapeHtml(q.key)}</td>` +
+      `<td>${outcomeBadge(q.outcome)}</td><td class="num">${formatNs(q.ns)}</td></tr>`,
+    ).join('');
+
+    inspectBodyEl.innerHTML =
+      `<div class="sb-trace">` +
+      `<div class="sb-stat-grid">${statHtml}</div>` +
+      (kindRows ? `<div class="sb-trace-sec"><h5>Queries by kind</h5><table class="sb-tbl"><thead><tr><th>Kind</th><th class="num">Exec</th><th class="num">Hits</th><th class="num">Self</th><th class="num">Alloc</th></tr></thead><tbody>${kindRows}</tbody></table></div>` : '') +
+      (qRows ? `<div class="sb-trace-sec"><h5>Executed &amp; tracked queries (${parsed.queryLog.length})</h5><table class="sb-tbl"><thead><tr><th>Kind</th><th>Key</th><th>Outcome</th><th class="num">Time</th></tr></thead><tbody>${qRows}</tbody></table></div>` : '') +
+      `</div>`;
+  }
+
+  function renderInspector() {
+    if (!lastRun) return;
+    if (activeTab === 'output') renderOutputTab();
+    else if (activeTab === 'l1') renderFunctionsStage('l1');
+    else if (activeTab === 'l2') renderFunctionsStage('l2');
+    else if (activeTab === 'asm') renderFunctionsStage('asm');
+    else if (activeTab === 'trace') renderTraceTab();
+  }
+
+  // ---- Running compiler / policy / project actions ----------------------------------------------
+
+  function setBusy(on, label = '') {
+    busy = on;
+    for (const btn of Object.values(actBtns)) btn.disabled = on;
+    if (!on) syncRunButtonWithTarget();
+    if (on) setRunStatus('running', label || 'running…');
+  }
+
+  async function runAction(action) {
+    if (busy || !activeEntry) return;
+    await flushSave(activePath);
+
+    const meta = activeEntry.try || {};
+    if (action === 'project') {
+      const projDir = meta.project_dir || activePath.split('/')[0];
+      const targetExe = meta.project_targets?.[0] || 'app';
+      const cmd = `cd ~/samples/${shellQuote(projDir)} && ycxx build ${shellQuote(targetExe)} && ./.ycxx/out/${shellQuote(targetExe)}`;
+      setRunStatus('ok', `running ${projDir} in terminal`);
+      termToggleBtn?.setAttribute('aria-expanded', 'true');
+      await splitTerm.runCommand(cmd);
+      return;
+    }
+
+    const target = targetSel.value || defaultTargetFor(meta);
+    const labelMap = {
+      run: 'compiling & running…',
+      compile: `compiling (${target})…`,
+      syntax: 'checking syntax…',
+      policy: 'checking policies…',
+    };
+    setBusy(true, labelMap[action] || 'running…');
+
+    try {
+      const result = await runCompilerInVm({ getVm, entry: activeEntry, action, target });
+      let runNote = '';
+      let wasmCanvasReady = false;
+
+      if (action === 'run' && result.exitCode === 0) {
+        if (target.startsWith('wasm') && result.wasmBytes) {
+          const bridge = getBridge?.();
+          const runSpec = meta.run || '';
+          const label = activePath.split('/').pop().replace(/\.[^.]+$/, '.wasm');
+          if (bridge && runSpec === 'browser-canvas') {
+            await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: true });
+            runNote = `Launched ${label} in the live Browser Wasm Runner above.\nSaved initial snapshot to ~/browser/${label.replace(/\.wasm$/, '')}-frame.ppm and ~/browser/${label.replace(/\.wasm$/, '')}-state.txt.`;
+            wasmCanvasReady = true;
+          } else if (bridge && runSpec.startsWith('browser-invoke')) {
+            const parts = runSpec.split(/\s+/).slice(1);
+            const fnName = parts[0];
+            const fnArgs = parts.slice(1);
+            const mod = await WebAssembly.compile(result.wasmBytes);
+            const inst = await WebAssembly.instantiate(mod, {});
+            if (fnName && typeof inst.exports[fnName] === 'function') {
+              const t0 = performance.now();
+              let val;
+              try {
+                val = inst.exports[fnName](...fnArgs.map(Number));
+              } catch (err) {
+                if (err instanceof TypeError && /BigInt/i.test(err.message)) {
+                  val = inst.exports[fnName](...fnArgs.map(BigInt));
+                } else {
+                  throw err;
+                }
+              }
+              const ms = (performance.now() - t0).toFixed(2);
+              runNote = `Browser WebAssembly (${target}): ${fnName}(${fnArgs.join(', ')}) => ${val} (${ms} ms)\nSaved binary to ~/browser/${label}.`;
+            } else {
+              await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: false });
+              runNote = `Loaded ${label} into the Browser Wasm Runner above.`;
+              wasmCanvasReady = true;
+            }
+          } else if (bridge) {
+            await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: true });
+            runNote = `Loaded ${label} into the Browser Wasm Runner above.`;
+            wasmCanvasReady = true;
+          }
+        } else if (target === HOST_TARGET && result.link) {
+          // Run native executable in the embedded bottom split terminal (never touching the top terminal!).
+          termToggleBtn?.setAttribute('aria-expanded', 'true');
+          await splitTerm.runCommand(`${shellQuote(result.outPath)}; printf "\\n[exit %d]\\n" $?`);
+          runNote = `Executed ${result.outPath} in the Explorer Terminal below.`;
+        }
+      }
+
+      lastRun = { action, target, result, runNote, wasmCanvasReady };
+      populateFunctionPicker(result.parsed.functions);
+
+      const ok = result.exitCode === 0;
+      const sum = result.parsed.summary;
+      const hitStr = sum?.reused ? ` · ${sum.reused} reused` : '';
+      setRunStatus(ok ? 'ok' : 'err', `${ok ? 'ok' : `exit ${result.exitCode}`} · ${Math.round(result.wallMs)} ms${hitStr}`);
+
+      // Pick the most informative tab automatically.
+      if (!ok || action === 'policy' || action === 'syntax' || action === 'run') {
+        setActiveTab('output');
+      } else if (activeTab === 'output' && result.parsed.functions.length) {
+        setActiveTab('l1');
+      } else {
+        renderInspector();
+      }
+    } catch (err) {
+      setRunStatus('err', 'error');
+      inspectBodyEl.innerHTML = `<div class="sb-out"><div class="sb-out-head"><span class="sb-badge sb-badge-err">VM error</span></div><pre class="sb-diag-pre">${escapeHtml(err.message || String(err))}</pre></div>`;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function triggerPrimaryAction() {
+    const actions = activeEntry?.try?.actions || [];
+    if (!actions.length) return;
+    let pick = actions[0];
+    if (pick === 'run' && actBtns.run?.disabled) pick = 'compile';
+    runAction(pick);
+  }
+
+  // ---- Event wiring -----------------------------------------------------------------------------
 
   function applyFilter() {
     const q = (filterEl?.value || '').trim().toLowerCase();
@@ -174,7 +879,6 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
       if (ok) matched += 1;
     }
 
-    // Bottom-up so nested directories reflect whether any descendant matched.
     for (let i = dirNodes.length - 1; i >= 0; i -= 1) {
       const d = dirNodes[i];
       const hasVisible = d.querySelector('.sb-file:not([hidden])') !== null;
@@ -198,9 +902,7 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
       return;
     }
     const fileBtn = e.target.closest('.sb-file-btn');
-    if (fileBtn) {
-      selectFile(fileBtn.dataset.path, { updateHash: true });
-    }
+    if (fileBtn) selectFile(fileBtn.dataset.path, { updateHash: true });
   });
 
   treeEl.addEventListener('keydown', (e) => {
@@ -210,19 +912,11 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
     const idx = rows.indexOf(row);
     if (idx < 0) return;
 
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      rows[Math.min(rows.length - 1, idx + 1)]?.focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      rows[Math.max(0, idx - 1)]?.focus();
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      rows[0]?.focus();
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      rows[rows.length - 1]?.focus();
-    } else if (e.key === 'ArrowRight') {
+    if (e.key === 'ArrowDown') { e.preventDefault(); rows[Math.min(rows.length - 1, idx + 1)]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); rows[Math.max(0, idx - 1)]?.focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); rows[0]?.focus(); }
+    else if (e.key === 'End') { e.preventDefault(); rows[rows.length - 1]?.focus(); }
+    else if (e.key === 'ArrowRight') {
       const dirLi = row.closest('.sb-dir');
       if (row.classList.contains('sb-dir-btn') && dirLi) {
         e.preventDefault();
@@ -236,10 +930,7 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
         setDirOpen(dirLi, false);
       } else {
         const parentDir = row.closest('.sb-branch')?.closest('.sb-dir');
-        if (parentDir) {
-          e.preventDefault();
-          parentDir.querySelector(':scope > .sb-dir-btn')?.focus();
-        }
+        if (parentDir) { e.preventDefault(); parentDir.querySelector(':scope > .sb-dir-btn')?.focus(); }
       }
     }
   });
@@ -247,6 +938,8 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
   bcEl?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-bc-dir]');
     if (!btn) return;
+    root.dataset.sidebar = 'open';
+    filesToggleBtn?.setAttribute('aria-expanded', 'true');
     const dirLi = dirNodes.find((d) => d.dataset.dir === btn.dataset.bcDir);
     if (!dirLi) return;
     expandAncestors(`${btn.dataset.bcDir}/_`);
@@ -256,23 +949,42 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
 
   filterEl?.addEventListener('input', applyFilter);
   filterEl?.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && filterEl.value) {
-      e.preventDefault();
-      filterEl.value = '';
-      applyFilter();
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      visibleRows()[0]?.focus();
-    }
+    if (e.key === 'Escape' && filterEl.value) { e.preventDefault(); filterEl.value = ''; applyFilter(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); visibleRows()[0]?.focus(); }
+  });
+
+  filesToggleBtn?.addEventListener('click', () => {
+    const open = root.dataset.sidebar !== 'open';
+    root.dataset.sidebar = open ? 'open' : 'closed';
+    filesToggleBtn.setAttribute('aria-expanded', String(open));
+  });
+
+  for (const btn of keymapBtns) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.sbKeymap;
+      if (next === keymapMode) return;
+      keymapMode = next;
+      updateKeymapUi();
+      try { localStorage.setItem('ycxx-samples-keymap', keymapMode); } catch { /* optional */ }
+      if (cmView && keymapComp) {
+        cmView.dispatch({ effects: keymapComp.reconfigure(keymapExtFor(keymapMode)) });
+        cmView.focus();
+      }
+    });
+  }
+
+  resetBtn?.addEventListener('click', async () => {
+    if (!activeEntry) return;
+    buffers.set(activePath, activeEntry.raw);
+    dirtyPaths.delete(activePath);
+    updateDirtyIndicators();
+    if (cmView) setEditorContent(activeEntry.raw, activeEntry.ext);
+    await flushSave(activePath);
+    setSaveState('synced', 'reset & synced');
   });
 
   copyBtn?.addEventListener('click', async () => {
-    const raw = [...codeEl.querySelectorAll('.sb-lc')].map((el) => el.textContent).join('\n') + '\n';
-    try {
-      await navigator.clipboard.writeText(raw);
-    } catch {
-      return;
-    }
+    try { await navigator.clipboard.writeText(currentSource()); } catch { return; }
     copyBtn.classList.add('done');
     const label = copyBtn.querySelector('span');
     if (label) label.textContent = 'Copied';
@@ -282,28 +994,63 @@ export function initSamplesBrowser(root, { onEdit } = {}) {
     }, 1400);
   });
 
-  editBtn?.addEventListener('click', () => {
-    if (!activePath || !onEdit) return;
-    onEdit(`vim ~/samples/${shellQuote(activePath)}`);
+  termToggleBtn?.addEventListener('click', () => {
+    splitTerm.toggle();
+    termToggleBtn.setAttribute('aria-expanded', String(splitTerm.isOpen()));
+  });
+  root.querySelector('[data-sb-term-clear]')?.addEventListener('click', () => splitTerm.clear());
+  root.querySelector('[data-sb-term-hide]')?.addEventListener('click', () => {
+    splitTerm.hide();
+    termToggleBtn?.setAttribute('aria-expanded', 'false');
+  });
+
+  targetSel?.addEventListener('change', syncRunButtonWithTarget);
+  for (const [name, btn] of Object.entries(actBtns)) {
+    btn.addEventListener('click', () => runAction(name));
+  }
+  for (const b of tabBtns) {
+    b.addEventListener('click', () => setActiveTab(b.dataset.sbTab));
+  }
+
+  fnSelEl?.addEventListener('change', () => {
+    selectedFnId = fnSelEl.value;
+    renderInspector();
+    if (selectedFnId !== '__all__') {
+      const fn = lastRun?.result?.parsed?.functions?.find((f) => f.id === selectedFnId);
+      if (fn?.line) highlightEditorLines(fn.line, fn.endLine);
+    } else {
+      highlightEditorLines(0, 0);
+    }
+  });
+
+  inspectBodyEl?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-sb-scroll-wasm]')) {
+      document.getElementById('pg-bridge')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const head = e.target.closest('[data-fn-focus]');
+    if (head) {
+      const card = head.closest('.sb-fn-card');
+      const line = Number(card?.dataset.fnLine || 0);
+      const endLine = Number(card?.dataset.fnEnd || line);
+      if (line) highlightEditorLines(line, endLine);
+    }
   });
 
   function applyHash() {
-    if (!location.hash.startsWith('#sample=')) return;
+    if (!location.hash.startsWith('#sample=')) return false;
     const target = decodeURIComponent(location.hash.slice('#sample='.length));
-    if (!fileNodes.some((li) => li.dataset.file === target)) return;
+    if (!fileNodes.some((li) => li.dataset.file === target)) return false;
     selectFile(target, { scrollTree: true });
     document.getElementById('samples')?.scrollIntoView({ block: 'start' });
+    return true;
   }
 
   window.addEventListener('hashchange', applyHash);
-  applyHash();
-
-  // Warm the manifest in the background once idle so clicking any sample is instant.
-  if (url) {
-    const prefetch = () => { loadManifest().catch(() => {}); };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(prefetch, { timeout: 2500 });
-    else setTimeout(prefetch, 600);
+  if (!applyHash() && activePath) {
+    // Hydrate the default SSR file into live CodeMirror once manifest loads.
+    selectFile(activePath);
   }
 
-  return { selectFile };
+  return { selectFile, runAction, splitTerm };
 }

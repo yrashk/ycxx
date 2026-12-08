@@ -6,6 +6,10 @@
 // back into ~/browser/.
 // expect-wasm-target: wasm32-unknown-unknown wasm64-unknown-unknown
 // expect-wasm-invoke: init(); step() == 39
+// try-targets: wasm32-unknown-unknown wasm64-unknown-unknown
+// try-flags: -nostdlib -Wl,--no-entry -Wl,--export-dynamic
+// try-actions: run compile syntax
+// try-run: browser-canvas
 
 using u8 = unsigned char;
 using u32 = unsigned int;

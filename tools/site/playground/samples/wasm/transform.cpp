@@ -7,6 +7,10 @@
 //   cat ~/browser/report.txt
 // expect-wasm-target: wasm32-unknown-unknown wasm64-unknown-unknown
 // expect-wasm-invoke: fib(20) == 6765
+// try-targets: wasm32-unknown-unknown wasm64-unknown-unknown
+// try-flags: -nostdlib -Wl,--no-entry -Wl,--export-dynamic
+// try-actions: run compile syntax
+// try-run: browser-invoke fib 20
 
 using u8 = unsigned char;
 using u32 = unsigned int;
