@@ -542,9 +542,14 @@ and run. On those targets:
 
 - Calls through a secondary base reach the final overrider through this-adjusting entries.
 - Virtual functions can take and return classes by value, through either kind of table.
+- A virtual override can return a covariant pointer or reference when the accessible,
+  unambiguous nonvirtual base subobject has the same address as the returned object.
+  Return-value adjustment is tracked in [#2491](https://github.com/yrashk/ycxx/issues/2491).
 - Descriptors of classes with several bases are `__vmi_class_type_info`.
 - Objects are constructed by implicit or written constructors, copied, assigned by the implicit
   copy and move assignments (which leave the vptrs alone), and destroyed.
+- Assignment notation dispatches to the final overrider. A synthesized assignment invokes each
+  class subobject's operator as if explicitly qualified.
 - Virtual calls dispatch to the final overrider, and calls during construction and destruction
   use the class being built or torn down.
 - Virtual members can be defined out of class.

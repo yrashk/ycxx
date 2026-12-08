@@ -80,7 +80,7 @@ CopyOperation Program::resolved_subobject_operation(const SubobjectContext& at, 
   const auto destination = base && sub->polymorphic ? sema::ConstructorDestination::polymorphic_base
                                                     : sema::ConstructorDestination::object;
   const sema::Ex result =
-      assignment ? sm.assign(sema::Sema::AsgOp::assign, object("object", t), source, 0)
+      assignment ? sm.assign(sema::Sema::AsgOp::assign, object("object", t), source, 0, /*qualified_member=*/true)
                  : sm.construct(sema::Types::unqualified(t), {source}, 0, 0, sema::Construction::direct, destination);
   sm.pop_scope();
   if (!result.ok() || sm.has_error_since(0)) {

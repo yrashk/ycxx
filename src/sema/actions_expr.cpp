@@ -3092,7 +3092,7 @@ auto Sema::ranked_three_way(BinOp op, Ex l, Ex r, u32 begin, u32 end, u32 op_at)
   return apply_three_way_rewrite(op, compared, selected->reversed, begin, end, op_at);
 }
 
-auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
+auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at, bool qualified_member) -> Ex {
   u32 begin = l.begin, end = r.end;
   if (!l.ok() || !r.ok()) return {NodeId::none, begin, end};
   if (dependent(l) || dependent(r)) {
@@ -3104,7 +3104,10 @@ auto Sema::assign(AsgOp op, Ex l, Ex r, u32 op_at) -> Ex {
   if (op == AsgOp::assign && types().is_class(l.type())) {
     NameId name = ins().names.intern("operator=");
     Ex callee = member(l, false, name, l.end, op_at, op_at);
-    return callee.ok() ? member_call(callee, {r}, end, op_at, true) : Ex{NodeId::none, begin, end};
+    if (!callee.ok()) return {NodeId::none, begin, end};
+    // [class.copy.assign]/12: assign a class subobject as if its operator were explicitly qualified.
+    if (qualified_member) bound_.at(std::to_underlying(callee.id)).qualified = true;
+    return member_call(callee, {r}, end, op_at, true);
   }
   // `=` is a member only ([over.assign]); `operator_function_ok` rejects non-member ones.
   static constexpr std::string_view assign_spellings[] = {"=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|="};

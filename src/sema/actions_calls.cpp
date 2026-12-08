@@ -910,12 +910,15 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     return fail;
   }
   std::optional<u32> virtual_slot;
-  const ClassRec* dynamic_owner = d->is_virtual ? class_rec(w_->entities.rec(d->entity).scope) : nullptr;
-  if (dynamic_owner && !dynamic_owner->dynamic) dynamic_owner = nullptr;
+  const ClassRec* virtual_owner = d->is_virtual ? class_rec(w_->entities.rec(d->entity).scope) : nullptr;
+  const ClassRec* dynamic_owner = virtual_owner && virtual_owner->dynamic ? virtual_owner : nullptr;
   const bool immediate_virtual = d->is_virtual && d->is_consteval;
   // A pattern's own member: its specializations have the tables ([temp.dep.type]).
   const bool pattern_member = d->is_virtual && types().is_dependent(types().class_type(w_->entities.rec(d->entity).scope));
   if (unevaluated == 0 && !pattern_member) {
+    // A member declaration already diagnosed this class. Its missing vtable is
+    // a consequence of that error, so it does not need a second diagnostic here.
+    if (virtual_owner && virtual_owner->defined && !virtual_owner->member_declarations_valid) return fail;
     if (immediate_virtual) {
       if (!dynamic_owner || !object || assignment_notation) {
         diag(paren_at, Diag::virtual_immediate_call);
@@ -924,7 +927,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     } else if (dynamic_owner) {
       // Itanium C++ ABI §3.2.4: dispatch through the slot the declaration occupies in its own
       // class's table. A qualified name calls the named function directly ([class.virtual]/16).
-      if (!object || assignment_notation) {
+      if (!object) {
         diag(paren_at, Diag::virtual_call);
         return fail;
       }
@@ -1046,7 +1049,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   }
   if (assignment_notation) {
     contract_assert(children->size() == 1);
-    return node(ast::AssignmentCall{info, fe, children->front(), at(o, begin)}, begin, end, info);
+    if (!virtual_slot) {
+      const auto direct = ins().intern_seq(std::span<const ast::VirtualAssignmentDispatch>{});
+      return node(ast::AssignmentCall{info, fe, children->front(), at(o, begin), direct}, begin, end, info);
+    }
   }
   if (immediate_virtual) {
     if (!unevaluated &&
@@ -1073,6 +1079,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     const auto pointer = types().pointer(types().function(fr.inner, parameters, false, LangLinkage::cxx,
                                                           Cv::none, ast::RefQual::none,
                                                           (d->is_pure || dynamic_owner) && fr.fn_noexcept));
+    if (assignment_notation) {
+      const auto dispatch = ins().intern_seq<ast::VirtualAssignmentDispatch>({{pointer, *virtual_slot}});
+      return node(ast::AssignmentCall{info, fe, children->front(), at(o, begin), dispatch}, begin, end, info);
+    }
     const auto selection = ins().intern_seq<ast::VirtualMemberSelection>({{*virtual_slot, dynamic_owner ? fe : EntityId::none}});
     return node(ast::VirtualMemberCall{info, pointer, selection, at(o, begin), b_->list(*children)}, begin, end, info);
   }

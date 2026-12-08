@@ -5934,54 +5934,10 @@ private:
     return std::ranges::any_of(direct_base_records(cls), &sema::ClassRec::virtual_destructor);
   }
 
-  // [class.virtual]: neither name hiding nor access cuts off overriding. A base declaring a
-  // match hides the matches of its own bases, which it overrides; the first base in
-  // declaration order to declare or inherit one gives the member that is recorded.
-  const sema::MemberDeclRec* overridden_member(EntityId cls, const parse::Declarator& d) {
-    const auto& types = s_.types();
-    const bool conversion = s_.ins().names.spelling(d.name) == lex::conversion_function_name;
-    const auto search = [&](this auto&& self, const sema::ClassRec& base) -> const sema::MemberDeclRec* {
-      if (!base.polymorphic) return nullptr;
-      auto match = std::ranges::find_if(base.members, [&](const sema::MemberDeclRec& member) {
-        return member.is_virtual && !member.is_dtor && member.name == d.name &&
-               same_function_parameters(member.type, d.type) &&
-               (!conversion || types.canonical(types.rec(member.type).inner) == types.canonical(types.rec(d.type).inner));
-      });
-      if (match != base.members.end()) return &*match;
-      for (const sema::BaseRec& edge : base.bases)
-        if (const auto* next = p_->classes_.find(edge.cls))
-          if (const auto* found = self(*next)) return found;
-      return nullptr;
-    };
-    for (const sema::ClassRec* base : direct_base_records(cls))
-      if (const auto* found = search(*base)) return found;
-    return nullptr;
-  }
-
-  bool validate_override(const parse::Declarator& d, const sema::MemberDeclRec& overridden, bool immediate) {
-    if (overridden.is_final) {
-      s_.diag(d.name_at, Diag::virtual_override_final);
-      return false;
-    }
-    if (immediate != overridden.is_consteval) {  // [class.virtual]
-      s_.diag(d.name_at, Diag::virtual_override_consteval);
-      return false;
-    }
-    const auto& types = s_.types();
-    const auto derived = types.rec(d.type);
-    const auto base = types.rec(overridden.type);
-    // In a class template's definition, a dependent return type or condition is its specializations' to check.
-    if (types.is_dependent(derived.inner) || (!inst_ && !s_.template_scopes.empty() && d.has_noexcept)) return true;
-    if (types.canonical(derived.inner) != types.canonical(base.inner)) {
-      s_.diag(d.name_at, Diag::virtual_override_return);
-      return false;
-    }
-    if (!d.noexcept_tokens && base.fn_noexcept && !derived.fn_noexcept) {
-      s_.diag(d.name_at, Diag::virtual_override_noexcept);
-      return false;
-    }
-    return true;
-  }
+  std::vector<const sema::MemberDeclRec*> overridden_members(EntityId cls, const parse::Declarator& d);
+  bool validate_override(EntityId cls, const parse::Declarator& d,
+                         const sema::MemberDeclRec& overridden, bool immediate);
+  bool validate_covariant_override(EntityId cls, QualType derived, QualType base, u32 at);
 
   bool virtual_member_scope(EntityId cls, u32 at) {
     if (member_template_) {
@@ -9447,7 +9403,8 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     } else {
       const QualType from = const_source && !mutable_ ? types.add_cv(t, sema::Cv::const_) : t;
       const Ex source = object(source_name, from, move);
-      result = assignment ? sm.assign(sema::Sema::AsgOp::assign, object(target_name, t, false), source, 0)
+      result = assignment ? sm.assign(sema::Sema::AsgOp::assign, object(target_name, t, false), source, 0,
+                                      /*qualified_member=*/true)
                           : sm.construct(sema::Types::unqualified(t), {source}, 0, 0, sema::Construction::direct, destination);
     }
     sm.pop_scope();
@@ -10567,7 +10524,8 @@ Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool r
       return xvalue ? sm.static_cast_to(element, w_->types.rvalue_ref(element.ok() ? element.type() : t), 0) : element;
     };
     const auto assign = [&](this const auto& self_, Ex to, Ex from, QualType t) -> bool {
-      if (!w_->types.is_array(t)) return append(sm.assign(sema::Sema::AsgOp::assign, to, from, 0));
+      if (!w_->types.is_array(t))
+        return append(sm.assign(sema::Sema::AsgOp::assign, to, from, 0, /*qualified_member=*/true));
       Ex first = to, source_first = from;
       QualType element = w_->types.canonical(t);
       while (w_->types.is_array(element)) {
@@ -10575,7 +10533,7 @@ Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool r
         first = element_of(first, 0, false, element);
         source_first = element_of(source_first, 0, move, element);
       }
-      const Ex probe = sm.assign(sema::Sema::AsgOp::assign, first, source_first, 0);
+      const Ex probe = sm.assign(sema::Sema::AsgOp::assign, first, source_first, 0, /*qualified_member=*/true);
       if (!probe.ok()) return false;
       const auto assigned = sm.as<ast::Assign>(probe);
       if (!w_->types.is_class(element) || (assigned && assigned->op == ast::AssignOp::trivial_class_copy)) {

@@ -8070,7 +8070,7 @@ public:
   // subobjects of type `b`: more than one is an ambiguous base ([class.mi]/5, [conv.ptr]/3). Paths
   // whose last virtual step names the same virtual base, and that continue the same way from
   // it, reach one shared subobject ([class.mi]/4).
-  std::optional<std::vector<EntityId>> base_path(EntityId d, EntityId b, int& paths) {
+  std::optional<std::vector<EntityId>> base_path(EntityId d, EntityId b, int& paths, EntityId defining = EntityId::none) {
     // BOOTSTRAP: -Wmaybe-uninitialized: a value and a flag, not std::optional. At -O3 GCC 16
     // on macOS arm64 reports the moved vector's pointers as possibly uninitialized when
     // `return found;` moves the optional (#1752, #748). Without the bug:
@@ -8082,9 +8082,12 @@ public:
     // A subobject: whether it is in a virtual base, and the steps from that base (or from `d`).
     std::vector<std::pair<bool, std::vector<EntityId>>> subobjects;
     const auto walk = [&](this auto&& self, EntityId from) -> void {
-      const ClassRec* r = class_rec(from);
-      if (!r) return;
-      for (const BaseRec& x : r->bases) {
+      const auto bases = [&]() -> std::span<const BaseRec> {
+        if (from == defining) return q_->defining_base_records(from);
+        if (const ClassRec* record = class_rec(from)) return record->bases;
+        return {};
+      }();
+      for (const BaseRec& x : bases) {
         path.push_back(x.cls);
         virtual_steps.push_back(x.virtual_);
         if (x.cls == b) {
@@ -8505,7 +8508,7 @@ public:
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
 
   // [expr.assign]
-  Ex assign(AsgOp op, Ex l, Ex r, u32 op_at);
+  Ex assign(AsgOp op, Ex l, Ex r, u32 op_at, bool qualified_member = false);
 
   // [expr.assign]/9: `x = {…}` assigns `T{…}`, list-initialized, to an object of type T.
   Ex assign_list(Ex l, const Braced& b, u32 op_at);
