@@ -177,6 +177,12 @@ public:
     TypeRec r = types().rec(t);
     Cv cv = Types::cv(types().canonical(t));
     switch (r.kind) {
+    case TypeKind::bit_int: return t;
+    case TypeKind::complex: {
+      auto elem = substitute(r.inner, b, trailing_return);
+      if (!elem) return std::nullopt;
+      return types().add_cv(types().complex(*elem), cv);
+    }
     case TypeKind::template_param: {
       auto a = b.at(r.depth, r.index);
       if (!a) return t;
@@ -1787,6 +1793,8 @@ private:
              pr.pack == ar.pack && pr.args == ar.args;
     case TypeKind::placeholder: return pr.decltype_auto == ar.decltype_auto;
     case TypeKind::builtin: return pr.builtin == ar.builtin;
+    case TypeKind::bit_int: return pr.bitint_width == ar.bitint_width && pr.bitint_signed == ar.bitint_signed;
+    case TypeKind::complex: return deduce(pr.inner, ar.inner, depth, out);
     case TypeKind::class_:
       if (pr.entity == ar.entity) return true;
       return deduce_specialization(pr.entity, ar.entity, depth, out);

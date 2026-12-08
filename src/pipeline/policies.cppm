@@ -27,7 +27,7 @@ struct OwnershipBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
   QualType this_type{};  // a pointer type for nonstatic members
-  obj::target target;    // whose semantic world holds the body's records
+  WorldId target;        // whose semantic world holds the body's records
   bool defer_observers;
   bool operator==(const OwnershipBody&) const = default;
 };
@@ -1733,7 +1733,7 @@ struct BuildOwnershipFlow {
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& policy = co_await cx.fetch<OwnershipPolicyFor>(body.sources);
     const auto& records = co_await cx.fetch<OwnershipRecordsFor>({body.sources, body.tu});
-    co_return OwnershipFlowBuilder(*universe().world_for(source_target(body.target)), policy, records, body).build();
+    co_return OwnershipFlowBuilder(*universe().world_for(body.target), policy, records, body).build();
   }
 };
 
@@ -1742,14 +1742,14 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
-    co_return OwnershipAnalysis(*universe().world_for(source_target(body.target)), flow).run();
+    co_return OwnershipAnalysis(*universe().world_for(body.target), flow).run();
   }
 };
 
 struct EffectBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
-  obj::target target;  // whose semantic world holds the body's records
+  WorldId target;  // whose semantic world holds the body's records
   bool operator==(const EffectBody&) const = default;
 };
 
@@ -1974,7 +1974,7 @@ struct EffectCallsFor {
   using Key = EffectBody;
   using Value = EffectCalls;
   static engine::query_task<Value> run(engine::Ctx&, Key body) {
-    const auto& world = *universe().world_for(source_target(body.target));
+    const auto& world = *universe().world_for(body.target);
     const auto locals = world.ins.seqs.elements(body.locals);
     Value result;
     std::set<EntityId> seen;
@@ -2341,7 +2341,7 @@ struct VerifyEffectHandler {
   struct Key {
     TuId tu;
     EntityId operation;
-    obj::target target;
+    WorldId target;
     bool operator==(const Key&) const = default;
   };
   using Value = bool;
@@ -2354,7 +2354,7 @@ struct VerifyEffectHandler {
         definition->body.tree == ast::NodeId::none || definition->decl.contracts != ast::NodeId::none ||
         (entity != unit.entities.end() && !entity->asm_label.empty()))
       co_return false;
-    const auto& world = *universe().world_for(source_target(key.target));
+    const auto& world = *universe().world_for(key.target);
     const auto owner = world.types.rec(*definition->this_type).inner;
     const auto* handler = scoped_effect_handler(world, owner);
     if (!handler || handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type)
@@ -2386,7 +2386,7 @@ struct CheckEffectBody {
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& calls = co_await cx.fetch<EffectCallsFor>(key.body);
     if (calls.unsupported) co_return Value{calls.unsupported, {}};
-    const auto& world = *universe().world_for(source_target(key.body.target));
+    const auto& world = *universe().world_for(key.body.target);
     const auto& caller = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, key.function});
     if (!caller || caller->trusted) co_return Value{};
     for (const auto& [operation, offset] : calls.handler_operations)
@@ -2478,7 +2478,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const pp::FileId file{tu.n};
   const pp::Source& source = cx.fetch<pp::SourceOf>(file);
   const auto& world = *universe().world_for(*source.config.target);
-  const obj::target body_target = object_target(*source.config.target);
+  const WorldId body_target = world_id(*source.config.target);
   std::vector<const FunctionDef*> definitions;
   std::vector<OwnershipBody> bodies;
   std::vector<const FunctionDef*> effect_definitions;
@@ -2610,9 +2610,10 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
-    message.source = range(locations, problem.origin.at);
+    message.source = range(locations, problem.origin.at, problem.width);
     message.code = problem.code;
     message.help = problem.help;
+    message.documentation_url = problem.documentation_url;
     for (const auto& note : problem.notes)
       message.notes.push_back(note.origin ? related(origin_locations(*note.origin), note.origin->at, 1, note.text)
                                           : DiagnosticNote{note.text});

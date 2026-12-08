@@ -134,6 +134,12 @@ TARGETS = {
     'x86_64-pc-linux-gnu': 'linux-x86_64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
     'x86_64-linux-gnu': 'linux-x86_64', 'arm64-apple-darwin': 'darwin-arm64',
     'aarch64-apple-darwin': 'darwin-arm64',
+    'wasm32-unknown-unknown': 'wasm32-unknown', 'wasm32': 'wasm32-unknown',
+    'wasm32-wasip1': 'wasm32-wasip1', 'wasm32-wasi': 'wasm32-wasip1',
+    'wasm32-unknown-wasip1': 'wasm32-wasip1', 'wasm32-unknown-wasi': 'wasm32-wasip1',
+    'wasm64-unknown-unknown': 'wasm64-unknown', 'wasm64': 'wasm64-unknown',
+    'wasm64-wasip1': 'wasm64-wasip1', 'wasm64-wasi': 'wasm64-wasip1',
+    'wasm64-unknown-wasip1': 'wasm64-wasip1', 'wasm64-unknown-wasi': 'wasm64-wasip1',
 }
 
 
@@ -144,6 +150,37 @@ def target_host(target):
     if target not in TARGETS:
         raise ValueError(f'unknown --target {target} (known: {", ".join(TARGETS)})')
     return TARGETS[target]
+
+
+def is_freestanding_wasm_host(host):
+    return host in ('wasm32-unknown', 'wasm64-unknown')
+
+
+def normalize_emulator(emulator, host):
+    """Normalize an emulator argv tuple for the target host.
+
+    For `wasmtime` targeting WASI, ensure `--dir=.`, `-W memory64=y` on wasm64, and `--`
+    before the module path unless the caller already supplied those options. Non-wasmtime
+    emulators are returned unchanged.
+    """
+    if not emulator:
+        return ()
+    cmd = list(emulator)
+    if Path(cmd[0]).name != 'wasmtime':
+        return tuple(cmd)
+    sep = cmd.index('--') if '--' in cmd else len(cmd)
+    opts = cmd[:sep]
+    insert = []
+    if host == 'wasm64-wasip1' and not any('memory64' in a for a in opts):
+        insert.extend(['-W', 'memory64=y'])
+    if not any(a == '--dir' or a.startswith('--dir=') for a in opts) and '--invoke' not in opts:
+        insert.append('--dir=.')
+    if insert:
+        cmd[sep:sep] = insert
+        sep += len(insert)
+    if '--' not in cmd:
+        cmd.append('--')
+    return tuple(cmd)
 
 
 def ycxx_features(repo, host=HOST):
@@ -213,7 +250,10 @@ def discover(repo, target=None, sysroot=None, emulator=()):
             exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
         out[name] = Compiler(name, exe, set(FEATURES) - {'openmp-experimental'}, why_missing=why,
                              target_flags=target_flags if name == 'clang' else [])
-    if cross and not emulator:
+    if is_freestanding_wasm_host(host):
+        for c in out.values():
+            c.why_lacking['run'] = f'{target} is a freestanding target without a hosted runtime'
+    elif cross and not emulator:
         for c in out.values():
             c.why_lacking['run'] = f'{target} programs do not run on {HOST} without an emulator (--emulator)'
     for c in out.values():
