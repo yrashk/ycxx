@@ -3421,14 +3421,15 @@ def evaluated_constraint_operands(env):
     unit.write_text(source.replace('choose<-3>() == -3', 'choose<1>() == 1'))
     assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
 
-    unit.write_text('struct Item {};\n'
-                    'constexpr bool operator<(Item, Item) { return 4 < 3; }\n'
-                    'template<class T> requires (T{} < T{}) void select() {}\n'
-                    'void use() { select<Item>(); }\n')
-    status, stdout, rejected = env.cxx(flags, scope, env.cold)
-    assert status == 1 and not stdout, rejected
-    assert b'this constraint evaluated to false\n' in rejected, rejected
-    assert b'this constraint evaluated to false with' not in rejected, rejected
+    for comparison in ('constexpr bool operator<(Item, Item) { return 4 < 3; }',
+                       'constexpr int operator<=>(Item, Item) { return 7; }'):
+        unit.write_text('struct Item {};\n' + comparison + '\n'
+                        'template<class T> requires (T{} < T{}) void select() {}\n'
+                        'void use() { select<Item>(); }\n')
+        status, stdout, rejected = env.cxx(flags, scope, env.cold)
+        assert status == 1 and not stdout, rejected
+        assert b'this constraint evaluated to false\n' in rejected, rejected
+        assert b'this constraint evaluated to false with' not in rejected, rejected
 
 
 def policy_capability_rights(env):

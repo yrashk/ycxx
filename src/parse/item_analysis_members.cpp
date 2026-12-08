@@ -3721,11 +3721,16 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     return false;
   }
   Ex top = e;
-  while (auto parens = s_.as<ast::Paren>(top)) top.id = parens->operand.id;
-  const auto binary = s_.as<ast::Binary>(top);
-  const bool integer_comparison = !fold_ && binary &&
-      s_.types().is_integral(s_.expression_info(binary->lhs.id, true).type) &&
-      s_.types().is_integral(s_.expression_info(binary->rhs.id, true).type);
+  while (auto parens = s_.as<ast::Paren>(top)) top = s_.conversion_operand(top, parens->operand);
+  bool integer_comparison = false;
+  if (const auto binary = s_.as<ast::Binary>(top); !fold_ && binary) {
+    const auto left = s_.conversion_operand(top, binary->lhs);
+    const auto right = s_.conversion_operand(top, binary->rhs);
+    // A rewritten <=> call spans the whole source comparison and overlaps the
+    // synthesized zero. Only describe operands with distinct authored ranges.
+    integer_comparison = left.end <= right.begin &&
+        s_.types().is_integral(left.type()) && s_.types().is_integral(right.type());
+  }
   sema::Evaluator evaluator(s_, q_);
   const auto value = s_.rvalue(e);
   sema::Evaluated v = integer_comparison
