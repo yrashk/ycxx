@@ -4061,6 +4061,22 @@ def policy_verified_effect_definition(env):
     status, stdout, report = env.cxx([*args[:-1], immediate.name], scope, env.cold)
     assert status == 1 and not stdout and b"'immediate_send' because the checked inputs have no supported definition" in report, report
 
+    provider = scope / 'provider.cpp'
+    include = '#include "bounded.hpp"\n'
+    unit.write_text(caller)
+    assert env.cxx(args, scope, env.cold)[0] == 1
+    for blanks in (0, 2):
+        provider.write_text('\n' * blanks + include + inline)
+        for execution in (env.cold, env.daemon):
+            status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+            assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+            assert f'provider.cpp:{2 + blanks}:12: note: the inline definition is here'.encode() in report, report
+            assert b'    |            ^~~~\n' in report, report
+    provider.write_text(include + body)
+    for execution in (env.cold, env.daemon):
+        assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')
+
+    unit.write_text(caller + inline)
     editor = Editor(env, scope)
     try:
         editor.open(header, prefix)
