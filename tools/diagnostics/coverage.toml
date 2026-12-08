@@ -5278,3 +5278,25 @@ anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
 [[route]]
 name = "sema.placeholder_return.genuine_undeduced"
 anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.instantiation.generic_lambda_failed_return"
+anchors = ["src/sema/actions_calls.cpp:63:33 catalog-use"]
+
+[[route.verification]]
+commit = "7166be991c84e626d179afac4b37ae77c000c525"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    generic_lambda_return_instantiation_path(env)''',
+    '''assert report.count(b': error:') == 1 and report.startswith(cause), report''',
+    '''assert report.count(b'required here') == 2 and 0 < report.index(sites[0]) < report.index(sites[1]), report''',
+    '''assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)''',
+    '''return ('TuFront' in [row.strip() for row in plain_lines(pane)]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''inner, outer = diagnostic['relatedInformation']''',
+    ''''range': ownership_source_range(line + shift, column, call)}, note''',
+    '''assert editor.diagnostics(unit, 3, 'add Device::read') == []''',
+    '''assert status == 1 and b"'late' is used before its return type is deduced" in report, report''',
+    '''assert b'generic-lambda.cpp:3:' not in report, report''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
