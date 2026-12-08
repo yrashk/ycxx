@@ -3416,6 +3416,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
   byte offset describes its request and cannot locate the user's input. Use the written field
   range in the manifest snapshot to point at the first invalid byte (#3433).
+- **A resolved target still needs to support the command that selected it.** Use the resolved
+  rule kind to explain why a library or host executable cannot be built directly. Anchor the
+  report at the authored rule token in the workspace manifest. Check build, preview and
+  inspection separately because they accept different target kinds (#3473).
 
 - **An emitted field has its own source range.** Keep the range alongside the rule's
   expansion when remapping the lowered declaration to its workspace invocation. Use both

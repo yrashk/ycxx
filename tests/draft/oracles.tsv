@@ -81,8 +81,6 @@ class.abstract-1	355dd62e947403ee	clang	0
 class.abstract-1	355dd62e947403ee	gcc	0	
 class.abstract-2	66b3c4c337765865	clang	1	2: initializer on function does not look like a pure-specifier ;; 2: expected ';' at end of declaration list
 class.abstract-2	66b3c4c337765865	gcc	1	2: pure-specifier on function-definition
-class.abstract-3	3572fb95c717e4fd	clang	1	1: expected class name ;; 8: expected class name
-class.abstract-3	3572fb95c717e4fd	gcc	1	1: expected class-name before '{' token ;; 8: expected class-name before '{' token
 class.access.base-1	254007e1f04e3fcd	clang	0	
 class.access.base-1	254007e1f04e3fcd	gcc	0	
 class.access.base-2	eb3735096b0d9208	clang	1	13: 'mi' is a private member of 'B' ;; 14: 'si' is a private member of 'B' ;; 19: cannot cast 'DD' to its private base class '::B'
@@ -1223,8 +1221,6 @@ temp.param-5	5291734f1129fd9f	clang	1	1: non-type template parameter has incompl
 temp.param-5	5291734f1129fd9f	gcc	1	1: 'void' is not a valid type for a template non-type parameter
 temp.param-6	df78ffd3f0c4f574	clang	0	
 temp.param-6	df78ffd3f0c4f574	gcc	0	
-temp.param-7	2c436337086e2cae	clang	1	4: template parameter redefines default argument ;; 4: template parameter redefines default argument
-temp.param-7	2c436337086e2cae	gcc	1	4: redefinition of default argument for 'class T1'
 temp.param-8	0e133a60982c1195	clang	1	1: template parameter missing a default argument
 temp.param-8	0e133a60982c1195	gcc	1	1: no default argument for 'T2'
 temp.param-9	97c69768f6a02e54	clang	1	1: expected unqualified-id
