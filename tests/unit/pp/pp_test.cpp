@@ -179,6 +179,29 @@ void explicit_and_relocated_resources() {
             !std::ranges::contains(darwin_dirs, std::string_view("/opt/ycxx/resources/linux/include")),
         "explicit system_dirs honors include_libycxx=false and Darwin resource layout");
 
+  check(pp::resource_include_dir(ast::wasm32_unknown, "/opt/ycxx/resources/") == "/opt/ycxx/resources/linux/include" &&
+            pp::resource_include_dir(ast::wasm64_wasip1, "/opt/ycxx/resources/") == "/opt/ycxx/resources/linux/include",
+        "Wasm resource_include_dir uses linux/include for 32-byte/16-aligned max_align_t");
+
+  auto wasi32_dirs =
+      pp::system_dirs(ast::wasm32_wasip1, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include", "/wasi-sysroot");
+  check(wasi32_dirs == std::vector<std::string>{"/opt/ycxx/resources/linux/include",
+                                                "/opt/ycxx/resources/common/include",
+                                                "/wasi-sysroot/include/wasm32-wasip1", "/wasi-sysroot/include"},
+        "wasm32-wasip1 system_dirs resolves resource headers and WASI sysroot include/<multiarch> + include");
+
+  auto wasi64_dirs =
+      pp::system_dirs(ast::wasm64_wasip1, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include", "/wasi-sysroot");
+  check(wasi64_dirs == std::vector<std::string>{"/opt/ycxx/resources/linux/include",
+                                                "/opt/ycxx/resources/common/include",
+                                                "/wasi-sysroot/include/wasm64-wasip1", "/wasi-sysroot/include"},
+        "wasm64-wasip1 system_dirs resolves resource headers and WASI sysroot include/<multiarch> + include");
+
+  auto wasm32_no_sysroot = pp::system_dirs(ast::wasm32_unknown, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include");
+  check(wasm32_no_sysroot ==
+            std::vector<std::string>{"/opt/ycxx/resources/linux/include", "/opt/ycxx/resources/common/include"},
+        "freestanding Wasm without --sysroot never adds host /usr/include");
+
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
   cfg.resource_dir = "sdk/resources";
@@ -228,7 +251,8 @@ void explicit_and_relocated_resources() {
 }
 
 void source_target() {
-  for (auto target : {&ast::aarch64_darwin, &ast::x86_64_linux}) {
+  for (auto target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux,
+                      &ast::wasm32_unknown, &ast::wasm32_wasip1, &ast::wasm64_unknown, &ast::wasm64_wasip1}) {
     pp::Source source{"main.cpp", {}, {}};
     source.config.target = target;
     engine::Sink bytes;
@@ -664,14 +688,15 @@ void pool() {
 
 void has_builtin_expressions() {
   // Target-specific and general answers agree between `#if` and ordinary expressions.
-  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux}) {
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux,
+                                    &ast::wasm32_unknown, &ast::wasm32_wasip1, &ast::wasm64_unknown, &ast::wasm64_wasip1}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       MemHost host;
       pp::Config cfg;
       cfg.target = target;
       cfg.compatibility = mode;
       pp::Session s(host, cfg);
-      const bool linux_target = target == &ast::x86_64_linux;
+      const bool srcloc_target = target->supports(ast::NativeOperation::source_location_descriptor);
       auto p = pp::preprocess(s, R"cpp(
 #if !__has_builtin(__builtin_memcmp) || __has_builtin(__ycxx_missing) || __has_builtin(__is_constructible)
 #error unexpected directive answer
@@ -687,7 +712,7 @@ int atomic_ok = __has_builtin(__atomic_load_n);
       std::string want = std::format(
           "int memcmp_ok = 1 ; int missing_ok = 0 ; int partial_ok = 0 ; int offset_ok = 1 ; "
           "int srcloc_ok = {} ; int atomic_ok = {} ;",
-          linux_target ? 1 : 0, 1);
+          srcloc_target ? 1 : 0, 1);
       check(text(p.region) == want, "ordinary __has_builtin matches target and advertisement answers");
     }
   }

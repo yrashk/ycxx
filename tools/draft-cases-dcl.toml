@@ -337,6 +337,11 @@ replace = [
 ]
 append = "}\n"
 
+["dcl.struct.bind-2"]
+fingerprint = "67d45fe744ef43a4"
+reason = "Supply the omitted size_t alias and keep the namespace-scope and pack bindings."
+prepend = 'using size_t = decltype(sizeof(0));'
+
 ["dcl.enum-3"]
 fingerprint = "7e113ce01af55a41"
 reason = "Give the two conditional statements function scope and supply the omitted first body."

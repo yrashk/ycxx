@@ -29,13 +29,42 @@ class OpenMpExternalOracles(unittest.TestCase):
         self.assertEqual(openmp_oracles.verdict(None, 'success', 'run'), 'timeout')
 
     def test_arb_stdout_policy_requires_the_reviewed_path_and_source(self):
-        path = openmp_oracles.ARB_TRANSPARENT_TASK
-        digest = openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST
         text = '\n'.join(('@@name: sample', '@@type: C', '@@operation: run', '@@expect: success', '@@version: omp_6.0'))
-        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+        cases = (
+            (openmp_oracles.ARB_TRANSPARENT_TASK, openmp_oracles.ARB_TRANSPARENT_TASK_DIGEST, 'x = 1, y = 100\n'),
+            (openmp_oracles.ARB_DISPATCH, openmp_oracles.ARB_DISPATCH_DIGEST,
+             'in foo_variant1\nin foo\nin foo\nin foo_variant2\nin foo\nin foo_variant1\nin foo\n'),
+        )
+        for path, digest, output in cases:
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                selected = openmp_oracles.arb_cases(Path('.'))
+                self.assertEqual([case.expected_stdout for case in selected], [output, None, None])
+
+    def test_arb_ignored_declaration_keeps_the_zero_compile_exit(self):
+        path = openmp_oracles.ARB_RECORD_REDUCTION
+        digest = openmp_oracles.ARB_RECORD_REDUCTION_DIGEST
+        text = '\n'.join(('@@name: sample', '@@type: C++', '@@operation: compile', '@@expect: success', '@@version: omp_6.0'))
+        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.cpp'), digest, text)]
         with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
-            cases = openmp_oracles.arb_cases(Path('.'))
-        self.assertEqual([case.expected_stdout for case in cases], ['x = 1, y = 100\n', None, None])
+            selected = openmp_oracles.arb_cases(Path('.'))
+        self.assertEqual([case.required_directive for case in selected], ['declare_reduction', None, None])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'report'
+            report.mkdir()
+            compiler = toolchain.Compiler('gcc', 'g++')
+            for diagnostic, expected in (
+                    ('warning: ignoring ‘#pragma omp declare_reduction’ [-Wunknown-pragmas]', 'directive-ignored'),
+                    ('warning: ignoring ‘#pragma unrelated’ [-Wunknown-pragmas]', 'pass')):
+                with self.subTest(expected=expected), mock.patch.object(
+                        Transcript, 'run', return_value=Run(0, '', diagnostic, 0)) as run:
+                    result = openmp_oracles.run_example(selected[0], root, compiler, 5, report, (), None)
+                    self.assertIn('-Wunknown-pragmas', run.call_args.args[1])
+                    self.assertEqual(result['verdict'], expected)
+                    self.assertEqual(result['exit_status'], {'compile': 0})
+                    self.assertEqual(result.get('ignored_directive'),
+                                     'declare_reduction' if expected == 'directive-ignored' else None)
 
     def test_arb_stdout_replays_distinguish_wrong_output_and_process_failure(self):
         expected = 'x = 1, y = 100\n'
@@ -68,6 +97,27 @@ class OpenMpExternalOracles(unittest.TestCase):
                 if outcome == 'output-mismatch':
                     self.assertEqual([cap['matches'] for cap in checks.values()], [20, 19, 20])
                     self.assertEqual(result['exit_status']['run'], 0)
+            steps = [Run(0, '', '', 0)] * 2 + [positive] * 20
+            with mock.patch.object(Transcript, 'run', side_effect=steps) as run:
+                result = openmp_oracles.run_example(example, root, compiler, 5, report, (), None, thread_limit=2)
+                self.assertEqual(run.call_count, len(steps))
+                settings = [call.kwargs['env'] for call in run.call_args_list[2:]]
+                self.assertTrue(all(env['OMP_THREAD_LIMIT'] == env['OMP_NUM_THREADS'] == '2' for env in settings))
+            self.assertEqual(result['verdict'], 'pass')
+            self.assertEqual(result['stdout_checks'], {2: {'matches': 20, 'exit_statuses': [0] * 20}})
+
+    def test_explicit_thread_limit_keeps_case_settings_and_can_lower_a_safety_cap(self):
+        example = openmp_oracles.Example(Path('example.c'), '', 'C', 'run', 'success', '6.1',
+                                         ('OMP_NUM_THREADS=2,4 OMP_THREAD_LIMIT=8',), False)
+        with mock.patch.dict(os.environ, {'OMP_THREAD_LIMIT': '126', 'KMP_HW_SUBSET': '1c'}):
+            uncapped = openmp_oracles.environment(example)
+            self.assertEqual(uncapped['OMP_THREAD_LIMIT'], '8')
+            self.assertNotIn('KMP_HW_SUBSET', uncapped)
+            for requested, effective in ((1, '1'), (2, '2'), (16, '8')):
+                with self.subTest(requested=requested):
+                    settings = openmp_oracles.environment(example, requested)
+                    self.assertEqual(settings['OMP_THREAD_LIMIT'], effective)
+                    self.assertEqual(settings['OMP_NUM_THREADS'], '2,4')
 
     def test_vv_host_logging_probe_stays_separate_from_device_tests(self):
         host = Path('tests/5.1/env_var/test_omp_places_env_numa_domains.c')
@@ -86,20 +136,27 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(enabled, disabled | {host: ''})
             self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
 
-    def test_vv_taskloop_scheduling_policy_is_limited_to_the_reviewed_source(self):
-        path = openmp_oracles.VV_TASKLOOP_IF
+    def test_vv_scheduling_policy_is_limited_to_the_reviewed_sources(self):
         text = 'int main() {}'
-        digest = openmp_oracles.VV_TASKLOOP_IF_DIGEST
-        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
-        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
-            matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
-        self.assertTrue(matched.scheduler_dependent)
-        self.assertFalse(other_digest.scheduler_dependent)
-        self.assertFalse(other_path.scheduler_dependent)
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_THREAD_LIMIT'], '8')
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_DYNAMIC'], 'FALSE')
+        for path, digest, expected_env in (
+                (openmp_oracles.VV_TASKLOOP_IF, openmp_oracles.VV_TASKLOOP_IF_DIGEST,
+                 ('OMP_THREAD_LIMIT=8', 'OMP_DYNAMIC=FALSE')),
+                (openmp_oracles.VV_TRANSPARENT_IMPEX, openmp_oracles.VV_TRANSPARENT_IMPEX_DIGEST, ()),
+                (openmp_oracles.VV_TRANSPARENT_EXPORT, openmp_oracles.VV_TRANSPARENT_EXPORT_DIGEST, ())):
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
+                self.assertTrue(matched.scheduler_dependent)
+                self.assertFalse(other_digest.scheduler_dependent)
+                self.assertFalse(other_path.scheduler_dependent)
+                self.assertEqual(matched.env, expected_env)
+        importing_case = Path('tests/6.0/task/test_task_transparent_import.c')
+        importing_digest = '06039c656a4db748e32f23eec773ac6ce5e3af973fdd74aa08770c47ddfb7431'
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=[(importing_case, importing_digest, text)]):
+            (case,) = openmp_oracles.vv_cases(Path('.'))
+        self.assertFalse(case.scheduler_dependent)
 
-    def test_vv_taskloop_replays_keep_raw_exit_statuses_and_process_errors(self):
+    def test_vv_scheduler_replays_keep_raw_exit_statuses_and_process_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'example.c'
@@ -138,6 +195,8 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, selected), set())
             with self.assertRaisesRegex(ValueError, 'different ycxx compatibility mode'):
                 openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, compatibility='gcc')
+            with self.assertRaisesRegex(ValueError, 'different OpenMP thread limit'):
+                openmp_oracles.baseline_passes(baseline, 'arb', 'pin', cases, thread_limit=2)
             with self.assertRaisesRegex(ValueError, 'unknown OpenMP case paths: missing.cpp'):
                 openmp_oracles.select_cases(cases, ['missing.cpp'])
             with self.assertRaisesRegex(ValueError, 'different OpenMP example sources'):
@@ -760,6 +819,41 @@ endif()
                 code, output, _ = kinds.execute(test, kinds.Ctx(REPO, cut, {}, 'clang', d / 'work', 120))
                 self.assertEqual(code, want, output)
 
+    def test_xfail_checks_the_first_compiler_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'own').mkdir()
+            (d / 'own' / 'a.accept.cpp').write_text('int x;\n')
+            test = discover.discover(d)[0]
+            compiler = d / 'fake-ycxx'
+            cut = toolchain.Compiler('ycxx', str(compiler), {'syntax'},
+                                     {test.id: 'known gap\tfirst-error: known diagnostic'})
+            ctx = kinds.Ctx(REPO, cut, {}, 'clang', d / 'work', 120)
+            for status, first, want in ((1, 'known diagnostic', 'XFAIL'),
+                                        (1, 'another diagnostic', 'FAIL'),
+                                        (1, None, 'FAIL'), (0, None, 'XPASS'),
+                                        (134, 'known diagnostic', 'FAIL')):
+                with self.subTest(status=status, first=first):
+                    script = '#!/bin/sh\n'
+                    if first:
+                        script += ('echo "$3:1:1: warning: before the error" >&2\n'
+                                   f'echo "$3:1:1: error: {first}" >&2\n'
+                                   'echo "$3:2:1: error: known diagnostic" >&2\n')
+                    compiler.write_text(script + f'exit {status}\n')
+                    compiler.chmod(0o755)
+                    details = {}
+                    code, output, _ = kinds.execute(test, ctx, report_details=details)
+                    self.assertEqual(code, want, output)
+                    if status == 1:
+                        self.assertEqual(details.get('first_error'), first)
+                    if status == 1 and want == 'FAIL':
+                        self.assertIn("failed for another reason: expected first error 'known diagnostic'", output)
+
+    def test_runtime_output_is_not_a_compiler_error(self):
+        transcript = Transcript('/path/to/ycxx')
+        transcript.run('run', ['sh', '-c', 'echo "x.cpp:1:1: error: a program message" >&2; exit 1'])
+        self.assertIsNone(transcript.first_error)
+
     def test_features_limited_to_hosts(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -774,6 +868,12 @@ endif()
         failures, ycxx and Clang get the target's flags, GCC is no oracle, and a program needs an
         emulator to run."""
         self.assertEqual(toolchain.target_host('aarch64-unknown-linux-gnu'), 'linux-arm64')
+        self.assertEqual(toolchain.target_host('wasm32-unknown-unknown'), 'wasm32-unknown')
+        self.assertEqual(toolchain.target_host('wasm32-wasip1'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm32-wasi'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-unknown-unknown'), 'wasm64-unknown')
+        self.assertEqual(toolchain.target_host('wasm64-wasip1'), 'wasm64-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-wasi'), 'wasm64-wasip1')
         self.assertEqual(toolchain.target_host(None), toolchain.HOST)
         with self.assertRaises(ValueError):
             toolchain.target_host('riscv64-linux-gnu')
@@ -803,6 +903,37 @@ endif()
         self.assertIn('requires linux-x86_64', kinds.execute(t, ctx)[1])
         t.directives['REQUIRES'] = ['linux-arm64']  # then the compiler, which this one is not
         self.assertNotIn('requires', kinds.execute(t, ctx)[1])
+        # WebAssembly / WASI emulator normalization, freestanding run gate, and REQUIRES: wasm / wasi.
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm32-wasip1'),
+                         ('wasmtime', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('/usr/local/bin/wasmtime', '--dir=/tmp', '--'), 'wasm32-wasip1'),
+                         ('/usr/local/bin/wasmtime', '--dir=/tmp', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime', '-W', 'memory64=y', '--dir=.'), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('qemu-aarch64', '-L', '/sys'), 'linux-arm64'),
+                         ('qemu-aarch64', '-L', '/sys'))
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'YCXX_FEATURES': ''}):
+            d = Path(d)
+            (d / 'tests' / 'features').mkdir(parents=True)
+            (d / 'tests' / 'features' / 'ycxx.txt').write_text('syntax\nrun\n')
+            self.assertNotIn('run', toolchain.discover(d, 'wasm32-wasip1', '/wasi', ('wasmtime',))['ycxx'].why_lacking)
+            self.assertNotIn('run', toolchain.discover(d, 'wasm64-wasip1', None, ('wasmtime',))['ycxx'].why_lacking)
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm32-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm64-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+        for host, req, ok in (
+            ('wasm32-wasip1', 'wasm', True), ('wasm32-wasip1', 'wasi', True),
+            ('wasm64-wasip1', 'wasm', True), ('wasm64-wasip1', 'wasi', True),
+            ('wasm32-unknown', 'wasm', True), ('wasm32-unknown', 'wasi', False),
+            ('linux-x86_64', 'wasm', False), ('linux-x86_64', 'wasi', False),
+        ):
+            wt = discover.Test('own/w.accept.cpp', Path('w.accept.cpp'), 'own', 'accept', {'REQUIRES': [req]})
+            if ok:
+                kinds.check_requirements(wt, host, lambda _: '')
+            else:
+                with self.assertRaises(kinds.Unsupported):
+                    kinds.check_requirements(wt, host, lambda _: '')
 
     def test_os_gates(self):
         """tools/check-os-gates (#659): every one-OS gate names its parity issue or design reason."""
@@ -823,6 +954,8 @@ endif()
         self.assertEqual(check({'tests/own/a.accept.cpp': '// REQUIRES: syntax\n'})[0], 0)
         self.assertEqual(check({'tests/own/a.accept.cpp': gated.replace('linux', 'linux-x86_64')})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why\n'})[0], 1)
+        self.assertEqual(check({'tests/features/ycxx.xfail':
+                                'own/a.accept.cpp@linux-x86_64 why\tfirst-error: found #42\n'})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why (#3)\nown/b.accept.cpp no host\n'})[0], 0)
         self.assertEqual(check({'tests/features/ycxx.txt': 'syntax\nrun darwin-arm64\n'})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.txt': '# hosted Linux is #9\nrun darwin-arm64\n'})[0], 0)
@@ -842,8 +975,33 @@ endif()
             d = Path(d)
             (d / 'tests' / 'features').mkdir(parents=True)
             (d / 'tests' / 'features' / 'ycxx.xfail').write_text(
-                '# a comment\nown/a.accept.cpp needs x (#12)\nown/b.accept.cpp needs y #34  # trailing comment\n')
-            self.assertEqual(toolchain.ycxx_xfails(d), {'own/a.accept.cpp': 'needs x (#12)', 'own/b.accept.cpp': 'needs y #34'})
+                '# a comment\nown/a.accept.cpp needs x (#12)\nown/b.accept.cpp needs y #34  # trailing comment\n'
+                'own/c.accept.cpp needs z (#56)\tfirst-error: unexpected # in a directive\n')
+            self.assertEqual(toolchain.ycxx_xfails(d), {
+                'own/a.accept.cpp': 'needs x (#12)', 'own/b.accept.cpp': 'needs y #34',
+                'own/c.accept.cpp': 'needs z (#56)\tfirst-error: unexpected # in a directive',
+            })
+
+    def test_update_xfail_diagnostics_selects_requested_host_rows(self):
+        refresh = runpy.run_path(str(REPO / 'tools' / 'update-xfail-diagnostics'))['refresh']
+        first = 'own/a.accept.cpp'
+        second = 'own/b.accept.cpp'
+        text = (f'# keep this comment\n{first}@linux-arm64 missing support (#21)\n'
+                f'{first}@darwin-arm64 another cause (#22)\tfirst-error: older error\n'
+                f'{second} another case\n')
+        meta = {'compiler under test': 'ycxx', 'target host': 'darwin-arm64'}
+        report = {'meta': meta, 'tests': [
+            {'name': first, 'code': 'FAIL', 'first_error': 'unexpected # in a directive'},
+            {'name': second, 'code': 'XFAIL', 'first_error': 'not selected'},
+        ]}
+        self.assertEqual(refresh(text, report, {first}),
+                         text.replace('older error', 'unexpected # in a directive'))
+        with self.assertRaisesRegex(ValueError, 'no expected-failure row'):
+            refresh(text, {'meta': {**meta, 'target host': 'linux-x86_64'}, 'tests': report['tests']}, {first})
+        with self.assertRaisesRegex(ValueError, 'more than one result'):
+            refresh(text, {'meta': meta, 'tests': [report['tests'][0]] * 2}, {first})
+        with self.assertRaisesRegex(ValueError, 'recorded compiler error'):
+            refresh(text, {'meta': meta, 'tests': [{'name': first, 'code': 'PASS'}]}, {first})
 
     def test_xfail_directive_hosts(self):
         t = discover.Test('own/a.accept.cpp', Path('a.accept.cpp'), 'own', 'accept',
@@ -1151,6 +1309,71 @@ class DiagnosticAudit(unittest.TestCase):
             self.assertEqual(audit(ledger, self.main), (one_anchor, [], 1, 1))
             ledger['reviewed'] = sorted(one_anchor)
             self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
+
+    def test_supplemental_anchor_counts_and_needs_a_pinned_route(self):
+        audit = self.audit_tool['audit']
+        revision = 'c' * 40
+        baseline_anchor = 'src/pp/unit.cppm:1:1 catalog-use'
+        new_anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        pinned = f'{revision}:{new_anchor}'
+        snapshots = {self.commit: {baseline_anchor}, revision: {new_anchor}}
+        ledger = {'baseline': self.commit, 'supplemental': [{'revision': revision, 'anchors': [new_anchor]}]}
+        source = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': snapshots.__getitem__}),
+              mock.patch('subprocess.check_output', side_effect=lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40),
+              mock.patch('subprocess.run', return_value=source) as git):
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor, pinned}, [], 2, 0))
+            self.assertEqual([call.args[0][-2:] for call in git.call_args_list],
+                             [[self.commit, revision], [revision, self.main]])
+            ledger['route'] = [{'name': 'example', 'anchors': [new_anchor], 'verification': [self.evidence],
+                                'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}]
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                audit(ledger, self.main)
+            ledger['route'][0]['anchors'] = [pinned]
+            ledger['reviewed'] = [pinned]
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor}, [], 2, 1))
+
+    def test_supplemental_anchors_require_known_coordinates_and_history(self):
+        candidates = self.audit_tool['candidate_anchors']
+        revision = 'c' * 40
+        anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        entry = {'revision': revision, 'anchors': [anchor]}
+        ledger = {'baseline': self.commit, 'supplemental': [entry]}
+        with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda rev: set() if rev == self.commit else {anchor}}),
+              mock.patch('subprocess.check_output') as object_lookup,
+              mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as git):
+            entry['revision'] = 'origin/main'
+            with self.assertRaisesRegex(ValueError, 'full commit ID'):
+                candidates(ledger, self.main)
+            entry['revision'] = self.commit
+            with self.assertRaisesRegex(ValueError, 'after the baseline'):
+                candidates(ledger, self.main)
+            entry['revision'] = revision
+            object_lookup.return_value = 'tag\n'
+            with self.assertRaisesRegex(ValueError, 'must name a commit object'):
+                candidates(ledger, self.main)
+            git.assert_not_called()
+            object_lookup.side_effect = lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40
+            git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+            with self.assertRaisesRegex(ValueError, 'outside the audited history'):
+                candidates(ledger, self.main)
+            git.side_effect = None
+            entry['anchors'] = ['src/parse/openmp.cpp:4:8 catalog-use']
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                candidates(ledger, self.main)
+            entry['anchors'] = [anchor]
+            ledger['supplemental'].append(entry.copy())
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'][1]['revision'] = 'e' * 40
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'].pop()
+            with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda _: {anchor}}),
+                  self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor')):
+                candidates(ledger, self.main)
 
 
 if __name__ == '__main__':

@@ -21,6 +21,10 @@ tools/test --daemon core          # run ycxx tests through a private ephemeral d
 tools/test --list --shard 2/4     # what shard 2 of 4 would run, with recorded durations
 tools/test --target aarch64-unknown-linux-gnu --sysroot DIR \
   --emulator 'qemu-aarch64 -L DIR' core   # the suites for AArch64 Linux from another host
+tools/test --target wasm32-wasip1 --sysroot DIR \
+  --emulator wasmtime own/smoke           # hosted wasm32 WASI programs under wasmtime
+tools/test --target wasm64-wasip1 \
+  --emulator wasmtime own/smoke           # hosted wasm64 WASI programs under wasmtime
 tools/test --help                 # every option
 ```
 
@@ -76,6 +80,16 @@ the test files because most are generated. A row can use `<test id>@<host> <reas
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
 
+Add a tab followed by `first-error: <message>` to record the exact first primary compiler
+diagnostic for a row. The driver checks the message without the source location. A different
+message or a failure without a compiler error is reported as FAIL. The JSON report records the
+observed message in `first_error`.
+
+After verifying a test's failure, run `tools/update-xfail-diagnostics build/test-logs/report.json TEST`
+to record its diagnostic in an existing row. Pass exact test IDs, such as
+`draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
+diagnostic on every supported host before updating a shared row.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
@@ -118,6 +132,11 @@ use a full-suite baseline or a baseline covering the same selection. The report 
 cases passing on both reference compilers and cases passing on each reference alone.
 Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
 mode. When supplying a baseline for such a run, use a report from the same mode.
+Use `--openmp-thread-limit N` to apply a worker cap to all three compilers' runs.
+The runner preserves a smaller limit supplied by a case. Exact-output examples repeat
+at the selected cap. An uncapped invocation keeps the default caps of 1, 2 and 8 for
+those examples. The JSON report records the explicit cap, and a baseline must use the
+same cap. The runner clears inherited OpenMP runtime settings before applying case settings.
 OpenMP VV host cases that invoke only the harness's offload logging probe appear as
 `host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
 and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles
@@ -139,21 +158,27 @@ tools/test --openmp-arb /path/to/Examples --require-oracles \
 
 ### Another target
 
-The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`) are those of the machine ycxx
-compiles for, which is the host unless `--target` names another (#1991). `--target TRIPLE`
+The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`, `wasm32-wasip1`, `wasm64-wasip1`,
+`wasm32-unknown`, `wasm64-unknown`) are those of the machine ycxx
+compiles for, which is the host unless `--target` names another (#1991, #2548). `--target TRIPLE`
 gives ycxx and Clang `--target=TRIPLE`, and `--sysroot DIR` gives them `--sysroot=DIR`. The
-features, the `@host` rows of `ycxx.xfail`, `XFAIL: ycxx@host` and `REQUIRES: linux` are then
-the target's: `aarch64-unknown-linux-gnu` is `linux-arm64`. A run test's program runs through
-`--emulator CMD` (split as a shell would; `qemu-aarch64 -L DIR` runs a dynamically linked
-program against DIR's loader and C library). A cross run without an emulator has no `run`, and
-none has a GCC oracle, since GCC has no `--target`. Its state is `build/test-state-<host>` and its
-work directory `build/test-work/<compiler>-<host>`, so the host's are left alone. The options
-default to `$YCXX_TEST_TARGET`, `$YCXX_TEST_SYSROOT` and `$YCXX_TEST_EMULATOR`.
+features, the `@host` rows of `ycxx.xfail`, `XFAIL: ycxx@host` and `REQUIRES: linux` / `wasm` /
+`wasi` are then the target's: `aarch64-unknown-linux-gnu` is `linux-arm64`, and `wasm32-wasi` is
+`wasm32-wasip1`. A run test's program runs through `--emulator CMD` (split as a shell would;
+`qemu-aarch64 -L DIR` runs a dynamically linked AArch64 program against DIR's loader and C library,
+and `wasmtime` runs WASI modules with `--dir=.`, `-W memory64=y` on `wasm64-wasip1`, and `--`
+added automatically unless overridden). Freestanding WebAssembly targets (`wasm32-unknown-unknown`,
+`wasm64-unknown-unknown`) run syntax and preprocessing tests only (`run` is gated off). A cross run
+without an emulator has no `run`, and none has a GCC oracle, since GCC has no `--target`. Its state
+is `build/test-state-<host>` and its work directory `build/test-work/<compiler>-<host>`, so the
+host's are left alone. The options default to `$YCXX_TEST_TARGET`, `$YCXX_TEST_SYSROOT` and
+`$YCXX_TEST_EMULATOR`.
 
 An x86-64 ycxx links hosted AArch64 programs only with libycxx's runtime for the target in
 `build/lib/ycxx/aarch64-unknown-linux-gnu/`, which an arm64 build makes (STATUS, AArch64 Linux).
-On an arm64 Linux host, ycxx's default target is already `linux-arm64` and no option is needed:
-CI's `linux-arm64` job runs the suites there natively.
+Hosted WASI runs similarly locate `lib/ycxx/wasm32-wasip1/` and `lib/ycxx/wasm64-wasip1/` beside
+`bin/ycxx`. On an arm64 Linux host, ycxx's default target is already `linux-arm64` and no option is
+needed: CI's `linux-arm64` job runs the suites there natively.
 
 ## Stages and fail-fast (DECISIONS §9)
 

@@ -317,8 +317,6 @@ class.virtual-7	d710cb521fa11147	clang	1	23: member 'f' found in multiple base c
 class.virtual-7	d710cb521fa11147	gcc	1	23: request for member 'f' is ambiguous
 class.virtual-8	8a45bb8da48e5e12	clang	1	13: virtual function 'A::f' has more than one final overrider in 'Error'
 class.virtual-8	8a45bb8da48e5e12	gcc	1	13: no unique final overrider for 'virtual void A::f()' in 'Error'
-class.virtual-9	d9e1d827f01fb4f2	clang	1	1: expected class name ;; 4: expected class name ;; 9: no member named 'f' in 'VB1a'
-class.virtual-9	d9e1d827f01fb4f2	gcc	1	1: expected class-name before '{' token ;; 4: expected class-name before '{' token ;; 9: 'struct VB1a' has no member named 'f'
 conv.fctptr-1	88ac6ab58c3e1865	clang	1	2: cannot initialize a variable of type 'void (**)() noexcept' with an rvalue of type 'void (**)()' ;; 5: no viable conversion from 'S' to 'void (*)() noexcept'
 conv.fctptr-1	88ac6ab58c3e1865	gcc	1	2: invalid conversion from 'void (**)()' to 'void (**)() noexcept' [-fpermissive] ;; 5: invalid user-defined conversion from 'S' to 'void (*)() noexcept' [-fpermissive]
 conv.lval-1	aa1fa481d333a936	clang	0	
@@ -581,8 +579,6 @@ dcl.stc-3	236a554141aaa818	clang	1	3: 'mutable' and 'const' cannot be mixed
 dcl.stc-3	236a554141aaa818	gcc	1	3: 'const' 'q' cannot be declared 'mutable'
 dcl.struct.bind-1	60e3ee34c2f709af	clang	1	9: type 'C' binds to 3 elements, but 5 names were provided
 dcl.struct.bind-1	60e3ee34c2f709af	gcc	1	9: 5 names provided for structured binding [-Wtemplate-body]
-dcl.struct.bind-2	12c47881396f7c2b	clang	1	7: unknown type name 'size_t'
-dcl.struct.bind-2	12c47881396f7c2b	gcc	1	7: 'size_t' has not been declared ;; 8: 'N' was not declared in this scope ;; 9: 'arr' was not declared in this scope [-Wtemplate-body] ;; 15: no matching function for call to 'h(int [4])'
 dcl.struct.bind-3	02504f2b249fd3ee	clang	0	
 dcl.struct.bind-3	02504f2b249fd3ee	gcc	0	
 dcl.type.auto.deduct-1	9018285d0e7b8c5c	clang	1	3: deduced conflicting types ('int' vs 'double') for initializer list element type ;; 4: initializer for variable 'x3' with type 'auto' contains multiple expressions
@@ -615,8 +611,6 @@ enum.udecl-2	1aff07b9918040db	clang	0
 enum.udecl-2	1aff07b9918040db	gcc	0	
 enum.udecl-3	570fefb5dd75982c	clang	1	5: target of using declaration conflicts with declaration already in scope
 enum.udecl-3	570fefb5dd75982c	gcc	1	5: 'color color::orange' conflicts with a previous declaration
-except.ctor-1	d61eaa0fce91cbf1	clang	0	
-except.ctor-1	d61eaa0fce91cbf1	gcc	0	
 except.handle-2	799e88a49bd5ac89	clang	0	
 except.handle-2	799e88a49bd5ac89	gcc	0	
 except.pre-1	f59b33a3aa72d801	clang	1	10: cannot jump from this goto statement to its label ;; 6: cannot jump from this goto statement to its label ;; 3: cannot jump from this goto statement to its label ;; 2: cannot jump from this goto statement to its label
@@ -1113,8 +1107,6 @@ temp.expl.spec-8	46d66c93a6fd33da	clang	0
 temp.expl.spec-8	46d66c93a6fd33da	gcc	0	
 temp.expl.spec-9	aa4f7ea2a7ad72ed	clang	1	14: nested name specifier 'A<Y>::B<double>' for declaration does not refer into a class, class template or class template partial specialization
 temp.expl.spec-9	aa4f7ea2a7ad72ed	gcc	1	13: invalid explicit specialization before '>' token ;; 13: enclosing class templates are not explicitly specialized ;; 14: invalid use of incomplete type 'class A<T1>::B<double>'
-temp.explicit-1	f20a54c7d132c403	clang	1	3: explicit instantiation of undefined member function 'mf' of class template 'Array<int>'
-temp.explicit-1	f20a54c7d132c403	gcc	1	3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive] ;; 3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive]
 temp.explicit-2	e5d078f0d741e6f0	clang	1	3: type 'int[]' of explicit instantiation of 'var' does not match expected type 'int[16]' ;; 4: type 'int *' of explicit instantiation of 'var' does not match expected type 'int' ;; 10: explicit instantiation of 'f' does not refer to a function template, variable template, member function, member class, or static data member
 temp.explicit-2	e5d078f0d741e6f0	gcc	1	10: template-id 'f<int>' for 'void f()' does not match any template declaration
 temp.explicit-3	c7dd35ec06b6f5ff	clang	0	

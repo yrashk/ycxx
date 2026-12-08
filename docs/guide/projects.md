@@ -36,6 +36,61 @@ Write paths in `sources` from the workspace root. For example, use `"lib/main.cc
 YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
 `artifact(target, output)`.
 
+### Run source checks and policies
+
+Select a catalog for a C++ target with `check_catalogs` and set each rule by
+its catalog-qualified ID. Levels are `off`, `warning`, and `error`. Warning
+findings are shown on successful builds. An error prevents publication.
+
+```text
+cpp.executable "app" {
+    sources = ["src/main.cc"]
+    check_catalogs = ["checks.json"]
+    checks = { "app/no-poll-in-loop" = "error" }
+    policies = "warning"
+}
+```
+
+A catalog is a JSON document validated against Draft 2020-12 JSON Schema.
+
+```json
+{
+  "schemaVersion": 1,
+  "catalog": "app",
+  "rules": [
+    {
+      "id": "no-poll-in-loop",
+      "title": "Keep poll calls out of loops",
+      "message": "Move this poll call outside the loop.",
+      "check": {
+        "kind": "match",
+        "query": {
+          "all": [
+            { "callee": "device::poll" },
+            { "ancestor": { "any": [{ "kind": "while" }, { "kind": "for" }, { "kind": "do" }] } }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Only rules selected in `checks` run. A target searches analyzed function
+bodies in its own source inputs, including generated sources. The primary
+location of a finding belongs to one of those source files. Libraries can set
+their own selections. Mark a manual or unsupported rule as `unavailable` and
+supply its coverage note. The build rejects attempts to enable it. Edits to a
+catalog participate in resident and watched builds.
+[Semantic node queries](../design/node-queries.md)
+
+`policies = "error"` enables checked ownership and effect verification for
+the executable and its source libraries, including checks at link time.
+`policies = "warning"` reports policy findings from the source inputs and
+permits an ordinary link. A source library can require either level. The
+strongest requirement in the dependency graph applies to the executable.
+Host executable targets also accept these fields.
+
 ### Preview the next build
 
 Run `ycxx build app --dry-run` to see which known generators would run, which results the

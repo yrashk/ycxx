@@ -176,6 +176,8 @@ struct Config {
   bool exceptions_enabled = true;
   // `-fno-rtti` disables runtime type operations and the typeinfo word's relocation in vtables.
   bool rtti_enabled = true;
+  // `-fno-threadsafe-statics` disables `__cxa_guard_*` synchronization for local statics.
+  bool threadsafe_statics = true;
   // The root of every prefix (§6.1): regions are shared only within the same view.
   View view = View::disk;
   // A language option the unit's front end reads: `-ftemplate-depth=N`, the limit on nested
@@ -200,7 +202,8 @@ struct Config {
   std::string resource_dir;
   std::string target_include_dir;
   // `--sysroot=DIR`: the target's C library headers are DIR/usr/include/<multiarch> and
-  // DIR/usr/include (#2005). The driver also links against DIR's libraries.
+  // DIR/usr/include on Linux (#2005), or DIR/include/<multiarch> and DIR/include on WASI (#2549).
+  // The driver also links against DIR's libraries.
   std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
@@ -237,6 +240,7 @@ struct Config {
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     if (openmp) h.uint(u8(11));
+    if (!threadsafe_statics && target->threads) h.uint(u8(12));
     return h.finish();
   }
 };

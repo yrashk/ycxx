@@ -14,6 +14,8 @@ from system_includes import DARWIN, LINUX, NATIVE_LINUX
 
 
 MODES = ('spec', 'gcc', 'clang')
+WASM32 = '--target=wasm32-unknown-unknown'
+WASM64 = '--target=wasm64-unknown-unknown'
 ENUM_WIDTH = '''\
 enum Wide { high = 0xffffffffffffffffULL, increment, following = increment + 1 };
 #ifdef CLANG_MODE
@@ -1517,16 +1519,16 @@ int use() { return transform(7); }
             if mode == 'clang':
                 # Materializing the call's result is observable when emitting the function body.
                 invoke(target, *flags, '-DCALL', '-c', 'abstract-results.cpp', '-o', 'abstract-results.o')
-        for target in (LINUX, DARWIN):
-            darwin_clang = target == DARWIN and mode == 'clang'
+        for target in (LINUX, DARWIN, WASM32, WASM64):
+            modern_clang = target in (DARWIN, WASM32, WASM64) and mode == 'clang'
             sizes = {
-                'DEFAULTED_COPY': 8 if darwin_clang else 12,
-                'DELETED_COPY': 8 if darwin_clang else 12,
+                'DEFAULTED_COPY': 8 if modern_clang else 12,
+                'DELETED_COPY': 8 if modern_clang else 12,
                 'DELETED_DESTRUCTOR': 12,
                 'ASSIGNMENT_TEMPLATE': 12,
-                'PRIVATE_MEMBERS': 12 if darwin_clang else 8,
+                'PRIVATE_MEMBERS': 12 if modern_clang else 8,
                 'OVERLAPPING_MEMBER': 8 if mode == 'gcc' else 12,
-                'PROTECTED_MEMBERS': 12 if darwin_clang else 8,
+                'PROTECTED_MEMBERS': 12 if modern_clang else 8,
                 'MIXED_ACCESS': 8,
                 'DEFAULT_MEMBER_INITIALIZER': 8,
                 'FIRST_DEFAULT_CONSTRUCTOR': 12,
@@ -1534,9 +1536,9 @@ int use() { return transform(7); }
                 'LATE_DEFAULT_ASSIGNMENT': 8,
                 'LATE_DEFAULT_DESTRUCTOR': 8,
                 'CONST_MEMBER': 12,
-                'REFERENCE_MEMBER': 16,
-                'ARRAY_MEMBER': 24 if darwin_clang else 20,
-                'EMPTY_BASE': 12 if darwin_clang else 8,
+                'REFERENCE_MEMBER': 8 if target == WASM32 else 16,
+                'ARRAY_MEMBER': 24 if modern_clang else 20,
+                'EMPTY_BASE': 12 if modern_clang else 8,
                 'NESTED_OVERLAPPING_MEMBER': 12 if mode == 'gcc' else 16,
             }
             for case, size in sizes.items():
@@ -2531,6 +2533,45 @@ def wide_enumerations(world, gxx):
                 subprocess.run([gxx, 'enum-native.o', 'enum-peer.o', '-o', 'enum-peer'],
                                cwd=scope, check=True, capture_output=True, timeout=40)
                 subprocess.run([scope / 'enum-peer'], cwd=scope, check=True, timeout=20)
+    # ILP32 wasm32 and LP64 wasm64 unscoped enumerations: 33..64-bit ranges fit in ordinary
+    # integer types without -Wenum-too-large; values exceeding 64 bits still warn in clang mode.
+    (scope / 'wasm-enum-ordinary.cpp').write_text('''\
+enum E_u64 { a4 = 0x100000000LL };
+enum E_s64 { a5 = -1, b5 = 0x80000000u };
+enum E_s64_big { a6 = -1, b6 = 0x7fffffffffffffffLL };
+enum E_u64_max { a7 = 0xffffffffffffffffULL };
+#ifdef __ILP32__
+static_assert(sizeof(E_u64) == 8 && __is_same(__underlying_type(E_u64), unsigned long long));
+static_assert(sizeof(E_s64) == 8 && __is_same(__underlying_type(E_s64), long long));
+static_assert(sizeof(E_s64_big) == 8 && __is_same(__underlying_type(E_s64_big), long long));
+static_assert(sizeof(E_u64_max) == 8 && __is_same(__underlying_type(E_u64_max), unsigned long long));
+#else
+static_assert(sizeof(E_u64) == 8 && __is_same(__underlying_type(E_u64), unsigned long));
+static_assert(sizeof(E_s64) == 8 && __is_same(__underlying_type(E_s64), long));
+static_assert(sizeof(E_s64_big) == 8 && __is_same(__underlying_type(E_s64_big), long));
+static_assert(sizeof(E_u64_max) == 8 && __is_same(__underlying_type(E_u64_max), unsigned long));
+#endif
+''')
+    (scope / 'wasm-enum-over64.cpp').write_text('''\
+enum E_over64 { a = -1, b = 0x8000000000000000ULL };
+#ifdef CLANG_MODE
+static_assert(sizeof(E_over64) == 8 && __is_same(__underlying_type(E_over64), long long));
+#else
+static_assert(sizeof(E_over64) == 16 && __is_same(__underlying_type(E_over64), __int128));
+#endif
+''')
+    for mode in MODES:
+        definitions = ['-DCLANG_MODE'] if mode == 'clang' else []
+        for target in (WASM32, WASM64):
+            args = [target, '-fcompat=' + mode, '-Werror', '-fsyntax-only', 'wasm-enum-ordinary.cpp']
+            cold = world.cxx(args, scope, world.cold, timeout=40)
+            warm = world.cxx(args, scope, world.daemon, timeout=40)
+            assert cold == warm == (0, b'', b''), (target, mode, cold, warm)
+            args = [target, '-fcompat=' + mode, *definitions, '-fsyntax-only', 'wasm-enum-over64.cpp']
+            cold = world.cxx(args, scope, world.cold, timeout=40)
+            warm = world.cxx(args, scope, world.daemon, timeout=40)
+            assert cold == warm and warm[0] == 0, (target, mode, cold, warm)
+            assert (b'exceed range of largest integer' in warm[2]) == (mode == 'clang'), (target, mode, warm)
 
 
 def wide_array_allocations(world, gxx):
@@ -2753,7 +2794,7 @@ INHERITING_CONSTRUCTOR_SYMBOLS = {
 }
 
 
-def inheriting_constructor_symbols(world, _gxx):
+def inheriting_constructors(world, _gxx):
     scope = world.scope
     (scope / 'inheriting-constructors.cpp').write_text(INHERITING_CONSTRUCTOR_NAMES)
     for mode in MODES:
@@ -2767,6 +2808,18 @@ def inheriting_constructor_symbols(world, _gxx):
                 for symbol in INHERITING_CONSTRUCTOR_SYMBOLS[mode]:
                     expected = (prefix + symbol).encode()
                     assert expected in symbols, (mode, target, expected, [s for s in symbols if b'CI' in s])
+
+    source = (Path(__file__).resolve().parents[1] / 'own' / 'inherited-constructors' /
+              'virtual-base-skipped-arguments.run.cpp')
+    executable = scope / 'virtual-base-skipped-arguments'
+    for mode in (*MODES, 'spec'):
+        arguments = [f'-fcompat={mode}', f'-DEXPECT_ARGUMENT_EVALUATION={int(mode == "clang")}',
+                     str(source), '-o', str(executable)]
+        for env in (world.cold, world.daemon):
+            result = world.cxx(arguments, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            run = subprocess.run([executable], cwd=scope, capture_output=True, timeout=20)
+            assert run.returncode == 0, (mode, run.returncode, run.stderr)
 
 
 # #209: a dependent conditional template argument whose true alternative names a variable and whose
@@ -4608,6 +4661,15 @@ int main() {
                 assert linked.returncode == 0, (mode, target, linked)
                 executed = subprocess.run([scope / 'wide-fields'], cwd=scope, capture_output=True, timeout=20)
                 assert executed.returncode == 0, (mode, target, executed)
+        for target in (WASM32, WASM64):
+            huge = 24 if mode == 'clang' else 32
+            alignment = 8 if huge == 24 else 16
+            private = 12 if mode == 'clang' else 8
+            macros = [f'-DHUGE_SIZE={huge}', f'-DHUGE_ALIGNMENT={alignment}', f'-DPRIVATE_SIZE={private}']
+            command = [target, '-fcompat=' + mode, *macros, '-fsyntax-only', 'bit-fields-provider.cpp']
+            cold = world.cxx(command, scope, world.cold, timeout=40)
+            warm = world.cxx(command, scope, world.daemon, timeout=40)
+            assert cold == warm and warm[0] == 0, (mode, target, cold, warm)
 
 
 def over_width_bit_field_diagnostics(world):
@@ -5958,13 +6020,40 @@ static_assert(Scale<int>::value() == 8);
                 assert b'a default argument is not allowed here' in warm[2], (mode, target, warm)
 
 
-def general_core_tests(world, _gxx):
+def throwing_return_cleanup_modes(world, gxx):
+    fixtures = Path(__file__).resolve().parents[1] / 'own'
+    fixture_dir = Path('block-try-catch')
+    source = fixture_dir / 'returned-object-cleanup.run.cpp'
+    (world.scope / fixture_dir).mkdir()
+    for path in (source, fixture_dir / 'returned-object-cleanup.hpp', Path('coverage-checks.h')):
+        shutil.copyfile(fixtures / path, world.scope / path)
+    definitions = {'spec': [], 'gcc': ['-DTEST_GCC_COMPATIBILITY'], 'clang': ['-DTEST_CLANG_COMPATIBILITY']}
+    executable = world.scope / 'returned-object-cleanup'
+    # PARITY: #72. Use the system linker where ycxx cannot yet carry a handler LSDA.
+    use_system_linker = sys.platform == 'darwin'
+    output = executable.with_suffix('.o') if use_system_linker else executable
+    compile_only = ['-c'] if use_system_linker else []
+    for mode in (*MODES, 'spec'):
+        args = ['-fcompat=' + mode, *definitions[mode], *compile_only, str(source), '-o', str(output)]
+        for env in (world.cold, world.daemon):
+            result = world.cxx(args, world.scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            if use_system_linker:
+                linked = subprocess.run([gxx, output, '-o', executable], cwd=world.scope,
+                                        capture_output=True, timeout=40)
+                assert linked.returncode == 0, (mode, linked.stderr)
+            run = subprocess.run([executable], cwd=world.scope, capture_output=True, timeout=20)
+            assert run.returncode == 0, (mode, run.returncode, run.stderr)
+
+
+def general_core_tests(world, gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
     unnamed_bit_fields(world)
     compile_database(world)
+    throwing_return_cleanup_modes(world, gxx)
     world.same_daemon('compatibility general core modes', pid)
 
 
@@ -5983,7 +6072,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
-    inheriting_constructor_symbols(world, gxx)
+    inheriting_constructors(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -6040,7 +6129,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
-    inheriting_constructor_symbols(world, gxx)
+    inheriting_constructors(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -6058,6 +6147,7 @@ def general_mode_tests(world, gxx):
     reference_member_temporaries(world)
     explicit_class_specialization_member_default(world)
     compile_database(world)
+    throwing_return_cleanup_modes(world, gxx)
     world.same_daemon('compatibility modes', pid)
 
 

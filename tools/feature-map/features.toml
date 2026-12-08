@@ -244,14 +244,21 @@ detect = '''\boperator\s*""\s*\w+|""_\w+|\b\d[\w']*_\w+\b|\b\d+(?:ms|us|ns|min|h
 status = 'partial'
 probe = '''
 constexpr unsigned long long operator""_k(unsigned long long v) { return v * 1000; }
+constexpr long double operator""_fp(long double v) { return v; }
+constexpr const char* operator""_raw(const char* text) { return text; }
 constexpr auto operator""_length(const char*, decltype(sizeof 0) n) { return n; }
 static_assert("c++"_length == 3);
+static_assert(0x1.8p1_fp == 3.0L);
+static_assert(1'23_raw[1] == '\'');
 int main() { return 2_k == 2000 && "native"_length == 6 ? 0 : 1; }
 '''
-issues = [289]
-note = 'Cooked integer and string calls through namespace literal operators, including string concatenation and constant evaluation (#2202). The draft test checks wide-string concatenation and rejects conflicting suffixes (#2212). Raw, floating-point, character and template calls remain (#289).'
+issues = [289, 3227]
+note = 'Cooked integer, floating-point and string calls through namespace literal operators, including constant evaluation and string concatenation (#2202). Raw numeric operators receive the written digits, separators and exponent (#3227). Character and template calls remain tracked in #289.'
 coverage_tests = [
   'own/cooked-literals/forms.run.cpp',
+  'own/cooked-literals/numeric.run.cpp',
+  'own/cooked-literals/no-floating-form.reject.cpp',
+  'own/cooked-literals/numeric-overloads.reject.cpp',
   'own/cooked-literals/string.run.cpp',
   'own/cooked-literals/string-encoding.reject.cpp',
 ]
@@ -753,8 +760,9 @@ coverage_tests = [
   'own/scalar-allocation/floating.run.cpp',
   'own/scalar-allocation/placement/scalar_placement_runtime.run.cpp',
   'own/scalar-allocation/non-pointer-delete.reject.cpp',
+  'own/placement-new/by-value-release.run.cpp',
 ]
-note = 'Ordinary global scalar new and delete support integral and pointer objects, and single objects of class type except deletion through a virtual destructor, with syntax checking for one-dimensional scalar arrays. Linux x86-64 supports cookie-free array deletion and default-initialized scalar arrays with integer-literal arithmetic bounds in cleanup-free functions. The usual array operators, tagged overloads, and C++26 reserved placement functions support explicit calls. Runtime scalar placement new uses a visible written reserved allocator. Broader array allocation, class-specific allocation functions, constant evaluation, and exception cleanup remain open.'
+note = 'Ordinary global scalar new and delete support integral and pointer objects, and single objects of class type except deletion through a virtual destructor, with syntax checking for one-dimensional scalar arrays. Linux x86-64 supports cookie-free array deletion and default-initialized scalar arrays with integer-literal arithmetic bounds in cleanup-free functions. The usual array operators, tagged overloads, and C++26 reserved placement functions support explicit calls. Runtime scalar placement new uses a visible written reserved allocator. Linux tests exercise deallocation with by-value class arguments when initialization throws and verify that an allocation failure skips the deallocator. Broader array allocation, class-specific allocation functions, and constant evaluation remain open.'
 probe = '''
 struct S { int v; S(int x) : v(x) {} };
 int main() { S* p = new S(5); int r = p->v; delete p; int* a = new int[3]; delete[] a; return r == 5 ? 0 : 1; }
@@ -2728,8 +2736,13 @@ clauses = ['except', 'except.pre', 'except.throw', 'except.ctor', 'except.handle
 std = 'C++98'
 detect = '\bthrow\b|\btry\b|\bcatch\s*\('
 status = 'partial'
+coverage_tests = [
+  'own/block-try-catch/destructor-during-unwind.run.cpp',
+  'own/block-try-catch/destructor-scope-exit.run.cpp',
+  'own/block-try-catch/returned-object-cleanup.run.cpp',
+]
 issues = [89, 72, 572, 578, 583, 648, 663, 737, 781, 849, 1237]
-note = 'Throw and block try/catch syntax. On Linux x86-64 and macOS arm64, hosted exceptions can cross eligible cleanup-free frames, including selected defaults in scalar aggregates, and one automatic aggregate cleanup. Linux supports int and trivial class throws to peer code and one catch-all around an external call.'
+note = 'Throw and block try/catch syntax. On Linux x86-64 and macOS arm64, hosted exceptions can cross eligible cleanup-free frames, including selected defaults in scalar aggregates, and one automatic aggregate cleanup. Linux supports int and trivial class throws to peer code and one catch-all around an external call. Coverage also checks destruction at scope exit, interrupted returns and termination during unwinding on Linux.'
 probe = '''
 int d = 0; struct G { ~G() { ++d; } };
 int f() { G g; throw 3; }

@@ -148,9 +148,9 @@ reference = "Itanium C++ ABI §1.1 and §2.4, #308"
 prior = "Used the modern trivial and standard-layout approximation on both targets."
 spec = "Use the ABI's C++03 POD rule for supported record layouts. An all-private or all-protected data layout allows reuse of base tail padding."
 gcc = "Same as spec."
-clang = "Use the C++03 rule on x86-64 Linux and the modern rule on arm64 Darwin. The private-base probe reserves the padding on Darwin."
-limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
-evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp"]
+clang = "Use the C++03 rule on x86-64 Linux and the C++11 POD-for-layout rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
+limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, non-default user constructors with defaulted default constructors, first-member-same-as-base, ancestor-hierarchy and multiple-base NSDM rules, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp", "tests/own/targets/wasm-pod-layout.accept.cpp"]
 
 [[divergence]]
 id = "class-tail-padding-ineligible-assignment"
@@ -172,10 +172,10 @@ reference = "[class.bit], Itanium C++ ABI §1.1 and §2.4"
 prior = "Limit named int and unsigned int bit-fields to the declared type's width."
 spec = "Allocate the written width with the alignment of the largest integral POD allocation unit that fits. The low bits of the declared type represent the value. Preserve the final aligned size in an otherwise POD base."
 gcc = "For a 128-bit wide field of type unsigned long long, GCC 16.2 uses 16-byte alignment and a 32-byte base on x86-64 Linux and arm64 Darwin. The derived tail begins at offset 32."
-clang = "Uses an 8-byte allocation unit on x86-64 Linux, giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
-limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on both targets. The warning controls are tracked separately."
+clang = "Uses an 8-byte allocation unit on x86-64 Linux and WebAssembly (wasm32, wasm64), giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
+limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on x86-64 Linux and arm64 Darwin; syntax-only checks cover wasm32 and wasm64. The warning controls are tracked separately."
 probe = 'struct Base { unsigned long long field : 128; char byte; }; struct Derived : Base { char last; };'
-evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6 x86-64 Linux and arm64 Darwin layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
+evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6/23.1.8 x86-64 Linux, arm64 Darwin, wasm32, and wasm64 layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
 
 [[divergence]]
 id = "over-width-bit-field-diagnostic"
@@ -641,13 +641,13 @@ status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
 prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
-spec = "Predefine _GNU_SOURCE as 1 for Linux targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc and libycxx need the macro."
+spec = "Predefine _GNU_SOURCE as 1 for Linux and WebAssembly targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the macro."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
-clang_observed = "Clang 23.1.5 with --target=x86_64-pc-linux-gnu or aarch64-linux-gnu defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
+clang_observed = "Clang 23.1 with --target=x86_64-pc-linux-gnu, aarch64-linux-gnu, wasm32-unknown-unknown, wasm32-wasip1, wasm64-unknown-unknown, or wasm64-wasip1 defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
 probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
-evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
 id = "gnu-named-variadic-macro"
@@ -1302,10 +1302,10 @@ evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp
 id = "virtual-base-construction-tables"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
+reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489, #2492"
 prior = "Classes with polymorphic virtual bases were not constructed natively."
-spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
-gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. `construction_shape` in src/pipeline/front.cppm selects it."
+spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. A displaced nearly empty primary has zero words for inherited slots in the construction table. The VTT points into that shape."
+gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. GCC keeps the direct function entries for inherited slots on a displaced nearly empty primary in its construction table. `construction_shape` in src/pipeline/front.cppm selects it."
 clang = "Same as spec."
 limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
 probe = '''
@@ -1315,7 +1315,7 @@ struct V : X, virtual A { int f() override; int v; };
 struct W : virtual A, virtual V { int f() override; int w; W(); };
 int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
 '''
-evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "tests/own/virtual-bases/shared-primary.run.cpp", "https://github.com/yrashk/ycxx/issues/2492", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
 
 [[divergence]]
 id = "vcall-offset-order"
@@ -3327,6 +3327,32 @@ void raise() { throw MoveOnly(1); }  // error in spec mode; accepted under -fcom
 evidence = ["tests/own/throw-expression/copy-elided.reject.cpp", "tests/own/throw-expression/copy-required.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "throwing-cleanup-of-return-statement"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[except.ctor]/2, https://eel.is/c++draft/except.ctor#2, #2162"
+prior = "A throwing destructor during return cleanup had unsupported unwind cases."
+spec = "Destroy a completed result if a local or return-operand temporary throws during destruction. Destroy the result before the remaining locals and temporaries in reverse order of construction."
+gcc = "Destroy the remaining locals and temporaries before the completed result."
+gcc_observed = "GCC 16.2 destroys the result after the remaining locals and temporaries both when the returning function catches the exception and when the exception leaves it."
+clang = "Omit the destructor for the abandoned result."
+clang_observed = "Clang 23.1.6 omits the destructor for the completed result in both a caught local-cleanup case and a propagating return-operand-cleanup case."
+evidence = ["tests/draft/except/except.ctor-1.run.cpp", "tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "throwing-cleanup-of-local-initializer"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.life]/1 and [except.ctor]/2, https://eel.is/c++draft/except.ctor#2, #2162"
+prior = "A throwing destructor while a local's initializer temporaries were ending left pending cleanup unsupported."
+spec = "If the constructor completed, destroy the local before destroying its remaining initializer temporaries."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 destroys the completed local before the older temporary. It preserves the temporary cleanup order if the constructor itself throws."
+clang = "Omit the destructor for the completed local when a temporary's destructor throws."
+clang_observed = "Clang 23.1.6 produces the same cleanup trace for a throwing constructor and a completed constructor whose temporary destructor throws."
+evidence = ["tests/own/block-try-catch/returned-object-cleanup.run.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
 id = "throw-parenthesized-move"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3580,6 +3606,36 @@ probe = 'template <class C> int get(C c) { return int(c); } extern template stat
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
 
 [[divergence]]
+id = "explicit-instantiation-outer-array-bound"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/6, [basic.link], #315"
+spec = "Allow an omitted outer array bound in an explicit variable instantiation when the specialization has a known bound. Diagnose an unrelated written type."
+gcc = "Use the draft rule."
+gcc_observed = "GCC 16.2 accepts the omitted outer bound and also accepts the mismatched pointer declaration in the pinned example."
+clang = "Use the draft rule."
+clang_observed = "Clang 23.1.6 diagnoses the omitted outer bound and the mismatched pointer declaration."
+probe = """
+template<class T> T var = {};
+template int var<int[16]>[];
+template int* var<int>;
+"""
+evidence = ["tests/draft/temp/temp.explicit-2.reject.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
+id = "numeric-literal-operator-conflict"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[lex.ext]/3, /4, #3227"
+spec = "When no cooked form matches, diagnose a lookup result that contains both a raw literal operator and a numeric literal operator template."
+gcc = "Use the draft rule in every compatibility mode."
+gcc_observed = "GCC 16.2 accepts the tested integer and floating calls when lookup finds the two forms in separate namespaces."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 diagnoses both calls against the conflicting lookup result."
+limits = "This rule covers call selection. Calling a numeric literal operator template when it is the only match is tracked in #289."
+evidence = ["tests/own/cooked-literals/numeric-overloads.reject.cpp", "tests/own/cooked-literals/numeric.run.cpp"]
+
+[[divergence]]
 id = "float16-type-name"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3619,9 +3675,22 @@ spec = "Name the inheriting constructor `CI1 <base class type>`, for the class t
 gcc = "Same as spec."
 gcc_observed = "GCC 16.2 emits CI1 and CI2 and makes the base type and the template prefix candidates: `_ZN1DCI11BEPS0_i`, `_ZN1DCI11BIiEEPT_S2_PS0_`. It refuses to pass arguments to an inherited constructor's ellipsis ('sorry, unimplemented')."
 clang = "Make neither the base type nor the constructor template's prefix a candidate, but keep the candidates within the base type, such as its template-name and namespace: `_ZN1DCI11BEP1Bi`, `_ZN1DCI11BIiEEPT_S0_P1B`, `_ZN1XCI11WIiEIlEET_PS0_IiE`, `_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_`."
-clang_observed = "Clang 23 emits only CI2, which complete-object calls use, with the same encoding after the entry. It passes arguments to an inherited constructor's ellipsis."
-limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors, virtual bases and by-value class parameters (moved once more than GCC and Clang do) are #2690."
+clang_observed = "Clang 23 uses CI2 for complete-object calls in the nonvirtual probes, with the same encoding after the entry. The virtual-base probe emits CI1 and CI2. Clang passes arguments to an inherited constructor's ellipsis."
+limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors and by-value class parameters (moved once more than GCC and Clang do) are #2690."
 evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/through-bases.run.cpp", "tests/own/inherited-constructors/template-constructor.run.cpp"]
+
+[[divergence]]
+id = "inherited-virtual-constructor-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.inhctor.init]/1, Itanium C++ ABI §3.3.2, #2690"
+prior = "The inherited constructor of a virtual base could not be called."
+spec = "The most derived entry initializes the virtual base. Base-object entries that leave this initialization to the most derived entry omit evaluation of the inherited arguments and have no user parameters."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux skips the argument expression in a written base initializer when the virtual base has already been initialized."
+clang = "Evaluate the written inherited arguments for their effects when calling a base-object entry that leaves the virtual base to the most derived entry. The base-object entry takes no user parameters."
+clang_observed = "Clang 23 on x86-64 Linux evaluates the argument expression between construction of the virtual base and the other base subobjects, even though it omits the inherited constructor call."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/virtual-base-initialization.run.cpp", "tests/own/inherited-constructors/virtual-base-skipped-arguments.run.cpp", "tests/own/inherited-constructors/virtual-base-distinct-subobjects.reject.cpp"]
 
 [[divergence]]
 id = "qualified-friend-template-adl"
@@ -3983,15 +4052,15 @@ evidence = ["tests/own/openmp/task-final-serialized-spec.run.cpp", "tests/own/op
 id = "openmp-task-bare-final"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpsu127.html, #2853"
+reference = "OpenMP 6.1 §20.7, https://www.openmp.org/spec-html/6.1/openmpse127.html, #2853, #2912"
 prior = "The host did not implement final state on tasks."
 spec = "Treat the final clause without an operand as final(true)."
 gcc = "Require a parenthesized final operand."
-gcc_observed = "GCC 16.2 diagnoses bare final and executes the same task with final(true)."
+gcc_observed = "GCC 16.2 diagnoses bare final on task and taskloop and executes the tested explicit task with final(true)."
 clang = "Require a parenthesized final operand."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final and executes the same task with final(true)."
-limits = "Hosted tied tasks and the supported literal or named integer final operands."
-evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp"]
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 diagnoses bare final on task and taskloop and executes the tested explicit task with final(true)."
+limits = "Hosted tied tasks and taskloops."
+evidence = ["tests/own/openmp/task-final-bare.run.cpp", "tests/own/openmp/task-final-bare-gcc.reject.cpp", "tests/own/openmp/task-final-bare-clang.reject.cpp", "tests/own/openmp/taskloop-condition-bare-final-spec.run.cpp", "tests/own/openmp/taskloop-condition-bare-final-gcc.reject.cpp", "tests/own/openmp/taskloop-condition-bare-final-clang.reject.cpp"]
 
 [[divergence]]
 id = "openmp-taskyield-parenthesized-tokens"
@@ -4011,29 +4080,29 @@ evidence = ["tests/own/openmp/taskyield-parenthesized-spec.reject.cpp", "tests/o
 id = "openmp-concurrent-loop-runtime-call"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §18.4, §19.8 and §27.14, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2859"
+reference = "OpenMP 6.1 §18.4, §19.6.1, §19.8 and §27.14, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2859, #2910"
 prior = "The host did not implement the generic loop construct."
-spec = "Diagnose direct calls to the supported hosted OpenMP runtime in a default or explicitly concurrent generic loop body."
+spec = "Diagnose direct calls to the supported hosted OpenMP runtime in a concurrent loop body."
 gcc = "Diagnose the direct runtime call as in spec mode."
-gcc_observed = "GCC 16.2 diagnoses a direct omp_get_level call in both forms when generating an object."
-clang = "Accept the tested direct call in both forms."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both forms to an object."
-limits = "Direct calls in the supported parallel-bound standalone loop subset."
-evidence = ["tests/own/openmp/loop-runtime-call-spec.reject.cpp", "tests/own/openmp/loop-runtime-call-gcc.reject.cpp", "tests/own/openmp/loop-runtime-call-clang.accept.cpp"]
+gcc_observed = "GCC 16.2 diagnoses a direct omp_get_level call inside default and explicitly concurrent generic loops and in explicitly concurrent for and parallel for loops."
+clang = "Accept the tested direct runtime call."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles the tested generic forms and runs the explicit-order worksharing forms at worker caps 1, 2, and 8."
+limits = "Direct calls in supported parallel-bound loop, standalone for, and combined parallel for regions."
+evidence = ["tests/own/openmp/loop-runtime-call-spec.reject.cpp", "tests/own/openmp/loop-runtime-call-gcc.reject.cpp", "tests/own/openmp/loop-runtime-call-clang.accept.cpp", "tests/own/openmp/for-order-runtime-call-spec.reject.cpp", "tests/own/openmp/for-order-runtime-call-gcc.reject.cpp", "tests/own/openmp/for-order-runtime-call-clang.run.cpp"]
 
 [[divergence]]
 id = "openmp-concurrent-loop-atomic"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "OpenMP 6.1 §18.4 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2859"
+reference = "OpenMP 6.1 §18.4 and §23.8.5, https://www.openmp.org/spec-html/6.1/openmpsu148.html, #2859, #2910"
 prior = "The host did not implement the generic loop construct."
 spec = "Allow the atomic construct in the supported concurrent loop body."
-gcc = "Diagnose an atomic construct inside the generic loop body."
-gcc_observed = "GCC 16.2 diagnoses a direct atomic update inside loop during object generation."
+gcc = "Diagnose an atomic construct inside the concurrent loop body."
+gcc_observed = "GCC 16.2 diagnoses a direct atomic update inside generic loop, explicitly concurrent for, and explicitly concurrent parallel for during object generation."
 clang = "Allow the atomic construct as in spec mode."
-clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update."
-limits = "Standalone parallel-bound generic loops."
-evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp"]
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles and executes the tested nested atomic update on all three loop forms."
+limits = "Supported parallel-bound loop, standalone for, and combined parallel for regions."
+evidence = ["tests/own/openmp/loop-order-atomic.run.cpp", "tests/own/openmp/loop-order-atomic-gcc.reject.cpp", "tests/own/openmp/loop-order-nesting.reject.cpp", "tests/own/openmp/for-order-atomic.run.cpp", "tests/own/openmp/for-order-atomic-clang.run.cpp", "tests/own/openmp/for-order-atomic-gcc.reject.cpp"]
 
 [[divergence]]
 id = "openmp-flush-list-function-name"
@@ -4272,3 +4341,199 @@ clang = "Accept relaxed, acq_rel, and seq_cst as defaults. Diagnose acquire and 
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects acquire and release in the requirement and accepts the other three tested arguments."
 limits = "The supported hosted atomic forms and direct atomic_default_mem_order arguments."
 evidence = ["tests/own/openmp/atomic-default-acquire-spec.accept.cpp", "tests/own/openmp/atomic-default-acquire-gcc.reject.cpp", "tests/own/openmp/atomic-default-acquire-clang.reject.cpp", "tests/daemon/openmp_cpu.py"]
+
+[[divergence]]
+id = "openmp-order-modifier-missing-colon"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §5.2.1 and §18.4, https://www.openmp.org/spec-html/6.1/openmpse110.html, #2910"
+prior = "Worksharing for and parallel for did not accept an order clause."
+spec = "Require a colon between the ordering modifier and concurrent."
+gcc = "Require the colon as in spec mode."
+gcc_observed = "GCC 16.2 rejects reproducible concurrent and unconstrained concurrent without the colon."
+clang = "Warn and recover as order(concurrent) when the colon is omitted."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns that the missing colon is ignored and compiles both tested modifiers."
+limits = "Supported for, parallel for, and parallel-bound loop order clauses."
+evidence = ["tests/own/openmp/for-order-malformed.reject.cpp", "tests/own/openmp/for-order-missing-colon-gcc.reject.cpp", "tests/own/openmp/for-order-missing-colon-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-reduction-copy-choice"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.11, §8.12 and §20.2, https://www.openmp.org/spec-html/6.1/openmpse49.html, #2915"
+prior = "The hosted taskloop did not implement a reduction."
+spec = "Create one private accumulator per generated task and publish the group result after completion."
+gcc = "Use the same permitted allocation as spec mode."
+gcc_observed = "GCC 16.2 reuses a reduction accumulator across generated tasks in the tested serialized and parallel cases."
+clang = "Use the same permitted allocation as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reuses accumulators across tasks and uses the original in the tested one-worker case."
+limits = "One signed int addition reduction on the supported hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-reduction-add.run.cpp", "tests/own/openmp/taskloop-reduction-conflict.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-index-empty"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4 and §20.2, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2917"
+prior = "Taskloop supported only an induction declaration in the associated for."
+spec = "Copy the value a sequential canonical loop would assign to a listed predeclared index. For an empty loop that value is its initializer."
+gcc = "Copy the post-loop index for nonempty work. Preserve the original on an empty range."
+gcc_observed = "GCC 16.2 copies back the sequential post-loop index for nonempty work and preserves the original index for zero trips, with worker limits 1, 2, and 8."
+clang = "Use the same copyout as GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 produces the same results at all three tested worker limits."
+limits = "One predeclared automatic int index in the supported canonical taskloop."
+evidence = ["tests/own/openmp/taskloop-predeclared-index-spec.run.cpp", "tests/own/openmp/taskloop-predeclared-index-gcc.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clang.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-relaxed-modifier"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "Taskloop accepted a literal num_tasks without a granularity modifier."
+spec = "Accept strict and relaxed on grainsize and num_tasks. Use the default relaxed rules when neither is written."
+gcc = "Accept strict and diagnose an explicit relaxed modifier."
+gcc_observed = "GCC 16.2 accepts both tested strict clauses and rejects their relaxed counterparts."
+clang = "Accept strict and diagnose an explicit relaxed modifier."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts both tested strict clauses and rejects their relaxed counterparts."
+limits = "Literal clause arguments on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-spec.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-gcc.reject.cpp", "tests/own/openmp/taskloop-granularity-relaxed-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-nonpositive-literal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu130.html, #2918"
+prior = "Taskloop accepted only a positive literal num_tasks."
+spec = "Diagnose a nonpositive grainsize or num_tasks argument."
+gcc = "Warn and recover with one for a nonpositive argument."
+gcc_observed = "GCC 16.2 warns and executes the tested zero grainsize and negative num_tasks as if their argument were one."
+clang = "Diagnose a nonpositive argument as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects the tested zero grainsize and negative num_tasks."
+limits = "Decimal literal arguments within the supported int range."
+evidence = ["tests/own/openmp/taskloop-granularity-clamp-gcc.accept.cpp", "tests/own/openmp/taskloop-granularity-clamp-gcc.run.cpp", "tests/own/openmp/taskloop-granularity-invalid.reject.cpp", "tests/own/openmp/taskloop-granularity-nonpositive-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-grainsize-empty-range"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §20.2.1, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "The hosted taskloop did not accept grainsize."
+spec = "An empty iteration space produces no tasks and preserves the reduction's original value."
+gcc = "Use the same empty-range behavior as spec mode."
+gcc_observed = "GCC 16.2 completes the tested ascending strict-grainsize loop whose lower bound exceeds its upper bound, including the addition reduction case."
+clang = "Use the same empty-range behavior as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 aborts in the tested reversed-bound case with and without reduction. It completes the strict-grainsize control with equal bounds."
+limits = "An ascending canonical int loop with strict grainsize and literal bounds."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-empty-reduction.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-nogroup-extra-parentheses"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §23.7, https://www.openmp.org/spec-html/6.1/openmpse150.html, #2919"
+prior = "The hosted taskloop did not recognize nogroup."
+spec = "Accept bare nogroup and diagnose a following argument list."
+gcc = "Require bare nogroup as in spec mode."
+gcc_observed = "GCC 16.2 rejects nogroup followed by an opening parenthesis."
+clang = "When an opening parenthesis follows nogroup, warn and ignore the rest of the directive."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about extra tokens after nogroup. When these tokens begin with a parenthesis, it discards them and every subsequent tested clause."
+limits = "Extra parenthesized tokens after nogroup on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-nogroup-extra-spec.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-gcc.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-global-reduction-helper-descendants"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.12 and §20.2, https://www.openmp.org/spec-html/6.1/openmpse50.html, #2922"
+prior = "Task reductions accepted automatic locals and references to their storage."
+spec = "A task generated in a helper can participate using the namespace-scope storage identity. The implicit taskgroup joins its completion."
+gcc = "Use the same taskgroup and storage semantics as spec mode."
+gcc_observed = "GCC 16.2 passes the published dynamic enclosure case and the independent helper with taskwait at worker caps 1, 2, and 8. Its runtime segfaults on the separate helper without taskwait in the tested initial-thread taskloop."
+clang = "Use the same taskgroup and storage semantics as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 passes the published case and both independent helpers at all three worker caps."
+limits = "One namespace-scope int under taskgroup task_reduction or the implicit group of taskloop reduction."
+evidence = ["tests/own/openmp/taskgroup-reduction-global.run.cpp", "tests/own/openmp/taskgroup-reduction-global-descendant.run.cpp"]
+
+[[divergence]]
+id = "openmp-legacy-master-compound-spelling"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6 and Appendix D, https://www.openmp.org/spec-html/6.1/openmpap4.html, #2927"
+prior = "The hosted parser accepted standalone masked and did not recognize master or the compound masked forms."
+spec = "Accept the supported masked forms and diagnose the legacy master spelling."
+gcc = "Accept master as masked without filter, with a deprecation warning."
+gcc_observed = "GCC 16.2 accepts the tested master forms with a deprecation warning and rejects a filter on them."
+clang = "Accept master as masked without filter."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts the tested master forms without a deprecation warning and diagnoses a filter."
+limits = "Standalone master and the supported parallel and taskloop compound forms."
+evidence = ["tests/own/openmp/masked-master-spec.reject.cpp", "tests/own/openmp/masked-master-gcc.run.cpp", "tests/own/openmp/masked-master-clang.run.cpp", "tests/own/openmp/masked-master-filter-gcc.reject.cpp"]
+
+[[divergence]]
+id = "openmp-compound-masked-taskloop-filter"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6.1 and §25.2, https://www.openmp.org/spec-html/6.1/openmpsu122.html, #2927"
+prior = "The hosted parser did not recognize masked taskloop or parallel masked taskloop."
+spec = "The literal filter selects the thread that generates the tasks."
+gcc = "Use the literal filter as in spec mode."
+gcc_observed = "GCC 16.2 uses the literal rank in both taskloop forms, with no encounterer when the rank is outside the team."
+clang = "Select rank zero on a compound masked taskloop with a literal filter. Continue to honor the literal on parallel masked."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
+limits = "Literal filters and the supported hosted compound taskloops."
+evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
+
+[[case]]
+id = "openmp-stripe-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.9, https://www.openmp.org/spec-html/6.1/openmpse104.html, #2958"
+prior = "The hosted parser diagnosed stripe as unsupported."
+spec = "Group logical iterations by their offsets modulo the requested sizes. Traverse offsets and each offset's grid iterations in lexicographic order."
+gcc = "Execute the associated C++ statement without reshaping the iteration order."
+gcc_observed = "GCC 16.2 ignores both tested stripe forms and diagnoses the ignored pragmas when -Wunknown-pragmas is enabled."
+clang = "Use contiguous rectangular tiles for two sizes. Preserve the original iteration order for one size."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
+limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
+evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-fuse-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.4.8 and 17.5, https://www.openmp.org/spec-html/6.1/openmpse100.html, #2962"
+prior = "The hosted parser diagnosed fuse as unsupported."
+spec = "Interleave the selected depth-one loops in logical iteration order, omitting iterations after each input loop ends."
+gcc = "Execute the associated C++ compound in its source order."
+gcc_observed = "GCC 16.2 ignores both fuse forms and reports ignored pragmas with -Wunknown-pragmas."
+clang = "Interleave the selected depth-one loops as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
+limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
+evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-rectangular-flatten"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.4, https://www.openmp.org/spec-html/6.1/openmpse99.html, #2964"
+prior = "The hosted parser diagnosed flatten as unsupported."
+spec = "Flatten two rectangular loops in lexicographic order. A preceding partial unroll groups the logical flattened iterations."
+gcc = "Ignore standalone flatten and flatten immediately following a supported loop directive."
+gcc_observed = "GCC 16.2 ignores flatten in the four unchanged ARB cases and reports the ignored pragma with -Wunknown-pragmas."
+clang = "Use the native rectangular flatten semantics."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
+limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
+evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]
+
+[[case]]
+id = "openmp-nestable-lock-owner"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§35.3.2 and 35.5.2, https://www.openmp.org/spec-html/6.1/openmpsu243.html, #2967"
+prior = "The host runtime exported the simple lock API."
+spec = "Each initialized nestable lock is owned by a task. Reacquisition by that task returns the updated nesting count."
+gcc = "Use task ownership as in spec mode."
+gcc_observed = "GCC 16.2 returns zero when the child task on the owner's thread tests the lock. libgomp does not provide the hinted initialization symbol."
+clang = "An initializer compiled in this mode gives the nestable lock thread ownership."
+clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
+limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
+evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]
