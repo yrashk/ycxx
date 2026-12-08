@@ -987,7 +987,7 @@ auto ItemAnalysis::declaration() -> void {
     return;
   }
   const u32 ctor_at = constructor_start();
-  if (ctor_at == 0 ? ps_.qualified_ahead() : qualified_constructor_ahead(ctor_at)) {
+  if (ctor_at == 0 ? ps_.qualified_ahead() : qualified_member_without_return_ahead(ctor_at)) {
     u32 next = 0;
     // The qualifier of a constructor's or destructor's declarator-id ([class.ctor.general]/1).
     auto sc = [&] {
@@ -999,6 +999,38 @@ auto ItemAnalysis::declaration() -> void {
       bool ctor = ps_.kind(next) == Tk::identifier && ps_.name_of(ps_.tok(next)) == cname && ps_.kind(next + 1) == Tk::l_paren;
       bool dtor = ps_.kind(next) == Tk::tilde && ps_.kind(next + 1) == Tk::identifier &&
                   ps_.name_of(ps_.tok(next + 1)) == cname;
+      if (!template_ && !explicit_ && ps_.conversion_id_ahead(next)) {
+        DeclSpec spec;
+        spec.begin = ps_.pos();
+        spec.type = s_.builtin(sema::Builtin::void_);
+        const auto flags = constructor_flags(ctor_at, /*destructor=*/false);
+        if (!flags) return bad();
+        spec.is_inline = *flags & sema::decl_flag::inline_;
+        spec.is_constexpr = *flags & sema::decl_flag::constexpr_;
+        spec.is_consteval = *flags & sema::decl_flag::consteval_;
+        spec.attributes = leading_attributes;
+        spec.annotations = std::move(annotations);
+        s_.defer_type_access = true;
+        auto d = ps_.declarator(spec.type, /*abstract=*/false, /*typedef_=*/false, /*conversion=*/true);
+        if (!d.ok || !d.named) {
+          s_.settle_type_access(EntityId::none);
+          return bad();
+        }
+        if (!d.function || !d.params.empty() || s_.types().rec(d.type).variadic) {
+          s_.diag(d.name_at, Diag::conversion_parameters);
+          s_.settle_type_access(EntityId::none);
+          return bad();
+        }
+        const bool definition = it_->kind == ItemKind::function;
+        const bool declared = declare(spec, std::move(d), lang, explicit_lang, definition);
+        s_.settle_type_access(EntityId::none);
+        if (!declared) return bad();
+        if (definition ? !ps_.at_end() : !ps_.expect(Tk::semi)) {
+          if (definition) s_.diag(ps_.pos(), Diag::unexpected_token, ps_.kind());
+          return bad();
+        }
+        return;
+      }
       if (ctor || dtor) {
         sc = [&] {
           const sema::Sema::DeclaratorQualifierScope reading{s_};
