@@ -3044,7 +3044,7 @@ def conflicting_namespace_declarations(env):
         Case('conflicting-array', 'count', 'extern int count[], count[2];',
              'extern int count[3];', 'extern int count[2];', 'sema.conflicting_object_type', 'basic.link',
              "'count' has type"),
-        Case('conflicting-return', 'status', 'int status();', 'double status();', 'double status(int);',
+        Case('conflicting-return', 'status', 'int status();', 'double status();', 'int status();',
              'sema.conflicting_function_return', 'over.load',
              "'status' returns 'double' here and 'int' in its earlier declaration"),
         Case('conflicting-alias', 'Count', 'using Count = int;', 'using Count = double;', 'using Count = int;',
@@ -3108,14 +3108,15 @@ def conflicting_namespace_declarations(env):
                 'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),
             }, diagnostic
 
-            if case.name == 'conflicting-object':
+            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):
                 view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 330),
                            command=['cxx', '--trace-engine=interactive', *args])
 
                 def selected(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                     rows = list(zip(plain_lines(pane), pane))
-                    return (any(cause in text and '\x1b[1;31m' in styled for text, styled in rows)
+                    return ('TuFront' in [text.strip() for text, _ in rows]
+                            and any(cause in text and '\x1b[1;31m' in styled for text, styled in rows)
                             and any(note in text and '\x1b[1;36m' in styled for text, styled in rows)
                             and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows))
 
