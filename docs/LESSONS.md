@@ -2357,6 +2357,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Module coverage claims need the tested stage and witness.** A provider can pass syntax
+  checking and fail during interface emission. A standard-library consumer can demonstrate
+  one global name and one absent macro.
+  - Record syntax, interface or object emission, and separate consumption at the stage that
+    ran. Name the exact declarations or macros used in a probe. Learned on #2864.
+
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
@@ -3779,6 +3785,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A test launcher change can invalidate diagnostics proof markers.** The daemon supervisor
+  kept the original script and arguments, but CMake now resolves the Python command through
+  a variable.
+  - Do: compare the generated CTest commands, repin only the affected registration assertions,
+    and run the strict committed audit. Keep the fixture assertions and their reporting credit.
+  - Learned on #3579.
+- **An unclassified hosted link input can still be a binary file.** A short ELF header can
+  prevent the linker from identifying the object kind even though the format signature is
+  present.
+  - Do: keep the input in binary diagnosis and preserve the reader's reason. Verify that text
+    linker scripts still resolve their inputs and that recompiling the bad object repairs the link.
+  - Learned on #3581.
+- **Qualified definitions can fail to match an earlier declaration for one specific reason.** An
+  exact function-type lookup folds return mismatches into failed name lookup.
+  - Do: retain the earlier declaration only if every other type component matches. Keep an
+    exact overload ahead of diagnostic evidence, and check a name reached through a using-declaration.
+  - Learned on #3591.
+
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
   fits the search form. A direct angle-bracket name is one preprocessing token.
@@ -4608,3 +4632,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   has a different repair from an initializer that does not identify a tracked owner.
   - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
     index from one outside the array, and verify repaired literal selections. (#3528)
+
+- **Probe active shortfalls alongside serialization.** Clang's strict thread
+  request accepts a worker cap of one but reports an unsatisfied request when
+  a higher cap leaves the parallel region active. Test both default fatal and
+  supplied warning diagnostics. [#3402](https://github.com/yrashk/ycxx/issues/3402)

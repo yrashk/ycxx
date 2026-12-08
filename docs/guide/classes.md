@@ -174,6 +174,9 @@ On macOS, programs can use:
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
 
+Reference returns and parenthesized `decltype(auto)` return deduction treat a move-eligible
+local or parameter name as an xvalue. [#3539](https://github.com/yrashk/ycxx/issues/3539)
+
 ### Deleted members
 
 On macOS, programs can use:

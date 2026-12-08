@@ -581,6 +581,9 @@ member functions, function templates, lambdas and generic lambdas, with:
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
 
+A move-eligible local or parameter named in `co_return` is passed to `promise.return_value`
+as an xvalue. [#2691](https://github.com/yrashk/ycxx/issues/2691)
+
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
 `operator new` that takes the coroutine's arguments after the size when there is one. When the
 promise declares `get_return_object_on_allocation_failure`, the allocation must not throw (the

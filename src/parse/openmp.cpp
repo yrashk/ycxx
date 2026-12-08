@@ -384,6 +384,10 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         if (data.reduction != ast::OpenMpLoop::no_reduction) capture(data.reduction);
       }
     }
+    if (node.is<ast::OpenMpFuseLoop>()) {
+      const auto fused = node.get<ast::OpenMpFuseLoop>();
+      if (fused.predeclared) capture(s_->ins().ast.get<ast::OpenMpLoop>(fused.control.id).induction);
+    }
     if (node.is<ast::OpenMpWorkshare>()) {
       const auto workshare = node.get<ast::OpenMpWorkshare>();
       const auto& tree = s_->ins().ast;
@@ -612,6 +616,30 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       clauses = clauses.subspan(end + 1);
       continue;
     }
+    if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+      if (take("message")) {
+        if (result.parallel_message || !take("(") || clauses.empty() || clauses.front().kind != Tk::string_lit)
+          return malformed();
+        const auto& spelling = clauses.front().spelling;
+        if (spelling.size() < 2 || spelling.front() != '"' || spelling.back() != '"') return malformed();
+        lex::Literal literal{};
+        literal.spelling = spelling;
+        std::array run{&literal};
+        bool invalid = false;
+        lex::concatenate_strings(run, [&](std::size_t, u32, lex::LexDiag, u64, u64) { invalid = true; });
+        clauses = clauses.subspan(1);
+        if (invalid || literal.bad || !take(")")) return malformed();
+        result.parallel_message = s_->rvalue(s_->string_literal(literal, begin, begin + 1));
+        continue;
+      }
+      if (take("severity")) {
+        if (result.parallel_warning || !take("(")) return malformed();
+        const bool warning = take("warning");
+        if ((!warning && !take("fatal")) || !take(")")) return malformed();
+        result.parallel_warning = warning;
+        continue;
+      }
+    }
     if (taskloop && take("nogroup")) {
       if (result.taskloop_nogroup) return malformed();
       result.taskloop_nogroup = true;
@@ -732,6 +760,15 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (!workshare && !task && !simd && !teams && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
+      if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+        if (take("strict")) {
+          if (!take(":")) return malformed();
+          result.strict_threads = true;
+        } else if (s_->compatibility() == ast::Compatibility::spec && take("relaxed")) {
+          if (!take(":")) return malformed();
+        }
+      }
+      if (clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
       clauses = clauses.subspan(1);
       if (!count || !take(")")) return malformed();
@@ -931,16 +968,33 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   const auto firstprivate_locals = builder.seq(std::span<const u32>(copied_locals));
   const auto worker = openmp_worker_entity();
   ast::Child worker_body{builder.adopt(root), body.begin - begin};
-  if (parsed->parallel_condition) {
+  if (parsed->parallel_condition || parsed->strict_threads) {
     auto runtime = EntityId::none;
-    if (s_->compatibility() == ast::Compatibility::clang) {
+    Ex message;
+    const bool clang = s_->compatibility() == ast::Compatibility::clang;
+    const bool warning = parsed->parallel_warning.value_or(false);
+    const bool custom = parsed->strict_threads && (warning || parsed->parallel_message);
+    if (clang || parsed->strict_threads) {
       const auto void_type = s_->builtin(sema::Builtin::void_);
+      const auto bool_type = s_->builtin(sema::Builtin::bool_);
+      const auto char_type = s_->types().add_cv(s_->builtin(sema::Builtin::char_), ast::Cv::const_);
+      const auto message_type = s_->types().pointer(char_type);
       const QualType params[] = {s_->types().pointer(void_type), s_->types().pointer(s_->world().entities.rec(worker).type),
-                                 s_->builtin(sema::Builtin::unsigned_int), s_->builtin(sema::Builtin::bool_)};
-      runtime = openmp_runtime_entity("__ycxx_omp_parallel_if_clang_v1", void_type, params);
+                                 s_->builtin(sema::Builtin::unsigned_int), bool_type, message_type, bool_type};
+      auto entry = "__ycxx_omp_parallel_if_clang_v1";
+      if (custom) {
+        entry = clang ? "__ycxx_omp_parallel_diagnostic_clang_v1" : "__ycxx_omp_parallel_diagnostic_v1";
+        message = parsed->parallel_message ? *parsed->parallel_message :
+                  s_->convert(s_->nullptr_literal(begin, begin + 1), message_type, begin);
+      } else if (parsed->strict_threads) {
+        entry = clang ? "__ycxx_omp_parallel_strict_clang_v1" : "__ycxx_omp_parallel_strict_v1";
+      }
+      runtime = openmp_runtime_entity(entry, void_type, std::span(params).first(custom ? 6 : 4));
     }
+    const auto condition = parsed->parallel_condition ? *parsed->parallel_condition
+        : s_->bool_literal(true, begin, begin + 1);
     const auto configured = s_->node(ast::OpenMpParallelConditionBody{
-        worker_body, sema::Sema::at(*parsed->parallel_condition, begin), runtime}, begin, pos());
+        worker_body, sema::Sema::at(condition, begin), runtime, sema::Sema::at(message, begin), warning}, begin, pos());
     worker_body = sema::Sema::at(configured, begin);
   }
   return s_->node(ast::OpenMpParallel{worker_body, shared, private_locals,
@@ -1216,11 +1270,32 @@ std::optional<Parser::OpenMpCanonicalControl> Parser::openmp_canonical_control(
   return OpenMpCanonicalControl{parts->induction, std::move(parts->inputs), sema::Sema::at(canonical, begin), parts->body};
 }
 
+bool Parser::openmp_aligned_items(u32 begin, std::span<const pp::OpenMpToken> operands, std::set<NameId>& aligned) {
+  const auto separator = std::ranges::find(operands, Tk::colon, &pp::OpenMpToken::kind);
+  if (separator != operands.end()) {
+    if (operands.end() - separator != 2 || !positive_decimal(separator[1].spelling)) return false;
+    operands = operands.first(static_cast<std::size_t>(separator - operands.begin()));
+  }
+  if (operands.empty() || operands.size() % 2 == 0) return false;
+  for (std::size_t i = 0; i < operands.size(); i += 2) {
+    if (operands[i].kind != Tk::identifier || (i && operands[i - 1].kind != Tk::comma)) return false;
+    const auto name = s_->ins().names.intern(operands[i].spelling);
+    if (!aligned.insert(name).second) return false;
+    const auto object = s_->name_expr(name, begin, begin + 1);
+    if (!object.ok() || !object.glvalue()) return false;
+    auto type = s_->types().canonical(object.type());
+    if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+    if (!s_->types().is_pointer(type) && !s_->types().is_array(type)) return false;
+  }
+  return true;
+}
+
 Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   Ex condition;
   std::optional<u32> simdlen, safelen;
   std::optional<u32> reduction;
   std::vector<pp::OpenMpToken> data_clauses;
+  std::set<NameId> aligned;
   bool concurrent = false, nontemporal = false;
   const auto before = s_->diag_count();
   const bool valid = [&] {
@@ -1258,6 +1333,11 @@ Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> cla
             (type != s_->builtin(sema::Builtin::int_) && type != s_->builtin(sema::Builtin::float_) &&
              type != s_->builtin(sema::Builtin::double_))) return bad_reduction();
         reduction = local->local;
+      } else if (name == "aligned") {
+        if (!openmp_aligned_items(begin, operands, aligned)) {
+          if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_simd_alignment);
+          return false;
+        }
       } else if (name == "simdlen" && !simdlen && operands.size() == 1) {
         simdlen = positive_decimal(operands.front().spelling);
         if (!simdlen) return false;
@@ -2173,11 +2253,16 @@ Ex Parser::openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> 
 }
 
 Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
-  if (s_->compatibility() == ast::Compatibility::gcc) return substatement();
+  const auto mode = s_->compatibility();
+  if (mode == ast::Compatibility::gcc) return substatement();
   std::optional<u32> first, count;
-  bool depth = false;
+  bool depth = false, apply = false;
   const auto valid = [&] {
     while (!clauses.empty()) {
+      if (mode == ast::Compatibility::clang && clauses[0].spelling == "apply") {
+        s_->diag(begin, Diag::openmp_fuse_apply_ignored);
+        break;
+      }
       if (!first && clauses.size() >= 6 && clauses[0].spelling == "looprange" &&
           clauses[1].kind == Tk::l_paren && clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
         first = positive_decimal(clauses[2].spelling);
@@ -2188,6 +2273,11 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                  clauses[1].kind == Tk::l_paren && clauses[2].spelling == "1" && clauses[3].kind == Tk::r_paren) {
         depth = true;
         clauses = clauses.subspan(4);
+      } else if (!apply && clauses.size() >= 6 && clauses[0].spelling == "apply" &&
+                 clauses[1].kind == Tk::l_paren && clauses[2].spelling == "fused" && clauses[3].kind == Tk::colon &&
+                 clauses[4].spelling == "unroll" && clauses[5].kind == Tk::r_paren) {
+        apply = true;
+        clauses = clauses.subspan(6);
       } else return false;
       if (!clauses.empty() && clauses[0].kind == Tk::comma) {
         clauses = clauses.subspan(1);
@@ -2227,21 +2317,31 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   };
   for (const auto loop : loops.first(offset)) before.push_back(preserve(loop));
   for (const auto loop : loops.subspan(offset + length)) after.push_back(preserve(loop));
+  std::set<u32> indices;
+  std::vector<u32> inputs;
   for (const auto loop : loops.subspan(offset, length)) {
     const auto loop_begin = statement.begin + loop.at;
     const auto loop_end = loop_begin + tree.width(loop.id);
     const auto original = tree.get<ast::For>(loop.id);
     const auto control = openmp_canonical_control(loop.id, loop_begin, loop_end, OpenMpCanonicalForm::strided);
-    if (!control || !tree.is<ast::DeclStmt>(original.init.id)) {
+    if (!control) {
       s_->diag(loop_begin, Diag::openmp_fuse_loops);
       return statement;
     }
+    indices.insert(control->induction);
+    inputs.insert(inputs.end(), control->inputs.begin(), control->inputs.end());
     openmp_captures(original.body.id, loop_begin + control->body.at, std::nullopt,
                     OpenMpLoopLocals{control->induction, std::nullopt, control->inputs}, {}, OpenMpRegion::unroll);
-    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body}, loop_begin, loop_end);
+    const bool predeclared = tree.is<ast::ExprStmt>(original.init.id);
+    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body, predeclared}, loop_begin, loop_end);
     fused.push_back(sema::Sema::at(fused_loop, begin));
   }
-  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after)}, begin, pos());
+  if (std::ranges::any_of(inputs, [&](u32 local) { return indices.contains(local); })) {
+    s_->diag(begin, Diag::openmp_fuse_variant_bound);
+    return statement;
+  }
+  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after),
+                                   mode == ast::Compatibility::clang}, begin, pos());
 }
 
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
@@ -2534,6 +2634,8 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const OpenMpIntegralReduction* reduction_operator = nullptr;
   std::vector<std::string_view> lastprivate_names;
   std::vector<pp::OpenMpToken> data_clauses;
+  std::set<NameId> aligned;
+  std::optional<u32> simdlen, safelen;
   u32 chunk = 0;
   bool schedule = false;
   bool nowait = false;
@@ -2571,6 +2673,27 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       if (clauses_ok && word("1")) collapse = 1;
       else if (clauses_ok && word("2")) collapse = 2;
       clauses_ok = collapse && word(")");
+    } else if (simd && word("aligned")) {
+      clauses_ok = word("(");
+      if (clauses_ok) {
+        const auto remaining = std::span(directive).subspan(next);
+        const auto end = std::ranges::find(remaining, Tk::r_paren, &pp::OpenMpToken::kind);
+        if (end == remaining.end()) clauses_ok = false;
+        else {
+          const auto count = static_cast<std::size_t>(end - remaining.begin());
+          clauses_ok = openmp_aligned_items(begin, remaining.first(count), aligned);
+          next += count + 1;
+        }
+      }
+      if (!clauses_ok) clause_error = Diag::openmp_simd_alignment;
+    } else if (simd && ((!simdlen && word("simdlen")) || (!safelen && word("safelen")))) {
+      const bool preferred = directive[next - 1].spelling == "simdlen";
+      clauses_ok = word("(") && next < directive.size();
+      if (clauses_ok) {
+        auto& length = preferred ? simdlen : safelen;
+        length = positive_decimal(directive[next++].spelling);
+        clauses_ok = length.has_value() && word(")");
+      }
     } else if (!generic && !schedule && word("schedule")) {
       auto remaining = std::span(directive).subspan(next);
       const auto count = openmp_static_chunk(remaining);
@@ -2700,6 +2823,14 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   }
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
+    return for_statement();
+  }
+  if (simdlen && safelen && *simdlen > *safelen) {
+    s_->diag(begin, Diag::openmp_simd_length);
+    return for_statement();
+  }
+  if (order_concurrent && safelen && s_->compatibility() == ast::Compatibility::spec) {
+    s_->diag(begin, Diag::openmp_simd_concurrent_safelen);
     return for_statement();
   }
   if (generic && binding == OpenMpLoopBinding::none) binding = default_binding;

@@ -370,6 +370,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool has_mem = false;
   std::optional<std::string> c_namespace;
   bool linkage_conflict = false;
+  struct ReturnConflict {
+    DeclId declaration;
+    EntityId entity;
+  };
+  std::optional<ReturnConflict> return_conflict;
+  bool ambiguous_return_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
@@ -396,8 +402,25 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
         // An unspecified linkage inherits that of this redeclaration ([dcl.link]).
         auto& ins = p_->world().ins;
         auto inherited = ins.types.get<ast::TFunction>(type);
-        inherited.linkage = ins.types.get<ast::TFunction>(prior_type).linkage;
-        if (ins.intern_type(inherited) != prior_type) continue;
+        const auto declared = ins.types.get<ast::TFunction>(prior_type);
+        const bool linkage_matches = inherited.linkage == declared.linkage;
+        inherited.linkage = declared.linkage;
+        if (ins.intern_type(inherited) != prior_type) {
+          // Keep a return mismatch as evidence only if no exact declaration matches.
+          // A name exposed by a using-declaration need not be a member of this namespace.
+          if (!ambiguous_return_conflict && inherited.ret != declared.ret && (!explicit_lang || linkage_matches) &&
+              !s_.types().has_placeholder(inherited.ret) && !s_.types().has_placeholder(declared.ret) &&
+              !((ds->flags | sem.flags) & sema::decl_flag::template_)) {
+            std::string owner = target.value_or(p_->namespace_path(p_->world().entities.rec(ds->entity).scope));
+            while (owner != ns && p_->is_inline_namespace(owner, k_)) owner = Program::parent_of(owner);
+            inherited.ret = declared.ret;
+            if (owner == ns && ins.intern_type(inherited) == prior_type) {
+              if (!return_conflict) return_conflict = ReturnConflict{p, ds->entity};
+              else if (return_conflict->entity != ds->entity) ambiguous_return_conflict = true;
+            }
+          }
+          continue;
+        }
         if (explicit_lang) {
           linkage_conflict = true;
           continue;
@@ -412,6 +435,11 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
     c_namespace = std::move(target);
   }
   if (!has_mem) {
+    if (!linkage_conflict && !ambiguous_return_conflict && return_conflict)
+      if (const auto earlier = p_->decl_sema(return_conflict->declaration)) {
+        conflicting_type(Diag::conflicting_function_return, d.name_at, d.name, *earlier, sem.type);
+        return false;
+      }
     s_.diag(d.name_at, linkage_conflict ? Diag::linkage_conflict : Diag::no_namespace_member, d.name);
     return false;
   }
