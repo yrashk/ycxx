@@ -2757,8 +2757,8 @@ constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_in
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
-// A table slot that is a null word rather than a symbol: a construction table's destructor entry
-// in GCC's shape (#2489).
+// A table slot containing a null word, such as a suppressed destructor or an inherited slot
+// whose virtual primary has a separate address point.
 constexpr std::uint32_t null_slot = ~std::uint32_t{0};
 
 void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol, std::int64_t addend = 0) {
@@ -2935,11 +2935,16 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   std::size_t secondary_slots = 0;
   for (const auto& [offset, count] : table.secondaries) secondary_slots += count;
   std::size_t next = 0;
+  const auto emit_slot = [&](std::uint32_t section_index) {
+    const auto slot = slots[next++];
+    if (slot == null_slot) o.sections[section_index].emit64(0);
+    else emit_rtti_pointer(o, section_index, slot);
+  };
   const auto emit_table = [&](std::int64_t offset_to_top, std::size_t count) {
     o.sections[pointers].emit64(std::uint64_t(offset_to_top));
     if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
     else o.sections[pointers].emit64(0);
-    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++]);
+    for (std::size_t i = 0; i < count; ++i) emit_slot(pointers);
   };
   // Write the negative-offset components from farthest to nearest the address point (§2.5.2).
   const auto emit_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
@@ -2974,10 +2979,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
       emit_offsets(section_index, t.offsets);
       o.sections[section_index].emit64(std::uint64_t(t.offset_to_top));
       emit_rtti_pointer(o, section_index, base_typeinfo);
-      for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
-        if (slots[next] == null_slot) o.sections[section_index].emit64(0);
-        else emit_rtti_pointer(o, section_index, slots[next]);
-      }
+      for (std::uint32_t i = 0; i < t.slots; ++i) emit_slot(section_index);
     }
     construction_symbols.push_back(group_symbol);
   }

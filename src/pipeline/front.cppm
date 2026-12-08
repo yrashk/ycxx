@@ -1967,7 +1967,7 @@ void emit_dynamic_tables(TranslationUnit& tu, sema::World& world, const std::vec
   }
   const auto slot_entry = [&](const sema::VirtualSlot& slot, std::int64_t adjustment, std::uint32_t vcall) {
     EntityId e = slot.function;
-    if (e == EntityId::none && !slot.pure) return e;  // a null word (`construction_shape`)
+    if (e == EntityId::none && !slot.pure) return e;  // a null word in the table
     if (slot.pure) e = sema::pure_virtual_handler(world);
     else if (slot.kind == sema::VirtualSlotKind::deleting_destructor)
       e = destructor_variant(world, slot.function, sema::EntityKind::deleting_destructor);
