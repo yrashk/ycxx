@@ -3236,6 +3236,17 @@ def openmp_ignored_suffix_diagnostics(env):
             warning = (f'{unit.name}:2:{column + 1}: warning: {cause}\n'
                        f'  2 | {directive}\n    | {" " * column}{caret}\n'
                        f'help: {repair}\n')
+            promoted = ['-Werror', *flags]
+            error = warning.replace(': warning:', ': error:', 1)
+            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),
+                                              (env.daemon, 'Build', 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == 1 and not stdout and origin['kind'] == owner and origin['outcome'] == outcome, trace
+                assert origin['errors'] == final['diagnostics'] == error, (origin, final)
+
             expected = (0, b'', warning.encode())
             cold = env.cxx(flags, scope, env.cold)
             assert cold == env.cxx(flags, scope, env.daemon) == expected, (cold, expected)
@@ -3245,17 +3256,6 @@ def openmp_ignored_suffix_diagnostics(env):
             assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
             assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == warning, styled
 
-            promoted = ['-Werror', *flags]
-            error = warning.replace(': warning:', ': error:', 1)
-            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'executed'),
-                                              (env.daemon, 'Build', 'reused')):
-                status, stdout, trace = env.cxx(['--trace-engine=json', *promoted], scope, execution)
-                events = [json.loads(payload) for payload in trace.splitlines()]
-                [origin] = [entry for entry in events if entry.get('error_here')]
-                [final] = [entry for entry in events if 'exit_status' in entry]
-                assert status == 1 and not stdout and origin['kind'] == owner and origin['outcome'] == outcome, trace
-                assert origin['errors'] == final['diagnostics'] == error, (origin, final)
-
             if name == 'flush':
                 view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(38, 340),
                            command=['cxx', '--trace-engine=interactive', *promoted])
@@ -3263,8 +3263,11 @@ def openmp_ignored_suffix_diagnostics(env):
                 def selected_ignored_suffix(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                     rows = [row.strip() for row in plain_lines(pane)]
+                    exact_span = any(excerpt == f'2 | {directive}' and marker == f'| {" " * column}{caret}'
+                                     and '\x1b[1;31m' in styled_marker
+                                     for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
                     return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                            and any(f'| {" " * column}{caret}' in row and '\x1b[1;31m' in row for row in pane)
+                            and exact_span
                             and any(repair in row and '\x1b[1;32m' in row for row in pane))
 
                 try:
