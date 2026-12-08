@@ -53,7 +53,7 @@ struct Paren {
   [[=sequenced]] Child operand;
 };
 
-enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec };
+enum class UnaryOp : u8 { plus, minus, not_, compl_, deref, address_of, pre_inc, pre_dec, post_inc, post_dec, real_part, imag_part };
 
 struct Unary {
   ExprInfo info;
@@ -206,7 +206,7 @@ enum class BuiltinOp : u8 {
   fp_isnan, fp_issignaling, fp_signbit,  // GNU classification of a binary32, binary64 or x87 operand, as int
   // GNU type-generic bit operations on the operand's own integer type, as int. `ctzg` and `clzg`
   // take a second, `int` operand when the call gives a fallback for zero.
-  ctzg, clzg, popcountg, parityg, ffsg, clrsbg,
+  ctzg, clzg, popcountg, parityg, ffsg, clrsbg, bswap16, bswap32, bswap64,
   // GNU classification of a floating operand, as int: `fp_classify` takes the five `int` results
   // for NaN, infinite, normal, subnormal and zero first, then the operand.
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
@@ -216,6 +216,10 @@ enum class BuiltinOp : u8 {
   // alignment; the rest are `size_t` literals, in threes, each a byte offset, a byte count and
   // the mask of the bits to clear in each byte.
   clear_padding,
+  // WebAssembly native linear-memory, bulk-memory, and IEEE-754 instructions.
+  wasm_memory_size, wasm_memory_grow, wasm_memory_copy, wasm_memory_fill,
+  wasm_fp_sqrt, wasm_fp_ceil, wasm_fp_floor, wasm_fp_trunc, wasm_fp_nearest, wasm_fp_copysign,
+  complex,
   // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
   // `n`, an `unsigned int` literal.
   return_address, frame_address,
@@ -288,6 +292,7 @@ enum class ConversionKind : u8 {
   base_to_derived,  // [expr.static.cast]: undo a direct base adjustment
   pointer_to_integral, integral_to_pointer,  // [expr.reinterpret.cast]
   reinterpret,  // [expr.reinterpret.cast]: the value or glvalue as another type, never constant
+  real_to_complex,  // C99 / GNU: real arithmetic value to `_Complex T` (`{val, 0}`)
 };
 
 // A conversion node of width zero beyond its operand (§3.3). `function` names a user-defined
