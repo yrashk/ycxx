@@ -245,6 +245,12 @@ On macOS, programs can use these dependent forms in template arguments:
   `template <class V> using Rep = typename R<sizeof(V)>::type;`, in a function template's
   signature, with the Itanium mangling GCC and Clang use.
   [#2163](https://github.com/yrashk/ycxx/issues/2163)
+- Function template specializations returning `Result<T>`, where
+  `template <class T> using Result = typename Identity<T>::type;`, link with GCC and
+  Clang objects on Linux x86-64. The mixed-object tests also cover `Pair<Result<T>>`
+  and later parameters that reuse `Identity<T>`. The same tests run with Clang on
+  Linux AArch64.
+  [#3353](https://github.com/yrashk/ycxx/issues/3353)
 
 ## Specialization
 
