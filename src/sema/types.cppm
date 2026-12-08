@@ -466,7 +466,7 @@ private:
       return cvs + (r.bitint_signed ? "" : "unsigned ") + "_BitInt(" + std::to_string(r.bitint_width) + ")" +
              (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::complex:
-      return cvs + "_Complex " + spell(r.inner, inner);
+      return cvs + "_Complex " + nested(r.inner, inner);
     case TypeKind::pointer:
     case TypeKind::member_pointer: {
       std::string p = r.kind == TypeKind::member_pointer ? nested(r.member_owner) + "::*" : "*";
