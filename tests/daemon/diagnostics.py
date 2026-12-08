@@ -3931,6 +3931,10 @@ def conflicting_namespace_declarations(env):
             assert f'| {" " * first}^{"~" * (width - 1)}' in report and 'help:' in report, report
             if case.name == 'conflicting-array':
                 assert re.search(r"type 'int *\[3\]'", report) and re.search(r"type 'int *\[2\]'", report), report
+            if case.name == 'conflicting-qualified-return':
+                underline = '^' + '~' * (width - 1)
+                assert f'  2 | {case.written}\n    | {" " * column}{underline}\n' in report, report
+                assert 'help: use the same return type on both declarations of this function\n' in report, report
 
             status, styled = terminal(env, args)
             assert status == 1 and all(marker in styled for marker in (b'\x1b[1;31merror', b'\x1b[1;31m^',
