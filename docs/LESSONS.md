@@ -1355,6 +1355,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
 
+- **A successful trace event can have warning evidence.** Inventory the warning producer and
+  transport separately from their error counterparts. A cold frontend can present the warning,
+  and a reused build still has to carry it when the frontend does not run.
+  - Learned on #3638.
+
 - **A watch request and its child can display the same report through different paths.** The
   request pane combines build diagnostics, tool output, a status line, and watched files.
   - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
