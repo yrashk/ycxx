@@ -5864,7 +5864,9 @@ assertions = [
     "(env.scope / 'unused.cpp').write_text",
     "'-Wl,--allow-undefined'",
     "int publish(int v) { return v; }",
+    "        check_wasm(env)",
     "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
 ]
@@ -5881,7 +5883,9 @@ regression = "tests/daemon/undefined_symbol_diagnostics.py"
 assertions = [
     "check_failure(env, args, 'payload.wasm', None, 'payload', 'data-user.o')",
     "int payload = 1;",
+    "        check_wasm(env)",
     "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
 ]
@@ -5899,7 +5903,9 @@ assertions = [
     "'-Wl,--export=_Z7publishi', 'unused.cpp', 'root.cpp'",
     "check_failure(env, forced, 'forced.wasm', \"'_Z7publishi'\", 'publish(int)', None)",
     "the symbol is required while linking",
+    "        check_wasm(env)",
     "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
 ]
