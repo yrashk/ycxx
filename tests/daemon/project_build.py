@@ -712,7 +712,7 @@ def check_manifest_field_diagnostic(ycxx):
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
-            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), (b'bad\xff', r'bad\xff')):
+            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
                 manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
                 summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
                 [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
