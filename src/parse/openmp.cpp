@@ -2980,7 +2980,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(has_unroll ? pos() : begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  if (!clauses_ok || (ordered && (unroll || order_concurrent))) {
+  if (!clauses_ok || (ordered && (has_unroll || order_concurrent))) {
     s_->diag(begin, clause_error);
     return for_statement();
   }
