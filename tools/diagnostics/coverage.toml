@@ -67,6 +67,13 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
     "src/project_build/plan.cppm:687:7 build-manifest",
     "28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1309:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1310:70 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1311:49 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1320:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1322:49 catalog-use",
 ]
 
 [[route]]
@@ -7406,7 +7413,6 @@ assertions = [
     "        Case('aligned-pragma', '  _Pragma(\"omp simd aligned(scalar:64)\")', '_Pragma', 'item_type',",
     "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
     "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
-    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
     "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
     "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
     "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
@@ -7434,7 +7440,6 @@ assertions = [
     "                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report",
     "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
     "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
-    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
     "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
     "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
     "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
@@ -7461,7 +7466,6 @@ assertions = [
     "        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',",
     "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
     "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
-    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
     "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
     "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
     "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
@@ -7474,3 +7478,7 @@ assertions = [
     "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
 ]
 surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.value.missing_operand"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use"]
