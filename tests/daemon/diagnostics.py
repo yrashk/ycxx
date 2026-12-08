@@ -236,6 +236,23 @@ void finish() {
 ''', '  auto p = new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
         OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  auto p = new int;', '  auto p = new int;\n  auto tx = begin();'),
         'expr.new'),
+    OwnershipExitCase('allocation-in-c-style-cast', '''\
+void finish() {
+  auto tx = begin();
+  (void)new int;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  (void)new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  (void)new int;', '  (void)new int;\n  auto tx = begin();'), 'expr.new'),
+    OwnershipExitCase('allocation-in-named-cast', '''\
+void finish() {
+  auto tx = begin();
+  static_cast<void>(new int);
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  static_cast<void>(new int);', 'new int',
+        "ownership checking cannot verify this allocation while linear resource 'tx' is live", OWNERSHIP_ALLOCATION_HELP,
+        ('  auto tx = begin();\n  static_cast<void>(new int);', '  static_cast<void>(new int);\n  auto tx = begin();'), 'expr.new'),
     OwnershipExitCase('deallocation', '''\
 static_assert(noexcept(delete static_cast<int*>(nullptr)));
 void finish(int* p) {
