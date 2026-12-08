@@ -179,7 +179,7 @@ namespace {
 // silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
-  bit_field_width, overflow, literal_range, unused_variable, unused_label, pedantic, deprecated, count
+  bit_field_width, overflow, literal_range, unused_variable, unused_label, global_module, pedantic, deprecated, count
 };
 
 struct WarningSelection {
@@ -204,13 +204,14 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
       {"overflow", WarningFlag::overflow},
       {"literal-range", WarningFlag::literal_range},
       {"unused-variable", WarningFlag::unused_variable}, {"unused-label", WarningFlag::unused_label},
+      {"global-module", WarningFlag::global_module},
       {"pedantic", WarningFlag::pedantic},
       {"deprecated", WarningFlag::deprecated}};
   for (const auto& [name, flag] : names)
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
                         flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
                         flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label ||
-                        flag == WarningFlag::deprecated))
+                        flag == WarningFlag::global_module || flag == WarningFlag::deprecated))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -241,6 +242,7 @@ class WarningOptions {
       case lex::Warning::literal_range: return promoted(WarningFlag::literal_range);
       case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
       case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
+      case lex::Warning::global_module: return promoted(WarningFlag::global_module);
       default: return warnings_as_errors_;
     }
   }
@@ -266,6 +268,7 @@ class WarningOptions {
         return selected(WarningFlag::unused_variable).value_or(selected(WarningFlag::all).value_or(false));
       case lex::Warning::unused_label:
         return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
+      case lex::Warning::global_module: return selected(WarningFlag::global_module).value_or(true);
     }
     std::unreachable();
   }

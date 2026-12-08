@@ -554,6 +554,7 @@ struct TranslationUnit {
   // Its initialization functions ([basic.start.dynamic] and __attribute__((constructor))), in order.
   std::vector<InitFunction> init_functions;
   std::optional<ast::Loc> duplicate_c_definition;  // GCC mode defers the error to native emission
+  std::optional<ast::Loc> module_dynamic_initialization;
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;
   std::optional<ast::Loc> virtual_declaration;
@@ -4650,6 +4651,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({tu.duplicate_c_definition, "repeated definition of a C-linkage function"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
+  if (tu.module_dynamic_initialization) {
+    errors.push_back({tu.module_dynamic_initialization, "native dynamic initialization in a module unit is not supported yet"});
+    co_return co_await locate_errors(cx, id, std::move(out));
+  }
   if (tu.unsupported_typed_dynamic_cast) {
     errors.push_back({tu.unsupported_typed_dynamic_cast,
                       "typed dynamic_cast requires a supported default-visible root and its direct public peer-owned derived class on Linux x86-64"});
@@ -4674,6 +4679,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::map<std::uint32_t, const Entity*> by_id;
   for (const Entity& e : tu.entities) by_id.emplace(ir::raw(e.id), &e);
   const sema::World* closure_world = universe().world_for(target);
+  const auto named_module = [&](EntityId id) -> std::string_view {
+    const auto* record = closure_world ? closure_world->entities.find(id) : nullptr;
+    return record && record->named_module && record->linkage != ast::Linkage::internal
+        ? in.names.spelling(*record->named_module) : std::string_view{};
+  };
   std::map<EntityId, std::uint32_t> written_closure_numbers;
   if (closure_world) {
     std::map<Fp128, std::uint32_t> signature_counts;
@@ -4756,16 +4766,19 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const sema::World* w = universe().world_for(target);
       if (!w) return std::nullopt;
       const sema::EntityRec& r = w->entities.rec(id);
-      if (r.kind != sema::EntityKind::function || r.templ != EntityId::none || r.linkage != ast::Linkage::external)
+      if (r.kind != sema::EntityKind::function || r.templ != EntityId::none ||
+          (r.linkage != ast::Linkage::external && r.linkage != ast::Linkage::module))
         return std::nullopt;
-      return FunctionName{{std::string(w->ins.names.spelling(r.name)), r.type, r.scope, false, std::nullopt}, r.lang};
+      return FunctionName{{std::string(w->ins.names.spelling(r.name)), r.type, r.scope, false, std::nullopt,
+                           false, false, {}, false, std::string(named_module(id))}, r.lang};
     }
     const Entity& fn = *found->second;
-    if (!fn.is_function || fn.linkage != ast::Linkage::external || fn.local_parameter_binding)
+    if (!fn.is_function || (fn.linkage != ast::Linkage::external && fn.linkage != ast::Linkage::module) ||
+        fn.local_parameter_binding)
       return std::nullopt;
     return FunctionName{
         {fn.name, fn.type, fn.scope, false, fn.template_type ? std::optional(spec_of(fn)) : std::nullopt,
-         false, false, fn.trailing_constraint, fn.explicit_object},
+         false, false, fn.trailing_constraint, fn.explicit_object, std::string(named_module(id))},
         fn.lang};
   };
   const ObjectNames object_names = [&](EntityId id) -> std::optional<ObjectName> {
@@ -4787,11 +4800,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     if (auto found = by_id.find(ir::raw(id)); found != by_id.end()) {
       const Entity& object = *found->second;
       if (object.local_function != EntityId::none || !object.asm_label.empty()) return std::nullopt;
-      return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal};
+      return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal,
+                        std::string(named_module(id))};
     }
     // A constant may occur only in a written type and have no emitted object.
     return ObjectName{std::string(w->ins.names.spelling(r.name)), r.type, r.scope,
-                      namespace_object && r.linkage == ast::Linkage::internal};
+                      namespace_object && r.linkage == ast::Linkage::internal, std::string(named_module(id))};
   };
   ClassNames names = [&](EntityId c) {
     const sema::World* w = universe().world_for(target);
@@ -4799,6 +4813,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const sema::EntityRec& r = w->entities.rec(c);
     ClassName n{std::string(w->ins.names.spelling(r.name)), r.scope, r.templ, r.args,
                 r.kind == sema::EntityKind::class_ || r.kind == sema::EntityKind::class_template};
+    n.named_module = named_module(c);
     n.unnamed_type_ordinal = r.unnamed_type_ordinal;
     if (n.is_class && r.templ != EntityId::none) {
       auto params = tu.class_template_parameters.find(r.templ);
@@ -4817,7 +4832,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
         n.local = std::make_shared<const LocalFunction>(LocalFunction{
             fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt,
-            false, false, {}, fe.explicit_object});
+            false, false, {}, fe.explicit_object, std::string(named_module(fe.id))});
       }
     } else if (r.kind == sema::EntityKind::class_ && n.name.empty() && !n.unnamed_type_ordinal &&
                (r.scope != EntityId::none || written != written_closure_numbers.end() || r.lambda_signature != Fp128{})) {
@@ -4852,7 +4867,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
           n.local = std::make_shared<const LocalFunction>(LocalFunction{
               fname, fe.type, fe.scope, fe.special != Special::none,
               fe.template_type ? std::optional(spec_of(fe)) : std::nullopt, internal_name, c_name,
-              fe.trailing_constraint, fe.explicit_object});
+              fe.trailing_constraint, fe.explicit_object, std::string(named_module(fe.id))});
         } else {
           n.closure_variable = fe.id;
         }
@@ -4877,7 +4892,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
                        entity.special != Special::none, entity.template_type ? &spec : nullptr, macho,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
-                       entity.explicit_object, entity.inherited_base);
+                       entity.explicit_object, entity.inherited_base, named_module(entity.id));
   };
 
   // Checked policy records can require a definition, and raw linker names can refer to

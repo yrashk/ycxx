@@ -9,6 +9,7 @@ tests/draft/cpp/cpp.module-2.reject.cpp #2417 The phase-four replacement checks 
 tests/draft/cpp/cpp.module-3.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list spanning lines.
 tests/draft/cpp/cpp.module-4.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list beginning after a newline.
 tests/draft/cpp/cpp.module-5.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the module directive and following declaration.
+tests/draft/cpp/cpp.pre-2.accept.cpp #319 Replaced by cpp.pre-2.reject.cpp because the pinned draft identifies the example as an invalid preprocessing file.
 tests/draft/cpp/cpp.replace.general-1.accept.cpp #78 The draft specifies four invalid redefinitions, now checked in a reject test.
 tests/draft/dcl/dcl.fct.def.coroutine-2.accept.cpp #2427 Replaced with a run test that checks the original generator output and the result of an observed frame allocation failure.
 tests/draft/except/except.ctor-1.accept.cpp #2162 Replaced by except.ctor-1.run.cpp, which executes the original two returns and checks the described destruction order.
