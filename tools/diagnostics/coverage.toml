@@ -6695,3 +6695,183 @@ anchors = [
     "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
     "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
 ]
+
+[[route]]
+name = "policy.ownership.borrow_binding.temporary"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',",
+    "         \"this temporary cannot be the source of shared borrow 'view' during ownership checking\",",
+    "         'give the result a local owner name first',",
+    "         '  auto owned = issue();\\n  const Permit& view = owned;\\n  inspect(view);', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
+    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.conditional"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        ('borrow-conditional.cpp', '  const Permit& view = pick ? p : q;', 'pick ? p : q',",
+    "         'ownership checking cannot use a conditional expression as the source of a shared borrow',",
+    "         'branch first and bind the reference to the selected owner inside each branch',",
+    "         '  else { const Permit& view = q; inspect(view); }', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
+    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.self_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        ('borrow-self.cpp', '  const Permit& view = view;', 'view',",
+    "         \"shared borrow 'view' names itself in its initializer\",",
+    "         'initialize the reference from a live named owner',",
+    "         '  const Permit& view = p;\\n  const Permit& alias = view;\\n  inspect(alias);', True),",
+    "            if self_reference:",
+    "                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report",
+    "                assert f'{source_row}\\n    {binding_row}\\n' in report, report",
+    "                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\\x1b[1;36m' in pane[i + 1]",
+    "                note_visible = any(note_text in row and '\\x1b[1;36m' in row for row in pane)",
+    "                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note",
+    "                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},",
+    "                                                      'end': {'line': line, 'character': binding_column + 4}}, note",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
+    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.shadowed_self_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        ('borrow-shadow.cpp', '  const Permit& view = p;\\n  { const Permit& view = view; inspect(view); }', 'view',",
+    "         \"shared borrow 'view' names itself in its initializer\",",
+    "         'initialize the reference from a live named owner',",
+    "         '  const Permit& view = p;\\n  { const Permit& alias = view; inspect(alias); }', True),",
+    "            if self_reference:",
+    "                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report",
+    "                assert f'{source_row}\\n    {binding_row}\\n' in report, report",
+    "                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\\x1b[1;36m' in pane[i + 1]",
+    "                note_visible = any(note_text in row and '\\x1b[1;36m' in row for row in pane)",
+    "                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note",
+    "                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},",
+    "                                                      'end': {'line': line, 'character': binding_column + 4}}, note",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
+    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.unsupported_initializer"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.unrooted_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
