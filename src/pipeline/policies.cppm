@@ -2857,10 +2857,13 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       const bool aliases_owner = (record.kind == sema::TypeKind::reference || record.kind == sema::TypeKind::pointer) &&
                                  registry.ownership.ownership(world.types.canonical(record.inner)) != Ownership::ordinary;
       const bool callback = record.kind == sema::TypeKind::function ||
-                            ((record.kind == sema::TypeKind::pointer || record.kind == sema::TypeKind::reference ||
-                              record.kind == sema::TypeKind::member_pointer) &&
+                            ((record.kind == sema::TypeKind::pointer || record.kind == sema::TypeKind::reference) &&
                              world.types.kind(world.types.canonical(record.inner)) == sema::TypeKind::function);
-      constexpr std::string_view callback_help = "use a callback signature that takes and returns non-resource types";
+      std::string_view indirect_help;
+      if (record.kind == sema::TypeKind::member_pointer)
+        indirect_help = "use a member pointer whose class and member type do not refer to a checked resource";
+      else if (callback)
+        indirect_help = "use a callback signature that takes and returns non-resource types";
       std::string cause;
       std::string_view code, help, name;
       if (const auto parameter = signature->parameter) {
@@ -2879,7 +2882,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                                             subject, type);
         code = "policy.ownership.resource_parameter";
         if (aliases_owner) help = "take the resource by value if this function should own it, or use a registered observer to inspect it";
-        else if (callback) help = callback_help;
+        else if (!indirect_help.empty()) help = indirect_help;
         else help = "pass the registered resource itself by value if it should enter this function";
       } else {
         cause = direct_owner || aliases_owner ?
@@ -2889,7 +2892,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         if (aliases_owner) help = "keep the alias within this function and return a non-resource result, such as a scalar value";
         else if (direct_owner)
           help = "keep the resource within this function, or use a registered factory if the function issues a new resource";
-        else if (callback) help = callback_help;
+        else if (!indirect_help.empty()) help = indirect_help;
         else help = "return a result whose type does not contain or refer to a checked resource";
       }
       const auto span = signature_range(def, signature->parameter.has_value(), name);

@@ -3228,6 +3228,14 @@ def policy_resource_signatures(env):
          'cannot use result type', 'because it uses a resource indirectly',
          'use a callback signature that takes and returns non-resource types',
          'using SafeCallback = void (*)(int);\nSafeCallback get_callback() { return nullptr; }'),
+        ('member-pointer-parameter', 'void use_member(Member method)', 'method', 'resource_parameter',
+         "cannot accept parameter 'method'", 'because its type uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nvoid use_member(int (Reader::*method)()) {}'),
+        ('member-pointer-result', 'Member get_member()', 'Member', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nusing SafeMember = int (Reader::*)();\nSafeMember get_member() { for (;;) {} }'),
         ('conversion', 'explicit operator Permit()', 'explicit operator Permit()', 'resource_return',
          'cannot return a resource through result type', 'Permit', 'use a registered factory',
          'explicit operator int() { return 42; }'),
@@ -3245,6 +3253,8 @@ def policy_resource_signatures(env):
             args = [*flags, unit.name]
             context = {'wrapper': 'struct Bundle { Permit owner; };\n',
                        'callback': 'using Callback = void (*)(Permit&);\n',
+                       'member-pointer-parameter': 'using Member = int (Permit::*)();\n',
+                       'member-pointer-result': 'using Member = int (Permit::*)();\n',
                        'conversion': 'struct Maker {\n'}
             prefix = prelude + context.get(name, '')
             suffix = '};\n' if name == 'conversion' else ''
@@ -3253,6 +3263,8 @@ def policy_resource_signatures(env):
                 body = ' { return issue(); }'
             elif name == 'callback':
                 body = ' { return nullptr; }'
+            elif name == 'member-pointer-result':
+                body = ' { for (;;) {} }'
             elif code == 'resource_return':
                 body = ' { auto p = issue(); const Permit& view = p; return view; }'
             else:
