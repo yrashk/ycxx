@@ -3389,8 +3389,12 @@ def openmp_ignored_suffix_diagnostics(env):
     for name, prefix, ignored in cases:
         samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,
                               before + prefix + '\n' + after))
-        macro = f'{name.upper()}_EXTRA'
         content = prefix.removeprefix('#pragma ')
+        operator = f'  _Pragma("{content}{ignored}")'
+        fixed_operator = f'  _Pragma("{content}")'
+        samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',
+                              before + fixed_operator + '\n' + after))
+        macro = f'{name.upper()}_EXTRA'
         definition = f'#define {macro} _Pragma("{content}{ignored}")\n'
         fixed_definition = f'#define {macro} _Pragma("{content}")\n'
         invocation = f'  {macro}'
@@ -3430,6 +3434,12 @@ def openmp_ignored_suffix_diagnostics(env):
             cold = env.cxx(flags, scope, env.cold)
             assert cold == env.cxx(flags, scope, env.daemon) == expected, (cold, expected)
             assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')
+            for execution in (env.cold, env.daemon):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == final['exit_status'] == 0 and not stdout, final
+                assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events), final
 
             status, styled = terminal(env, flags)
             assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
