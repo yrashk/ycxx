@@ -1393,12 +1393,27 @@ void ItemAnalysis::conflicting_type(Diag kind, u32 at, NameId name, const ast::D
   auto attempted = s_.types().spell(after);
   if (previous == attempted) {
     // Unqualified names can hide the distinction between types from different scopes.
-    previous.clear();
-    attempted.clear();
-    if (s_.append_pretty_type(previous, before) && s_.append_pretty_type(attempted, after) && previous != attempted) {
-      if (previous.starts_with("::")) previous.erase(0, 2);
-      if (attempted.starts_with("::")) attempted.erase(0, 2);
-    } else {
+    bool fully_spelled = true;
+    const auto qualified = [&](EntityId entity) {
+      std::string result;
+      for (auto scope = entity; scope != EntityId::none;) {
+        const auto& record = p_->world().entities.rec(scope);
+        const auto name = s_.ins().names.spelling(record.name);
+        if (name.empty() || name == "(anonymous)" || record.unnamed_type_ordinal || record.enum_linkage_name ||
+            record.templ != EntityId::none ||
+            (record.kind != sema::EntityKind::namespace_ && record.kind != sema::EntityKind::class_ &&
+             record.kind != sema::EntityKind::enum_)) {
+          fully_spelled = false;
+          return std::string{};
+        }
+        result = result.empty() ? std::string(name) : std::string(name) + "::" + result;
+        scope = record.scope;
+      }
+      return result;
+    };
+    previous = s_.types().spell_with_names(before, qualified);
+    attempted = s_.types().spell_with_names(after, qualified);
+    if (!fully_spelled || previous == attempted) {
       switch (kind) {
         case Diag::conflicting_object_type: kind = Diag::conflicting_object_type_unspelled; break;
         case Diag::conflicting_function_return: kind = Diag::conflicting_function_return_unspelled; break;
