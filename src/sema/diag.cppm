@@ -107,6 +107,7 @@ enum class Diag : std::uint32_t {
   module_export_nested [[=message{Severity::error, "an export declaration cannot appear in another export declaration"}]],
   module_export_internal [[=message{Severity::error, "an export declaration cannot introduce a name with internal linkage"}]],
   module_export_redeclaration [[=message{Severity::error, "cannot export '{0:n}' after a declaration with module linkage"}]],
+  module_export_after_unexported [[=message{Severity::error, "cannot export '{0:n}' after a non-exported declaration"}]],
   module_export_using_linkage [[=message{Severity::error, "an exported using-declaration names '{0:n}' without external linkage"}]],
   module_attachment_conflict [[=message{Severity::error, "declaration of '{0:n}' has different module attachment from its previous declaration"}]],
   module_declaration_kind_unsupported [[=message{Severity::error, "this kind of declaration in a named module is not supported yet"}]],
@@ -857,6 +858,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::module_export_nested: return {"module.nested_export", "module.interface"};
     case Diag::module_export_internal: return {"module.export_internal", "module.interface"};
     case Diag::module_export_redeclaration: return {"module.export_redeclaration", "module.interface"};
+    case Diag::module_export_after_unexported: return {"module.export_after_unexported", "module.interface"};
     case Diag::module_export_using_linkage: return {"module.export_using_linkage", "module.interface"};
     case Diag::module_attachment_conflict: return {"module.attachment_conflict", "basic.link"};
     case Diag::module_declaration_kind_unsupported: return {"module.declaration_kind_unsupported", "module.unit"};

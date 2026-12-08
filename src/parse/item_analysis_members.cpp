@@ -2418,14 +2418,25 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
     return false;
   };
-  const auto export_redeclaration_ok = [&](ast::Linkage linkage) {
+  const auto export_redeclaration_ok = [&](const ast::DeclSema& prior) {
     if (!exported) return true;
-    if (linkage == ast::Linkage::internal)
+    if (prior.linkage == ast::Linkage::internal) {
       s_.diag(d.name_at, Diag::module_export_internal);
-    else if (linkage == ast::Linkage::module)
+      return false;
+    }
+    if (prior.linkage == ast::Linkage::module) {
       s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
-    else
+      return false;
+    }
+    if (s_.compatibility() != ast::Compatibility::spec) return true;
+    // [module.interface]/6 and CWG 2990 require the introducing declaration to be exported.
+    const auto declarations = p_->decls_.find(std::to_underlying(prior.entity));
+    if (declarations != p_->decls_.end() &&
+        std::ranges::any_of(declarations->second, [&](const auto& entry) {
+          return entry.first <= k_ && p_->is_module_interface(entry.first) && p_->exported(entry.first);
+        }))
       return true;
+    s_.diag(d.name_at, Diag::module_export_after_unexported, d.name);
     return false;
   };
   const auto declaration_entity = [&](sema::EntityKind kind, QualType type, ast::Linkage linkage, sema::Fp128 head) {
@@ -2819,7 +2830,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     if (d.qualified) {
       if (d.scope.ns) {
         if (!define_namespace_member(d, sem, fn, definition, ord, explicit_lang)) return false;
-        if (!redeclaration_attachment_ok(sem) || !export_redeclaration_ok(sem.linkage))
+        if (!redeclaration_attachment_ok(sem) || !export_redeclaration_ok(sem))
           return false;
         // `R N::f(…)`: the namespace's earlier declarations' default arguments ([dcl.fct.default]/4).
         if (fn) {
@@ -2906,7 +2917,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
-      if (!export_redeclaration_ok(p.linkage)) return false;
+      if (!export_redeclaration_ok(p)) return false;
       sem.linkage = p.linkage;
       // [dcl.constexpr]/1: every declaration of a function says constexpr, or consteval, or neither.
       if (fn && (p.flags & sema::decl_flag::consteval_) != (flags & sema::decl_flag::consteval_)) {

@@ -52,6 +52,22 @@ export int value();
 '''
 
 [[divergence]]
+id = "module-export-after-unexported"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.interface]/6, CWG 2990, #3437"
+spec = "Reject exporting an ordinary namespace redeclaration whose introducing declaration was not exported."
+gcc = "Accept the covered explicit C++ linkage definitions following a global-fragment declaration."
+clang = "Same as gcc for these definitions."
+limits = "Covered for ordinary namespace declarations in the same translation unit."
+evidence = ["tests/unit/pipeline/named_module_interface.py"]
+example = '''
+export module example;
+extern "C++" int value();
+export extern "C++" int value() { return 42; }
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

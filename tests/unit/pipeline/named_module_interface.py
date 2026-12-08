@@ -30,8 +30,11 @@ int demo::hidden() { return 6; }
 export int local_control() { return demo::hidden(); }
 extern "C++" int global_api::value() { return 17; }
 extern "C" int global_api::c_linked() { return 18; }
-export extern "C++" int global_value() { return 29; }
+extern "C++" int global_value() { return 29; }
 export extern "C" int bridge() { return value(); }
+export extern "C++" int published();
+extern "C++" int published();
+export extern "C++" int published() { return 19; }
 """
 
 PARTITION = """\
@@ -39,6 +42,11 @@ module sample.core:one.two;
 const int base = 9;
 int value() { return base; }
 """
+
+EXPORT_AFTER_UNEXPORTED = (
+    'export extern "C++" int global_value() { return 29; }',
+    'export extern "C++" int global_api::value() { return 29; }',
+)
 
 INVALID = (
     ("int before;\nexport module invalid;\n", "module declaration must start"),
@@ -104,7 +112,7 @@ def main():
                                         "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
                                         "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
                                         "_ZN4demoL6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
-                                        "bridge", "c_linked"}),
+                                        "_Z9publishedv", "bridge", "c_linked"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
                 ):
@@ -119,6 +127,17 @@ def main():
                 (work / "invalid.cppm").write_text(code)
                 result = compile_("invalid.cppm", targets[0][0], mode)
                 assert result.returncode == 1 and diagnostic in result.stderr, (mode, code, result.stderr)
+            for declaration in EXPORT_AFTER_UNEXPORTED:
+                (work / "export_again.cppm").write_text(
+                    'module;\n#include "global.h"\nexport module export_again;\n' + declaration + '\n'
+                )
+                result = compile_("export_again.cppm", targets[0][0], mode)
+                if mode == "spec":
+                    assert result.returncode == 1 and "after a non-exported declaration" in result.stderr, (
+                        mode, declaration, result.stderr
+                    )
+                else:
+                    assert result.returncode == 0, (mode, declaration, result.stderr)
 
 
 if __name__ == "__main__":
