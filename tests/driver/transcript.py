@@ -57,9 +57,11 @@ class Transcript:
     def check(self, what):
         self.note(f'[check: {what}]')
 
-    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None):
+    def run(self, step, cmd, *, cwd=None, timeout=60, env=None, stdout_to=None, combined_to=None):
         """Runs cmd and records it. With stdout_to (a path), stdout is written there and only its
-        size is recorded (preprocessed output can be large); the Run still carries it."""
+        size is recorded (preprocessed output can be large); the Run still carries it.
+        With combined_to, both streams go directly to an open binary file for exact byte checks.
+        """
         t0 = time.monotonic()
         loc = f'(cd {shlex.quote(str(cwd))} && ' if cwd else ''
         self.note(f'$ {loc}{shlex.join(str(c) for c in cmd)}{")" if cwd else ""}')
@@ -67,8 +69,10 @@ class Transcript:
             self.note(f'[{step}: not run: interrupted]')
             return Run(None, '', '', 0.0)
         try:
-            proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, errors='replace', env=env,
+            proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd,
+                                    stdout=subprocess.PIPE if combined_to is None else combined_to,
+                                    stderr=subprocess.PIPE if combined_to is None else subprocess.STDOUT,
+                                    text=True, errors='replace', env=env,
                                     start_new_session=True)
         except OSError as e:  # not found, not executable
             self.note(f'[{step}: exit 127, 0.00s]\n{e}')
@@ -89,7 +93,7 @@ class Transcript:
         finally:
             with _lock:
                 _live.discard(proc.pid)
-        p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+        p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout or '', stderr or '')
         secs = time.monotonic() - t0
         if self.first_error is None and p.returncode == 1 and p.args[0] == self.diagnostic_compiler:
             self.first_error = first_error(p.stderr) or first_error(p.stdout)
