@@ -153,6 +153,15 @@ def check_wasm(env):
 
 
 def check_wasm_duplicate_definitions(env):
+    def duplicate_report(symbol, first_input, second_input):
+        return (
+            f'ycxx: error: duplicate symbol {symbol}: two linked inputs define this symbol\n'
+            f'note: the first definition is in {first_input}\n'
+            f'note: the second definition is in {second_input}\n'
+            'help: Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are '
+            'needed, give them distinct names or internal linkage where appropriate.\n'
+        )
+
     first = env.scope / 'first.cpp'
     second = env.scope / 'second.cpp'
     cases = (
@@ -167,16 +176,22 @@ def check_wasm_duplicate_definitions(env):
         output = f'{architecture}-duplicate.wasm'
         flags = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-nostdlib',
                  '-Wl,--no-entry', '-Wl,--export=run', first.name]
-        report = (
-            f'ycxx: error: duplicate symbol {symbol}: two linked inputs define this symbol\n'
-            "note: the first definition is in 'first.o'\n"
-            "note: the second definition is in 'second.o'\n"
-            'help: Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are '
-            'needed, give them distinct names or internal linkage where appropriate.\n'
-        )
+        report = duplicate_report(symbol, "'first.o'", "'second.o'")
         check_link_report(env, [*flags, second.name, '-o', output], output, report)
         assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')
         assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+    architecture, caller, competing_definition, symbol = cases[0]
+    left = env.scope / 'left'
+    right = env.scope / 'right'
+    left.mkdir()
+    right.mkdir()
+    (left / 'shared.cpp').write_text(caller)
+    (right / 'shared.cpp').write_text(competing_definition)
+    args = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry',
+            '-Wl,--export=run', 'left/shared.cpp', 'right/shared.cpp', '-o', 'same-name.wasm']
+    report = duplicate_report(symbol, "'shared.o' (input #1)", "'shared.o' (input #2)")
+    check_link_report(env, args, 'same-name.wasm', report)
 
 
 def main(compiler):
