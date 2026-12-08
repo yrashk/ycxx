@@ -714,21 +714,40 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
 
 namespace {
 
+std::string diagnostic_link_symbol(std::string_view name, obj::target architecture) {
+  const auto format = architecture == obj::target::aarch64_macos ? diagnostics::CxxSymbolFormat::macho
+                                                                : diagnostics::CxxSymbolFormat::elf;
+  return diagnostics::linker_symbol_text(name, format);
+}
+
+std::string diagnostic_link_object(std::string_view name) {
+  if (name.empty()) return "an unnamed object";
+  return std::format("'{}'", diagnostics::display_diagnostic_text(name));
+}
+
 Message describe_link_error(link::error error, std::string_view output) {
+  if (const auto& symbol = error.competing_definitions) {
+    return {.offset = std::nullopt,
+            .text = std::format("duplicate symbol {}: two linked inputs define this symbol",
+                                diagnostic_link_symbol(symbol->name, symbol->architecture)),
+            .where = {},
+            .notes = {{std::format("the first definition is in {}", diagnostic_link_object(symbol->first_object))},
+                      {std::format("the second definition is in {}", diagnostic_link_object(symbol->second_object))}},
+            .code = "link.duplicate_symbol",
+            .help = "Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are "
+                    "needed, give them distinct names or internal linkage where appropriate."};
+  }
   if (!error.missing_definition)
     return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
   const auto& symbol = *error.missing_definition;
-  const auto format = symbol.architecture == obj::target::aarch64_macos ? diagnostics::CxxSymbolFormat::macho
-                                                                      : diagnostics::CxxSymbolFormat::elf;
-  const auto input = symbol.object.empty() ? "an unnamed object"
-                                          : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
   const auto output_name = diagnostics::display_diagnostic_text(output);
   const auto context = symbol.object.empty() && obj::is_wasm(symbol.architecture)
                            ? std::format("the symbol is required while linking '{}'", output_name)
-                           : std::format("{} references this symbol while linking '{}'", input, output_name);
+                           : std::format("{} references this symbol while linking '{}'",
+                                         diagnostic_link_object(symbol.object), output_name);
   return {.offset = std::nullopt,
           .text = std::format("undefined symbol {}: no linked input provides a matching definition",
-                              diagnostics::linker_symbol_text(symbol.name, format)),
+                              diagnostic_link_symbol(symbol.name, symbol.architecture)),
           .where = {},
           .notes = {{context}},
           .code = "link.undefined_symbol",

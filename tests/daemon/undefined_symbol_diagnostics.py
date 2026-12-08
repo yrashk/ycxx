@@ -1,4 +1,4 @@
-"""Explain unresolved native-link symbols and keep the explanation when reusing the failure."""
+"""Explain linker symbol failures and keep the explanation when reusing the failure."""
 
 import json
 import os
@@ -13,7 +13,10 @@ from trace_tui import Tui, plain_lines
 
 def check_selected(env, args, report, execution, owner, outcome):
     # Fit each report line in the detail pane, which starts at 60% of the terminal width.
-    columns = 3 * (len(max(report.splitlines(), key=len)) + 4)
+    report_lines = report.splitlines()
+    columns = 3 * (len(max(report_lines, key=len)) + 4)
+    colors = {'ycxx:': '31', 'note:': '36', 'help:': '32'}
+    expected = [rf'\x1b\[1;{colors[line.partition(" ")[0]]}m[^\x1b]*' + re.escape(line) for line in report_lines]
     ui = Tui(env.ycxx, env.scope, dict(execution, LC_ALL='C', TERM='xterm-256color'), size=(36, columns),
              command=['cxx', '--trace-engine=interactive', *args])
 
@@ -21,8 +24,7 @@ def check_selected(env, args, report, execution, owner, outcome):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
         lines = [line.strip() for line in plain_lines(pane)]
         return (owner in lines and outcome in lines
-                and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(line), row) for row in pane)
-                        for color, line in zip(('31', '36', '32'), report.splitlines(), strict=True)))
+                and all(any(re.search(pattern, row) for row in pane) for pattern in expected))
 
     try:
         assert ui.read_until(lambda out: b'the build has ended' in out, timeout=15)
@@ -43,6 +45,10 @@ def check_failure(env, args, output, linker_name, symbol='load_config(int)', ref
               f'note: {note}\n'
               'help: Add the source or object file that defines this symbol. If you already linked its definition, '
               "check that its signature and language linkage match the declaration.\n")
+    check_link_report(env, args, output, report)
+
+
+def check_link_report(env, args, output, report):
     cold = dict(env.cold, LC_ALL='C')
     resident = dict(env.daemon, LC_ALL='C')
     for execution, owner, outcome in ((cold, 'Link', 'executed'), (resident, 'Link', 'executed'),
@@ -138,6 +144,33 @@ def check_wasm(env):
     assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
 
 
+def check_wasm_duplicate_definitions(env):
+    first = env.scope / 'first.cpp'
+    second = env.scope / 'second.cpp'
+    cases = (
+        ('wasm32', 'int publish(int n) { return n; }\nextern "C" int run() { return publish(1); }\n',
+         'int publish(int n) { return n + 1; }\n', "'publish(int)' (linker name '_Z7publishi')"),
+        ('wasm64', 'int payload = 1;\nextern "C" int run() { return payload; }\n',
+         'int payload = 2;\n', "'payload'"),
+    )
+    for architecture, caller, competing_definition, symbol in cases:
+        first.write_text(caller)
+        second.write_text(competing_definition)
+        output = f'{architecture}-duplicate.wasm'
+        flags = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-nostdlib',
+                 '-Wl,--no-entry', '-Wl,--export=run', first.name]
+        report = (
+            f'ycxx: error: duplicate symbol {symbol}: two linked inputs define this symbol\n'
+            "note: the first definition is in 'first.o'\n"
+            "note: the second definition is in 'second.o'\n"
+            'help: Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are '
+            'needed, give them distinct names or internal linkage where appropriate.\n'
+        )
+        check_link_report(env, [*flags, second.name, '-o', output], output, report)
+        assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
@@ -160,6 +193,7 @@ def main(compiler):
             assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
         check_explicit_dynamic(env)
         check_wasm(env)
+        check_wasm_duplicate_definitions(env)
         check_project_order(env)
     finally:
         env.close()

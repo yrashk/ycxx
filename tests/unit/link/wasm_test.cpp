@@ -309,7 +309,12 @@ void test_symbol_resolution() {
           "weak+weak selects first definition");
 
     auto r_ss = lw::link(std::array{strong1, strong2}, opts);
-    check(!r_ss.has_value(), "duplicate strong symbol rejected");
+    check(!r_ss && r_ss.error() == "duplicate symbol: 'foo' (defined in 's1.o' and 's2.o')",
+          "duplicate strong symbol preserves the legacy error");
+    auto duplicate = lw::link_with_diagnostics(std::array{weak1, strong1, strong2}, opts);
+    check(!duplicate && duplicate.error().competing_definitions ==
+                            ycxx::link::duplicate_symbol{"foo", "s1.o", "s2.o", ycxx::obj::target::wasm32},
+          "duplicate strong symbol reports both defining objects rather than the earlier weak input");
   }
 
   // Local isolation + local WASM_SYM_EXPORTED.
