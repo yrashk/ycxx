@@ -7,6 +7,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **A rewrite must own the temporary file it cleans up.** A predictable sibling name can
+  already point to someone else's file. Stage the replacement in a private directory beside
+  the destination and carry the failing stage separately from its path spelling. Test missing
+  parents, existing directories, and a pre-existing symlink at the old name. Learned on #3166.
+
 - **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
   12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
   by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
@@ -1078,10 +1083,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: stop the active build before changing module edges, let CMake regenerate, and use an
     implementation partition for a helper imported only by the primary module.
   - Learned on #1255.
-- **Include `<unistd.h>` for `mkdtemp` in host tests.** The new publication test found
+- **Include `<unistd.h>` for `mkdtemp` in host code and tests.** The new publication test found
   the declaration through `<stdlib.h>` on Linux, and the macOS build required
-  `<unistd.h>`. The existing build-action test includes both.
-  - Learned on #1329.
+  `<unistd.h>`. The standalone rewrite's in-place staging needs both headers too.
+  - Learned on #1329 and #3166.
 - **A watcher test that passes at once may not test the race.** The FSEvents test of "an edit
   between the read and the new stream" passed with the replay removed: a stream created "since
   now" still saw an event `fseventsd` had not journaled yet.
@@ -2291,7 +2296,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Count the written arguments after the object, and say when deduction failed on the object itself.
   Use a second viable overload to check that trial failures stay silent. Learned on #2982.
 
+- **Keep a source range for every matching AST occurrence.** Two identical calls can share
+  one interned node. Walk with `ast::Red` and keep its item-relative range with each match.
+  Exercise the same call twice in one body to check that both locations survive.
+
+- **Fetch build configuration through the request input.** Engine query keys are structural
+  and at most 32 bytes. Key source checks by request ID and unit index, then fetch `BuildIn`
+  for the rule vector. Move a finding by editing one source and check that other units reuse
+  their findings. Learned on #3409.
+
+- **Keep catalog parsing in its own module implementation.** The planner needs only the
+  catalog's public value types and parser declaration. Importing the compiler pipeline into
+  the planner triggered a GCC 16.2 module crash while instantiating its file reader.
+  Learned on #3409.
+
 ## Evidence and tests
+
+- **A linear function parameter has no local acquisition expression.** Keep the exit as the
+  primary span and locate the incoming owner on the function definition's signature. Test the
+  same related range in cached diagnostics, the editor, and the selected trace event. Learned
+  on #3169.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process

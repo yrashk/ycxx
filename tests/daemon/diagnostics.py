@@ -64,6 +64,10 @@ def ownership_control_source(statement):
             'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
 
 
+OWNERSHIP_INITIALIZATION = 'tx = begin()'
+OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
+
+
 class OwnershipExitCase(NamedTuple):
     name: str
     body: str
@@ -73,6 +77,8 @@ class OwnershipExitCase(NamedTuple):
     help: str
     repair: tuple[str, str]
     clause: str = ''
+    owner_span: str = OWNERSHIP_INITIALIZATION
+    owner_note: str = OWNERSHIP_INITIALIZATION_NOTE
 
     @property
     def source(self):
@@ -86,11 +92,9 @@ class OwnershipExitCase(NamedTuple):
 
     @property
     def owner_line(self):
-        return next(line for line in self.source.splitlines() if line.strip() == f'auto {OWNERSHIP_INITIALIZATION};')
+        return next(line for line in self.source.splitlines() if self.owner_span in line)
 
 
-OWNERSHIP_INITIALIZATION = 'tx = begin()'
-OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
 OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
 OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
 OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
@@ -105,6 +109,13 @@ void finish(bool cancel) {
 }
 ''', '  if (cancel) return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
         ('if (cancel) return;', 'if (cancel) { rollback(static_cast<Transaction&&>(tx)); return; }')),
+    OwnershipExitCase('incoming-parameter', '''\
+void finish(Transaction tx) {
+  return;
+}
+''', '  return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('  return;', '  rollback(static_cast<Transaction&&>(tx));\n  return;'),
+        owner_span='void finish(Transaction tx)', owner_note="linear resource 'tx' enters this function as a live parameter"),
     OwnershipExitCase('fallthrough', '''\
 void finish(bool success) {
   auto tx = begin();
@@ -405,6 +416,112 @@ def terminal(env, args, *, front='cxx', **variables):
     finally:
         os.close(slave)
         os.close(master)
+
+
+def rewrite_invocation(env):
+    scope = env.scope.resolve()
+    proposal = '-fproposal=p2688r6'
+    invalid = b'void f(int count) {\n  match (count) {\n    case 1 return;\n  }\n}\n'
+    good = b'int f(int value) { return match (value) { case _ => 0; }; }\n'
+    (scope / 'missing-arrow.cpp').write_bytes(invalid)
+    (scope / 'rewrite-valid.cpp').write_bytes(good)
+    (scope / 'rewrite-clean.cpp').write_text('int already_standard;\n')
+
+    def run(*args, input=None):
+        return subprocess.run([env.ycxx, 'rewrite', *args], cwd=scope, env=dict(env.cold, LC_ALL='C'),
+                              input=input, capture_output=True, timeout=30)
+
+    source_error = b"3:18: error: expected '=>' after the pattern of a match case"
+    for name, arguments, data in (
+        (b'missing-arrow.cpp', ('missing-arrow.cpp',), None),
+        (b'<stdin>', (), invalid),
+    ):
+        rejected = run(proposal, *arguments, input=data)
+        assert rejected.returncode == 1 and rejected.stdout == invalid, rejected
+        assert name + b':' + source_error in rejected.stderr, rejected
+        assert b'3 |     case 1 return;' in rejected.stderr and b'^' in rejected.stderr, rejected
+        assert b'see: https://wg21.link/p2688r6' in rejected.stderr, rejected
+
+    plain = run(proposal, '--check', 'missing-arrow.cpp')
+    status, ansi = terminal(env, (proposal, '--check', 'missing-arrow.cpp'), front='rewrite')
+    assert status == plain.returncode == 1 and not plain.stdout, plain
+    assert b'\x1b[1;31merror' in ansi and b'\x1b[1;31m^' in ansi, ansi
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == plain.stderr, (ansi, plain)
+
+    for arguments, headline, help_text in (
+        ((proposal, '-o'), b"'-o' requires an output file name", b"pass an output path after '-o'"),
+        (('rewrite-valid.cpp',), b'no proposal was selected to rewrite', b"'-fproposal=p2688r6'"),
+        (('-fproposal=unsupported', 'rewrite-valid.cpp'), b'unsupported', b'the supported proposal names'),
+        ((proposal, '--diff', '--check', 'rewrite-valid.cpp'), b'cannot be combined', b'choose one output mode'),
+        ((proposal, '-o', 'target.cpp', 'rewrite-valid.cpp', 'rewrite-clean.cpp'),
+         b"'-o' takes one input file", b'pass one input'),
+        ((proposal, 'rewrite-valid.cpp', 'rewrite-clean.cpp'), b'several input files require', b"'--diff'"),
+        ((proposal, '-i', '-'), b"'-i' cannot rewrite standard input", b"omit '-i'"),
+    ):
+        rejected = run(*arguments)
+        assert rejected.returncode == 2 and not rejected.stdout, rejected
+        assert b'ycxx rewrite: error:' in rejected.stderr and headline in rejected.stderr, rejected
+        assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected
+    unknown = run(proposal, '--unknown-rewrite-option')
+    assert unknown.returncode == 2 and b'unknown option "--unknown-rewrite-option"' in unknown.stderr, unknown
+    assert b'usage: ycxx rewrite' in unknown.stderr, unknown
+
+    missing = run(proposal, 'missing-source.cpp')
+    assert missing.returncode == 1 and not missing.stdout, missing
+    assert b'cannot read source "missing-source.cpp":' in missing.stderr, missing
+    assert b'help: check the input path and whether it is readable' in missing.stderr, missing
+    directory = scope / 'rewrite-directory'
+    directory.mkdir()
+    rejected_directory = run(proposal, directory.name)
+    assert rejected_directory.returncode == 1 and not rejected_directory.stdout, rejected_directory
+    assert b'cannot read source "rewrite-directory":' in rejected_directory.stderr, rejected_directory
+    assert b'help: pass the path of a source file in this directory' in rejected_directory.stderr, rejected_directory
+
+    marker = directory / 'keep.txt'
+    marker.write_text('keep this directory\n')
+    nested = directory / 'nested'
+    nested.mkdir()
+    for destination, expected_help, staging in (
+        ('missing-parent/rewrite.cpp', b'check that the output directory exists and that you can write there', True),
+        (directory.name, b'choose an output file path, or write to a file inside this directory', False),
+        (directory.name + '//nested', b'choose an output file path, or write to a file inside this directory', False),
+    ):
+        failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')
+        assert failed_write.returncode == 1 and not failed_write.stdout, failed_write
+        assert f'cannot write rewritten source "{destination}":'.encode() in failed_write.stderr, failed_write
+        assert b'help: ' + expected_help in failed_write.stderr, failed_write
+        assert (b'note: while preparing the temporary output' in failed_write.stderr) == staging, failed_write
+    assert not list(scope.glob('.ycxx-rewrite-*'))
+    assert marker.read_text() == 'keep this directory\n'
+    assert (scope / 'rewrite-valid.cpp').read_bytes() == good and (scope / 'missing-arrow.cpp').read_bytes() == invalid
+
+    # A privileged process can create a temporary directory here despite the restricted permissions.
+    if os.geteuid() != 0:
+        readonly = scope / 'rewrite-read-only'
+        readonly.mkdir()
+        original = readonly / 'original.cpp'
+        original.write_bytes(good)
+        readonly.chmod(0o500)
+        try:
+            unwritable = run(proposal, '-i', 'rewrite-read-only/original.cpp')
+            assert unwritable.returncode == 1 and not unwritable.stdout, unwritable
+            assert b'cannot write rewritten source "rewrite-read-only/original.cpp":' in unwritable.stderr, unwritable
+            assert b'note: while preparing the temporary output at "rewrite-read-only/.ycxx-rewrite-' in unwritable.stderr
+            assert original.read_bytes() == good and list(readonly.iterdir()) == [original]
+        finally:
+            readonly.chmod(0o700)
+
+    changed = run(proposal, '--check', 'rewrite-valid.cpp')
+    assert changed.returncode == 1 and not changed.stdout and changed.stderr == b'rewrite-valid.cpp: would be rewritten\n', changed
+    unchanged = run(proposal, '--check', 'rewrite-clean.cpp')
+    assert unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr, unchanged
+    old_temporary_name = scope / 'successful-rewrite.cpp.ycxx-rewrite.tmp'
+    old_temporary_name.symlink_to(marker)
+    output = run(proposal, '-o', 'successful-rewrite.cpp', 'rewrite-valid.cpp')
+    assert output.returncode == 0 and not output.stdout and not output.stderr, output
+    assert b'ycxx_pm::analyze' in (scope / 'successful-rewrite.cpp').read_bytes()
+    assert old_temporary_name.readlink() == marker and marker.read_text() == 'keep this directory\n'
+    assert not list(scope.glob('.ycxx-rewrite-*'))
 
 
 def archive_invocation(env):
@@ -2224,17 +2341,20 @@ def policy_ownership_exit(env):
         start = case.source_range['start']
         line, column = start['line'], start['character']
         owner_line = case.source.splitlines().index(case.owner_line)
-        owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+        owner_column = case.owner_line.index(case.owner_span)
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
-        [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
+        records = [json.loads(row) for row in stderr.splitlines()]
+        [build] = [event for event in records if event.get('error_here')]
+        [summary] = [record for record in records if 'exit_status' in record]
         assert build['kind'] == 'Build' and build['outcome'] == 'executed', build
         report = build['errors']
+        assert summary == {'exit_status': 1, 'diagnostics': report}, summary
         marker = '^' + '~' * (len(case.span) - 1)
-        owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+        owner_marker = '^' + '~' * (len(case.owner_span) - 1)
         assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
         assert f'| {" " * column}{marker}\n' in report, report
-        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {case.owner_note}' in report, report
         assert f'| {" " * owner_column}{owner_marker}\n' in report and f'help: {case.help}' in report, report
         assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
         assert '\x1b' not in report, report
@@ -2242,6 +2362,12 @@ def policy_ownership_exit(env):
         assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
         assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+        status, _, encoded = env.cxx(['--trace-engine=json', *arguments], scope, env.daemon)
+        events = [json.loads(row) for row in encoded.splitlines()]
+        [reused] = [event for event in events if event.get('error_here')]
+        [final] = [record for record in events if 'exit_status' in record]
+        assert status == final['exit_status'] == 1 and reused['kind'] == 'Build' and reused['outcome'] == 'reused', events
+        assert reused['errors'] == final['diagnostics'] == report, final
 
         if index == 0:
             editor.open(unit, case.source)
@@ -2251,8 +2377,8 @@ def policy_ownership_exit(env):
         assert finding['code'] == 'policy.ownership' and case.headline in finding['message'], finding
         assert case.help in finding['message'] and finding['range'] == case.source_range, finding
         [note] = finding['relatedInformation']
-        assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
-            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, OWNERSHIP_INITIALIZATION),
+        assert note['message'] == case.owner_note and note['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, case.owner_span),
         }, note
 
         repaired = case.source.replace(*case.repair)
@@ -2843,6 +2969,7 @@ def main():
             driver_invocations(env)
             unreadable_link_inputs(env)
             archive_invocation(env)
+            rewrite_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
