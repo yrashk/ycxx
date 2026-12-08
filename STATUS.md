@@ -1281,6 +1281,13 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
   (§9.3). Lists of records that hold nodes are drafts; other lists are interned eagerly.
 - **Red view** (`red.cppm`): a stack cursor with item-relative offsets and the parent chain, and
   `find(offset)` for descent.
+- **Semantic node queries** (`ycxx.sema.query`): JSON predicates for node kinds,
+  resolved callees, boolean composition, and tree relations over an analyzed root.
+  The SDK validates predicates with Draft 2020-12 JSON Schema and reports
+  each matching occurrence at its item-relative token range.
+  [Project builds](docs/guide/projects.md#run-source-checks-and-policies) can
+  load catalogs, select rules by ID, and enforce ownership and effect policies
+  at warning or error level.
 - **Compaction** (`compact.cppm`): holders mark live values, the survivors are renumbered with
   their fingerprints kept, and holders rewrite their values with the returned `Remap`. Covers
   `ast` and `seqs`.
