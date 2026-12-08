@@ -711,6 +711,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   powers of two. The solver mode also selects compatible quotient/remainder pairs using
   an exact prefix model with emitted byte costs. The query engine traces modeling, solving,
   validation and fallback. [Unsigned division experiment](docs/design/optimization.md#93-unsigned-division-on-x86-64).
+- Project-owned JSON tuning profiles scope typed decisions to one or more target triples. They
+  can select division fusion and shorter `i64` constants on x86-64 Linux and apply a checked
+  power-of-two division rewrite on x86-64 Linux, AArch64 Linux, and arm64 Darwin.
+  Rules match a full positionless L2 graph or
+  an ordered block pattern. `-fycxx-tuning=path` opts in for a request. Engine traces report
+  outcomes per decision, and `ycxx tuning show` and `ycxx tuning coverage` inspect profiles
+  and observed decisions. [Compiler tuning guide](docs/guide/tuning.md).
 - `ycxx.bench` in `packages/ycxx-bench/` provides calibrated, warmed sampling and balanced
   comparisons, with typed callable properties and metadata. It reports clock and
   host context, retained samples, and practical comparison verdicts. The optimizer

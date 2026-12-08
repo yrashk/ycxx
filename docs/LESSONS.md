@@ -3040,6 +3040,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **A persisted optimization selector must survive a new engine.** The current L2 unit key can
+  contain direct-symbol operands numbered by its process. Use reference-free units for exact
+  tuning profiles. Exercise the same rule on cold and resident compiles and replace the file
+  at the same path to check that request identity follows its contents.
+  A rule shared by multiple backends needs a target-aware decision key and a separate status
+  for rule eligibility. Test an inactive rule next to an applied rule in the same profile.
+  - Learned on #3060.
+
 - **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
   request delivered the same missing-semicolon report in different positions in the trace stream.
   - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
@@ -3772,6 +3780,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     spans when assembling the instantiation notes. Test edits in both the header and caller.
   - Learned on #2230.
 
+- **Retain the failed deduction in the caller and report the inner cause.** A nested
+  template definition may fail before it can deduce its return type. Keep that failure in
+  semantic analysis, then use its selected call to attach instantiation notes to the
+  original error. Preserve genuine uses before a return type is available (#3436).
+
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.
@@ -3926,6 +3939,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **An invalid hosted diagnostics setting must reach the configuration assertion.** Check the
+  exact enabled value before including hosted headers. A freestanding build can then explain
+  the invalid setting and offer the usable compiler flags.
+  - Learned on #3163.
 
 - **A missing command argument and a missing manifest reference have different locations.**
   The target lookup once attached both reports to the manifest's first line or a single point.

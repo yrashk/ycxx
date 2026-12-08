@@ -6641,7 +6641,10 @@ public:
 
   // postfix-expression ([expr.post]).
   Ex postfix_expression() {
+    const auto before_primary = s_->diag_count();
     Ex e = primary_expression();
+    const auto after_primary = s_->diag_count();
+    const auto primary_end = pos();
     for (;;) {
       u32 at = pos();
       switch (kind()) {
@@ -6659,6 +6662,16 @@ public:
           } while (accept(Tk::comma));
         }
         if (!expect(Tk::r_paren)) return {NodeId::none, e.begin, pos()};
+        // A qualified static member can fail deduction during name lookup, before its call is
+        // parsed. Add the now-known range without changing when lookup or deduction takes place.
+        if (e.failed_callee && at == primary_end) {
+          const auto name = s_->diagnostic_location(*e.failed_callee);
+          const auto start = s_->diagnostic_location(e.begin);
+          auto diagnostics = std::span(s_->diagnostics()).subspan(before_primary, after_primary - before_primary);
+          for (auto& diagnostic : diagnostics)
+            if (diagnostic.id == sema::diag_id(Diag::auto_undeduced_dependency) && diagnostic.at == name && !diagnostic.range)
+              diagnostic.range = engine::DiagnosticRange{start, pos() - e.begin};
+        }
         if ((in_template_value_argument_ || in_integral_template_default_) && !s_->unevaluated &&
             std::ranges::all_of(args, [&](Ex argument) {
               if (!argument.ok()) return false;

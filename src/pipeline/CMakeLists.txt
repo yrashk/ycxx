@@ -203,6 +203,7 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   diagnostic.cppm
   module_discovery.cppm
   mangle.cppm
+  tuning.cppm
   back.cppm
   policy_registry.cppm
   policy_objects.cppm
@@ -211,8 +212,8 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   executable.cppm
   session.cppm
   pipeline.cppm)
-target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp)
-target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_wasm ycxxc_link ycxxc_cm)
+target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp tuning.cpp)
+target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_wasm ycxxc_link ycxxc_cm ycxxc_json)
 # The programs ycxx links on x86-64 Linux need the runtime archives built (see above).
 if(_linux_runtime_archives)
   add_dependencies(ycxxc_pipeline ycxx ycxx_abi)

@@ -30,6 +30,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
@@ -3779,6 +3780,43 @@ assertion = '''(("transfer",) * 13, 0, b"cannot consume or transfer a resource t
 surfaces = ["terminal"]
 
 [[route]]
+name = "policy.package.runtime_configuration.native"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_runtime_mode_reports(env)''',
+    '''        ('YCXX_POLICIES_RUNTIME_CHECKS', 'to enable runtime guards', 'to disable them.'),''',
+    '''        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''            assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''            assert trace.read_until(selected_setting, timeout=15), plain_lines(trace.last_frame())''',
+    '''            assert diagnostic['severity'] == 1 and diagnostic['message'] == message, diagnostic''',
+    '''            assert diagnostic['range']['start']['line'] == line, diagnostic''',
+    '''            assert cleared['params']['diagnostics'] == [], cleared''',
+    '''            assert env.cxx([*repairs, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.package.runtime_configuration.external"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+inapplicable = { lsp = "The standalone GCC and Clang syntax checks do not use the YCXX language server.", json = "The standalone compiler invocation does not run in the YCXX engine.", interactive = "The standalone compiler writes its own diagnostics outside the YCXX trace browser." }
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''                ("YCXX_POLICIES_RUNTIME_CHECKS", b"to enable runtime guards", b"to disable them"),''',
+    '''                assert rejected.returncode == 1 and b"runtime.hpp:" in rejected.stderr, rejected''',
+    '''                assert f"{macro} must be 0 or 1".encode() in rejected.stderr, rejected''',
+    '''                assert all(f"-D{macro}={value}".encode() in rejected.stderr and description in rejected.stderr''',
+    '''                    assert repaired.returncode == 0 and not repaired.stderr, repaired''',
+]
+surfaces = ["terminal"]
+
+[[route]]
 name = "policy.package.runtime.linear_scope_exit"
 anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:27:26 policy-runtime", "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime"]
 inapplicable = { lsp = "This guard executes in the consuming program.", json = "The standalone program does not run inside the compiler engine.", interactive = "The program writes directly to the terminal outside the engine browser." }
@@ -5208,3 +5246,73 @@ inapplicable = { lsp = "The resident LSP diagnoses source translation units. It 
 name = "project.plan.unknown_field.emitted_observer"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "sema.placeholder_return.failed_template_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''sites = ('parse(value)', 'decode(value)', 'record(Device{})')''',
+    '''assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw''',
+    '''assert report.count(': error:') == 1 and report.count('required here') == 3 and cause in report, report''',
+    '''assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report''',
+    '''assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled''',
+    '''assert styled.count(b'\x1b[1;36mnote\x1b[0m:') == 3, styled''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):''',
+    '''assert event['kind'] == kind and event['outcome'] == outcome, event''',
+    '''assert event['errors'] == final['diagnostics'] == report, (event, final)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1fb77ec12045f23bf14044e9b9a5abe046a2c489"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''command=['cxx', '--trace-engine=interactive', *args]''',
+    '''any(cause in row and '\x1b[1;31m' in row for row in pane)''',
+    '''sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3''',
+    '''and all(any(site in row for row in pane) for site in sites)''',
+    '''assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())''',
+    '''return ('TuFront' in [row.strip() for row in plain_lines(pane)]''',
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''notification = editor.wait(report_for_current_source, 'failed deduction with the three written calls')''',
+    '''[diagnostic] = notification['params']['diagnostics']''',
+    '''[inner, middle, outer] = diagnostic['relatedInformation']''',
+    '''assert note['location'] == {'uri': file.as_uri(), 'range': {
+                    'start': {'line': line, 'character': column},
+                    'end': {'line': line, 'character': column + len(spelling)},
+                }}, diagnostic''',
+    '''editor.change(source, prefix + '\n' + call, 2)
+        check_notes(3)''',
+]
+surfaces = ["lsp"]
+
+[[route]]
+name = "sema.placeholder_return.failed_member_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.placeholder_return.genuine_undeduced"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]

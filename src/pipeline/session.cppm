@@ -20,6 +20,7 @@ import ycxx.sema;
 import ycxx.sema.check_catalog;
 import ycxx.sema.query;
 import :back;
+import :tuning;
 import :diagnostic;
 import :front;
 import :policies;
@@ -65,6 +66,7 @@ struct BuildKey {
   bool warn_policies = false;
   // Empty for ordinary compilation. Otherwise indexed in the same order as units.
   std::vector<std::vector<SourceCheck>> source_checks = {};
+  TuningId tuning{};
   bool operator==(const BuildKey&) const = default;
 };
 // A request, numbered by the registry (`Session::request`): a key holds no vector.
@@ -266,6 +268,7 @@ class Session {
     }
     return TuId{it->second};
   }
+  TuningId tuning(std::vector<TuningRule> rules) { return tuning_.add(std::move(rules)); }
   // The program `in` names, likewise.
   ProgramId program(ProgramInputs in) {
     Bind bind(universe_);
@@ -433,6 +436,7 @@ class Session {
   sema::World wasm64_wasip1_world_{ins_, ast::wasm64_wasip1};
   ValueConstants consts_{world_};
   UnitStore units_;
+  TuningStore tuning_;
   Universe universe_{&ins_,
                      &consts_,
                      &ast::aarch64_darwin,
@@ -443,7 +447,8 @@ class Session {
                      &wasm32_unknown_world_,
                      &wasm32_wasip1_world_,
                      &wasm64_unknown_world_,
-                     &wasm64_wasip1_world_};
+                     &wasm64_wasip1_world_,
+                     &tuning_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;
@@ -640,7 +645,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   std::vector<Tu::Key> compiled;
   for (std::size_t i = 0; i < k.units.size(); ++i)
     if (out.units[i].readable && !out.units[i].front_failed)
-      compiled.push_back({k.units[i], k.check_policies, k.optimization});
+      compiled.push_back({k.units[i], k.check_policies, k.optimization, k.tuning});
   {
     const auto tus = co_await cx.par_map<Tu>(compiled);
     std::size_t j = 0;

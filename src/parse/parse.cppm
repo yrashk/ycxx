@@ -1454,10 +1454,10 @@ public:
     std::vector<ast::TemplateArg> args;
     u32 point;
   };
-  sema::GenericResult generic_instance(EntityId spec, const sema::GenericClosure* known, u32 point);
+  sema::FunctionTypeDeduction generic_instance(EntityId spec, const sema::GenericClosure* known, u32 point);
 
   // The function type a definition before `item` deduced for `f` ([dcl.spec.auto.general]/11).
-  std::optional<QualType> deduced_type(EntityId f, u32 item);
+  sema::FunctionTypeDeduction deduced_type(EntityId f, u32 item);
   // The deduction-guides for class template `t` declared at namespace scope before `item`
   // ([temp.deduct.guide]), their items analysed first.
   std::vector<sema::DeductionGuide> deduction_guides(EntityId t, u32 item) {
@@ -1805,6 +1805,15 @@ public:
   // The instance of a specialization, instantiated on first request; none when its template has
   // no definition, or the instantiations nest too deeply ([temp.inst]/16).
   const Instance* instance(EntityId spec, u32 point);
+  const Instance* return_deduction_failure(const engine::Diagnostic& diagnostic) const {
+    if (diagnostic.id != sema::diag_id(Diag::auto_undeduced_dependency)) return nullptr;
+    const auto& entity = diagnostic.args[1];
+    const auto origin = instance_index_.find(static_cast<u32>(entity.raw));
+    if (origin == instance_index_.end()) return nullptr;
+    const auto& instance = instances_[origin->second];
+    if (w_->ins.entities.fp(instance.spec) != entity.fp || sema::no_errors(instance.body.diags)) return nullptr;
+    return &instance;
+  }
   // What instantiating a variable template specialization analyses its template's declaration
   // with: the specialization, and the arguments bound to the template's parameters.
   struct VarInstantiation {
@@ -2225,6 +2234,7 @@ public:
     r.insert(r.end(), end_diags_.begin(), end_diags_.end());
     // Local-class members can be analysed after the enclosing block has finished.
     std::erase_if(r, [&](const auto& d) {
+      if (return_deduction_failure(d)) return true;
       return d.id == sema::diag_id(Diag::unused_local) && used_outer_locals_.contains({d.at.item, d.at.offset});
     });
     std::ranges::stable_sort(r, {}, [&](const engine::Diagnostic& d) {
@@ -3046,9 +3056,9 @@ public:
     }
     return p_->function_ir(f, point(), &diagnosed_failure);
   }
-  std::optional<QualType> deduced_type(EntityId f) override { return p_->deduced_type(f, point()); }
+  sema::FunctionTypeDeduction deduced_type(EntityId f) override { return p_->deduced_type(f, point()); }
   std::vector<sema::DeductionGuide> deduction_guides(EntityId t) override { return p_->deduction_guides(t, point()); }
-  sema::GenericResult generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
+  sema::FunctionTypeDeduction generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
     return p_->generic_instance(spec, known, point());
   }
   void generic_defined(const sema::GenericClosure& g) override { p_->generic_defs_[std::to_underlying(g.call)] = g; }
@@ -4480,9 +4490,9 @@ public:
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     return p_->function_ir(f, p_->end(), &diagnosed_failure);
   }
-  std::optional<QualType> deduced_type(EntityId f) override { return p_->deduced_type(f, p_->end()); }
+  sema::FunctionTypeDeduction deduced_type(EntityId f) override { return p_->deduced_type(f, p_->end()); }
   std::vector<sema::DeductionGuide> deduction_guides(EntityId t) override { return p_->deduction_guides(t, p_->end()); }
-  sema::GenericResult generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
+  sema::FunctionTypeDeduction generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
     return p_->generic_instance(spec, known, p_->end());
   }
   void generic_defined(const sema::GenericClosure& g) override { p_->generic_defs_[std::to_underlying(g.call)] = g; }
@@ -11851,17 +11861,14 @@ void Program::instantiate_all(u32 first) {
   // Only explicit demands inherit a parent. AST and synthesized references appended by
   // required_part, walk_synthesized, and promotions may have no written call.
   std::vector<std::optional<std::size_t>> parent;
-  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+  const auto deduction_call = [](const Instance& cause, const engine::Diagnostic& diagnostic) {
+    return sema::Demand{cause.spec, {ItemId(diagnostic.at.item), diagnostic.at.offset}, std::nullopt, diagnostic.range};
+  };
+  const auto position = [&](engine::Loc loc) { return std::pair(index(ItemId(loc.item)), loc.offset); };
+  std::set<EntityId> deduction_sites;
+  auto attach_instantiation = [&](const Instance& instance, std::vector<sema::Demand> chain, bool deduced_root) {
     if (instance.body.diags.empty()) return;
-    const bool direct = work[i].call.has_value();
-    const auto specialization = w_->ins.entities.fp(instance.spec);
-    if (instantiation_sites_.contains(instance.spec) && (!direct || has_direct_instantiation_site(specialization))) return;
-    std::vector<engine::DiagnosticNote> notes;
-    constexpr std::size_t inner_limit = 4;
-    std::size_t count = 0;
-    std::size_t last = i;
-    auto note = [&](std::size_t site) {
-      const auto& demand = work[site];
+    auto note = [&](const sema::Demand& demand) {
       const auto& entity = w_->entities.rec(demand.spec);
       ast::Builder builder(w_->ins, &arena_);
       AtItem questions(*this, index(demand.at.item), false);
@@ -11877,22 +11884,62 @@ void Program::instantiate_all(u32 first) {
       return engine::DiagnosticNote{demand.call, sema::diag_id(Diag::instantiated_here),
                                     {{std::to_underlying(name), w_->ins.names.fp(name)}}};
     };
-    for (std::optional<std::size_t> at = i; at; at = parent[*at]) {
-      if (!work[*at].call) continue;
-      if (++count <= inner_limit) notes.push_back(note(*at));
-      last = *at;
-    }
-    if (count > inner_limit) {
-      if (count > inner_limit + 1)
-        notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
-                         {engine::diag_arg(count - inner_limit - 1)}});
-      notes.push_back(note(last));
-    }
-    if (!notes.empty()) {
-      instantiation_sites_.insert_or_assign(instance.spec, std::move(notes));
-      // A direct written demand can replace earlier notes that only named an ancestor.
-      if (direct) direct_instantiation_sites_.insert(specialization);
-    }
+    std::set<EntityId> visited;
+    const auto attach = [&](this const auto& self, const Instance& failed, bool from_deduction) -> void {
+      if (!visited.insert(failed.spec).second) return;
+      const bool direct = chain.back().call.has_value();
+      const auto specialization = w_->ins.entities.fp(failed.spec);
+      const auto existing = instantiation_sites_.find(failed.spec);
+      bool replace = existing == instantiation_sites_.end() || (direct && !has_direct_instantiation_site(specialization));
+      if (!replace && direct && (from_deduction || deduction_sites.contains(failed.spec))) {
+        // Deduction-only calls are visited separately from explicit demands. Choose the site as
+        // if both were seen in written order, with the outermost written call deciding.
+        const auto outer = std::ranges::find_if(chain, [](const auto& demand) { return demand.call.has_value(); });
+        replace = position(outer->call->first) < position(existing->second.back().range->first);
+      }
+      if (replace) {
+        std::vector<engine::DiagnosticNote> notes;
+        constexpr std::size_t inner_limit = 4;
+        std::size_t count = 0;
+        const sema::Demand* outermost = nullptr;
+        for (const auto& demand : std::views::reverse(chain)) {
+          if (!demand.call) continue;
+          if (++count <= inner_limit) notes.push_back(note(demand));
+          outermost = &demand;
+        }
+        if (count > inner_limit) {
+          if (count > inner_limit + 1)
+            notes.push_back({{}, sema::diag_id(Diag::instantiation_sites_omitted),
+                             {engine::diag_arg(count - inner_limit - 1)}});
+          notes.push_back(note(*outermost));
+        }
+        if (!notes.empty()) {
+          instantiation_sites_.insert_or_assign(failed.spec, std::move(notes));
+          // A direct written demand can replace earlier notes that only named an ancestor.
+          if (direct) direct_instantiation_sites_.insert(specialization);
+          if (from_deduction) deduction_sites.insert(failed.spec);
+          else deduction_sites.erase(failed.spec);
+        }
+      }
+
+      // Deduction has already analyzed the cause. Follow its written call for the report;
+      // other demands in a rejected body still do not enter the worklist.
+      for (const auto& diagnostic : failed.body.diags) {
+        const auto* target = return_deduction_failure(diagnostic);
+        if (!target) continue;
+        chain.push_back(deduction_call(*target, diagnostic));
+        self(*target, true);
+        chain.pop_back();
+      }
+    };
+    attach(instance, deduced_root);
+  };
+  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+    if (instance.body.diags.empty()) return;
+    std::vector<sema::Demand> chain;
+    for (std::optional<std::size_t> at = i; at; at = parent[*at]) chain.push_back(work[*at]);
+    std::ranges::reverse(chain);
+    attach_instantiation(instance, std::move(chain), false);
   };
   const u32 limit = instantiation_limit;
   std::set<u32> seen;
@@ -12018,6 +12065,22 @@ void Program::instantiate_all(u32 first) {
     depth.resize(work.size(), depth[i] + 1);
   }
   check_type_only_instances(seen);
+  // Calling an ordinary member of a class specialization can require deduction without
+  // adding a function-template demand. Its diagnostic still has the written call site.
+  const auto record_deduction_calls = [&](const auto& cell) {
+    if (!cell) return;
+    for (const auto& diagnostic : cell->diags) {
+      const auto* target = return_deduction_failure(diagnostic);
+      if (target && diagnostic.range)
+        attach_instantiation(*target, {deduction_call(*target, diagnostic)}, true);
+    }
+  };
+  for (u32 k : analysed) {
+    if (k < first) continue;
+    record_deduction_calls(item_cells_[k]);
+    record_deduction_calls(class_cells_[k]);
+    record_deduction_calls(body_cells_[k]);
+  }
 }
 
 void Program::mark_type_only_instances(std::size_t first_function, std::size_t first_variable, std::size_t first_member) {
@@ -12310,7 +12373,7 @@ interp::Callee Program::closure_ir(EntityId f, u32 item) {
   return r;
 }
 
-sema::GenericResult Program::generic_instance(EntityId spec, const sema::GenericClosure* known, u32 point) {
+sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema::GenericClosure* known, u32 point) {
   const u32 key = std::to_underlying(spec);
   const sema::EntityRec sr = w_->entities.rec(spec);
   if (auto it = instance_index_.find(key); it != instance_index_.end()) {
@@ -12451,16 +12514,17 @@ sema::GenericResult Program::generic_instance(EntityId spec, const sema::Generic
   return {r.body.value.deduced_type};
 }
 
-std::optional<QualType> Program::deduced_type(EntityId f, u32 item) {
+sema::FunctionTypeDeduction Program::deduced_type(EntityId f, u32 item) {
   // A function template specialization's is its instantiation's, instantiated where it is needed
   // ([temp.inst]/8); its template must be defined before the point.
   if (EntityId templ = w_->entities.rec(f).templ; templ != EntityId::none && !explicitly_specialized(f, item)) {
     ensure_declared(templ, item);
     auto def = definitions_.find(std::to_underlying(templ));
-    if (def == definitions_.end() || def->second >= item) return std::nullopt;
+    if (def == definitions_.end() || def->second >= item) return {};
     const Instance* in = instance(f, item);
-    if (!in || in->failed || !in->body.value.deduced) return std::nullopt;
-    return in->body.value.deduced_type;
+    if (!in) return {};
+    if (in->failed || !in->body.value.deduced) return {std::nullopt, !sema::no_errors(in->body.diags)};
+    return {in->body.value.deduced_type};
   }
   // A member function of a class template specialization, instantiated likewise.
   if (member_patterns_.contains(std::to_underlying(f))) {
@@ -12468,22 +12532,23 @@ std::optional<QualType> Program::deduced_type(EntityId f, u32 item) {
     const std::size_t first_var = var_instances_.size();
     const std::size_t first_member = member_initializers_.size();
     const Instance* in = instance(f, item);
-    if (!in || in->failed || !in->body.value.deduced) return std::nullopt;
+    if (!in) return {};
+    if (in->failed || !in->body.value.deduced) return {std::nullopt, !sema::no_errors(in->body.diags)};
     // Instantiation for deduction alone does not supply a native use. An evaluated
     // reference to this static member will take the ordinary END worklist path.
     constexpr u16 static_member = sema::decl_flag::member | sema::decl_flag::static_;
     if ((in->decl.flags & static_member) == static_member &&
         !(in->decl.flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)))
       mark_type_only_instances(first_fn, first_var, first_member);
-    return in->body.value.deduced_type;
+    return {in->body.value.deduced_type};
   }
   ensure_declared(f, item);
   auto def = definitions_.find(std::to_underlying(f));
   if (def == definitions_.end() || declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
-    return std::nullopt;
+    return {};
   const Result<ast::BodySema>& body = analyze_body(def->second);
-  if (!body.value.deduced) return std::nullopt;
-  return body.value.deduced_type;
+  if (!body.value.deduced) return {};
+  return {body.value.deduced_type};
 }
 
 // ---------------------------------------------------------------- one file, for the driver

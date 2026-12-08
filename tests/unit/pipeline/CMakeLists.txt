@@ -10,6 +10,8 @@ endif()
 
 # The pipeline's cells (#63): what a second build and an edit re-execute, and incremental == cold.
 ycxxc_unit_test(pipeline_incremental incremental_test.cpp ycxxc_pipeline)
+add_test(NAME unit.tuning_profile_schema
+  COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tools/gen-tuning-profile-schema --check)
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
 set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
