@@ -30,6 +30,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
@@ -3776,6 +3777,43 @@ inapplicable = { lsp = "This guard executes in the consuming program.", json = "
 commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''(("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime_configuration.native"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_runtime_mode_reports(env)''',
+    '''        ('YCXX_POLICIES_RUNTIME_CHECKS', 'to enable runtime guards', 'to disable them.'),''',
+    '''        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''            assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''            assert trace.read_until(selected_setting, timeout=15), plain_lines(trace.last_frame())''',
+    '''            assert diagnostic['severity'] == 1 and diagnostic['message'] == message, diagnostic''',
+    '''            assert diagnostic['range']['start']['line'] == line, diagnostic''',
+    '''            assert cleared['params']['diagnostics'] == [], cleared''',
+    '''            assert env.cxx([*repairs, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.package.runtime_configuration.external"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+inapplicable = { lsp = "The standalone GCC and Clang syntax checks do not use the YCXX language server.", json = "The standalone compiler invocation does not run in the YCXX engine.", interactive = "The standalone compiler writes its own diagnostics outside the YCXX trace browser." }
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''                ("YCXX_POLICIES_RUNTIME_CHECKS", b"to enable runtime guards", b"to disable them"),''',
+    '''                assert rejected.returncode == 1 and b"runtime.hpp:" in rejected.stderr, rejected''',
+    '''                assert f"{macro} must be 0 or 1".encode() in rejected.stderr, rejected''',
+    '''                assert all(f"-D{macro}={value}".encode() in rejected.stderr and description in rejected.stderr''',
+    '''                    assert repaired.returncode == 0 and not repaired.stderr, repaired''',
+]
 surfaces = ["terminal"]
 
 [[route]]
