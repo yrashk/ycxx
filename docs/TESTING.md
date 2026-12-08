@@ -91,6 +91,11 @@ test processes after a run. `YCXX_TEST_DAEMON=1` leaves the user's daemon under 
 When running a daemon test script directly, put
 `python3 tests/daemon/supervise.py` before the test command.
 
+Detached daemon tests can exhaust process slots when PID 1 leaves exited children
+unreaped. If unrelated compiler and daemon jobs fail with `EAGAIN`, check for zombies
+under PID 1. The supervisor checks child ownership with `waitid` and reaps during the
+run so incremental tests can observe each daemon PID disappear (#1079).
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus

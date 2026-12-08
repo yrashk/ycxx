@@ -2318,14 +2318,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
-- **An idle daemon can still exhaust a test executor after exiting.** On #1079, detached
-  test processes became zombies under a PID 1 that did not reap. Run daemon tests under the
-  Linux test subreaper. Check for PID 1 zombies if unrelated compiler and daemon jobs start
-  failing together with `EAGAIN`. The optional procfs `children` file was absent in the managed
-  executor, so the supervisor checks procfs candidates with `waitid` before signaling them.
-  Reap exited children during the run as well as at shutdown. Incremental tests wait for
-  each daemon PID to disappear before starting the next one.
-
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
