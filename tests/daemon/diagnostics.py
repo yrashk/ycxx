@@ -2839,6 +2839,103 @@ def primary_once_warning(env):
     assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
+def openmp_ignored_suffix_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    before, after = 'void run(int suffix) noexcept {\n', '  {}\n}\n'
+    mode = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', '-fopenmp=experimental', '-fcompat=clang']
+    cases = (
+        ('flush', '#pragma omp flush seq_cst', '(suffix)'),
+        ('taskyield', '#pragma omp taskyield', '(undeclared_name)'),
+        ('assume', '#pragma omp assume no_openmp', '(suffix)'),
+    )
+    repair = 'remove the ignored tokens from the directive'
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': f'{name}-suffix.cpp', 'arguments': ['c++', *mode, f'{name}-suffix.cpp']}
+        for name, _, _ in cases
+    ]))
+    editor = Editor(env, scope)
+    try:
+        for name, prefix, ignored in cases:
+            unit = scope / f'{name}-suffix.cpp'
+            directive = prefix + ignored
+            source = before + directive + '\n' + after
+            unit.write_text(source)
+            flags = [*mode, unit.name]
+            cause = f"extra tokens at the end of '#pragma omp {name}' are ignored"
+            column = len(prefix)
+            caret = '^' + '~' * (len(ignored) - 1)
+            warning = (f'{unit.name}:2:{column + 1}: warning: {cause}\n'
+                       f'  2 | {directive}\n    | {" " * column}{caret}\n'
+                       f'help: {repair}\n')
+            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', warning.encode())
+            assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')
+
+            status, styled = terminal(env, flags)
+            assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
+            assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == warning, styled
+
+            promoted = ['-Werror', *flags]
+            error = warning.replace(': warning:', ': error:', 1)
+            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'executed'),
+                                              (env.daemon, 'Build', 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == 1 and not stdout and origin['kind'] == owner and origin['outcome'] == outcome, trace
+                assert origin['errors'] == final['diagnostics'] == error, (origin, final)
+
+            if name == 'flush':
+                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(38, 340),
+                           command=['cxx', '--trace-engine=interactive', *promoted])
+
+                def selected_ignored_suffix(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = [row.strip() for row in plain_lines(pane)]
+                    return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                            and any(f'| {" " * column}{caret}' in row and '\x1b[1;31m' in row for row in pane)
+                            and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+                try:
+                    assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    view.send(b'x')
+                    assert view.read_until(selected_ignored_suffix, timeout=15), plain_lines(view.last_frame())
+                finally:
+                    view.send(b'q')
+                    state, cooked = view.wait()
+                    os.close(view.fd)
+                assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+            def verify_editor_range(version, line, start):
+                notification = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                           and item['params']['uri'] == unit.as_uri() and item['params'].get('version') == version,
+                                           'OpenMP compatibility warning on the ignored suffix')
+                [diagnostic] = notification['params']['diagnostics']
+                assert diagnostic['severity'] == 2 and diagnostic['code'] == 'openmp.ignored_suffix', diagnostic
+                assert diagnostic['range'] == ownership_source_range(line, start, ignored), diagnostic
+                assert cause in diagnostic['message'] and repair in diagnostic['message'], diagnostic
+
+            editor.open(unit, source)
+            verify_editor_range(1, 1, column)
+            editor.change(unit, before + '\n  ' + directive + '\n' + after, 2)
+            verify_editor_range(2, 2, column + 2)
+            fixed = before + prefix + '\n' + after
+            editor.change(unit, fixed, 3)
+            assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []
+            unit.write_text(fixed)
+            assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+    macro = scope / 'macro-suffix.cpp'
+    macro.write_text('#define FLUSH_EXTRA _Pragma("omp flush seq_cst(suffix)")\n' + before + '  FLUSH_EXTRA\n}\n')
+    status, _, report = env.cxx([*mode, macro.name], scope, env.cold)
+    assert status == 0 and b'macro-suffix.cpp:3:3: warning:' in report, report
+    assert b'  3 |   FLUSH_EXTRA\n    |   ^~~~~~~~~~~\n' in report and repair.encode() in report, report
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -2877,6 +2974,7 @@ def main():
             policy_runtime_budget_constraint(env)
             portable_variant_transfer_reports(env)
             primary_once_warning(env)
+            openmp_ignored_suffix_diagnostics(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
     finally:

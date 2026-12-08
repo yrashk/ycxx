@@ -804,10 +804,14 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+  openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_flush_extra_tokens:
+    case Diag::openmp_taskyield_extra_tokens:
+    case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};
     case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};

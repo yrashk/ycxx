@@ -115,6 +115,11 @@ notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
 
+For a directive represented by one compound token, the producer can name a slice of its
+constituent tokens. Place that slice against the current preprocessing snapshot when the
+tokens have ordered written locations in the directive's file. Fall back to the directive or
+macro invocation if the slice cannot be mapped faithfully.
+
 Preprocessor-only requests reuse the same lexical diagnostic details and excerpt renderer.
 Their headlines honor presumed locations from `#line`, and their excerpts use physical line
 numbers from the files that preprocessing read. Bind the request's host and capture those
