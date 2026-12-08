@@ -3,9 +3,9 @@ using Size = decltype(sizeof(0));
 struct WithMember { static constexpr int value = 1; };
 struct Fallback {};
 
-template<class T, Size = sizeof([] { T::value; })>  //! error
-int check(T);
-template<class Renamed, Size N> int check(Renamed);
+template<class T, Size N> int check(T);
+template<class Renamed, Size = sizeof([] { Renamed::value; })>  //! error
+int check(Renamed);
 Fallback check(...);
 
 static_assert(__is_same(decltype(check(WithMember{})), int));
