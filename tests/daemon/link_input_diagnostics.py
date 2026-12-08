@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 
 from diagnostics import terminal
@@ -95,18 +96,19 @@ def main(compiler):
         if probe[0] == 1 and b'hosted Linux linking needs a ycxx built on x86-64 Linux' in probe[2]:
             return
         assert probe == (0, b'', b'') and (env.scope / 'hosted-probe').is_file(), probe
+        (env.scope / 'main.cpp').write_text('extern "C" int probe();\nint main() { return probe(); }\n')
         hosted = (linux, '-nostdlib++', 'main.cpp', malformed, '-o', 'app')
         check_link_input_failure(env, hosted, 'bad\\u{a}format.o: truncated ELF header', repair)
         assert env.cxx((linux, '-c', 'shared.cpp', '-o', malformed), env.scope, env.cold) == (0, b'', b'')
         assert env.cxx(hosted, env.scope, env.daemon) == (0, b'', b'')
-        assert (env.scope / 'app').is_file()
+        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
         (env.scope / 'app').unlink()
 
         # A text input can still be a real linker script even when the extension is ".o".
         (env.scope / 'valid.o').write_bytes((env.scope / malformed).read_bytes())
         (env.scope / malformed).write_text('INPUT ( valid.o )\n')
         assert env.cxx(hosted, env.scope, env.cold) == (0, b'', b'')
-        assert (env.scope / 'app').is_file()
+        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
     finally:
         env.close()
 
