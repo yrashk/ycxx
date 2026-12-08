@@ -2412,9 +2412,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     s_.diag(d.name_at, Diag::module_export_internal);
     return false;
   }
-  const auto redeclaration_attachment_ok = [&](const ast::DeclSema& prior, bool c_linkage) {
-    if (prior.linkage == ast::Linkage::internal || c_linkage ||
-        s_.world().entities.rec(prior.entity).named_module == named_module)
+  const auto redeclaration_attachment_ok = [&](const ast::DeclSema& prior) {
+    if (s_.world().entities.rec(prior.entity).named_module == named_module)
       return true;
     s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
     return false;
@@ -2435,7 +2434,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         lang == LangLinkage::c ? EntityId::none : ns_entity()};
     record.head = head;
     record.constraints = constraints_fp_;
-    if (linkage != ast::Linkage::internal && lang == LangLinkage::cxx) record.named_module = named_module;
+    record.named_module = named_module;
     return record;
   };
   // What owns the closure types of the initializer's lambdas, where the initializer is read before
@@ -2820,8 +2819,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     if (d.qualified) {
       if (d.scope.ns) {
         if (!define_namespace_member(d, sem, fn, definition, ord, explicit_lang)) return false;
-        if (!redeclaration_attachment_ok(sem, lang == LangLinkage::c || (sem.flags & sema::decl_flag::lang_c)) ||
-            !export_redeclaration_ok(sem.linkage))
+        if (!redeclaration_attachment_ok(sem) || !export_redeclaration_ok(sem.linkage))
           return false;
         // `R N::f(…)`: the namespace's earlier declarations' default arguments ([dcl.fct.default]/4).
         if (fn) {
@@ -2871,7 +2869,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::linkage_conflict, d.name);
         return false;
       }
-      if (!redeclaration_attachment_ok(p, lang == LangLinkage::c)) return false;
+      if (!redeclaration_attachment_ok(p)) return false;
       const bool canonical_match = fn && (allocation || ordinary_friend ||
                                           (p.flags & (sema::decl_flag::friend_ | sema::decl_flag::lang_c)) ||
                                           lang == LangLinkage::c);

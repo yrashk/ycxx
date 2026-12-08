@@ -1054,6 +1054,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   written `static` silently inherited internal linkage from an earlier declaration.
   - Check the qualified and unqualified paths against the prior entity's attachment and
     effective linkage. Keep same-module and explicit-linkage definitions as controls.
+  - Internal linkage keeps its module attachment even when the object symbol has no module
+    component. Inherited C linkage does not put a redeclaration inside a linkage specification.
   - Learned on #3437.
 
 - **A class defined inside a coroutine template's body breaks the build** when an object of it

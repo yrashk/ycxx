@@ -4681,7 +4681,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   const sema::World* closure_world = universe().world_for(target);
   const auto named_module = [&](EntityId id) -> std::string_view {
     const auto* record = closure_world ? closure_world->entities.find(id) : nullptr;
-    return record && record->named_module ? in.names.spelling(*record->named_module) : std::string_view{};
+    return record && record->named_module && record->linkage != ast::Linkage::internal
+        ? in.names.spelling(*record->named_module) : std::string_view{};
   };
   std::map<EntityId, std::uint32_t> written_closure_numbers;
   if (closure_world) {
