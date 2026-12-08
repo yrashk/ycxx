@@ -234,9 +234,20 @@ struct SWrittenTransform {
   u8 trait;
 };
 
+// C23 / Clang `_BitInt(N)` fixed-width integer type (`width` in 1..128).
+struct TBitInt {
+  u16 width;
+  u8 is_signed;
+};
+
+// C99 / GNU `_Complex T` complex floating-point type (`elem` is float, double, or long double).
+struct TComplex {
+  QualType elem;
+};
+
 using TypeKinds = closed_list<TBuiltin, TPointer, TLRef, TRRef, TArray, TFunction, TClass, TEnum, STypedef, TTemplateParam,
                               TDepName, TPackExpansion, TTransform, TDepSpec, TBuiltinSpec, TAuto, TMemberPtr, TPackIndex,
-                              TDeferredAlias, SWrittenTransform, TDecltype>;
+                              TDeferredAlias, SWrittenTransform, TDecltype, TBitInt, TComplex>;
 
 template <class T>
 constexpr bool is_type_kind = TypeKinds::contains<T>;

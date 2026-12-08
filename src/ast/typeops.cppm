@@ -294,6 +294,11 @@ std::optional<QualType> usual_arithmetic(Interners& in, const Target& t, QualTyp
 // The value of integral type `q` congruent to `bits` modulo 2^width ([conv.integral]); for bool,
 // whether `bits` is nonzero ([conv.bool]).
 ConstId int_value(Interners& in, const Target& t, QualType q, Bits128 bits) {
+  QualType canon = in.types.canon(q);
+  if (in.types.is<TBitInt>(canon)) {
+    auto bi = in.types.get<TBitInt>(canon);
+    return in.intern_value(VInt{without_cv(canon), wrap(bits, bi.width, bi.is_signed != 0)});
+  }
   auto b = builtin_of(in, q);
   contract_assert(b && is_integral(*b));
   QualType c = builtin(in, *b);

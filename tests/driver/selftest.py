@@ -868,6 +868,12 @@ endif()
         failures, ycxx and Clang get the target's flags, GCC is no oracle, and a program needs an
         emulator to run."""
         self.assertEqual(toolchain.target_host('aarch64-unknown-linux-gnu'), 'linux-arm64')
+        self.assertEqual(toolchain.target_host('wasm32-unknown-unknown'), 'wasm32-unknown')
+        self.assertEqual(toolchain.target_host('wasm32-wasip1'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm32-wasi'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-unknown-unknown'), 'wasm64-unknown')
+        self.assertEqual(toolchain.target_host('wasm64-wasip1'), 'wasm64-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-wasi'), 'wasm64-wasip1')
         self.assertEqual(toolchain.target_host(None), toolchain.HOST)
         with self.assertRaises(ValueError):
             toolchain.target_host('riscv64-linux-gnu')
@@ -897,6 +903,37 @@ endif()
         self.assertIn('requires linux-x86_64', kinds.execute(t, ctx)[1])
         t.directives['REQUIRES'] = ['linux-arm64']  # then the compiler, which this one is not
         self.assertNotIn('requires', kinds.execute(t, ctx)[1])
+        # WebAssembly / WASI emulator normalization, freestanding run gate, and REQUIRES: wasm / wasi.
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm32-wasip1'),
+                         ('wasmtime', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('/usr/local/bin/wasmtime', '--dir=/tmp', '--'), 'wasm32-wasip1'),
+                         ('/usr/local/bin/wasmtime', '--dir=/tmp', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime', '-W', 'memory64=y', '--dir=.'), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('qemu-aarch64', '-L', '/sys'), 'linux-arm64'),
+                         ('qemu-aarch64', '-L', '/sys'))
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'YCXX_FEATURES': ''}):
+            d = Path(d)
+            (d / 'tests' / 'features').mkdir(parents=True)
+            (d / 'tests' / 'features' / 'ycxx.txt').write_text('syntax\nrun\n')
+            self.assertNotIn('run', toolchain.discover(d, 'wasm32-wasip1', '/wasi', ('wasmtime',))['ycxx'].why_lacking)
+            self.assertNotIn('run', toolchain.discover(d, 'wasm64-wasip1', None, ('wasmtime',))['ycxx'].why_lacking)
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm32-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm64-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+        for host, req, ok in (
+            ('wasm32-wasip1', 'wasm', True), ('wasm32-wasip1', 'wasi', True),
+            ('wasm64-wasip1', 'wasm', True), ('wasm64-wasip1', 'wasi', True),
+            ('wasm32-unknown', 'wasm', True), ('wasm32-unknown', 'wasi', False),
+            ('linux-x86_64', 'wasm', False), ('linux-x86_64', 'wasi', False),
+        ):
+            wt = discover.Test('own/w.accept.cpp', Path('w.accept.cpp'), 'own', 'accept', {'REQUIRES': [req]})
+            if ok:
+                kinds.check_requirements(wt, host, lambda _: '')
+            else:
+                with self.assertRaises(kinds.Unsupported):
+                    kinds.check_requirements(wt, host, lambda _: '')
 
     def test_os_gates(self):
         """tools/check-os-gates (#659): every one-OS gate names its parity issue or design reason."""

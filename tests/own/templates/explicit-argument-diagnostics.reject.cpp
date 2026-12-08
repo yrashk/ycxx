@@ -7,7 +7,7 @@ int wrong_constant = cells<long, nullptr>; //! error: to a constant expression o
 
 template<template<class> class Make, class T> constexpr int bound = sizeof(Make<T>);
 template<class First, class Second> struct Pair {};
-int wrong_template = bound<Pair, long>;   //! error: the template supplied as argument 1 to 'bound' has incompatible parameters or constraints
+int wrong_template = bound<Pair, long>;   //! error: template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one
 
 template<class T, int Count = 4> constexpr int with_default = Count;
 static_assert(with_default<long> == 4);
