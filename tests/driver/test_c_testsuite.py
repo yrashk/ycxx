@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from . import c_testsuite
+from .transcript import Run
 
 
 ORIGIN = b'org=example.org\nrepository=fixture\nversion=1\npath=fixture.c\n'
@@ -75,6 +76,7 @@ class CTestsuite(unittest.TestCase):
             result = self.run_cases(compiler)
         self.assertEqual(result['case_count'], 2)
         self.assertEqual(result['totals']['ycxx'], {'deferred': 1, 'unsupported': 1})
+        self.assertEqual(result['evidence_totals']['ycxx'], {'deferred': 1, 'unsupported': 1})
         self.assertEqual(compiler.calls, [])
 
     def test_exact_combined_output_and_original_source_path(self):
@@ -82,9 +84,11 @@ class CTestsuite(unittest.TestCase):
         compiler = StubCompiler()
         result = self.run_cases(compiler)
         self.assertEqual(result['totals']['ycxx'], {'pass': 1})
+        self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1})
         row = result['cases'][0]
         self.assertEqual(row['link_flags'], ('-lm',))
         self.assertEqual(row['compilers']['ycxx']['exit_status'], {'compile': 0, 'link': 0, 'run': 0})
+        self.assertEqual(row['compilers']['ycxx']['evidence'], 'verified-output')
         self.assertEqual(compiler.calls[0], ('compile', self.root / row['path'], ('-fcompat=clang', '-c')))
         self.assertIn('-lm', row['compilers']['ycxx']['transcript'])
         self.assertEqual(self.run_cases(StubCompiler(), 'new-revision')['cases'][0]['link_flags'], ())
@@ -97,9 +101,39 @@ class CTestsuite(unittest.TestCase):
                 row = self.run_cases(StubCompiler(fail=phase))['cases'][0]
                 self.assertTrue(row['strict_reference_rejection'])
                 self.assertEqual(row['compilers']['ycxx']['verdict'], f'{phase}-fail')
+                self.assertEqual(row['compilers']['ycxx']['evidence'], f'{phase}-fail')
                 self.assertEqual(row['compilers']['ycxx']['exit_status'], statuses)
         row = self.run_cases(StubCompiler())['cases'][0]
         self.assertEqual(row['compilers']['ycxx']['verdict'], 'output-mismatch')
+        self.assertEqual(row['compilers']['ycxx']['evidence'], 'output-mismatch')
+
+    def test_output_evidence_requires_byte_equality_and_a_zero_exit(self):
+        self.add('00002')
+        self.add('00003', output=OUTPUT.replace(b'\r\n', b'\n'))
+        result = self.run_cases(StubCompiler())
+        self.assertEqual(result['evidence_totals']['ycxx'], {'verified-output': 1, 'output-mismatch': 1})
+        self.assertEqual(self.run_cases(StubCompiler(fail='run'))['evidence_totals']['ycxx'], {'run-fail': 2})
+
+    def test_compile_guard_and_process_failures_have_no_verified_evidence(self):
+        self.add('00002')
+        compiler = StubCompiler()
+        controls = (
+            (Run(1, '', 'fixture.c:1:1: error: unsupported C declarator', 0), 'compile-fail'),
+            (Run(127, '', '', 0), 'process-error'),
+            (Run(None, '', '', 0), 'timeout'),
+        )
+        for observed, verdict in controls:
+            with self.subTest(verdict=verdict), mock.patch.object(c_testsuite.Transcript, 'run', return_value=observed):
+                result = self.run_cases(compiler)
+                self.assertEqual(result['totals']['ycxx'], {verdict: 1})
+                self.assertEqual(result['evidence_totals']['ycxx'], {verdict: 1})
+                row = result['cases'][0]['compilers']['ycxx']
+                self.assertEqual(row['exit_status'], {'compile': observed.status})
+
+        compiler.available = False
+        with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=AssertionError('compiler was called')):
+            result = self.run_cases(compiler)
+        self.assertEqual(result['evidence_totals']['ycxx'], {'compiler-unavailable': 1})
 
 
 if __name__ == '__main__':

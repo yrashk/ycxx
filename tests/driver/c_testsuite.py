@@ -73,13 +73,13 @@ def status_for(result, phase):
 
 def run_one(case, root, compiler, timeout, compatibility, emulator):
     if case.deferred:
-        return {'verdict': 'deferred', 'reason': case.deferred}
+        return {'verdict': 'deferred', 'evidence': 'deferred', 'reason': case.deferred}
     if not compiler.available:
-        return {'verdict': 'compiler-unavailable', 'reason': compiler.why_missing}
+        return {'verdict': 'compiler-unavailable', 'evidence': 'compiler-unavailable', 'reason': compiler.why_missing}
     reason = ('compiler is configured for a different standard' if compiler.standard != 'c23'
               else compiler.lacks('c23-run'))
     if reason:
-        return {'verdict': 'unsupported', 'reason': reason}
+        return {'verdict': 'unsupported', 'evidence': 'unsupported', 'reason': reason}
 
     transcript = Transcript()
     flags = {'ycxx': (f'-fcompat={compatibility}',), 'clang': ('-fno-caret-diagnostics',)}.get(compiler.name, ())
@@ -109,7 +109,9 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
                 break
             if phase == 'run' and actual != expected:
                 verdict = 'output-mismatch'
-    return {'verdict': verdict, 'exit_status': statuses, 'transcript': transcript.output()}
+    # A pass reaches the end of all three stages with zero exits and byte equality.
+    evidence = 'verified-output' if verdict == 'pass' else verdict
+    return {'verdict': verdict, 'evidence': evidence, 'exit_status': statuses, 'transcript': transcript.output()}
 
 
 def run(root, revision, verified_files, compilers, *, jobs=1, timeout=60, compatibility='spec', emulator=()):
@@ -129,6 +131,7 @@ def run(root, revision, verified_files, compilers, *, jobs=1, timeout=60, compat
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         rows = list(pool.map(observe, selected))
     totals = {name: dict(Counter(row['compilers'][name]['verdict'] for row in rows)) for name in compilers}
+    evidence_totals = {name: dict(Counter(row['compilers'][name]['evidence'] for row in rows)) for name in compilers}
     return {'suite': 'c-testsuite', 'upstream_revision': revision, 'standard': 'c23',
             'ycxx_compatibility': compatibility, 'case_count': len(rows), 'cases': rows, 'totals': totals,
-            'compilers': {name: compiler.version for name, compiler in compilers.items()}}
+            'evidence_totals': evidence_totals, 'compilers': {name: compiler.version for name, compiler in compilers.items()}}
