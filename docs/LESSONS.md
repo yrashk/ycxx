@@ -2305,6 +2305,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the planner triggered a GCC 16.2 module crash while instantiating its file reader.
   Learned on #3409.
 
+- **An out-of-class definition can supply a static member array's bound.** Class lookup finds
+  the in-class declaration, whose array type still has an unknown bound. Read the definition at
+  the point where the member is used. For a class template, reuse its static member
+  instantiation. Test `sizeof` on each side of the definition and test an element address taken
+  before it. Learned on #1773.
+
 ## Evidence and tests
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
