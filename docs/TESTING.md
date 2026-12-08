@@ -87,7 +87,8 @@ to record its diagnostic in an existing row. Pass exact test IDs, such as
 diagnostic on every supported host before updating a shared row.
 
 On Linux, `tools/test` and daemon CTests run under a child subreaper to clean up detached
-test processes after a run. When running a daemon test script directly, put
+test processes after a run. `YCXX_TEST_DAEMON=1` leaves the user's daemon under their control.
+When running a daemon test script directly, put
 `python3 tests/daemon/supervise.py` before the test command.
 
 ### Published OpenMP examples
