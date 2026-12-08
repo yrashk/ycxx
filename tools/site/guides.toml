@@ -46,6 +46,11 @@ summary = 'The daemon, watch mode, shared source preparation and the engine trac
 documents = ['docs/TRACE.md', 'docs/engine-storage.md']
 
 [[guide]]
+slug = 'tuning'
+path = 'docs/guide/tuning.md'
+summary = 'Capture, validate, and replay JSON tuning profiles. Inspect `ycxx tuning show`, per-rule coverage, and decisions in engine traces.'
+
+[[guide]]
 slug = 'modes'
 path = 'docs/guide/modes.md'
 summary = '`-fcompat=spec|gcc|clang`, and C++29 pattern matching with `-fproposal=p2688r6`.'

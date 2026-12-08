@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Generate the v1 tuning profile schema from ycxx's decision contracts and L2 opcodes."""
+
+import argparse
+import collections
+import json
+import re
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--check", action="store_true", help="check the existing schema without rewriting it")
+args = parser.parse_args()
+root = Path(__file__).resolve().parent.parent
+
+def ref(name, description=None):
+    result = {"$ref": "#/$defs/" + name}
+    return result if description is None else {**result, "description": description}
+
+def array(items, description=None, **kwargs):
+    result = {"type": "array", "items": items, **kwargs}
+    return result if description is None else {**result, "description": description}
+
+def obj(fields, optional=None, description=None):
+    result = {"type": "object", "required": list(fields), "properties": {**fields, **(optional or {})},
+              "additionalProperties": False}
+    return result if description is None else {**result, "description": description}
+
+def const(value, description=None):
+    return {"const": value} if description is None else {"const": value, "description": description}
+
+def integer(lo, hi, description=None):
+    return {"type": "integer", "minimum": lo, "maximum": hi, **({"description": description} if description else {})}
+
+def text(description):
+    return {"type": "string", "description": description}
+
+def cardinality(n, variadic=False):
+    return {"minItems": n} if variadic else {"minItems": n, "maxItems": n}
+
+def choices(values):
+    values = list(dict.fromkeys(values))
+    return const(values[0]) if len(values) == 1 else {"enum": values}
+
+contracts_source = (root / "src/pipeline/tuning.cppm").read_text().split("tuning_contracts{", 1)[1].split("\n};", 1)[0]
+contract_pattern = (r'TuningContract\{TuningPoint::\w+,\s*TuningStrategy::\w+,\s*'
+                    r'"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*'
+                    r'\w+,\s*OptimizationMode::(\w+)\}')
+contracts = re.findall(contract_pattern, contracts_source)
+if not contracts or len(contracts) != contracts_source.count("TuningContract{"):
+    parser.error("a tuning contract declaration did not match the schema generator")
+if len(set(contracts)) != len(contracts):
+    parser.error("combine targets in one registration for the same phase, input, decision, action, strategy, and baseline")
+
+ops = (root / "src/ir/l2.cppm").read_text().split("export enum class Op :", 1)[1].split("\n};", 1)[0]
+groups = [collections.defaultdict(list), collections.defaultdict(list)]
+op_names = [[], []]
+flags = set()
+signatures = re.findall(r"^  (\w+) \[\[=(.*?)\]\],", ops, re.M)
+if len(signatures) != len(re.findall(r"^  (\w+) \[\[", ops, re.M)):
+    parser.error("an L2 opcode declaration did not match the schema generator")
+for raw_name, spec in signatures:
+    name = raw_name.removesuffix("_")
+    params, output = re.match(r"\w+\(\{([^}]*)\},\s*(?:\{([^}]*)\}|\d+)", spec).groups()
+    def signature(ts):
+        tags = ts.split(", ") if ts else []
+        variable = bool(tags and tags[-1] == "Vs")
+        return (len(tags) - variable, variable)
+    immediate = re.search(r"\.imms\(\{([^}]*)\}\)", spec)
+    kinds = immediate[1].split(", ") if immediate else []
+    if "entity" in kinds:
+        continue
+    allowed = re.search(r"\.accepts\(\{([^}]*)\}\)", spec)
+    allowed = tuple(v.removesuffix("_") for v in allowed[1].split(", ")) if allowed else ()
+    flags.update(allowed)
+    term = spec.startswith("control")
+    successors = int(re.search(r"\},\s*(\d+)\)", spec)[1]) if term else 0
+    op_names[term].append(name)
+    groups[term][(signature(params), signature(output), tuple(kinds), allowed, successors)].append(name)
+
+identifier = {"type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9_.-]+$"}
+defs = {
+    "ruleId": {**identifier, "description": "A profile-local rule name. IDs must be unique across rules."},
+    "graphId": {**identifier, "description": "A capture-local SSA value or block name. The compiler normalizes definitions by graph order."},
+    "bindingName": {**identifier, "description": "A pattern-local binding for an SSA operand."},
+    "fingerprint": {"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-f]+$",
+                    "description": "A 128-bit fingerprint serialized as 32 lowercase hexadecimal digits."},
+    "wordBits": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]+$",
+                 "description": "The exact 64 bits of the immediate, written as hexadecimal so every bit survives JSON round trips."},
+    "aliasType": {**ref("fingerprint"), "description": "Stable alias-type fingerprint. All zero digits denote byte access."},
+    "irType": {"description": "A lowered value type. !state explicitly threads memory and other effects.",
+               "enum": ["!state","i1","i8","i16","i32","i64","i128","ptr","f32","f64","f80","f128"]},
+    "value": obj({"id": ref("graphId"), "type": ref("irType")}, description="An SSA definition in capture order."),
+    "edge": obj({"block": ref("graphId", "Destination block in this capture."),
+                 "args": array(ref("graphId"), "Values supplied to the destination parameters in order.")},
+                description="One ordered outgoing control-flow edge."),
+}
+for term, key in ((False, "node"), (True, "terminator")):
+    fields = {
+        "op": {"enum": op_names[term], "description": "An operation from the versioned L2 capture vocabulary."},
+        "inputs": array(ref("graphId"), "Ordered operand references, including the state operand when present."),
+        "results": array(ref("value"), "Ordered result definitions and their lowered types."),
+        "flags": array({"enum": sorted(flags)}, "Operation flags. The compiler compares them as a set.", uniqueItems=True),
+        "attrs": obj({}, {"immediates": array({"type": "string"}, "Immediate operands in the operation's declared order.")}),
+    }
+    if term:
+        fields["successors"] = array(ref("edge"), "Ordered outgoing edges. Returns and terminal instructions have an empty array.")
+    body = obj(fields, description="A block terminator." if term else "An instruction before the block terminator.")
+    constraints = []
+    for (ins, outs, kinds, allowed, successors), names in groups[term].items():
+        props = {"inputs": cardinality(*ins), "results": cardinality(*outs)}
+        props["flags"] = {"items": {"enum": list(allowed)}} if allowed else {"maxItems": 0}
+        if kinds:
+            prefix = [ref("aliasType" if kind == "alias" else "wordBits") for kind in kinds]
+            props["attrs"] = {"required": ["immediates"], "properties": {
+                "immediates": {**cardinality(len(prefix)), "prefixItems": prefix, "items": False}}}
+        else:
+            props["attrs"] = {"properties": {"immediates": False}}
+        if term:
+            props["successors"] = cardinality(successors)
+        constraints.append({"if": {"properties": {"op": {"enum": names}}}, "then": {"properties": props}})
+    body["allOf"] = constraints
+    defs[key] = body
+
+defs["block"] = obj({
+    "id": ref("graphId", "A block definition. The graph's first block is the entry."),
+    "args": array(ref("value"), "The block's ordered parameters."),
+    "nodes": array(ref("node"), "Instructions in compiler capture order."),
+    "terminator": ref("terminator"),
+})
+defs["graph"] = obj({
+    "encoding": const("ycxx.l2.graph.v1", "The independent version of the captured IR representation."),
+    "resultTypes": array(ref("irType"), "Function results in ABI order."),
+    "indirectResult": integer(0, 2**32-1, "Zero for a direct result, or the one-based position of the hidden result parameter."),
+    "handlerChains": array(array(integer(-(2**31), 2**31-1)), "Ordered unwind action chains and their filter values."),
+    "typeTable": array({"type": "null"}, "Catch-all sentinel entries. This matcher supports symbol-free captures."),
+    "blocks": array(ref("block"), "Entire input graph, in compiler block order.", minItems=1),
+}, description="The complete typed optimization input used for exact structural matching.")
+defs["requirements"] = obj({
+    "compilerBuild": ref("fingerprint", "The compiler binary's content fingerprint from the CompilerTuning trace event."),
+    "targets": array({"type": "string", "minLength": 3, "maxLength": 128,
+                      "pattern": "^[a-z0-9_]+(-[a-z0-9_.]+)+$"},
+                     "Canonical compiler target triples covered by this rule's evidence. The compiler checks implementation availability for the active target.",
+                     minItems=1, uniqueItems=True),
+    "baseline": {**choices(mode for _, _, _, _, _, mode in contracts), "description": "The required optimization mode."},
+}, description="Compilation conditions under which this rule's evidence applies.")
+defs["patternNode"] = obj({
+    "op": {"enum": op_names[0], "description": "L2 instruction opcode."},
+}, {
+    "resultType": ref("irType", "Type required for the first result."),
+    "inputs": array({"anyOf": [ref("bindingName"), {"type": "null"}]},
+                    "Ordered SSA operands. Repeated names must bind the same value within the match. Null is a wildcard.",
+                    maxItems=8),
+}, description="One step in an ordered L2 block pattern.")
+defs["matcher"] = obj({
+    "kind": {"enum": ["exact-graph", "l2-block-pattern"],
+             "description": "Match the entire captured graph or an ordered instruction subsequence in one block."},
+}, {
+    "graph": ref("graph"),
+    "nodes": array(ref("patternNode"), "Ordered pattern steps in one block. Other instructions may appear between steps.",
+                   minItems=1, maxItems=8),
+})
+defs["matcher"]["allOf"] = [
+    {"if": {"properties": {"kind": const("exact-graph")}},
+     "then": {"required": ["graph"], "properties": {"nodes": False}}},
+    {"if": {"properties": {"kind": const("l2-block-pattern")}},
+     "then": {"required": ["nodes"], "properties": {"graph": False}}},
+]
+action_schemas = {
+    "select-strategy": obj({
+        "kind": const("select-strategy"), "strategy": text("A compiler implementation to try."),
+    }, description="Select a strategy at a compiler decision and run its validator."),
+    "apply-rewrite": obj({
+        "kind": const("apply-rewrite"), "strategy": text("A verified rewrite recipe to apply."),
+    }, description="Transform the input IR with a registered rewrite and verify it before emission."),
+}
+defs["rule"] = obj({
+    "id": ref("ruleId"), "requires": ref("requirements"),
+    "phase": {**choices(phase for phase, _, _, _, _, _ in contracts),
+              "description": "The compiler phase that consumes the rule."},
+    "input": {**choices(encoding for _, encoding, _, _, _, _ in contracts),
+              "description": "The independently versioned input representation understood by the matcher."},
+    "decision": {**choices(decision for _, _, decision, _, _, _ in contracts),
+                 "description": "The independently versioned compiler decision this rule addresses."},
+    "match": {"type": "object", "description": "A matcher for the decision's input representation."},
+    "action": {"type": "object", "description": "The typed action permitted by the decision."},
+}, {"evidence": text("Optional project-owned report reference. The compiler treats the string as opaque.")})
+matchers = {"ycxx.l2.graph.v1": "matcher"}
+contracts_by_decision = collections.defaultdict(list)
+for phase, input_kind, decision, action, strategy, baseline in contracts:
+    if input_kind not in matchers:
+        parser.error(f"unknown matcher vocabulary for {decision}: {input_kind}")
+    if action not in action_schemas:
+        parser.error(f"unknown action vocabulary for {decision}: {action}")
+    contracts_by_decision[decision].append({"properties": {
+        "phase": const(phase),
+        "input": const(input_kind),
+        "requires": {"properties": {"baseline": const(baseline)}},
+        "match": ref(matchers[input_kind]),
+        "action": {**action_schemas[action], "properties": {
+            **action_schemas[action]["properties"], "strategy": const(strategy),
+        }},
+    }})
+defs["rule"]["allOf"] = [
+    {"if": {"properties": {"decision": const(decision)}},
+     "then": variants[0] if len(variants) == 1 else {"anyOf": variants}}
+    for decision, variants in contracts_by_decision.items()
+]
+schema = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ycxx tuning profile v1",
+    "description": "Project-owned rules for choosing registered compiler strategies for captured inputs.",
+    **obj({"format": const("ycxx.tuning", "Format family."), "version": const(1, "Profile envelope version."),
+           "rules": array(ref("rule"), "Rules to consider. Array order has no effect on resolution.", minItems=1)},
+          {"$schema": text("Optional editor hint pointing at a copy of this schema.")}),
+    "$defs": defs,
+}
+path = root / "docs/design/tuning-profile.schema.json"
+rendered = json.dumps(schema, indent=2) + "\n"
+if args.check:
+    if path.read_text() != rendered:
+        parser.error("docs/design/tuning-profile.schema.json differs from the generated schema")
+else:
+    path.write_text(rendered)
