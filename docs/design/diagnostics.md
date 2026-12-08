@@ -70,6 +70,14 @@ checks that every assertion exists at both the proof commit and the target revis
 under `route.inapplicable` when a surface cannot present that report. Classify an anchor with no
 user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
 only filters an already reported error.
+
+For diagnostics introduced after the baseline, add a `[[supplemental]]` entry with the full
+`revision` and the specific `anchors` from its inventory. Use `revision:anchor` for those
+keys in route, review, and exclusion records. The audit validates each source coordinate at
+the named revision, requires the revision to be on the audited history after the baseline,
+and includes the selected anchors in its count. Select new producer sites individually so
+that earlier sites carried forward by the snapshot are counted once.
+
 Code and clause lookup, retained diagnostics, and reconstruction of cached text can also refer to
 an existing diagnostic. Keep the source that emitted it and any distinct presentation routes in
 the coverage ledger.

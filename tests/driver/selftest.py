@@ -1273,6 +1273,55 @@ class DiagnosticAudit(unittest.TestCase):
             ledger['reviewed'] = sorted(one_anchor)
             self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
 
+    def test_supplemental_anchor_counts_and_needs_a_pinned_route(self):
+        audit = self.audit_tool['audit']
+        revision = 'c' * 40
+        baseline_anchor = 'src/pp/unit.cppm:1:1 catalog-use'
+        new_anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        pinned = f'{revision}:{new_anchor}'
+        snapshots = {self.commit: {baseline_anchor}, revision: {new_anchor}}
+        ledger = {'baseline': self.commit, 'supplemental': [{'revision': revision, 'anchors': [new_anchor]}]}
+        source = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': snapshots.__getitem__}),
+              mock.patch('subprocess.run', return_value=source) as git):
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor, pinned}, [], 2, 0))
+            self.assertEqual([call.args[0][-2:] for call in git.call_args_list],
+                             [[self.commit, revision], [revision, self.main]])
+            ledger['route'] = [{'name': 'example', 'anchors': [new_anchor], 'verification': [self.evidence],
+                                'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}]
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                audit(ledger, self.main)
+            ledger['route'][0]['anchors'] = [pinned]
+            ledger['reviewed'] = [pinned]
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor}, [], 2, 1))
+
+    def test_supplemental_anchors_require_known_coordinates_and_history(self):
+        candidates = self.audit_tool['candidate_anchors']
+        revision = 'c' * 40
+        anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        entry = {'revision': revision, 'anchors': [anchor]}
+        ledger = {'baseline': self.commit, 'supplemental': [entry]}
+        with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda _: {anchor}}),
+              mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as git):
+            entry['revision'] = 'origin/main'
+            with self.assertRaisesRegex(ValueError, 'full commit ID'):
+                candidates(ledger, self.main)
+            entry['revision'] = self.commit
+            with self.assertRaisesRegex(ValueError, 'after the baseline'):
+                candidates(ledger, self.main)
+            entry['revision'] = revision
+            git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+            with self.assertRaisesRegex(ValueError, 'outside the audited history'):
+                candidates(ledger, self.main)
+            git.side_effect = None
+            entry['anchors'] = ['src/parse/openmp.cpp:4:8 catalog-use']
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                candidates(ledger, self.main)
+            entry['anchors'] = [anchor]
+            ledger['supplemental'].append(entry.copy())
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
 
 if __name__ == '__main__':
     unittest.main()
