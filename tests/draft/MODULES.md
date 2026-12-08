@@ -13,6 +13,12 @@ The ordered fixture work is tracked in [#76](https://github.com/yrashk/ycxx/issu
 [#2372](https://github.com/yrashk/ycxx/issues/2372) and [#2854](https://github.com/yrashk/ycxx/issues/2854).
 This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
+The reviewed #2844 integration at `c769beda5` records nine passes and eleven
+expected failures across 20 selected module and preprocessing fixtures. Cold
+and resident outcomes agree. The same compiler emits a provider object that
+links and runs with pinned GCC and Clang importers in all three native modes.
+The remaining native import coverage is tracked in #2852 and #2892.
+
 ## Pinned requirements
 
 ### [module.unit]
@@ -52,9 +58,9 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 5 | `unit.pp` and `daemon.header_unit_declarations` on #2898 | Local native checks cover independent preprocessing, repeated resolved paths, and declarations visible at the import point. Library importable headers and physical file identity remain. |
 | 6 | `daemon.header_unit_declarations` on #2898, pinned peer probes | Native and both peers reject non-inline external function and object definitions. Direct imports share initialized arithmetic and array storage for repeated resolved paths and diagnose later conflicting declarations. Additional internal definitions and cross-unit ODR cases remain in #2898 and #2896. |
 | 7 | `basic.lookup.general-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2898 and #2937 | Checks cover ordinary partition edges, nested headers and named re-exports. GCC mode exposes the names of an ordinary named dependency of a header unit to its importer. Spec and Clang modes keep them hidden. For re-exported arithmetic storage, spec uses one hidden backing definition and each peer mode uses separate local objects. Cold and resident builds relink the spec provider after an initializer edit with the old consumers. Verify persisted header imports under #2878 and #2904. |
-| 8 | `module.import-1` in #2857 and `daemon.module_import_sets` on #2892 | Spec and Clang reject the implementation-partition re-export, GCC accepts it, and the interface-partition control passes. Verify the ordered fixture on main. |
+| 8 | `module.import-1` in #2857 and `daemon.module_import_sets` on #2892 | Spec and Clang reject the implementation-partition re-export. Pinned GCC accepts it without a diagnostic. Both peers compile, link and run the interface-partition control. Verify the ordered fixture on main. |
 | 9 | `module.import-2` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
-| 10 | `module.import-3` on #2874 and #2892 with the #2372 fixture, `daemon.project_module_providers` on #2937 | The ordered test checks all three named cycle edges. The project test checks a mixed cycle through two header units and recovery in the same daemon. Verify on main after the native diagnostics and fixtures land. |
+| 10 | `module.import-3` on #2874 and #2892 with the #2372 fixture, `daemon.project_module_providers` on #2937 | Both pinned dependency scanners report all three named cycle edges. Removing the closing edge lets both peers compile the providers in order. The staged project test checks a mixed cycle through two header units and recovery in the same daemon. Verify on main after the native diagnostics and fixtures land. |
 
 ### [module.global.frag]
 
