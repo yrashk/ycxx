@@ -111,6 +111,7 @@ struct Declarator {
   // The tokens of a trailing return type ([dcl.fct]/2), read again for each specialization of a
   // function template whose return type substitution cannot form (#1884).
   std::optional<std::pair<u32, u32>> trailing_tokens;
+  bool trailing_has_lambda = false;
   // `T x[] = {…}`: the outermost array bound is left to the initializer ([dcl.array]/8); `type`
   // is then the element type.
   bool unknown_bound = false;
@@ -1432,6 +1433,7 @@ public:
     std::optional<sema::ConstId> dependent_bound;
     std::optional<QualType> trailing;  // `-> T`: the trailing return type ([dcl.fct]/2)
     std::optional<std::pair<u32, u32>> trailing_tokens;  // its tokens
+    bool trailing_has_lambda = false;
     std::optional<u32> explicit_object_at;  // its first parameter's `this` ([dcl.fct]/6)
   };
   struct Level {
@@ -1554,6 +1556,7 @@ public:
       d.noexcept_condition = fn->noexcept_condition;
       d.noexcept_tokens = fn->noexcept_tokens;
       d.trailing_tokens = fn->trailing_tokens;
+      d.trailing_has_lambda = fn->trailing_has_lambda;
       d.explicit_object_at = fn->explicit_object_at;
     } else {
       d.ref_at = d.name_at;
@@ -2205,7 +2208,9 @@ public:
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
             const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
+            const u32 lambdas = lambdas_parsed_;
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            suffix.trailing_has_lambda = lambdas_parsed_ != lambdas;
             s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
@@ -7713,6 +7718,7 @@ public:
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
   // context, then its compound-statement as the body of the closure's function call operator.
   Ex lambda_expression() {
+    ++lambdas_parsed_;
     // A lambda in a replayed initializer is read again with it.
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     DisableDependentDecayCopy disable{dependent_decay_copy_body};
@@ -8000,6 +8006,7 @@ public:
     }
     u32 body_begin = pos();
     int saved = std::exchange(angle_, 0);
+    const auto body_diagnostics = s_->diag_count();
     Ex body;
     {
       sema::Sema::ImmediateReferenceScope references(*s_, /*allowed=*/false);
@@ -8014,6 +8021,12 @@ public:
     }
     angle_ = saved;
     Ex r = s_->close_lambda(body, body_begin, pos());
+    if (hard_lambda_body_diagnostics_) {
+      // The lambda body is outside the immediate context of substitution.
+      for (const auto& diagnostic : std::span(s_->diagnostics()).subspan(body_diagnostics))
+        if (!std::ranges::contains(*hard_lambda_body_diagnostics_, diagnostic))
+          hard_lambda_body_diagnostics_->push_back(diagnostic);
+    }
     if (head) {
       s_->forget_packs(s_->template_scopes.back());
       s_->template_scopes.pop_back();
@@ -10568,6 +10581,10 @@ public:
       return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
     };
   }
+
+  void preserve_lambda_body_diagnostics(std::vector<engine::Diagnostic>& diagnostics) {
+    hard_lambda_body_diagnostics_ = &diagnostics;
+  }
   sema::Questions& questions() { return *q_; }
 
 private:
@@ -10591,6 +10608,8 @@ private:
   // nested unevaluated operands still do not require immediate invocation.
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
   bool in_template_type_argument_ = false;
+  u32 lambdas_parsed_ = 0;
+  std::vector<engine::Diagnostic>* hard_lambda_body_diagnostics_ = nullptr;
   bool in_integral_template_default_ = false;
   bool in_value_template_default_ = false;  // in a non-type template parameter's default
   bool in_type_requirement_ = false;

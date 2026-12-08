@@ -2820,7 +2820,6 @@ public:
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     auto type = substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
     if (!type || !tmpl.has_trailing_return || !trailing_return || !types().is_function(*type) ||
-        !types().is_dependent(types().rec(*type).inner) ||
         std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); }))
       return type;
     return trailing_return(tmpl, args, *type);

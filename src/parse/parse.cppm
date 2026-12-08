@@ -2735,10 +2735,14 @@ private:
     std::optional<bool> nonthrowing = std::nullopt;
   };
   std::map<EntityId, MemberException> member_exceptions_;
-  // A namespace-scope function template's trailing return type tokens, read again for a
-  // specialization whose return type substitution leaves dependent (#1884), and each read's
-  // result by the template and its arguments.
-  std::map<EntityId, MemberException> trailing_returns_;
+  // Read a function template's trailing return type again if substitution leaves it dependent
+  // (#1884), or if a lambda body must be checked outside the immediate context (#2349).
+  struct TrailingReturn {
+    u32 item;
+    std::pair<u32, u32> tokens;
+    bool has_lambda;
+  };
+  std::map<EntityId, TrailingReturn> trailing_returns_;
   std::map<std::pair<EntityId, u32>, std::optional<QualType>> resolved_trailing_returns_;
   std::set<std::pair<EntityId, u32>> replaying_trailing_returns_;
   std::map<EntityId, std::vector<u32>> trailing_return_calls_;  // the pattern's dependent calls
@@ -3923,17 +3927,18 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
 std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
                                                        std::span<const ast::TemplateArg> args, QualType type) {
   const auto slot = p_->trailing_returns_.find(tmpl.entity);
-  if (slot == p_->trailing_returns_.end() || !slot->second.condition_tokens) return type;
+  auto& types = p_->world().types;
+  if (slot == p_->trailing_returns_.end() ||
+      (!slot->second.has_lambda && !types.is_dependent(types.rec(type).inner))) return type;
   auto& ins = p_->world().ins;
   const auto key = std::pair(tmpl.entity, ins.intern_seq(args).index);
   if (const auto cached = p_->resolved_trailing_returns_.find(key); cached != p_->resolved_trailing_returns_.end()) {
     if (!cached->second) return std::nullopt;
-    auto& types = p_->world().types;
     const auto f = types.rec(type);
     return types.function(*cached->second, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
   }
   const u32 item = slot->second.item;
-  const auto tokens = *slot->second.condition_tokens;
+  const auto tokens = slot->second.tokens;
   // The declaration that wrote the tokens, for its parameters' names: a member template's in its
   // class (#1893), a namespace-scope function template's in its item.
   const bool member_of_class = (tmpl.flags & sema::decl_flag::member) != 0;
@@ -4038,6 +4043,8 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   }
   Parser parser(p_->region(), item_begin, tokens.second, replay);
   parser.set_questions(source);
+  std::vector<engine::Diagnostic> lambda_body_diagnostics;
+  parser.preserve_lambda_body_diagnostics(lambda_body_diagnostics);
   parser.seek(tokens.first);
   std::optional<QualType> ret;
   try {
@@ -4045,11 +4052,13 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   } catch (const TooDeep&) {
     return std::nullopt;
   }
+  for (auto& diagnostic : lambda_body_diagnostics)
+    if (std::ranges::contains(diagnostics, diagnostic) && !std::ranges::contains(p_->end_diags_, diagnostic))
+      p_->end_diags_.push_back(std::move(diagnostic));
   if (!ret || !parser.at_end() || replay.has_error_since(before) || replay.types().is_dependent(*ret)) ret = std::nullopt;
   else caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
   p_->resolved_trailing_returns_.emplace(key, ret);
   if (!ret) return std::nullopt;
-  auto& types = p_->world().types;
   const auto f = types.rec(type);
   return types.function(*ret, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
 }
