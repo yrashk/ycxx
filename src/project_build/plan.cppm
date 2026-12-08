@@ -1717,7 +1717,7 @@ class Planner {
         if (it == entries.end()) {
           std::string_view suggestion;
           for (const auto& [candidate, rule] : entries) {
-            if (rule.entry.unavailable || field(rules, candidate) || !one_name_edit(id, candidate)) continue;
+            if (rule.entry.unavailable || !one_name_edit(id, candidate) || field(rules, candidate)) continue;
             if (!suggestion.empty()) {
               suggestion = {};
               break;
