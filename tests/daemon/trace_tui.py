@@ -255,7 +255,21 @@ def compiler_warning_events(ycxx):
             assert all('errors' not in record and 'error_here' not in record for record in records), records
             if outcome == 'executed':
                 [front] = [record for record in records if record.get('kind') == 'TuFront']
-                assert front['warnings'] == report, front
+                assert front['outcome'] == 'executed' and front['warnings'] == report, front
+
+        for settings, expected in (({'YCXX_NO_DAEMON': '1'}, [('Build', 'executed'), ('TuFront', 'executed')]),
+                                   ({}, [('Build', 'reused')])):
+            status, styled = terminal(world, ('--trace-engine=stream', *args), **settings)
+            marker_sgr = '\x1b[1;33m (warnings)\x1b[0m'
+            actual = []
+            for row in styled.decode().splitlines():
+                if marker_sgr in row:
+                    [plain_row] = plain_lines([row])
+                    name, _, result = plain_row.partition('(tiny.cpp')
+                    kind = name.split()[-1]
+                    outcome = result.split(')', 1)[1].split()[0]
+                    actual.append((kind, outcome))
+            assert status == 0 and actual == expected and b'error here' not in styled, styled
 
         for flags, status_code in ((('-Wno-overflow',), 0), (('-Werror',), 1)):
             status, out, stream = world.cxx(('--trace-engine=json', *flags, *args), world.scope, world.daemon)
@@ -326,15 +340,148 @@ def compiler_warning_events(ycxx):
         assert status == 1 and styled_origin.endswith(
             '\x1b[1;33m (warnings)\x1b[0m\x1b[1;97;41m ← error here\x1b[0m'), styled
 
+        mixed_view = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                         command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected_mixed(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            return (selected_warning(output, 'TuFront', '● executed')
+                    and any('static assertion failed' in row and '\x1b[1;31m' in row for row in pane))
+
+        try:
+            assert mixed_view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            mixed_view.send(b'x')
+            assert mixed_view.read_until(selected_mixed, timeout=15), plain_lines(mixed_view.last_frame())
+        finally:
+            mixed_view.send(b'q')
+            status, cooked = mixed_view.wait()
+            os.close(mixed_view.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
         unit.write_text('constexpr float tiny = 0x1p-149f;\nstatic_assert(tiny > 0);\n')
         assert world.cxx(('-Werror', *args), world.scope, world.cold) == (0, b'', b'')
     finally:
         world.close()
 
 
+def incremental_warning_events(ycxx):
+    from diagnostics import Editor, terminal
+
+    syntax = ('-fsyntax-only',)
+    object_file = ('-c', '-o', 'tiny.o')
+    labels = {'executed': '● executed', 'reused': '○ reused', 'cutoff': '◐ cutoff',
+              'verified': '✓ verified', 'durable': '◇ durable'}
+    for kind, outcome, build_flags, fails in (('TuFront', 'reused', object_file, False),
+                                              ('TuFront', 'reused', object_file, True),
+                                              ('Build', 'reused', syntax, True),
+                                              ('TuFront', 'cutoff', syntax, False),
+                                              ('TuFront', 'cutoff', syntax, True),
+                                              ('TuFront', 'verified', syntax, False),
+                                              ('TuFront', 'verified', syntax, True),
+                                              ('TuFront', 'durable', object_file, False),
+                                              ('TuFront', 'durable', object_file, True),
+                                              ('Build', 'durable', syntax, False),
+                                              ('Build', 'durable', syntax, True)):
+        parent_outcome = outcome if build_flags == syntax else 'executed'
+        for surface in ('json', 'stream', 'interactive'):
+            # Use a fresh daemon for each surface. A second object request reuses Build
+            # and would no longer reach the cached frontend event.
+            world = Env(ycxx)
+            try:
+                unit = world.scope / 'tiny.cpp'
+                source = 'constexpr float tiny = 0x1p-150f;\n'
+                if fails:
+                    source += 'static_assert(false);\n'
+                unit.write_text(source)
+                flags = ('-fcompat=gcc', '-ffreestanding', unit.name)
+                args = (*flags, *build_flags)
+                status, out, plain = world.cxx((*flags, *syntax), world.scope, world.daemon)
+                assert status == int(fails) and not out and b'rounds to zero' in plain, plain
+                if outcome == 'cutoff':
+                    unit.write_text(source + '\n')
+                elif outcome == 'verified':
+                    other = world.scope / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    control = ('-fcompat=gcc', '-ffreestanding', *syntax, other.name)
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                    other.write_text('int unrelated = 2;\n')
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                elif outcome == 'durable':
+                    other = world.scope.resolve() / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    editor = Editor(world, world.scope)
+                    try:
+                        editor.open(other, 'int unrelated = 2;\n')
+                        assert editor.diagnostics(other, 1, 'unrelated editor revision') == []
+                    finally:
+                        assert editor.finish() == 0
+                if surface == 'json':
+                    status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, world.daemon)
+                    records = [json.loads(line) for line in stream.splitlines()]
+                    [event] = [r for r in records if r.get('kind') == kind and r.get('outcome') == outcome]
+                    [final] = [r for r in records if 'exit_status' in r]
+                    assert status == final['exit_status'] == int(fails) and not out, records
+                    assert bool(event.get('error_here')) == fails, event
+                    assert 'rounds to zero' in event['warnings'], event
+                    errors = event.get('errors', '')
+                    assert ('static assertion failed' in errors) == fails and ': warning:' not in errors, event
+                    assert event['warnings'] + errors == final['diagnostics'] == plain.decode(), final
+                    if kind == 'TuFront':
+                        [build] = [r for r in records if r.get('kind') == 'Build']
+                        assert build['outcome'] == parent_outcome and not build.get('error_here'), build
+                        assert build['warnings'] == event['warnings'] and build.get('errors', '') == errors, build
+                elif surface == 'stream':
+                    status, stream = terminal(world, ('--trace-engine=stream', *args))
+                    rows = stream.decode().splitlines()
+                    [colored] = [row for row, plain_row in zip(rows, plain_lines(rows), strict=True)
+                                 if kind + '(tiny.cpp' in plain_row and outcome in plain_row]
+                    assert status == int(fails) and '\x1b[1;33m (warnings)\x1b[0m' in colored, colored
+                    assert ('\x1b[1;97;41m ← error here\x1b[0m' in colored) == fails, colored
+                    if kind == 'TuFront':
+                        [summary] = [row for row, plain_row in zip(rows, plain_lines(rows), strict=True)
+                                     if 'Build(tiny.cpp' in plain_row and parent_outcome in plain_row]
+                        assert '\x1b[1;33m (warnings)\x1b[0m' in summary and 'error here' not in summary, summary
+                else:
+                    trace = Tui(ycxx, world.scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                                command=['cxx', '--trace-engine=interactive', *args])
+
+                    def selected(output, event_kind, event_outcome):
+                        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                        rows = [row.strip() for row in plain_lines(pane)]
+                        return (event_kind in rows and event_outcome in rows and 'warnings' in rows
+                                and any('rounds to zero' in row and '\x1b[1;33m' in row for row in pane)
+                                and any('^~~~~~~~~' in row and '\x1b[1;33m' in row for row in pane)
+                                and any('help:' in row and '\x1b[1;32m' in row for row in pane)
+                                and any('static assertion failed' in row and '\x1b[1;31m' in row for row in pane) == fails)
+
+                    try:
+                        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                        if kind == 'TuFront':
+                            assert trace.read_until(lambda out: selected(out, 'Build', labels[parent_outcome]),
+                                                    timeout=15), plain_lines(trace.last_frame())
+                        if fails:
+                            trace.send(b'x')
+                        elif kind == 'TuFront':
+                            rows = plain_lines([row.partition('│')[0] for row in Tui.frame_of(trace.out)])
+                            build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
+                            front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
+                            assert front > build
+                            trace.send(b'\x1b[B' * (front - build))
+                        assert trace.read_until(lambda out: selected(out, kind, labels[outcome]),
+                                                timeout=15), plain_lines(trace.last_frame())
+                    finally:
+                        trace.send(b'q')
+                        status, cooked = trace.wait()
+                        os.close(trace.fd)
+                    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(fails) and cooked, (status, cooked)
+            finally:
+                world.close()
+
+
 def main(ycxx):
     compiler_warning_events(ycxx)
     resident_failure_summary(ycxx)
+    incremental_warning_events(ycxx)
     required_daemon_failure_pane(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
