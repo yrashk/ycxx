@@ -123,11 +123,11 @@ text = "Cross-compile C++26 to `.wasm` inside the Linux VM with ycxx's native We
 
 [[group.step]]
 title = "Compile and animate on a browser canvas"
-text = "Compile `wasm/life_canvas.cpp` to `~/browser/life.wasm` and launch it straight from the VM with `wasm-run`. Click cells on the canvas to drop gliders, or click **Save snapshot to VM** to write a PPM frame and state summary back into `~/browser/`."
+text = "Compile `wasm/life_canvas.cpp` to `~/browser/life.wasm` and launch it straight from the VM with `wasm-run`. It saves an initial PPM frame and state summary back into `~/browser/`; click cells on the canvas to drop gliders and click **Save snapshot to VM** to capture the updated state."
 commands = [
   { cmd = "cd ~/samples && ycxx cxx --target=wasm32-unknown-unknown -nostdlib -Wl,--no-entry -Wl,--export-dynamic wasm/life_canvas.cpp -o ~/browser/life.wasm", needs = "image" },
   { cmd = "wasm-run ~/browser/life.wasm", needs = "image" },
-  { cmd = "ls -lh ~/browser && cat ~/browser/life-state.txt", needs = "image" },
+  { cmd = "ls -lh ~/browser/ && cat ~/browser/life-state.txt", needs = "image" },
 ]
 
 [[group.step]]
@@ -145,7 +145,7 @@ text = "Use `browser-download` to save any `.wasm` (or `wasm64`) binary to your 
 commands = [
   { cmd = "cd ~/samples && ycxx cxx --target=wasm64-unknown-unknown -nostdlib -Wl,--no-entry -Wl,--export-dynamic wasm/transform.cpp -o ~/browser/transform64.wasm && ls -lh ~/browser/transform64.wasm", needs = "image" },
   { cmd = "browser-download ~/browser/transform.wasm", needs = "image" },
-  { cmd = "browser-upload && ls -la ~/browser", needs = "image" },
+  { cmd = "browser-upload && ls -la ~/browser/", needs = "image" },
 ]
 
 [[group]]
