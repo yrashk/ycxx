@@ -971,6 +971,18 @@ struct Ops {
       vals.push_back(m.reg(f, v));
       types.push_back(m.type_of(f, v));
     }
+    // The thunk returns the comparison itself. Its producer's SSA operands are still
+    // in this frame, so observing them needs no second evaluation.
+    if (auto* comparison = m.config_.failed_integer_comparison;
+        comparison && m.frames_.size() == 1 && vals.size() == 1 && vals.front() == Value::integer(0)) {
+      const auto result = f.fn->value(ops[1]);
+      const N producer{result.def};
+      if (!result.param && f.fn->node(producer).op == ir::Op::icmp) {
+        const Value left = m.operand(f, producer, 0), right = m.operand(f, producer, 1);
+        *comparison = FailedIntegerComparison{ir::Pred(imms(f, producer)[0]),
+            m.type_of(f, f.fn->operands_of(producer)[0]), {left.bits, left.hi}, {right.bits, right.hi}};
+      }
+    }
     if (const auto init = f.initializing_dynamic_subobject) {
       auto& object = m.objects_[init->ref];
       if (init->bits != 0) {

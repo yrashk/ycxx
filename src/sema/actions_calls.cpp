@@ -281,6 +281,18 @@ auto Sema::immediate_invocation(Ex call) -> Ex {
       ++diagnosed_constant_calls;
     } else {
       const auto location = diagnostic_location(call.begin);
+      if (const auto outer = as<ast::Call>(call);
+          v.runtime_argument_call && outer && outer->function != EntityId::none) {
+        const auto& runtime = *v.runtime_argument_call;
+        const auto required = arg(w_->entities.rec(outer->function).name);
+        engine::Diagnostic diagnostic{runtime.range.first, diag_id(Diag::immediate_runtime_argument),
+            {arg(w_->entities.rec(runtime.function).name)}, runtime.range};
+        diagnostic.notes.push_back({engine::DiagnosticRange{location, call.width()},
+                                    diag_id(Diag::immediate_runtime_argument_context), {required}});
+        diagnostic.notes.push_back({{}, diag_id(Diag::immediate_runtime_argument_help), {required}, true});
+        emit_diagnostic(std::move(diagnostic));
+        return {NodeId::none, call.begin, call.end};
+      }
       engine::Diagnostic diagnostic{location, diag_id(Diag::not_constant), {arg(v.reason)}};
       if (call.end > call.begin) diagnostic.range = engine::DiagnosticRange{location, call.end - call.begin};
       if (v.failure_location && *v.failure_location != location)

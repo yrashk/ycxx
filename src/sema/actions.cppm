@@ -479,7 +479,7 @@ inline constexpr u8 deferred_decay_copy = 8;  // a decay-copy still needs functi
 inline constexpr u8 type_dependent = 16;  // the producer proved dependence even without a structural type
 inline constexpr u8 dependent_integral_arithmetic = 32;  // integral arithmetic depending on value parameters
 inline constexpr u8 structural_projection = 64;  // a class parameter field in a member alias argument
-static_assert((ast::Conditional::unchecked_class_copy &
+static_assert(((ast::Conditional::unchecked_class_copy | ast::Binary::rewritten_three_way) &
                (dependent | immediate_address | unrepresented_value | deferred_decay_copy | type_dependent |
                 dependent_integral_arithmetic | structural_projection)) == 0);
 }
@@ -784,12 +784,17 @@ public:
   std::function<std::optional<ConstId>(Ex)> constant_of;
   // What constant evaluation answers for an immediate invocation ([expr.const]): its value, none
   // for a void call, or why it is not a constant expression. Set by the parser too.
+  struct RuntimeArgumentCall {
+    EntityId function;
+    engine::DiagnosticRange range;
+  };
   struct Evaluation {
     std::optional<ConstId> value;
     u64 reason = reason_unsupported;
     bool constant = false;
     bool function_instantiation_failure = false;
     std::optional<engine::Loc> failure_location = std::nullopt;
+    std::optional<RuntimeArgumentCall> runtime_argument_call = std::nullopt;
   };
   std::function<Evaluation(Ex)> evaluate_immediate;
 
@@ -6069,7 +6074,8 @@ public:
         const auto failure = q_->constraint_failure(candidate.constraint);
         if (!failure.empty()) {
           diagnostic.notes.append_range(failure);
-          requirement = failure.back().id != diag_id(Diag::constraint_false);
+          const auto cause = failure.back().id;
+          requirement = cause != diag_id(Diag::constraint_false) && cause != diag_id(Diag::constraint_false_integer_comparison);
         }
       }
     }
