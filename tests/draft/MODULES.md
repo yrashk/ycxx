@@ -25,7 +25,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
 | 5 | #2844 phase-four module placement | Purview and private fragment boundaries as consumed by later rules. |
 | 6 | #2844 global fragment and attachment | Compare global declarations from plain TUs and textual includes against module declarations. |
-| 7 | #2844 mixed-object C++ linkage probe | Test all attachment exceptions for friends, linkage specifications, namespace definitions, aliases and global replacement functions. |
+| 7 | #2844 mixed-object C++ linkage probe, #3437 namespace redeclarations, #2896 qualified-friend probe | Keep attachment separate from name linkage and language linkage. Both pinned peers reject qualified and unqualified definitions attached to a named module that would redeclare a global-fragment namespace member, including the inherited C and internal-linkage cases. An explicit linkage specification preserves global attachment. The qualified-friend probe passes with pinned Clang and diagnoses an attachment conflict with pinned GCC. Verify the friend case when the native class projection is available. |
 | 8 | `module.unit-2` passed in cold and resident native runs with #2893 and #2897 together and with both pinned peers. `module.import-2` passed on #2892. | Verify on main after the import, variable projection and startup changes land. |
 
 ### [module.interface]
@@ -38,7 +38,7 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 4 | `module.interface-1` | Preserve all required rejecting locations and valid nearby constructs. |
 | 5 | `module.interface-2`, `module.interface-3`, `daemon.module_using_declarations` on #2893, `unit.named_module_interface` on #3023 | Native and both pinned peers load supported namespace-scope aliases through an exported using-declaration. Conflicting alias types diagnose at their uses. The staged #2894 branch also exports an alias to a class with module linkage. The ordered `module.interface-3` passes cold and resident and with both pinned peers. The staged #2893 branch projects global allocation and deallocation overloads, with a resident edit control and mixed ABI checks. The staged #3023 fix accepts export of an external concept from a global-fragment header and diagnoses an anonymous-namespace concept. Both pinned peers agree and import the positive case. Other scope rebinding cases remain in #2893. |
 | 6 | `module.interface-4`, `daemon.module_reachable_classes` on #2894 | All three compilers accept the same-name typedef re-export and reject the class re-export. The native test requires the module-linkage diagnostic, including in cold and resident builds. The rest of the implicit export and namespace redeclaration rules remain. |
-| 7 | `module.interface-5`, `basic.link-2`, `daemon.module_using_declarations` on #2893 | The ordered linkage case checks an exported global-fragment using-declaration and three conflicting redeclarations. Native cold and resident runs and both pinned peers pass. TU-local exposure remains. |
+| 7 | `module.interface-5`, `basic.link-2`, `daemon.module_using_declarations` on #2893, #3372 | The ordered linkage case checks an exported global-fragment using-declaration and three conflicting redeclarations. Native cold and resident runs and both pinned peers pass. Track TU-local exposure and the conflicting annotation in `module.interface-5` under #3372. |
 | 8 | `module.interface-6` | Test exports inherited from namespace and linkage wrappers, including legal and illegal using declarations. |
 
 ### [module.import]
@@ -83,9 +83,9 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 | 3 | #2894 nested-specialization probe | Both pinned peers find the later declaration when a nested specialization performs dependent lookup. Both also accept the direct-template control and reject a call that spells the function in the importer. Verify the pinned instantiation points independently of those peer results. |
 | 4 | #2894 defaulted-comparison probe | The implicit comparison in the peer case instantiates a field's hidden friend, which makes the dependent call. Verify the context contribution in native cold and resident builds. |
 | 5 | #319 | Test ordinary point of instantiation with positive and negative lookup. |
-| 6 | #319 | Test points inherited from constant evaluation when instantiating a construct. |
+| 6 | #3091 pinned GCC probes | Test points inherited from constant evaluation when instantiating a construct. Native coverage depends on #324. The pinned Clang probe depends on reflection availability. |
 | 7 | #319 | Test current point in a non-instantiation context. |
-| 8 | #319 | Test excluded points with portable negative controls. |
+| 8 | #3091 pinned GCC probes | Test excluded points with portable negative controls. Native coverage depends on #324. |
 | 9 | `module.context-1`, #2854 | Require f(0). Document the optional reachability used by g(0) and the peers. |
 
 ### [module.reach]
@@ -136,7 +136,8 @@ This audit is maintained in [#2864](https://github.com/yrashk/ycxx/issues/2864).
 
 | Requirements | Coverage to verify |
 | --- | --- |
-| [basic.lookup], [temp.point], [temp.dep.candidate] | Compare ordinary lookup and ADL before and after import. Test context-sensitive instantiations, re-exports and declarations whose types are reachable while their names stay hidden. |
+| [basic.lookup], [temp.point], [temp.dep.candidate] | The eight-unit `temp.dep.candidate-4` harness in #3100 distinguishes a declaration from a textual global-fragment header from the header-unit case. Pinned Clang accepts the textual-header consumer. Pinned GCC reaches the required rejection there, then also rejects the header-unit consumer. Verify native reachability against the pinned expectation on #3086, #2894 and #320. |
+| [basic.link]/13–19 | #3372 covers TU-local exposure in interfaces and partitions, cross-unit references and the header-unit exception. The ordinary non-exported inline exposure control is accepted silently by the earlier staged native compiler in source and detached-interface builds. Pinned GCC rejects it during interface emission. Pinned Clang emits the interface with an exposure warning. Check spec diagnostics and cold and resident agreement after linkage edits. |
 | [basic.link], [basic.def.odr], [dcl.link], Itanium C++ ABI | #2898 verified source header-storage symbol ownership on Linux x86-64, Linux arm64 and Darwin arm64, and tested mixed Linux x86-64 objects with both pinned peers in their compatibility modes. The staged #2893 checks cover class attachment, ambiguity and module prefix substitutions for three target triples. All twelve Linux x86-64 mixed opaque-class links with the pinned peers ran, across three native modes and both link directions. Clang rejects an inferred type when both same-spelling module classes are imported. That compatibility gap remains in #2894. Another twelve Linux x86-64 mixed links verify a plain complete class returned by value through a bridge that ordinarily imports its definition. #2896 adds 24 mixed Linux x86-64 links across two partition import orders, checking the class-parameter symbol on all three target triples. Extend entity matching and module ownership coverage to persisted artifacts and textual includes. Preserve the no-diagnostic-required treatment of the applicable ODR examples. |
 | [basic.start.dynamic] | `daemon.module_initialization` in #2897 checks dependency order, repeated paths, equivalent cold and resident behavior after a provider edit, and separate object links. #2937 covers a named initializer reached through direct and nested header units, including the observed Clang link-order difference. Both paths have mixed-object Linux x86-64 coverage with the pinned peers. Persistent interface tests remain. Module tests for thread storage depend on #292. |
 | [std.modules]/1–3, /6 | Verify native builds of the pinned libycxx interfaces. Pinned GCC and Clang ran Linux smoke tests for `std` and `std.compat`, including the latter's global C names and the absence of macro imports. #2960 verified the pinned `<new>` and `std::launder` prerequisite, and #2939 verified the pinned calendar delegation. Both passed in all three native modes, cold and resident. #2995, #3003, #3017, #3026 and #3037 clear reduced execution prerequisites in all three native modes. The allocation-operator projection in #2893 passes cold, resident and mixed-object controls. #3041 enables syntax checking the pinned `<chrono>` in all three native modes. #3049, #3042 and #3048 clear the pack-indexed destructor, boolean atomic and constrained return errors from the pinned `<execution>` probe. The combined textual probe still reports 41 errors per mode and the spec `std.cppm` syntax check reports 1,142. #2899 tracks the remaining compiler prerequisites, header and export coverage, and native interface builds. [#320](https://github.com/yrashk/ycxx/issues/320#issuecomment-7459806502) |
@@ -156,6 +157,12 @@ in the global fragment (2783), and preprocessing and header import changes
   prior declaration, and the attachment requirement for cross-unit entity
   matching under [basic.link]/8. Keep the C language linkage rule and the
   status of CWG 3220 in view when testing corresponding declarations.
+- CWG 2990 reverses the CWG 2921 exception for exporting redeclarations with
+  an explicit linkage specification. Both pinned peers accept the reduced
+  `extern "C++"` case in #3437. Spec mode follows [module.interface]/6 at the pin.
+- CWG 2541 is NAD at the pin and supplies no defect resolution. CWG 2480 and
+  2988 are unresolved. The qualified-enumerator reachability and dependent-lambda
+  concept results are in [#2864](https://github.com/yrashk/ycxx/issues/2864#issuecomment-7504311130).
 - CWG 3126 makes a header name a token in phase 7. Check that the reconstructed
   header name reaches the phase-7 import grammar in #2898.
 - CWG 2684 affects deferred dynamic initialization of non-block thread-local
