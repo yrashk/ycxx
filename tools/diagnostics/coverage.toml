@@ -61,9 +61,6 @@ reviewed = [
     "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
     "src/pipeline/policy_registry.cppm:535:9 policy-declaration",
     "src/pipeline/policies.cppm:1805:30 policy-finding",
-    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
-    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
-    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
 ]
 
 [[route]]
@@ -6341,6 +6338,7 @@ commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
     "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
     "fixed_definition + before + invocation + '\\n' + after",
     "            openmp_ignored_suffix_diagnostics(env)",
@@ -6367,7 +6365,7 @@ assertions = [
 surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
-name = "openmp.ignored_suffix.taskyield_macro"
+name = "openmp.ignored_suffix.taskyield_object_macro"
 anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use"]
 
 [[route.verification]]
@@ -6375,6 +6373,7 @@ commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
     "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
     "fixed_definition + before + invocation + '\\n' + after",
     "            openmp_ignored_suffix_diagnostics(env)",
@@ -6401,7 +6400,7 @@ assertions = [
 surfaces = ["terminal", "json", "lsp", "interactive"]
 
 [[route]]
-name = "openmp.ignored_suffix.assume_macro"
+name = "openmp.ignored_suffix.assume_object_macro"
 anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use"]
 
 [[route.verification]]
@@ -6409,6 +6408,7 @@ commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
     "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
     "fixed_definition + before + invocation + '\\n' + after",
     "            openmp_ignored_suffix_diagnostics(env)",
