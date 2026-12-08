@@ -3256,29 +3256,28 @@ def openmp_ignored_suffix_diagnostics(env):
             assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
             assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == warning, styled
 
-            if name == 'flush':
-                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(38, 340),
-                           command=['cxx', '--trace-engine=interactive', *promoted])
+            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(38, 340),
+                       command=['cxx', '--trace-engine=interactive', *promoted])
 
-                def selected_ignored_suffix(output):
-                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-                    rows = [row.strip() for row in plain_lines(pane)]
-                    exact_span = any(excerpt == f'2 | {directive}' and marker == f'| {" " * column}{caret}'
-                                     and '\x1b[1;31m' in styled_marker
-                                     for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
-                    return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
-                            and exact_span
-                            and any(repair in row and '\x1b[1;32m' in row for row in pane))
+            def selected_ignored_suffix(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                exact_span = any(excerpt == f'2 | {directive}' and marker == f'| {" " * column}{caret}'
+                                 and '\x1b[1;31m' in styled_marker
+                                 for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
+                return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and exact_span
+                        and any(repair in row and '\x1b[1;32m' in row for row in pane))
 
-                try:
-                    assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
-                    view.send(b'x')
-                    assert view.read_until(selected_ignored_suffix, timeout=15), plain_lines(view.last_frame())
-                finally:
-                    view.send(b'q')
-                    state, cooked = view.wait()
-                    os.close(view.fd)
-                assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+            try:
+                assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected_ignored_suffix, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                state, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
 
             def verify_editor_range(version, line, start):
                 notification = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
