@@ -534,7 +534,7 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
 
     def plan_has_failed(output):
         tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
-        return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))
+        return any('ProjectPlan(app)' in row and ('failed' in row or cause in row) for row in plain_lines(tree))
 
     def shows_rejection(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
