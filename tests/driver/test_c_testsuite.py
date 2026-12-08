@@ -141,7 +141,10 @@ class CTestsuite(unittest.TestCase):
         controls = (
             ('ycxx', 'compile', "ycxx: error: unsupported option '-std=c23'"),
             ('gcc', 'compile', "cc1: error: unrecognized command-line option '-std=c23'"),
-            ('clang', 'link', 'clang: error: linker command failed with exit code 1'),
+            ('clang', 'link', "clang: error: unknown argument: '-unsupported-link-option'"),
+            ('clang', 'link', "ld.lld: error: unknown argument: '--unsupported-link-option'"),
+            ('gcc', 'link', "gcc: fatal error: cannot execute 'ld': No such file or directory"),
+            ('gcc', 'link', "collect2: fatal error: cannot find 'ld'"),
             ('gcc', 'compile', 'fixture.c:1:1: internal compiler error: assertion'),
         )
         for name, phase, stderr in controls:
@@ -157,6 +160,25 @@ class CTestsuite(unittest.TestCase):
                 row = result['cases'][0]['compilers']['ycxx']
                 statuses = {'compile': 0, 'link': 1} if phase == 'link' else {'compile': 1}
                 self.assertEqual(row['exit_status'], statuses)
+
+    def test_linker_diagnostics_keep_link_failure_evidence(self):
+        self.add('00002')
+        controls = (
+            ('gcc', "/usr/bin/ld: case.o: undefined reference to `missing'\n"
+                    'collect2: error: ld returned 1 exit status'),
+            ('clang', 'ld.lld: error: undefined symbol: missing\n'
+                      'clang: error: linker command failed with exit code 1 (use -v to see invocation)'),
+            ('clang', 'ld.lld: error: invalid linker script: case.ld'),
+        )
+        for name, stderr in controls:
+            compiler = StubCompiler()
+            compiler.name = name
+            stages = [Run(0, '', '', 0), Run(1, '', stderr, 0)]
+            with self.subTest(compiler=name):
+                with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                    result = self.run_cases(compiler)
+                self.assertEqual(result['totals']['ycxx'], {'link-fail': 1})
+                self.assertEqual(result['evidence_totals']['ycxx'], {'link-fail': 1})
 
 
 if __name__ == '__main__':
