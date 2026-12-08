@@ -267,7 +267,11 @@ std::vector<std::uint8_t> write_object(const object& o) {
         case reloc_kind::x86_64_rex_gotpcrelx:
         case reloc_kind::prel32:
         case reloc_kind::prel64:
-          contract_assert(false && "an ELF relocation in an arm64 Mach-O object");
+        case reloc_kind::wasm_memory_addr_i32:
+        case reloc_kind::wasm_memory_addr_i64:
+        case reloc_kind::wasm_table_index_i32:
+        case reloc_kind::wasm_table_index_i64:
+          contract_assert(false && "a non-Mach-O relocation in an arm64 Mach-O object");
           std::unreachable();
       }
     }

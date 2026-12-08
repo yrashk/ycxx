@@ -42,15 +42,15 @@ export using ir::none;
 // `i128`; `legalize` (legalize.cppm) expands the operations on it that the target lacks.
 export enum class Type : std::uint8_t { state, i1, i8, i16, i32, i64, i128, ptr, f32, f64, f80, f128 };
 
-export constexpr std::uint32_t bits(Type t) {
+export constexpr std::uint32_t bits(Type t, std::uint32_t pointer_bytes = 8) {
   switch (t) {
     case Type::i1: return 1;
     case Type::i8: return 8;
     case Type::i16: return 16;
     case Type::i32:
     case Type::f32: return 32;
+    case Type::ptr: return pointer_bytes * 8;
     case Type::i64:
-    case Type::ptr:
     case Type::f64: return 64;
     case Type::f80: return 80;
     case Type::f128: return 128;
@@ -59,7 +59,10 @@ export constexpr std::uint32_t bits(Type t) {
   }
   return 0;
 }
-export constexpr std::uint32_t bytes(Type t) { return t == Type::i1 ? 1 : t == Type::f80 ? 16 : bits(t) / 8; }
+export constexpr std::uint32_t bytes(Type t, std::uint32_t pointer_bytes = 8) {
+  return t == Type::i1 ? 1 : t == Type::f80 ? 16 : bits(t, pointer_bytes) / 8;
+}
+export constexpr Type ptr_int(std::uint32_t pointer_bytes) { return pointer_bytes == 4 ? Type::i32 : Type::i64; }
 export constexpr bool is_float(Type t) { return t == Type::f32 || t == Type::f64 || t == Type::f80 || t == Type::f128; }
 export constexpr bool is_int(Type t) { return t != Type::state && t != Type::ptr && !is_float(t); }
 export constexpr std::optional<Type> int_of_bits(std::uint64_t n) {
@@ -194,9 +197,10 @@ export enum class Op : std::uint16_t {
   atomic_rmw [[=state({S, V, V}, {S, V}).imms({rmw, order}).accepts({volatile_})]],
   atomic_cmpxchg [[=state({S, V, V, V}, {S, V, V}).imms({order, order}).accepts({volatile_})]],
   fence [[=state({S}, {S}).imms({order})]],
-  // Calls. The first u32 is a mask of the arguments that are signed: an argument narrower than
-  // the slot the calling convention gives it is extended to it, sign-extended where its bit is
-  // set. The second is how many of the last arguments the callee's ellipsis matches (L1's). The
+  // Calls. The first mask immediate records the arguments that are signed (up to 64 L2 parameter
+  // positions on WebAssembly, where 128-bit scalars expand to two i64 words): an argument narrower
+  // than the slot the calling convention gives it is extended to it, sign-extended where its bit
+  // is set. The second is how many of the last arguments the callee's ellipsis matches (L1's). The
   // third is 1 + the index of the argument that is the address of an indirect result, which the
   // calling convention passes apart (AArch64: x8), 0 if none.
   // `variadic` preserves the callee's calling convention when the tail is empty.
@@ -241,6 +245,14 @@ export enum class Op : std::uint16_t {
   bitcast [[=pure({V}, {V})]],
   // Orders reads and writes through selection. Emits no instruction.
   compiler_memory_barrier [[=state({S}, {S})]],
+
+  // WebAssembly native linear-memory, bulk-memory, and IEEE-754 operations.
+  wasm_memory_size [[=state({S}, {S, V})]],
+  wasm_memory_grow [[=state({S, V}, {S, V})]],
+  wasm_memory_copy [[=state({S, V, V, V}, {S})]],
+  wasm_memory_fill [[=state({S, V, V, V}, {S})]],
+  wasm_fp_unary [[=pure({V}, {V}).imms({u32})]],
+  wasm_fp_copysign [[=pure({V, V}, {V})]],
   // The frame record the u32's count of frames above this function's (System V AMD64's RBP chain,
   // AAPCS64 §6.4.6's x29 chain), or the return address saved in it, as a ptr. Each function keeps
   // its frame record, so the chain is complete through ycxx's frames.
@@ -319,6 +331,11 @@ export struct Function {
   // 0 is a cleanup. The chains are distinct, and none is the lone cleanup `{0}`.
   std::vector<std::vector<std::int32_t>> handler_chains;
   std::vector<EntityId> type_table;  // the `type_info` objects the filters name
+  // The width of `Type::ptr` in bytes (4 on wasm32, 8 on 64-bit targets).
+  std::uint8_t pointer_bytes = 8;
+  // Sorted, deduplicated entities referenced as function addresses (`ir::Op::func_addr`), used on
+  // WebAssembly to emit table-index rather than linear-memory relocations. Empty on non-Wasm.
+  std::vector<EntityId> function_symbols;
   ir::OriginMap origins;  // node → the L1 nodes it came from
 
   bool operator==(const Function&) const = default;
@@ -357,6 +374,8 @@ export struct Function {
   }
   NodeId terminator(BlockId b) const { return NodeId(block(b).node0 + block(b).nnodes - 1); }
 };
+
+export constexpr Type ptr_int(const Function& f) { return ptr_int(f.pointer_bytes); }
 
 // Appends blocks and nodes in order: a block's nodes are emitted before the next block starts.
 // Successor arguments may name values not yet defined only through `set_arg`.
@@ -417,7 +436,9 @@ export class Builder {
   void set_arg(std::uint32_t succ_index, std::uint32_t i, ValueId v) {
     f_.operands[f_.succs[succ_index].arg0 + i] = v;
   }
+  void set_target(std::uint32_t succ_index, BlockId target) { f_.succs[succ_index].target = target; }
   const Function& peek() const { return f_; }
+  void set_pointer_bytes(std::uint8_t n) { f_.pointer_bytes = n; }
 
   Function finish(std::vector<Type> results) {
     f_.results = std::move(results);
@@ -483,6 +504,8 @@ constexpr bool atomic_word(Type t) { return t == Type::i8 || t == Type::i16 || t
 }  // namespace
 
 std::expected<void, std::string> verify(const Function& f) {
+  if (f.pointer_bytes != 4 && f.pointer_bytes != 8)
+    return std::unexpected(std::format("pointer_bytes must be 4 or 8, got {}", f.pointer_bytes));
   if (f.blocks.empty()) return std::unexpected(std::string("a function needs an entry block"));
   std::optional<NodeId> invoke;
   struct Unwinding {
@@ -587,13 +610,16 @@ std::expected<void, std::string> verify(const Function& f) {
           if (r != Type::i64 || t(0) != Type::i64 || t(1) != Type::i64) return at("multiplies two i64");
           break;
         case Op::ptradd:
-          if (r != Type::ptr || t(0) != Type::ptr || t(1) != Type::i64) return at("adds an i64 to a ptr");
+          if (const Type pi = ptr_int(f); r != Type::ptr || t(0) != Type::ptr || t(1) != pi)
+            return at(std::format("adds an {} to a ptr", name_of(pi)));
           break;
         case Op::ptr2int:
-          if (r != Type::i64 || t(0) != Type::ptr) return at("converts a ptr to i64");
+          if (const Type pi = ptr_int(f); r != pi || t(0) != Type::ptr)
+            return at(std::format("converts a ptr to {}", name_of(pi)));
           break;
         case Op::int2ptr:
-          if (r != Type::ptr || t(0) != Type::i64) return at("converts an i64 to ptr");
+          if (const Type pi = ptr_int(f); r != Type::ptr || t(0) != pi)
+            return at(std::format("converts an {} to ptr", name_of(pi)));
           break;
         case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
@@ -662,6 +688,14 @@ std::expected<void, std::string> verify(const Function& f) {
             if (t(i) != f.results[i - 1]) return at("returns a value of the wrong type");
           break;
         }
+        case Op::wasm_memory_copy:
+          if (t(1) != Type::ptr || t(2) != Type::ptr || t(3) != ptr_int(f))
+            return at(std::format("takes dst ptr, src ptr, and {} length", name_of(ptr_int(f))));
+          break;
+        case Op::wasm_memory_fill:
+          if (t(1) != Type::ptr || t(2) != Type::i32 || t(3) != ptr_int(f))
+            return at(std::format("takes dst ptr, i32 value, and {} length", name_of(ptr_int(f))));
+          break;
         default: break;
       }
       for (std::uint32_t i = 0; i < nd.nsucc; ++i) {
