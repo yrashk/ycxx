@@ -11,20 +11,26 @@ from project_build import traced_build
 from trace_tui import Tui, plain_lines
 
 
+REPORT_STYLES = {'ycxx:': ('31', 'error'), 'note:': ('36', 'note'), 'help:': ('32', 'help')}
+
+
 def check_selected(env, args, report, execution, owner, outcome):
     # Fit each report line in the detail pane, which starts at 60% of the terminal width.
     report_lines = report.splitlines()
     columns = 3 * (len(max(report_lines, key=len)) + 4)
-    colors = {'ycxx:': '31', 'note:': '36', 'help:': '32'}
-    expected = [rf'\x1b\[1;{colors[line.partition(" ")[0]]}m[^\x1b]*' + re.escape(line) for line in report_lines]
+    expected = [re.compile(rf'\x1b\[1;{REPORT_STYLES[line.partition(" ")[0]][0]}m[^\x1b]*' + re.escape(line))
+                for line in report_lines]
     ui = Tui(env.ycxx, env.scope, dict(execution, LC_ALL='C', TERM='xterm-256color'), size=(36, columns),
              command=['cxx', '--trace-engine=interactive', *args])
 
     def selected(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
         lines = [line.strip() for line in plain_lines(pane)]
-        return (owner in lines and outcome in lines
-                and all(any(re.search(pattern, row) for row in pane) for pattern in expected))
+        if owner not in lines or outcome not in lines:
+            return False
+        return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],
+                                                                   strict=True))
+                   for start in range(len(pane) - len(expected) + 1))
 
     try:
         assert ui.read_until(lambda out: b'the build has ended' in out, timeout=15)
@@ -65,9 +71,11 @@ def check_link_report(env, args, output, report):
     for execution in (cold, resident):
         assert env.cxx(args, env.scope, execution) == (1, b'', report.encode())
     status, colored = terminal(env, args, LC_ALL='C')
-    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
-    assert b'\x1b[1;32mhelp' in colored, colored
+    assert status == 1, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
+    for plain, styled in zip(report.splitlines(), colored.splitlines(), strict=True):
+        color, label = REPORT_STYLES[plain.partition(' ')[0]]
+        assert f'\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)
     check_selected(env, args, report, cold, 'Link', '● executed')
     check_selected(env, args, report, resident, 'Build', '○ reused')
     assert not (env.scope / output).exists()

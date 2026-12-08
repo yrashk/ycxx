@@ -727,12 +727,26 @@ std::string diagnostic_link_object(std::string_view name) {
 
 Message describe_link_error(link::error error, std::string_view output) {
   if (const auto& symbol = error.competing_definitions) {
+    const auto name = diagnostic_link_symbol(symbol->name, symbol->architecture);
+    auto first = diagnostic_link_object(symbol->first.object);
+    if (symbol->first.index == symbol->second.index) {
+      return {.offset = std::nullopt,
+              .text = std::format("duplicate symbol {}: one linked input defines this symbol twice", name),
+              .where = {},
+              .notes = {{std::format("both definitions are in {}", first)}},
+              .code = "link.duplicate_symbol",
+              .help = "Rebuild this object with exactly one definition of this symbol."};
+    }
+    auto second = diagnostic_link_object(symbol->second.object);
+    if (first == second) {
+      first += std::format(" (input #{})", symbol->first.index + 1);
+      second += std::format(" (input #{})", symbol->second.index + 1);
+    }
     return {.offset = std::nullopt,
-            .text = std::format("duplicate symbol {}: two linked inputs define this symbol",
-                                diagnostic_link_symbol(symbol->name, symbol->architecture)),
+            .text = std::format("duplicate symbol {}: two linked inputs define this symbol", name),
             .where = {},
-            .notes = {{std::format("the first definition is in {}", diagnostic_link_object(symbol->first_object))},
-                      {std::format("the second definition is in {}", diagnostic_link_object(symbol->second_object))}},
+            .notes = {{std::format("the first definition is in {}", first)},
+                      {std::format("the second definition is in {}", second)}},
             .code = "link.duplicate_symbol",
             .help = "Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are "
                     "needed, give them distinct names or internal linkage where appropriate."};

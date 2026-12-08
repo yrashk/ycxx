@@ -69,10 +69,16 @@ struct undefined_symbol {
   bool operator==(const undefined_symbol&) const = default;
 };
 
+struct definition_input {
+  std::string object;
+  std::uint32_t index;
+  bool operator==(const definition_input&) const = default;
+};
+
 struct duplicate_symbol {
   std::string name;
-  std::string first_object;
-  std::string second_object;
+  definition_input first;
+  definition_input second;
   obj::target architecture;
   bool operator==(const duplicate_symbol&) const = default;
 };
