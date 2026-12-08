@@ -5458,7 +5458,7 @@ anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
 inapplicable = { lsp = "The source editor does not select a project build root." }
 
 [[route.verification]]
-commit = "28dc809d5c90aebac968d123d846b20af407379a"
+commit = "440802e825f4a1f87f5b7d8b2eb51f912d655cc9"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''    check_project_root_kind(ycxx)''',
@@ -5469,6 +5469,8 @@ assertions = [
     ''''end_line': line, 'end_column': column + len(kind)}, plan''',
     '''assert events[-1]['diagnostics'] == [expected], events[-1]''',
     '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview''',
+    '''and marker.partition('|')[2].rstrip() == ' ' * column + caret''',
+    '''and caret + '\x1b[0m' in styled_marker and '\x1b[1;31m' in styled_marker''',
     '''assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())''',
     '''assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app''',
 ]
