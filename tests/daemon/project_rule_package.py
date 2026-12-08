@@ -507,16 +507,20 @@ def check_malformed_package(ycxx, scope, env, executable):
     check_program(executable, 41)
 
 
-def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, *, related=()):
+def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, *, related=(), inspect=True,
+                          related_caret=None):
     built = run_client(ycxx, scope, env, 'build', 'app')
     assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
-    shown = run_client(ycxx, scope, env, 'show', 'app')
-    assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
-    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
-    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+    if inspect:
+        shown = run_client(ycxx, scope, env, 'show', 'app')
+        assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+        shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+        assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
 
     note_color = re.compile(r'\x1b\[1;36m[^\x1b]*note(?:: [^\x1b]*)?\x1b\[0m')
     caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')
+    if related_caret is not None:
+        caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*' + re.escape(related_caret) + r'\x1b\[0m')
 
     def shows_related_excerpts(styled, margin=''):
         rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled)]
@@ -526,6 +530,8 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
 
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
     for command in (['build', 'app'], ['show', 'app']):
+        if command[0] == 'show' and not inspect:
+            continue
         terminal = Tui(str(ycxx), scope, terminal_env, command=command)
         try:
             status, cooked = terminal.wait()
@@ -543,6 +549,8 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
 
     def plan_has_failed(output):
         tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        if not inspect and any('ProjectPlan(app)' in row and cause in row for row in plain_lines(tree)):
+            return True
         return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))
 
     def shows_rejection(output):
@@ -696,19 +704,34 @@ def check_package(ycxx, scope, env, compiler):
     settings.write_text('invalid-plan\n', encoding='utf-8')
     definition = scope / 'build.ycxx'
     definition.write_bytes(manifest.replace('\n', '\r \n', 1).encode('utf-8'))
+    field_cause = "unknown field 'ouptuts' for wire.generator"
+    field_note = 'the rule emitted the unknown field here'
+    field_help = "change the rule to emit 'outputs' instead of 'ouptuts'"
+    generated = generator_plan(17).replace('outputs =', 'ouptuts =').splitlines()
+    [(line, source)] = [(i, text) for i, text in enumerate(generated, 1) if 'ouptuts =' in text]
+    related = (f'<generated rule output>:{line}:5: note: {field_note}', f'  {line} | {source}', '    |     ^~~~~~~')
     try:
         summary, events = traced_build(ycxx, scope, env, 'invalid emitted field', succeeds=False)
+        [event] = [entry for entry in events if entry.get('kind') == 'ProjectPlan']
+        [report] = summary['diagnostics']
+        assert report == event['errors'] and event['outcome'] == 'failed', event
+        assert report.startswith(f"build.ycxx:3:1: error: output from rule package '{PACKAGE}/rules': {field_cause}\n"), report
+        assert '\n'.join(related) + '\n' in report and report.endswith(f'help: {field_help}\n'), report
+        invocation = 'wire.generator "wire"'
+        assert f'  3 | {invocation} {{\n    | ^{"~" * (len(invocation) - 1)}\n' in report, report
+        assert event['span'] == {'file': 'build.ycxx', 'line': 3, 'column': 1,
+                                 'end_line': 3, 'end_column': len(invocation) + 1}, event
+        cached, replay = traced_build(ycxx, scope, env, 'cached invalid emitted field', succeeds=False)
+        assert cached['diagnostics'] == [report] and not event_keys(replay, 'RuleWorker'), replay
+        check_expansion_views(ycxx, scope, env, report, field_cause, field_note, field_help, related=(related,))
+        preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+        assert preview.returncode == 1 and not preview.stdout and preview.stderr == report, preview
+        assert executable.read_bytes() == before_failure, 'an invalid expansion replaced the last successful output'
     finally:
         definition.write_text(manifest, encoding='utf-8')
-    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
-    assert "build.ycxx:3:1: error: unknown field 'ouptuts' for wire.generator" in event['errors'], event
-    assert 'wire.generator "wire" {' in event['errors'], event
-    assert 'this field was emitted by the rule invoked here' in event['errors'], event
-    assert event['span'] == {'file': 'build.ycxx', 'line': 3, 'column': 1,
-                             'end_line': 3, 'end_column': 1}, event
-    assert 'did you mean' not in event['errors'], event
-    assert event['errors'] in summary['diagnostics'], summary
-    assert executable.read_bytes() == before_failure, 'an invalid expansion replaced the last successful output'
+    settings.write_text('11\n', encoding='utf-8')
+    traced_build(ycxx, scope, env, 'repair the emitted field')
+    check_program(executable, 11)
 
     for setting, _, cause, help_line in COLLECTION_FAILURES:
         settings.write_text(setting + '\n', encoding='utf-8')

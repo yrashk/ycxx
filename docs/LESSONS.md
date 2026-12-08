@@ -3396,6 +3396,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   byte offset describes its request and cannot locate the user's input. Use the written field
   range in the manifest snapshot to point at the first invalid byte (#3433).
 
+- **An emitted field has its own source range.** Keep the range alongside the rule's
+  expansion when remapping the lowered declaration to its workspace invocation. Use both
+  locations when the target's schema rejects the field, including witness planning (#3432).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
