@@ -58,8 +58,8 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
   if (known && known->erroneous) return std::nullopt;  // its definition's errors say it
   // Its definition is required ([temp.inst]/8): emitted, and what it requires with it.
   if (demand_definition) {
-    const bool written_demand = !unevaluated || types().has_placeholder(types().rec(*st).inner);
-    demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, written_demand ? call : std::nullopt});
+    if (unevaluated && !types().has_placeholder(types().rec(*st).inner)) call.reset();
+    demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, call});
   }
   GenericBinding binding{template_args, current_function};
   FunctionTypeDeduction t = q_->generic_instance(spec, known, binding);

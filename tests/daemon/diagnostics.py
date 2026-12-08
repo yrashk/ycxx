@@ -1286,7 +1286,8 @@ def generic_lambda_return_instantiation_path(env):
 
     def selected(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return (any(cause.decode() in row and '\x1b[1;31m' in row for row in pane)
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause.decode() in row and '\x1b[1;31m' in row for row in pane)
                 and all(any(site.decode() in row and '\x1b[1;36m' in row for row in pane) for site in sites))
 
     try:
@@ -1305,6 +1306,16 @@ def generic_lambda_return_instantiation_path(env):
     unit.write_text('template<class T> auto late(T);\nint run() { return late(0); }\n')
     status, _, report = env.cxx(args, scope, env.cold)
     assert status == 1 and b"'late' is used before its return type is deduced" in report, report
+
+    unit.write_text('struct Device {};\n'
+                    'auto read = [](auto x) -> int { return x.missing(); };\n'
+                    'using Result = decltype(read(Device{}));\n'
+                    'int run() { return read(Device{}); }\n')
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert (status, stdout, report) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, report
+    assert report.count(b': error:') == 1 and report.count(b'required here') == 1, report
+    assert b"no member named 'missing' in 'Device'" in report and b'generic-lambda.cpp:4:20: note:' in report, report
+    assert b'generic-lambda.cpp:3:' not in report, report
 
 
 def failed_return_instantiation_paths(env):
