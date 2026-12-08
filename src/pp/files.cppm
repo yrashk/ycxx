@@ -207,6 +207,15 @@ struct Config {
   std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
+  // The including translation unit selects the standard for every file it reads.
+  lex::SourceStandard standard = lex::SourceStandard::cxx26;
+
+  // Keep requested options in the source identity. These proposals rewrite C++ input only.
+  constexpr ycxx::proposals::Set source_proposals() const {
+    if (lex::source_language(standard) == lex::SourceLanguage::cxx) return proposals;
+    return {};
+  }
+
   ast::CallTriviality calls() const {
     if (call_triviality) return *call_triviality;
     if (compatibility == ast::Compatibility::gcc) return ast::CallTriviality::gcc;
@@ -241,6 +250,7 @@ struct Config {
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     if (openmp) h.uint(u8(11));
     if (!threadsafe_statics && target->threads) h.uint(u8(12));
+    if (standard != lex::SourceStandard::cxx26) h.uint(u8(13)).uint(std::to_underlying(standard));
     return h.finish();
   }
 };
