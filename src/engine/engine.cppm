@@ -420,6 +420,7 @@ struct TraceEvent {
   std::int64_t peak_bytes = 0;
   std::int64_t retained_bytes = 0;
   SourceSpan span;  // where in the source the cell is, when its kind can say (#638)
+  std::string warnings{};  // unpromoted diagnostics enabled for this request
 };
 
 // Receives a request's events, on any worker, concurrently. A frame reports before it publishes,
@@ -437,6 +438,7 @@ public:
   // A request's trace may display a warning as an error. Its category comes from the
   // diagnostic producer and does not affect the cached value.
   virtual bool promotes_warning(std::uint32_t) const noexcept { return false; }
+  virtual bool shows_warning(std::uint32_t) const noexcept { return false; }
   // A frame began its run (#939): the event `event` will report when it ends, with its id, parent,
   // kind, key, cell and start, and the worker it started on; `end` is `start`, and the rest is
   // left out. Called on the frame's worker, before the frame does any work.
@@ -467,6 +469,10 @@ concept ErrorsInValue = requires(const typename Q::Value& v) {
 template <class Q>
 concept PolicyErrorsInValue = requires(const typename Q::Value& v, const Tracer& tracer) {
   { Q::errors(v, tracer) } -> std::convertible_to<std::string>;
+};
+template <class Q>
+concept WarningsInValue = requires(const typename Q::Value& v, const Tracer& tracer) {
+  { Q::warnings(v, tracer) } -> std::convertible_to<std::string>;
 };
 // A kind whose cells correspond to source says where (#638): `static SourceSpan trace_span(const
 // Db&, const Key&)`. It runs only for a tracer, and reads other cells' values with `Db::peek`,
@@ -876,6 +882,7 @@ struct KindTableBase {
   virtual std::string show(std::uint32_t slot) = 0;
   virtual SourceSpan span(const Db& db, std::uint32_t slot) = 0;
   virtual std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags, const Tracer& tracer) = 0;
+  virtual std::string warnings(std::uint32_t slot, const Tracer& tracer) = 0;
   std::string_view name;
   Fp128 seed;
   Counters counters;
@@ -944,6 +951,12 @@ struct KindTable final : KindTableBase {
     }
     if constexpr (ErrorsInDiagnostics<Q>) out += Q::diagnostic_errors(diags);
     return out;
+  }
+  std::string warnings(std::uint32_t slot, const Tracer& tracer) override {
+    if constexpr (WarningsInValue<Q>) {
+      if (const auto& value = slots[slot].value) return Q::warnings(*value, tracer);
+    }
+    return {};
   }
   // Set at quiescence, called by any worker (daemon design §5.1).
   [[no_unique_address]] std::conditional_t<InputKind<Q>, std::function<provided<Value>(const Key&)>, std::monostate> provider;
@@ -2815,6 +2828,7 @@ void Db::trace(Tracer* t, const Frame* by, CellId c, Outcome o, const Span* span
     if (settled) {
       if (t->values()) ev.value = table.show(e.slot);
       ev.errors = table.errors(e.slot, e.diags, *t);
+      ev.warnings = table.warnings(e.slot, *t);
     }
   } catch (...) {
     ev.key = "?";  // a describer that throws loses its text, never the event
