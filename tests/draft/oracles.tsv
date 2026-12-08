@@ -177,8 +177,6 @@ class.copy.ctor-5	9bf1072eb3ab4237	clang	0
 class.copy.ctor-5	9bf1072eb3ab4237	gcc	0	
 class.copy.elision-1	1da61eef575701fe	clang	1	26: constexpr variable 'b' must be initialized by a constant expression
 class.copy.elision-1	1da61eef575701fe	gcc	1	26: 'A{((void*)(& loc))}' is not a constant expression
-class.copy.elision-2	2e967e9ae7a7db11	clang	1	30: no matching constructor for initialization of 'Weird' ;; 38: non-const lvalue reference to type 'int' cannot bind to a temporary of type 'int'
-class.copy.elision-2	2e967e9ae7a7db11	gcc	1	30: cannot bind non-const lvalue reference of type 'Weird&' to an rvalue of type 'Weird' ;; 38: cannot bind non-const lvalue reference of type 'int&' to an rvalue of type 'int'
 class.ctor.general-1	5a1dd94be78998a3	clang	0	
 class.ctor.general-1	5a1dd94be78998a3	gcc	0	
 class.derived.general-1	c58f38a02ac288f0	clang	0	

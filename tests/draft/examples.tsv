@@ -567,7 +567,7 @@ class.cdtor-3	class.cdtor	3	source/classes.tex:6145	accept
 class.cdtor-4	class.cdtor	4	source/classes.tex:6189	accept	
 class.cdtor-5	class.cdtor	6	source/classes.tex:6271	accept	
 class.copy.elision-1	class.copy.elision	2	source/classes.tex:6384	reject	
-class.copy.elision-2	class.copy.elision	3	source/classes.tex:6429	reject	
+class.copy.elision-2	class.copy.elision	3	source/classes.tex:6429	reject	Allow the unrelated-context const copy required by [except.throw]/5, keep move selection observable with a deleted non-const copy, and check both deduced return types.
 class.copy.elision-3	class.copy.elision	4	source/classes.tex:6482	reject	Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y.
 class.compare.default-1	class.compare.default	1	source/classes.tex:6539	reject	
 class.compare.default-2	class.compare.default	4	source/classes.tex:6604	accept	
