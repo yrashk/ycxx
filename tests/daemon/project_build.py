@@ -746,13 +746,20 @@ def check_manifest_field_diagnostic(ycxx):
             [planned] = [item for item in events if item.get('kind') == 'ProjectPlan']
             assert planned['errors'] == suppressed and summary['diagnostics'] == [suppressed], (planned, summary)
             check_selected_without_suggestion(suppressed)
-            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
+            for spelling, printable, visible in (
+                (rb'bad\nkey', r'bad\u{a}key', r'"bad\nkey"'),
+                ('bad\u202ekey'.encode(), r'bad\u{202e}key', r'"bad\u{202e}key"'),
+            ):
                 manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
                 summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
                 [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
                 [report] = summary['diagnostics']
                 assert field['errors'] == report and report.startswith(
                     f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                caret = '^' + '~' * (len(visible) - 1)
+                assert report.splitlines()[1:] == [f'  2 |     {visible} = []', f'    |     {caret}'], report
+                assert field['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
+                                         'end_line': 2, 'end_column': 5 + len(spelling) + 2}, field
                 shown = run_client(ycxx, scope, env, 'show', 'app')
                 assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
                 shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
