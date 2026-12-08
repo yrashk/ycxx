@@ -127,9 +127,10 @@ DiagnosticFile* SourceLocations::source_file(std::uint16_t id) {
     if (!input) return nullptr;
     text = *input;
   }
-  const bool original = source_.config.proposals.empty();
+  const auto proposals = source_.config.source_proposals();
+  const bool original = proposals.empty();
   if (!original && name != "<built-in>")
-    text = pp::lowered_text(source_.config.proposals, pp::Files::normalize(name), std::move(text));
+    text = pp::lowered_text(proposals, pp::Files::normalize(name), std::move(text));
   return &files_.try_emplace(id, name, std::move(text), original && !name.starts_with('<')).first->second;
 }
 
