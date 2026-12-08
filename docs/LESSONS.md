@@ -2324,6 +2324,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Trace metadata can push a related span below a short test viewport.** Give a fixture that
+  checks both source excerpts room for the metadata and the full report. Keep the assertions
+  on the selected event and both colored underlines. Learned on #3472.
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
@@ -3392,6 +3396,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
+
+- **A project check can fail to configure before it ever inspects C++.** Place a bad
+  rule ID on the manifest key and a bad level on the value. Retain the catalog's
+  reason when a rule cannot be enabled. Compare the same report in inspection and
+  the selected planning trace. [#3443](https://github.com/yrashk/ycxx/issues/3443)
 
 - **A type conflict needs the earlier declaration that supplied its type.** A first
   declaration can omit an array's bound. Locate the earlier declaration that has
