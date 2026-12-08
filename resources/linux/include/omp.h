@@ -51,6 +51,11 @@ int omp_get_max_threads(void) __YCXX_OMP_NOTHROW;
 void omp_set_max_active_levels(int max_levels) __YCXX_OMP_NOTHROW;
 int omp_get_max_active_levels(void) __YCXX_OMP_NOTHROW;
 int omp_get_supported_active_levels(void) __YCXX_OMP_NOTHROW;
+#if defined(__YCXX_OPENMP_CLANG_COMPAT__)
+void omp_set_nested(int nested) __YCXX_OMP_NOTHROW __asm__("__ycxx_omp_set_nested_clang_v1");
+#elif defined(__YCXX_OPENMP_GCC_COMPAT__)
+void omp_set_nested(int nested) __YCXX_OMP_NOTHROW __asm__("__ycxx_omp_set_nested_gcc_v1");
+#endif
 int omp_get_thread_limit(void) __YCXX_OMP_NOTHROW;
 void omp_set_dynamic(int dynamic_threads) __YCXX_OMP_NOTHROW;
 int omp_get_dynamic(void) __YCXX_OMP_NOTHROW;
