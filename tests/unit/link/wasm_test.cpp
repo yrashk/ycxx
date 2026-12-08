@@ -393,13 +393,12 @@ void test_symbol_resolution() {
 
     lw::options forced;
     forced.no_entry = true;
-    forced.exports = {"run"};
-    forced.undefined = {"missing_fn"};
+    forced.exports = {"run", "missing_fn"};
     auto root = make_simple_fn_obj("root.o", "run", 0);
     const auto forced_failure = lw::link_with_diagnostics(std::array{caller, root}, forced);
     check(!forced_failure && forced_failure.error().missing_definition ==
               ycxx::link::undefined_symbol{"missing_fn", "", ycxx::obj::target::wasm32},
-          "an explicit undefined root does not cite a discarded caller");
+          "an explicit export of an undefined symbol does not cite a discarded caller");
 
     auto weak = make_caller_fn_obj("weak-ref.o", "weak_entry", "missing_fn", 1, binding_global, binding_weak | undefined);
     lw::options weak_only;
