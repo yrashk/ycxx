@@ -1610,6 +1610,9 @@ struct PolicyDeclarationsFor {
   }
 };
 
+inline constexpr char verified_effect_definition_guide[] =
+    "https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts";
+
 struct PolicyRegistryFor {
   using Key = PolicySources;
   using Value = PolicyRegistry;
@@ -1627,7 +1630,12 @@ struct PolicyRegistryFor {
 
     const auto translation_units = co_await cx.par_map<TuUnit>(
         units | std::views::transform([](ast::u32 unit) { return TuId{unit}; }));
-    std::map<PolicyOperation, bool> observers, checked_effects;
+    struct CheckedEffectDefinition {
+      bool supported;
+      std::optional<PolicyOrigin> inline_definition{};
+    };
+    std::map<PolicyOperation, bool> observers;
+    std::map<PolicyOperation, CheckedEffectDefinition> checked_effects;
     std::set<PolicyOperation> labeled_observers, labeled_effects;
     const auto add_definition = [](auto& definitions, PolicyOperation operation, bool supported) {
       const auto [it, fresh] = definitions.try_emplace(operation, supported);
@@ -1635,7 +1643,10 @@ struct PolicyRegistryFor {
     };
     for (std::size_t i = 0; i < translation_units.size(); ++i) {
       const auto& unit = translation_units[i].get();
+      std::set<EntityId> inline_functions;
       for (const auto& entity : unit.entities) {
+        if (entity.inline_function && registry.effects.contains(policy_operation(world, entity.id, units[i])))
+          inline_functions.insert(entity.id);
         if (entity.asm_label.empty()) continue;
         const auto operation = policy_operation(world, entity.id, units[i]);
         if (registry.ownership.effect(operation) == Effect::verified_observe) labeled_observers.insert(operation);
@@ -1648,8 +1659,28 @@ struct PolicyRegistryFor {
                                (operation.second || strong);
         if (registry.ownership.effect(operation) == Effect::verified_observe)
           add_definition(observers, operation, supported);
-        if (const auto effect = registry.effects.find(operation); effect != registry.effects.end() && !effect->second.trusted)
-          add_definition(checked_effects, operation, supported && !(def.decl.flags & sema::decl_flag::consteval_));
+        const auto effect = registry.effects.find(operation);
+        if (effect == registry.effects.end() || effect->second.trusted) continue;
+        const bool immediate = def.decl.flags & sema::decl_flag::consteval_;
+        const bool external_inline = !operation.second && !strong && def.body.tree != ast::NodeId::none &&
+                                     def.decl.contracts == ast::NodeId::none && !immediate &&
+                                     !(def.decl.flags & sema::decl_flag::constexpr_) &&
+                                     ((def.decl.flags & sema::decl_flag::inline_) || inline_functions.contains(def.entity));
+        const auto [definition, fresh] = checked_effects.try_emplace(operation,
+            CheckedEffectDefinition{supported && !immediate});
+        if (!fresh) {
+          definition->second.supported = false;
+          if (!external_inline) definition->second.inline_definition.reset();
+        } else if (external_inline) {
+          const auto& items = co_await cx.fetch<items::RegionItems>(pp::FileId{units[i]});
+          const auto item = std::ranges::find(items.items, world.ins.items.fp(def.item), &items::Item::id);
+          const auto spelling = world.ins.names.spelling(world.entities.rec(def.entity).name);
+          ast::u32 offset = 0;
+          if (item != items.items.end())
+            if (const auto name = std::ranges::find(item->names, spelling, &items::DeclName::name); name != item->names.end())
+              offset = name->offset;
+          definition->second.inline_definition = PolicyOrigin{units[i], {def.item, offset}};
+        }
       }
     }
     for (const auto& [operation, supported] : observers)
@@ -1663,7 +1694,18 @@ struct PolicyRegistryFor {
         const auto def = checked_effects.find(operation);
         if (def == checked_effects.end() && !operation.second) {
           registry.external_effect_declarations.insert(operation);
-        } else if (def == checked_effects.end() || !def->second) {
+        } else if (def != checked_effects.end() && def->second.inline_definition) {
+          const auto spelling = world.ins.names.spelling(world.entities.rec(operation.first).name);
+          registry.problems[origin.unit].push_back({
+              .origin = origin,
+              .message = std::format("cannot verify the effect contract for '{}' because its externally linked definition is inline", spelling),
+              .code = "policy.effect_definition",
+              .help = "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+                      "Remove any written 'inline' specifier",
+              .notes = {{"the inline definition is here", def->second.inline_definition}},
+              .documentation_url = verified_effect_definition_guide,
+          });
+        } else if (def == checked_effects.end() || !def->second.supported) {
           registry.problems[origin.unit].push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs"});
         }
       }
@@ -2634,6 +2676,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                       .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
+  const pp::FileId file{tu.n};
+  const pp::Source& source = cx.fetch<pp::SourceOf>(file);
+  const auto& world = *universe().world_for(*source.config.target);
   std::vector<PolicyProblem> problems;
   if (const auto it = registry.problems.find(tu.n); it != registry.problems.end()) problems = it->second;
   const bool missing_effects = key.effect_verification == EffectVerification::complete_sources &&
@@ -2641,14 +2686,18 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   if (missing_effects)
     for (const auto& operation : registry.external_effect_declarations) {
       const auto origin = registry.effect_origins.at(operation);
-      if (origin.unit == tu.n)
-        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs",
-                            "policy.effect_definition"});
+      if (origin.unit == tu.n) {
+        const auto spelling = world.ins.names.spelling(world.entities.rec(operation.first).name);
+        problems.push_back({
+            .origin = origin,
+            .message = std::format("cannot verify the effect contract for '{}' because the checked inputs have no supported definition", spelling),
+            .code = "policy.effect_definition",
+            .help = "if its definition is in another source file, include that file in the checked invocation",
+            .documentation_url = verified_effect_definition_guide,
+        });
+      }
     }
 
-  const pp::FileId file{tu.n};
-  const pp::Source& source = cx.fetch<pp::SourceOf>(file);
-  const auto& world = *universe().world_for(*source.config.target);
   const WorldId body_target = world_id(*source.config.target);
   std::vector<const FunctionDef*> definitions;
   std::vector<OwnershipBody> bodies;
