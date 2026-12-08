@@ -1683,6 +1683,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   complete-object call that evaluates a side effect and a written base initializer that leaves
   the virtual subobject to its most derived class. Learned on #2690.
 
+- **A displaced virtual primary can leave an empty slot in a complete table.** Its slot
+  still occupies a pointer-sized word, even without a target entity. Use the same slot
+  emission for complete and construction tables so a missing target writes zero without
+  a relocation. Check both paths with an automatic diamond object whose shared root has
+  a virtual destructor. Learned on #2492.
+
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
   lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`

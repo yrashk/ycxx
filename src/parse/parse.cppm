@@ -7011,8 +7011,8 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       return std::nullopt;
   }
   sema::DynamicClass out;
-  // Itanium §2.4 II.3: the primary base is the first nonvirtual dynamic base, a class with virtual
-  // bases included; a nearly empty virtual base is never primary here (#2492).
+  // Itanium §2.4 II.3: prefer the first nonvirtual dynamic base. The layout identifies
+  // a nearly empty virtual primary when there is no nonvirtual primary.
   for (u32 i = 0; i < rec.bases.size(); ++i) {
     const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
     if (!base) return std::nullopt;
