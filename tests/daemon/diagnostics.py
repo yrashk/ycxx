@@ -1808,7 +1808,7 @@ def explicit_template_argument(env):
                 and any("template 'cells' is declared here" in row and '\x1b[1;36m' in row for row in pane)
                 and any(repair in row and '\x1b[1;32m' in row for row in pane))
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 400),
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(46, 400),
                 command=['cxx', '--trace-engine=interactive', *flags])
     try:
         assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)

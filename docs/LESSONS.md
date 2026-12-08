@@ -3779,6 +3779,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A test launcher change can invalidate diagnostics proof markers.** The daemon supervisor
+  kept the original script and arguments, but CMake now resolves the Python command through
+  a variable.
+  - Do: compare the generated CTest commands, repin only the affected registration assertions,
+    and run the strict committed audit. Keep the fixture assertions and their reporting credit.
+  - Learned on #3579.
 - **Qualified definitions can fail to match an earlier declaration for one specific reason.** An
   exact function-type lookup folds return mismatches into failed name lookup.
   - Do: retain the earlier declaration only if every other type component matches. Keep an
