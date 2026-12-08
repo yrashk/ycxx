@@ -65,13 +65,12 @@ std::vector<sema::VcallEntry> Program::vcall_entries(const sema::ClassRec& rec, 
   return list;
 }
 
-bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass& out,
+bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass* out,
                             std::vector<engine::Diagnostic>* diags) {
   using sema::Subobject;
-  const auto& layout = *rec.vbase_layout;
   const auto record = [&](EntityId k) -> const sema::ClassRec* { return k == cls ? &rec : classes_.find(k); };
   const auto dynamic_of = [&](EntityId k) -> const sema::DynamicClass* {
-    if (k == cls) return &out;
+    if (k == cls) return out;
     const auto* r = record(k);
     return r && r->dynamic ? &*r->dynamic : nullptr;
   };
@@ -85,10 +84,27 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     if (!r || !r->vbase_layout || r->vbase_layout->vptr || r->vbase_layout->nonvirtual.empty()) return std::nullopt;
     return r->vbase_layout->nonvirtual.front();
   };
-  const auto vbases_of = [&](EntityId k) -> std::span<const EntityId> {
+  // The final-overrider rule also applies when the class has no supported ABI layout.
+  std::map<EntityId, std::vector<EntityId>> virtual_bases;
+  const auto vbases_of = [&](this auto&& self, EntityId k) -> std::span<const EntityId> {
     const auto* r = record(k);
-    return r && r->vbase_layout ? std::span<const EntityId>(r->vbase_layout->virtual_bases) : std::span<const EntityId>{};
+    if (!r) return {};
+    if (r->vbase_layout) return r->vbase_layout->virtual_bases;
+    auto [entry, fresh] = virtual_bases.try_emplace(k);
+    auto& bases = entry->second;
+    if (fresh) {
+      const auto add = [&](EntityId v) {
+        if (!std::ranges::contains(bases, v)) bases.push_back(v);
+      };
+      for (const auto& edge : r->bases) {
+        if (edge.virtual_) add(edge.cls);
+        for (EntityId v : self(edge.cls)) add(v);
+      }
+    }
+    return bases;
   };
+  const auto shared_bases = vbases_of(cls);
+  if (!out && shared_bases.empty()) return true;
   // Every subobject: the class's nonvirtual tree, then each virtual base's.
   struct Node {
     Subobject subobject;
@@ -110,7 +126,7 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     return true;
   };
   if (!tree({EntityId::none, {}}, cls)) return false;
-  for (EntityId v : layout.virtual_bases)
+  for (EntityId v : shared_bases)
     if (!tree({v, {}}, v)) return false;
   const auto class_of = [&](const Subobject& sub) {
     EntityId k = sub.root == EntityId::none ? cls : sub.root;
@@ -127,14 +143,14 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
   };
   // The declaration in class `k` that overrides a slot's function, if any ([class.virtual]/2).
   const auto own_destructor = [&](sema::VirtualSlotKind kind) {
-    const auto at = std::ranges::find(out.slots, kind, &sema::VirtualSlot::kind);
-    return at != out.slots.end() ? *at : sema::VirtualSlot{rec.destructor, kind, false};
+    const auto at = std::ranges::find(out->slots, kind, &sema::VirtualSlot::kind);
+    return at != out->slots.end() ? *at : sema::VirtualSlot{rec.destructor, kind, false};
   };
   const auto declared = [&](EntityId k, const sema::VirtualSlot& slot) -> std::optional<sema::VirtualSlot> {
     const auto* r = record(k);
     if (!r) return std::nullopt;
     for (const sema::MemberDeclRec& m : r->members)
-      if (m.is_virtual && !m.is_dtor && !m.is_consteval && same_virtual_signature(m.entity, slot.function))
+      if (m.is_virtual && !m.is_dtor && (!out || !m.is_consteval) && same_virtual_signature(m.entity, slot.function))
         return sema::VirtualSlot{m.entity, sema::VirtualSlotKind::function, m.is_pure};
     return std::nullopt;
   };
@@ -164,6 +180,17 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     }
     return std::nullopt;
   };
+  if (!out) {
+    // Only shared virtual subobjects can receive competing final overriders along different paths.
+    for (const Node& n : nodes) {
+      if (n.subobject.root == EntityId::none) continue;
+      for (const auto& m : record(n.cls)->members) {
+        if (m.is_virtual && !m.is_dtor &&
+            !final_overrider(n.subobject, {m.entity, sema::VirtualSlotKind::function, m.is_pure})) return false;
+      }
+    }
+    return true;
+  }
   // The vcall entry of a virtual base's class for a slot's function (§3.2.3).
   const auto vcall_index = [&](EntityId v, const sema::VirtualSlot& slot) -> std::optional<u32> {
     const auto* d = dynamic_of(v);
@@ -219,7 +246,7 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     }
     if (sub.root != EntityId::none && sub.path.empty())
       if (const auto* vd = dynamic_of(sub.root); vd && !vcall_overriders(sub, vd->vcalls, t.vcall_overriders)) return false;
-    out.group.push_back(std::move(t));
+    out->group.push_back(std::move(t));
     return true;
   };
   // §2.5.2: after a table, its subobject's dynamic nonvirtual bases' tables in declaration order,
@@ -237,11 +264,11 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     return true;
   };
   if (!nonvirtual_tables(Subobject{}, cls)) return false;
-  for (EntityId v : layout.virtual_bases) {
+  for (EntityId v : shared_bases) {
     if (!is_dynamic(v)) continue;
     if (!table({v, {}}, v) || !nonvirtual_tables({v, {}}, v)) return false;
   }
-  return vcall_overriders(Subobject{}, out.vcalls, out.vcall_overriders);
+  return vcall_overriders(Subobject{}, out->vcalls, out->vcall_overriders);
 }
 
 }  // namespace ycxx::parse

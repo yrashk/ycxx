@@ -669,14 +669,167 @@ def check_manifest_field_diagnostic(ycxx):
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
                                      'end_line': 2, 'end_column': 12}, event
 
+            for options in ((), ('--tree',), ('--format=html',)):
+                shown = run_client(ycxx, scope, env, 'show', 'app', *options)
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == expected, shown
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, output, report = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output, (status, output, report)
+            assert b'\x1b[1;31m^~~~~~~\x1b[0m' in report and b'\x1b[1;32mhelp\x1b[0m' in report, report
+            status, output, report = terminal_command(ycxx, scope, colored, 'show', 'app')
+            assert status == 1 and not output, (status, output, report)
+            assert all(style in report for style in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^~~~~~~\x1b[0m',
+                                                      b'\x1b[1;32mhelp\x1b[0m')), report
+            assert '\n'.join(plain_lines(report.decode().splitlines())) + '\n' == expected, report
+
+            trace = Tui(str(ycxx), scope, colored, size=(40, 270),
+                        command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected_manifest_field(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
+                        and any('\x1b[1;31m' in row and "unknown field 'soruces'" in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and "did you mean 'sources'?" in row for row in pane))
+
+            try:
+                assert trace.read_until(lambda out: any('ProjectPlan' in row and 'soruces' in row.partition('│')[0]
+                                                        for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                trace.send(b'x')
+                assert trace.read_until(selected_manifest_field, timeout=15), plain_lines(trace.last_frame())
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
+            status, output, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output and b'\x1b[1;31m^~~~~~~\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled
+            assert '\n'.join(plain_lines(styled.decode().splitlines())).startswith(
+                expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('), styled
+            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
+                manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
+                summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
+                [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
+                [report] = summary['diagnostics']
+                assert field['errors'] == report and report.startswith(
+                    f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                shown = run_client(ycxx, scope, env, 'show', 'app')
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+                status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')
+                assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled
+                assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--tree')
+            assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
+def check_invalid_manifest_field_encoding(ycxx):
+    with (tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-encoding-') as workspace,
+          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime):
+        scope = Path(workspace).resolve()
+        manifest = scope / 'build.ycxx'
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        env = env_for(runtime)
+        colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+        try:
+            for source, key in ((b'    "bad\\n\xff" = []', r'bad\u{a}\xff'),
+                                (b'    sources = [[{ "nested\xff" = [] }]]', r'nested\xff')):
+                manifest.write_bytes(b'cpp.executable "app" {\n' + source + b'\n}\n')
+                column = source.index(b'\xff') + 1
+                headline = f"build.ycxx:2:{column}: error: rule field name '{key}' contains invalid UTF-8"
+                repair = 'save the manifest as UTF-8 or replace the invalid byte in this field name'
+                excerpt = source.replace(b'\xff', b'?').decode()
+                expected = f'{headline}\n  2 | {excerpt}\n    | {" " * (column - 1)}^\nhelp: {repair}\n'
+
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown
+                summary, events = traced_build(ycxx, scope, env, 'invalid rule field encoding', succeeds=False)
+                [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+                assert plan['outcome'] == 'failed' and plan['errors'] == expected and summary['diagnostics'] == [expected], (plan, summary)
+                assert plan['span'] == {'file': 'build.ycxx', 'line': 2, 'column': column,
+                                        'end_line': 2, 'end_column': column + 1}, plan
+                assert not any(event.get('kind') == 'RuleWorker' for event in events), events
+
+                for command in ('build', 'show'):
+                    status, output, report = terminal_command(ycxx, scope, colored, command, 'app')
+                    assert status == 1 and not output, (status, output, report)
+                    assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
+                                                           b'\x1b[1;32mhelp\x1b[0m')), report
+                    visible = plain_lines(report.decode().splitlines())
+                    first = next(row for row in visible if ': error: ' in row or ': warning: ' in row)
+                    assert first == headline and expected.rstrip() in '\n'.join(visible), report
+
+                trace = Tui(str(ycxx), scope, colored, size=(40, 275),
+                            command=['build', 'app', '--trace-engine=interactive'])
+
+                def selected_encoding_error(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = [row.strip() for row in plain_lines(pane)]
+                    source_row, marker_row = [row.strip() for row in expected.splitlines()[1:3]]
+                    return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
+                            and any('\x1b[1;31m' in row and 'contains invalid UTF-8' in row for row in pane)
+                            and any(visible == source_row and marker == marker_row
+                                    and '\x1b[1;31m' in styled and '^\x1b[0m' in styled
+                                    for visible, marker, styled in zip(rows, rows[1:], pane[1:]))
+                            and any('\x1b[1;32m' in row and repair in row for row in pane))
+
+                try:
+                    assert trace.read_until(lambda out: any('ProjectPlan(app) failed' in row
+                                                            for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                    trace.send(b'x')
+                    assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            valid = b'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+            unused = b'cpp.library "unused" { "bad\xff" = [] }\n'
+            manifest.write_bytes(valid + unused)
+            column = unused.index(b'\xff') + 1
+            encoding_error = (f'build.ycxx:4:{column}: error: invalid UTF-8 in build definition\n'
+                              '  4 | cpp.library "unused" { "bad?" = [] }\n'
+                              f'    | {" " * (column - 1)}^\n'
+                              'help: save build.ycxx as UTF-8 before exporting the project inspection\n')
+            for format_ in ('json', 'html'):
+                shown = run_client(ycxx, scope, env, 'show', 'app', f'--format={format_}')
+                assert shown.returncode == 1 and not shown.stdout, shown
+                error = json.loads(shown.stderr)['error'] if format_ == 'json' else shown.stderr
+                assert error == encoding_error, shown
+            raw = subprocess.run([ycxx, 'show', 'app', '--format=source'], cwd=scope, env=env,
+                                 capture_output=True, timeout=20)
+            assert raw.returncode == 0 and raw.stdout == valid + unused and not raw.stderr, raw
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            manifest.write_bytes(valid)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
+            repaired = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert repaired.returncode == 0 and json.loads(repaired.stdout)['definition'] == valid.decode(), repaired
+            (scope / 'saved.json').write_text(repaired.stdout, encoding='utf-8')
+            manifest.write_bytes(valid + unused)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
+            compared = run_client(ycxx, scope, env, 'show', 'app', '--format=json', '--against', 'saved.json')
+            assert compared.returncode == 0 and json.loads(compared.stdout)['changes'] == [], compared
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
@@ -1085,6 +1238,277 @@ def check_cached_link_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_source_checks_and_policies(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-checks-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        root = Path(__file__).resolve().parents[2]
+        headers = scope / 'include' / 'ycxx'
+        headers.mkdir(parents=True)
+        shutil.copyfile(root / 'packages/ycxx-policies/include/ycxx/ownership.hpp', headers / 'ownership.hpp')
+        shutil.copyfile(root / 'examples/affine/permit.hpp', scope / 'permit.hpp')
+        body = '''\
+#include "permit.hpp"
+namespace device { int poll() { return 0; } }
+int use_permit(bool early) {
+    using namespace ycxx_affine;
+    while (early) { device::poll(); break; }
+    auto p = issue();
+    if (early) redeem(static_cast<Permit&&>(p));
+    redeem(static_cast<Permit&&>(p));
+    return 0;
+}
+'''
+        (scope / 'core.cc').write_text(body)
+        (scope / 'idle.cc').write_text('int unused() { return 0; }\n')
+        (scope / 'main.cc').write_text('''\
+namespace device { int poll(); }
+int use_permit(bool);
+int main() { return device::poll() + use_permit(false); }
+''')
+        manifest = scope / 'build.ycxx'
+        catalog = scope / 'checks.json'
+        catalog_data = {
+            'schemaVersion': 1,
+            'catalog': 'project',
+            'rules': [
+                {
+                    'id': 'poll-in-loop',
+                    'title': 'Keep poll outside loops',
+                    'message': 'Move poll outside the loop.',
+                    'check': {'kind': 'match', 'query': {'all': [
+                        {'callee': 'device::poll'}, {'ancestor': {'kind': 'while'}},
+                    ]}},
+                },
+                {
+                    'id': 'manual-rule',
+                    'title': 'Review devices',
+                    'coverageNote': 'Requires a source review.',
+                    'check': {'kind': 'unavailable', 'reason': 'manual-review'},
+                },
+                {
+                    'id': 'unsupported-rule',
+                    'title': 'Check remote calls',
+                    'coverageNote': 'Requires interprocedural analysis.',
+                    'check': {'kind': 'unavailable', 'reason': 'unsupported'},
+                },
+            ],
+        }
+
+        def configure(level, policies, rule='poll-in-loop'):
+            manifest.write_text(f'''\
+cpp.library "core" {{
+    sources = ["core.cc", "idle.cc"]
+    public_include_dirs = ["include"]
+    check_catalogs = ["checks.json"]
+    checks = {{ "project/{rule}" = "{level}" }}
+    policies = "{policies}"
+}}
+cpp.executable "app" {{
+    sources = ["main.cc"]
+    deps = ["core"]
+    policies = "off"
+}}
+''')
+
+        def build(label, succeeds=True):
+            report, _ = traced_build(ycxx, scope, env, label, succeeds=succeeds)
+            return '\n'.join(report['diagnostics'])
+
+        def check_configuration(label, written, cause, help_text, catalog_reason=None):
+            line, source = next((line, source) for line, source in enumerate(manifest.read_text().splitlines(), 1)
+                                if written in source)
+            column = source.index(written) + 1
+            summary, events = traced_build(ycxx, scope, env, label, succeeds=False)
+            [report] = summary['diagnostics']
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan' and event.get('error_here')]
+            assert plan['outcome'] == 'failed' and plan['errors'] == report, plan
+            assert plan['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                    'end_line': line, 'end_column': column + len(written)}, plan
+            assert report.startswith(f'build.ycxx:{line}:{column}: error: {cause}\n'), report
+            assert f'help: {help_text}\n' in report and '#run-source-checks-and-policies' in report, report
+            if catalog_reason:
+                token = f'"{catalog_reason}"'
+                row, excerpt = next((row, text) for row, text in enumerate(catalog.read_text().splitlines(), 1)
+                                    if f'"reason": {token}' in text)
+                start = excerpt.index(token)
+                note_caret = '^' + '~' * (len(token) - 1)
+                note = (f"checks.json:{row}:{start + 1}: note: the catalog marks this rule '{catalog_reason}'\n"
+                        f'  {row} | {excerpt}\n'
+                        f'  {" " * len(str(row))} | {" " * start}{note_caret}\n')
+                assert note in report, report
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, stdout, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not stdout, (status, stdout, styled)
+            caret = b'^' + b'~' * (len(written) - 1)
+            assert b'\x1b[1;31merror\x1b[0m' in styled and b'\x1b[1;31m' + caret + b'\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' in styled, styled
+            assert ('\n'.join(plain_lines(styled.decode().splitlines())) + '\n').startswith(report), styled
+            if catalog_reason:
+                assert b'\x1b[1;36mnote\x1b[0m' in styled, styled
+                assert b'\x1b[1;36m' + note_caret.encode() + b'\x1b[0m' in styled, styled
+
+            return report
+
+        def check_selected_configuration(cause, help_text, report):
+            view = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(39, 325),
+                       command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                text = ' '.join(' '.join(plain_lines(pane)).split())
+                return (' '.join(report.split()) in text
+                        and any('\x1b[1;31m' in row and cause in row for row in pane)
+                        and any('\x1b[1;36m' in row and 'manual-review' in row for row in pane)
+                        and any('\x1b[1;32m' in row and help_text in row for row in pane))
+
+            try:
+                assert view.read_until(lambda out: any('ProjectPlan(app)' in row and cause in row
+                                                       for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                status, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        executable = scope / '.ycxx/out/app'
+        spent = "affine resource 'p' may already have been consumed"
+        poll = 'Move poll outside the loop. [project/poll-in-loop]'
+        catalog.write_text(json.dumps(catalog_data))
+        try:
+            configure('off', 'off')
+            assert not build('checks disabled')
+            original = executable.read_bytes()
+
+            configure('warning', 'warning')
+            warnings = build('advisory catalog and policies')
+            assert f'core.cc:5:21: warning: {poll}' in warnings, warnings
+            assert f'warning: {spent}' in warnings, warnings
+            assert warnings.count(poll) == 1 and 'main.cc:' not in warnings, warnings
+            assert build('cached advisory diagnostics') == warnings
+            check_program(executable, 0)
+            (scope / 'core.cc').write_text('\n' + body)
+            moved, events = traced_build(ycxx, scope, env, 'moving a checked source range')
+            assert any(f'core.cc:6:21: warning: {poll}' in entry for entry in moved['diagnostics']), moved
+            rerun = {Path(event['span']['file']).name for event in events if event.get('kind') == 'CheckSourceUnit'
+                     and event.get('outcome') in ('executed', 'recomputed')}
+            assert rerun == {'core.cc'}, rerun
+            (scope / 'core.cc').write_text(body)
+
+            configure('error', 'warning')
+            failure = build('catalog blocks publication', succeeds=False)
+            assert f'error: {poll}' in failure and f'warning: {spent}' in failure, failure
+            assert executable.read_bytes() == original
+
+            configure('off', 'error')
+            failure = build('library requires checked policies', succeeds=False)
+            assert f'error: {spent}' in failure and poll not in failure, failure
+            assert executable.read_bytes() == original
+            (scope / 'core.cc').write_text(body.replace('    if (early) redeem(static_cast<Permit&&>(p));\n', ''))
+            assert not build('checked build after fixing policy violation')
+
+            configure('error', 'off')
+            callee = catalog_data['rules'][0]['check']['query']['all'][0]
+            callee['callee'] = 'device::other'
+            catalog.write_text(json.dumps(catalog_data))
+            assert not build('updated catalog allows build')
+            callee['callee'] = 'device::poll'
+            catalog.write_text(json.dumps(catalog_data))
+            assert poll in build('resident build rereads changed catalog', succeeds=False)
+            before_configuration_errors = executable.read_bytes()
+
+            configure('warning', 'off', rule='pol-in-loop')
+            check_configuration('misspelled check rule', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'", "did you mean 'project/poll-in-loop'?")
+            manifest.write_text(manifest.read_text().replace('    check_catalogs = ["checks.json"]\n', ''))
+            check_configuration('unloaded check catalog', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'",
+                                "load a catalog that declares this rule through 'check_catalogs'")
+
+            configure('warnng', 'off')
+            level_help = "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication"
+            check_configuration('invalid source check level', '"warnng"', "unknown check level 'warnng'", level_help)
+            manifest.write_text(manifest.read_text().replace('"warnng"', '[]'))
+            check_configuration('non-string source check level', '[]', 'the check level must be a string', level_help)
+            configure('off', 'errror')
+            check_configuration('invalid policy level', '"errror"', "unknown policy level 'errror'", level_help)
+            manifest.write_text(manifest.read_text().replace('"errror"', '[]'))
+            check_configuration('non-string policy level', '[]', 'the policy level must be a string', level_help)
+
+            catalog.write_text(json.dumps(catalog_data, indent=2) + '\n')
+            configure('error', 'off', rule='manual-rule')
+            manual_cause = "check rule 'project/manual-rule' requires manual review"
+            manual_help = "review this rule manually and set its level to 'off'"
+            manual = check_configuration('manual rule', '"project/manual-rule"', manual_cause, manual_help,
+                                         catalog_reason='manual-review')
+            check_selected_configuration(manual_cause, manual_help, manual)
+            configure('error', 'off', rule='unsupported-rule')
+            check_configuration('unsupported rule', '"project/unsupported-rule"',
+                                "check rule 'project/unsupported-rule' has no supported query",
+                                "set this rule to 'off' or choose a supported check", catalog_reason='unsupported')
+            assert executable.read_bytes() == before_configuration_errors
+            configure('off', 'off', rule='manual-rule')
+            assert not build('leave the manual rule disabled')
+            check_program(executable, 0)
+            configure('error', 'off')
+            callee['callee'] = 42
+            malformed = json.dumps(catalog_data, indent=2) + '\n'
+            catalog.write_text(malformed)
+            line, text = next((i, line) for i, line in enumerate(malformed.splitlines(), 1) if '"callee": 42' in line)
+            column = text.index('42') + 1
+            schema_error, events = traced_build(ycxx, scope, env, 'schema validation of a nested query', succeeds=False)
+            diagnostic = '\n'.join(schema_error['diagnostics'])
+            assert f'checks.json:{line}:{column}: error:' in diagnostic, diagnostic
+            assert '/rules/0/check/query/all/0/callee' in diagnostic and '^~' in diagnostic, diagnostic
+            [rejected] = [event for event in events if event.get('kind') == 'ProjectPlan'
+                          and event.get('outcome') == 'failed']
+            assert rejected['span'] == {'file': 'checks.json', 'line': line, 'column': column,
+                                        'end_line': line, 'end_column': column + 2}, rejected
+
+            callee['callee'] = 'device::poll'
+            catalog.write_text(json.dumps(catalog_data))
+            (scope / 'scanner.cc').write_text('''\
+namespace device { int poll() { return 0; } }
+int main() { while (true) { device::poll(); break; } return 0; }
+''')
+            (scope / 'main.cc').write_text('#include "config.h"\nint main() { return READY - 1; }\n')
+            script = 'set -e\n"$1"\nprintf "%s\\n" "#define READY 1" > "$2"\n'
+            host_project = f'''\
+cpp.host_executable "scanner" {{
+    sources = ["scanner.cc"]
+    check_catalogs = ["checks.json"]
+    checks = {{ "project/poll-in-loop" = "warning" }}
+}}
+generate "config" {{
+    tool = "/bin/sh"
+    args = ["-c", {json.dumps(script)}, "generator", input("scanner"), output("header")]
+    inputs = {{ scanner = artifact("scanner", "executable") }}
+    outputs = {{ header = "config.h" }}
+}}
+cpp.executable "app" {{
+    sources = ["main.cc"]
+    generated_headers = [artifact("config", "header")]
+}}
+'''
+            manifest.write_text(host_project)
+            host_warning = build('host tool check in warning mode')
+            assert 'scanner.cc:' in host_warning and f'warning: {poll}' in host_warning, host_warning
+            check_program(executable, 0)
+            host_output = executable.read_bytes()
+            manifest.write_text(host_project.replace('= "warning"', '= "error"'))
+            host_error = build('host tool check blocks its consumer', succeeds=False)
+            assert 'scanner.cc:' in host_error and f'error: {poll}' in host_error, host_error
+            assert executable.read_bytes() == host_output
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -1111,12 +1535,14 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_invalid_manifest_field_encoding(ycxx)
     check_blocked_build_directory(ycxx)
     check_publication_diagnostic(ycxx)
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
     check_cached_link_diagnostic(ycxx)
+    check_source_checks_and_policies(ycxx)
 
 
 if __name__ == '__main__':

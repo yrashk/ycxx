@@ -488,4 +488,5 @@ with tempfile.TemporaryDirectory() as directory:
 
     parameter = source("parameter_exit", "void unfinished(Transaction tx) { return; }\n", "transaction.hpp")
     stderr = run(parameter, "-fcheck-policies", "-fsyntax-only", error=unclosed.format("tx"))
-    assert "\nnote: linear resource 'tx' enters this function as a live parameter\n" in stderr, stderr
+    assert "parameter_exit.cpp:3:1: note: linear resource 'tx' enters this function as a live parameter\n" in stderr, stderr
+    assert "| void unfinished(Transaction tx) { return; }\n" in stderr, stderr

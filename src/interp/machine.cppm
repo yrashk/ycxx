@@ -55,6 +55,7 @@ struct ConstantRecordField {
   QualType type;
   u64 offset;
   bool mutable_;
+  u8 bit_width = 0;
 };
 
 struct ConstantRecordBase {

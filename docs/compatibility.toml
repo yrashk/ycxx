@@ -113,9 +113,9 @@ reference = "Itanium C++ ABI §1.1 and §2.4, #308"
 prior = "Used the modern trivial and standard-layout approximation on both targets."
 spec = "Use the ABI's C++03 POD rule for supported record layouts. An all-private or all-protected data layout allows reuse of base tail padding."
 gcc = "Same as spec."
-clang = "Use the C++03 rule on x86-64 Linux and the modern rule on arm64 Darwin. The private-base probe reserves the padding on Darwin."
-limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
-evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp"]
+clang = "Use the C++03 rule on x86-64 Linux and the C++11 POD-for-layout rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
+limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, non-default user constructors with defaulted default constructors, first-member-same-as-base, ancestor-hierarchy and multiple-base NSDM rules, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp", "tests/own/targets/wasm-pod-layout.accept.cpp"]
 
 [[divergence]]
 id = "class-tail-padding-ineligible-assignment"
@@ -137,10 +137,10 @@ reference = "[class.bit], Itanium C++ ABI §1.1 and §2.4"
 prior = "Limit named int and unsigned int bit-fields to the declared type's width."
 spec = "Allocate the written width with the alignment of the largest integral POD allocation unit that fits. The low bits of the declared type represent the value. Preserve the final aligned size in an otherwise POD base."
 gcc = "For a 128-bit wide field of type unsigned long long, GCC 16.2 uses 16-byte alignment and a 32-byte base on x86-64 Linux and arm64 Darwin. The derived tail begins at offset 32."
-clang = "Uses an 8-byte allocation unit on x86-64 Linux, giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
-limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on both targets. The warning controls are tracked separately."
+clang = "Uses an 8-byte allocation unit on x86-64 Linux and WebAssembly (wasm32, wasm64), giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
+limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on x86-64 Linux and arm64 Darwin; syntax-only checks cover wasm32 and wasm64. The warning controls are tracked separately."
 probe = 'struct Base { unsigned long long field : 128; char byte; }; struct Derived : Base { char last; };'
-evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6 x86-64 Linux and arm64 Darwin layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
+evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6/23.1.8 x86-64 Linux, arm64 Darwin, wasm32, and wasm64 layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
 
 [[divergence]]
 id = "over-width-bit-field-diagnostic"
@@ -606,13 +606,13 @@ status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
 prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
-spec = "Predefine _GNU_SOURCE as 1 for Linux targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc and libycxx need the macro."
+spec = "Predefine _GNU_SOURCE as 1 for Linux and WebAssembly targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the macro."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
-clang_observed = "Clang 23.1.5 with --target=x86_64-pc-linux-gnu or aarch64-linux-gnu defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
+clang_observed = "Clang 23.1 with --target=x86_64-pc-linux-gnu, aarch64-linux-gnu, wasm32-unknown-unknown, wasm32-wasip1, wasm64-unknown-unknown, or wasm64-wasip1 defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
 probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
-evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
 id = "gnu-named-variadic-macro"
@@ -3571,6 +3571,23 @@ probe = 'template <class C> int get(C c) { return int(c); } extern template stat
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
 
 [[divergence]]
+id = "explicit-instantiation-outer-array-bound"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/6, [basic.link], #315"
+spec = "Allow an omitted outer array bound in an explicit variable instantiation when the specialization has a known bound. Diagnose an unrelated written type."
+gcc = "Use the draft rule."
+gcc_observed = "GCC 16.2 accepts the omitted outer bound and also accepts the mismatched pointer declaration in the pinned example."
+clang = "Use the draft rule."
+clang_observed = "Clang 23.1.6 diagnoses the omitted outer bound and the mismatched pointer declaration."
+probe = """
+template<class T> T var = {};
+template int var<int[16]>[];
+template int* var<int>;
+"""
+evidence = ["tests/draft/temp/temp.explicit-2.reject.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
 id = "numeric-literal-operator-conflict"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3623,9 +3640,22 @@ spec = "Name the inheriting constructor `CI1 <base class type>`, for the class t
 gcc = "Same as spec."
 gcc_observed = "GCC 16.2 emits CI1 and CI2 and makes the base type and the template prefix candidates: `_ZN1DCI11BEPS0_i`, `_ZN1DCI11BIiEEPT_S2_PS0_`. It refuses to pass arguments to an inherited constructor's ellipsis ('sorry, unimplemented')."
 clang = "Make neither the base type nor the constructor template's prefix a candidate, but keep the candidates within the base type, such as its template-name and namespace: `_ZN1DCI11BEP1Bi`, `_ZN1DCI11BIiEEPT_S0_P1B`, `_ZN1XCI11WIiEIlEET_PS0_IiE`, `_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_`."
-clang_observed = "Clang 23 emits only CI2, which complete-object calls use, with the same encoding after the entry. It passes arguments to an inherited constructor's ellipsis."
-limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors, virtual bases and by-value class parameters (moved once more than GCC and Clang do) are #2690."
+clang_observed = "Clang 23 uses CI2 for complete-object calls in the nonvirtual probes, with the same encoding after the entry. The virtual-base probe emits CI1 and CI2. Clang passes arguments to an inherited constructor's ellipsis."
+limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors and by-value class parameters (moved once more than GCC and Clang do) are #2690."
 evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/through-bases.run.cpp", "tests/own/inherited-constructors/template-constructor.run.cpp"]
+
+[[divergence]]
+id = "inherited-virtual-constructor-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.inhctor.init]/1, Itanium C++ ABI §3.3.2, #2690"
+prior = "The inherited constructor of a virtual base could not be called."
+spec = "The most derived entry initializes the virtual base. Base-object entries that leave this initialization to the most derived entry omit evaluation of the inherited arguments and have no user parameters."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux skips the argument expression in a written base initializer when the virtual base has already been initialized."
+clang = "Evaluate the written inherited arguments for their effects when calling a base-object entry that leaves the virtual base to the most derived entry. The base-object entry takes no user parameters."
+clang_observed = "Clang 23 on x86-64 Linux evaluates the argument expression between construction of the virtual base and the other base subobjects, even though it omits the inherited constructor call."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/virtual-base-initialization.run.cpp", "tests/own/inherited-constructors/virtual-base-skipped-arguments.run.cpp", "tests/own/inherited-constructors/virtual-base-distinct-subobjects.reject.cpp"]
 
 [[divergence]]
 id = "qualified-friend-template-adl"
@@ -4416,3 +4446,59 @@ clang = "Select rank zero on a compound masked taskloop with a literal filter. C
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
 limits = "Literal filters and the supported hosted compound taskloops."
 evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
+
+[[case]]
+id = "openmp-stripe-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.9, https://www.openmp.org/spec-html/6.1/openmpse104.html, #2958"
+prior = "The hosted parser diagnosed stripe as unsupported."
+spec = "Group logical iterations by their offsets modulo the requested sizes. Traverse offsets and each offset's grid iterations in lexicographic order."
+gcc = "Execute the associated C++ statement without reshaping the iteration order."
+gcc_observed = "GCC 16.2 ignores both tested stripe forms and diagnoses the ignored pragmas when -Wunknown-pragmas is enabled."
+clang = "Use contiguous rectangular tiles for two sizes. Preserve the original iteration order for one size."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
+limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
+evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-fuse-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.4.8 and 17.5, https://www.openmp.org/spec-html/6.1/openmpse100.html, #2962"
+prior = "The hosted parser diagnosed fuse as unsupported."
+spec = "Interleave the selected depth-one loops in logical iteration order, omitting iterations after each input loop ends."
+gcc = "Execute the associated C++ compound in its source order."
+gcc_observed = "GCC 16.2 ignores both fuse forms and reports ignored pragmas with -Wunknown-pragmas."
+clang = "Interleave the selected depth-one loops as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
+limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
+evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-rectangular-flatten"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.4, https://www.openmp.org/spec-html/6.1/openmpse99.html, #2964"
+prior = "The hosted parser diagnosed flatten as unsupported."
+spec = "Flatten two rectangular loops in lexicographic order. A preceding partial unroll groups the logical flattened iterations."
+gcc = "Ignore standalone flatten and flatten immediately following a supported loop directive."
+gcc_observed = "GCC 16.2 ignores flatten in the four unchanged ARB cases and reports the ignored pragma with -Wunknown-pragmas."
+clang = "Use the native rectangular flatten semantics."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
+limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
+evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]
+
+[[case]]
+id = "openmp-nestable-lock-owner"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§35.3.2 and 35.5.2, https://www.openmp.org/spec-html/6.1/openmpsu243.html, #2967"
+prior = "The host runtime exported the simple lock API."
+spec = "Each initialized nestable lock is owned by a task. Reacquisition by that task returns the updated nesting count."
+gcc = "Use task ownership as in spec mode."
+gcc_observed = "GCC 16.2 returns zero when the child task on the owner's thread tests the lock. libgomp does not provide the hinted initialization symbol."
+clang = "An initializer compiled in this mode gives the nestable lock thread ownership."
+clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
+limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
+evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]

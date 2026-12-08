@@ -868,6 +868,12 @@ endif()
         failures, ycxx and Clang get the target's flags, GCC is no oracle, and a program needs an
         emulator to run."""
         self.assertEqual(toolchain.target_host('aarch64-unknown-linux-gnu'), 'linux-arm64')
+        self.assertEqual(toolchain.target_host('wasm32-unknown-unknown'), 'wasm32-unknown')
+        self.assertEqual(toolchain.target_host('wasm32-wasip1'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm32-wasi'), 'wasm32-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-unknown-unknown'), 'wasm64-unknown')
+        self.assertEqual(toolchain.target_host('wasm64-wasip1'), 'wasm64-wasip1')
+        self.assertEqual(toolchain.target_host('wasm64-wasi'), 'wasm64-wasip1')
         self.assertEqual(toolchain.target_host(None), toolchain.HOST)
         with self.assertRaises(ValueError):
             toolchain.target_host('riscv64-linux-gnu')
@@ -897,6 +903,37 @@ endif()
         self.assertIn('requires linux-x86_64', kinds.execute(t, ctx)[1])
         t.directives['REQUIRES'] = ['linux-arm64']  # then the compiler, which this one is not
         self.assertNotIn('requires', kinds.execute(t, ctx)[1])
+        # WebAssembly / WASI emulator normalization, freestanding run gate, and REQUIRES: wasm / wasi.
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm32-wasip1'),
+                         ('wasmtime', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime',), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('/usr/local/bin/wasmtime', '--dir=/tmp', '--'), 'wasm32-wasip1'),
+                         ('/usr/local/bin/wasmtime', '--dir=/tmp', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('wasmtime', '-W', 'memory64=y', '--dir=.'), 'wasm64-wasip1'),
+                         ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+        self.assertEqual(toolchain.normalize_emulator(('qemu-aarch64', '-L', '/sys'), 'linux-arm64'),
+                         ('qemu-aarch64', '-L', '/sys'))
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'YCXX_FEATURES': ''}):
+            d = Path(d)
+            (d / 'tests' / 'features').mkdir(parents=True)
+            (d / 'tests' / 'features' / 'ycxx.txt').write_text('syntax\nrun\n')
+            self.assertNotIn('run', toolchain.discover(d, 'wasm32-wasip1', '/wasi', ('wasmtime',))['ycxx'].why_lacking)
+            self.assertNotIn('run', toolchain.discover(d, 'wasm64-wasip1', None, ('wasmtime',))['ycxx'].why_lacking)
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm32-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+            self.assertIn('freestanding', toolchain.discover(d, 'wasm64-unknown-unknown', None, ('wasmtime',))['ycxx'].lacks('run'))
+        for host, req, ok in (
+            ('wasm32-wasip1', 'wasm', True), ('wasm32-wasip1', 'wasi', True),
+            ('wasm64-wasip1', 'wasm', True), ('wasm64-wasip1', 'wasi', True),
+            ('wasm32-unknown', 'wasm', True), ('wasm32-unknown', 'wasi', False),
+            ('linux-x86_64', 'wasm', False), ('linux-x86_64', 'wasi', False),
+        ):
+            wt = discover.Test('own/w.accept.cpp', Path('w.accept.cpp'), 'own', 'accept', {'REQUIRES': [req]})
+            if ok:
+                kinds.check_requirements(wt, host, lambda _: '')
+            else:
+                with self.assertRaises(kinds.Unsupported):
+                    kinds.check_requirements(wt, host, lambda _: '')
 
     def test_os_gates(self):
         """tools/check-os-gates (#659): every one-OS gate names its parity issue or design reason."""
@@ -1272,6 +1309,71 @@ class DiagnosticAudit(unittest.TestCase):
             self.assertEqual(audit(ledger, self.main), (one_anchor, [], 1, 1))
             ledger['reviewed'] = sorted(one_anchor)
             self.assertEqual(audit(ledger, self.main), (set(), [], 1, 1))
+
+    def test_supplemental_anchor_counts_and_needs_a_pinned_route(self):
+        audit = self.audit_tool['audit']
+        revision = 'c' * 40
+        baseline_anchor = 'src/pp/unit.cppm:1:1 catalog-use'
+        new_anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        pinned = f'{revision}:{new_anchor}'
+        snapshots = {self.commit: {baseline_anchor}, revision: {new_anchor}}
+        ledger = {'baseline': self.commit, 'supplemental': [{'revision': revision, 'anchors': [new_anchor]}]}
+        source = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
+        with (mock.patch.dict(audit.__globals__, {'inventory_anchors': snapshots.__getitem__}),
+              mock.patch('subprocess.check_output', side_effect=lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40),
+              mock.patch('subprocess.run', return_value=source) as git):
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor, pinned}, [], 2, 0))
+            self.assertEqual([call.args[0][-2:] for call in git.call_args_list],
+                             [[self.commit, revision], [revision, self.main]])
+            ledger['route'] = [{'name': 'example', 'anchors': [new_anchor], 'verification': [self.evidence],
+                                'inapplicable': dict.fromkeys(('lsp', 'json', 'interactive'), 'no channel')}]
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                audit(ledger, self.main)
+            ledger['route'][0]['anchors'] = [pinned]
+            ledger['reviewed'] = [pinned]
+            self.assertEqual(audit(ledger, self.main), ({baseline_anchor}, [], 2, 1))
+
+    def test_supplemental_anchors_require_known_coordinates_and_history(self):
+        candidates = self.audit_tool['candidate_anchors']
+        revision = 'c' * 40
+        anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
+        entry = {'revision': revision, 'anchors': [anchor]}
+        ledger = {'baseline': self.commit, 'supplemental': [entry]}
+        with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda rev: set() if rev == self.commit else {anchor}}),
+              mock.patch('subprocess.check_output') as object_lookup,
+              mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as git):
+            entry['revision'] = 'origin/main'
+            with self.assertRaisesRegex(ValueError, 'full commit ID'):
+                candidates(ledger, self.main)
+            entry['revision'] = self.commit
+            with self.assertRaisesRegex(ValueError, 'after the baseline'):
+                candidates(ledger, self.main)
+            entry['revision'] = revision
+            object_lookup.return_value = 'tag\n'
+            with self.assertRaisesRegex(ValueError, 'must name a commit object'):
+                candidates(ledger, self.main)
+            git.assert_not_called()
+            object_lookup.side_effect = lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40
+            git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
+            with self.assertRaisesRegex(ValueError, 'outside the audited history'):
+                candidates(ledger, self.main)
+            git.side_effect = None
+            entry['anchors'] = ['src/parse/openmp.cpp:4:8 catalog-use']
+            with self.assertRaisesRegex(ValueError, 'unknown inventory anchor'):
+                candidates(ledger, self.main)
+            entry['anchors'] = [anchor]
+            ledger['supplemental'].append(entry.copy())
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'][1]['revision'] = 'e' * 40
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'].pop()
+            with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda _: {anchor}}),
+                  self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor')):
+                candidates(ledger, self.main)
 
 
 if __name__ == '__main__':

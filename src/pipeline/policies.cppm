@@ -27,7 +27,7 @@ struct OwnershipBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
   QualType this_type{};  // a pointer type for nonstatic members
-  obj::target target;    // whose semantic world holds the body's records
+  WorldId target;        // whose semantic world holds the body's records
   bool defer_observers;
   bool operator==(const OwnershipBody&) const = default;
 };
@@ -1764,7 +1764,7 @@ struct BuildOwnershipFlow {
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& policy = co_await cx.fetch<OwnershipPolicyFor>(body.sources);
     const auto& records = co_await cx.fetch<OwnershipRecordsFor>({body.sources, body.tu});
-    co_return OwnershipFlowBuilder(*universe().world_for(source_target(body.target)), policy, records, body).build();
+    co_return OwnershipFlowBuilder(*universe().world_for(body.target), policy, records, body).build();
   }
 };
 
@@ -1773,14 +1773,14 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
-    co_return OwnershipAnalysis(*universe().world_for(source_target(body.target)), flow).run();
+    co_return OwnershipAnalysis(*universe().world_for(body.target), flow).run();
   }
 };
 
 struct EffectBody {
   ast::NodeId tree;
   ast::SeqId<ast::LocalRec> locals;
-  obj::target target;  // whose semantic world holds the body's records
+  WorldId target;  // whose semantic world holds the body's records
   bool operator==(const EffectBody&) const = default;
 };
 
@@ -1803,7 +1803,7 @@ struct EffectBudgetDetails {
 };
 
 struct EffectHandlerSite {
-  // The implementation argument in the handler's local declaration, relative to the body.
+  // An authored handler argument or use, relative to the checked body.
   ast::u32 offset;
   ast::u32 width;
 };
@@ -1815,18 +1815,36 @@ struct EffectCallContractDetails {
   std::optional<EffectHandlerSite> handler = std::nullopt;
 };
 
+struct EffectWrapperEvidence {
+  ast::Loc at;
+  ast::u32 width;
+  bool unexpected_operation = false;
+};
+
+struct EffectHandlerRestriction {
+  std::string_view help;
+  std::optional<EffectHandlerSite> binding = std::nullopt;
+  std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
+};
+
 struct EffectFinding {
   ast::u32 offset;
   std::string message;
   ast::u32 width = 1;
   std::optional<EffectBudgetDetails> budget = std::nullopt;
   std::optional<EffectCallContractDetails> call_contract = std::nullopt;
+  std::optional<EffectHandlerRestriction> handler_restriction = std::nullopt;
 };
 
 struct EffectHandlerBinding {
   EntityId constructor;
   EntityId implementation;
   EffectHandlerSite source;
+};
+
+struct EffectHandlerArgument {
+  EntityId constructor;
+  ast::Red expression;
 };
 
 static ast::Red effect_child(const ast::Red& node, ast::Child child) {
@@ -1937,27 +1955,28 @@ static std::optional<ast::u64> effect_loop_limit(const sema::World& world, const
   return distance > 0 ? static_cast<ast::u64>(distance) : ast::u64{0};
 }
 
-static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::World& world,
-                                                                 const sema::EntityRec& handler,
-                                                                 const ast::Red& declaration) {
+static std::optional<EffectHandlerArgument> effect_handler_argument(const ast::Red& declaration) {
   const auto local = declaration.get<ast::LocalVar>();
-  if (local.destructor != EntityId::none || local.init.id == ast::NodeId::none ||
-      handler.args.size() != 2 || handler.args[1].kind != ast::TemplateArgKind::type ||
-      !world.types.is_function(handler.args[1].type))
-    return std::nullopt;
+  if (local.init.id == ast::NodeId::none) return std::nullopt;
   const auto init = effect_unparen(effect_child(declaration, local.init));
   if (!init.is<ast::CtorCall>()) return std::nullopt;
   const auto constructor = init.get<ast::CtorCall>();
   const auto args = init.ast().children(constructor.args);
   if (args.size() != 1) return std::nullopt;
-  const auto argument = effect_unparen(effect_child(init, args.front()));
-  if (!argument.is<ast::DeclRef>()) return std::nullopt;
-  const auto function = argument.get<ast::DeclRef>();
+  return EffectHandlerArgument{constructor.ctor, effect_unparen(effect_child(init, args.front()))};
+}
+
+static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::World& world,
+                                                                 const sema::EntityRec& handler,
+                                                                 const EffectHandlerArgument& argument) {
+  const auto& expression = argument.expression;
+  if (!expression.is<ast::DeclRef>()) return std::nullopt;
+  const auto function = expression.get<ast::DeclRef>();
   const auto* target = world.entities.find(function.entity);
   if (!target || target->kind != sema::EntityKind::function || function.reference ||
       world.types.canonical(target->type) != world.types.canonical(handler.args[1].type))
     return std::nullopt;
-  return EffectHandlerBinding{constructor.ctor, function.entity, {argument.offset(), argument.width()}};
+  return EffectHandlerBinding{argument.constructor, function.entity, {expression.offset(), expression.width()}};
 }
 
 static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast::MemberCall call) {
@@ -1986,7 +2005,7 @@ struct EffectCalls {
     bool is_switch;
   };
   std::vector<Call> calls;
-  std::vector<std::pair<EntityId, ast::u32>> handler_operations;
+  std::vector<std::pair<EntityId, EffectHandlerSite>> handler_operations;
   std::map<ast::NodeId, EntityId> handler_calls;
   std::map<ast::NodeId, ast::u64> loop_limits;
   std::optional<EffectFinding> unsupported;
@@ -2005,7 +2024,7 @@ struct EffectCallsFor {
   using Key = EffectBody;
   using Value = EffectCalls;
   static engine::query_task<Value> run(engine::Ctx&, Key body) {
-    const auto& world = *universe().world_for(source_target(body.target));
+    const auto& world = *universe().world_for(body.target);
     const auto locals = world.ins.seqs.elements(body.locals);
     Value result;
     std::set<EntityId> seen;
@@ -2023,14 +2042,51 @@ struct EffectCallsFor {
           result.calls.push_back({target, node.offset(), node.width(), default_at, handler});
       };
       if (node.is<ast::LocalVar>()) {
-        const auto local = node.get<ast::LocalVar>().local;
+        const auto declaration = node.get<ast::LocalVar>();
+        const auto local = declaration.local;
         if (const auto* handler = scoped_effect_handler(world, locals[local].type)) {
-          if (const auto binding = effect_handler_binding(world, *handler, node);
-              binding && ast::cv_of(world.types.canonical(locals[local].type)) == ast::Cv::none) {
+          const auto type_site = [&] {
+            if (const auto* statement = node.parent(); statement && statement->is<ast::DeclStmt>()) {
+              const auto declarations = statement->ast().children(statement->get<ast::DeclStmt>().decls);
+              if (!declarations.empty() && declarations.front().at)
+                return EffectHandlerSite{statement->offset(), declarations.front().at};
+            }
+            return EffectHandlerSite{node.offset(), node.width()};
+          };
+          if (declaration.destructor != EntityId::none) {
+            result.unsupported = EffectFinding{
+                .offset = node.offset(), .message = "a checked scoped handler cannot require destructor cleanup",
+                .width = node.width(), .handler_restriction = EffectHandlerRestriction{
+                    "use the YCXX Policies scoped handler and perform other cleanup outside the wrapper"}};
+            return;
+          }
+          if (handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type ||
+              !world.types.is_function(handler->args[1].type)) {
+            const auto site = type_site();
+            result.unsupported = EffectFinding{
+                .offset = site.offset, .message = "a checked scoped handler requires a function type as its implementation",
+                .width = site.width, .handler_restriction = EffectHandlerRestriction{
+                    "use the type of a directly named function with a declared effect contract"}};
+            return;
+          }
+          const auto argument = effect_handler_argument(node);
+          const auto binding = argument ? effect_handler_binding(world, *handler, *argument) : std::nullopt;
+          if (binding && ast::cv_of(world.types.canonical(locals[local].type)) == ast::Cv::none) {
             handlers.emplace(local, *binding);
-            result.handler_operations.emplace_back(binding->constructor, node.offset());
-          } else
-            result.unsupported = EffectFinding{node.offset(), "a checked scoped handler must bind directly to a named function"};
+            result.handler_operations.emplace_back(binding->constructor, EffectHandlerSite{node.offset(), node.width()});
+          } else if (binding) {
+            const auto site = type_site();
+            result.unsupported = EffectFinding{
+                .offset = site.offset, .message = "a checked scoped handler cannot be const or volatile", .width = site.width,
+                .handler_restriction = EffectHandlerRestriction{
+                    "declare a non-const, non-volatile local handler and call its 'perform' member directly"}};
+          } else {
+            const auto& source = argument ? argument->expression : node;
+            result.unsupported = EffectFinding{
+                .offset = source.offset(), .message = "a checked scoped handler must bind directly to a named function",
+                .width = source.width(), .handler_restriction = EffectHandlerRestriction{
+                    "pass a named function of the handler's implementation type with a declared effect contract"}};
+          }
           return;
         }
       }
@@ -2042,17 +2098,27 @@ struct EffectCallsFor {
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
             record_call(binding->second.implementation, binding->second.source);
-            result.handler_operations.emplace_back(call.function, node.offset());
-            result.handler_calls.emplace(node.id(), binding->second.implementation);
             const auto site = current_call();
+            result.handler_operations.emplace_back(call.function, EffectHandlerSite{site.offset, site.width});
+            result.handler_calls.emplace(node.id(), binding->second.implementation);
             for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument), site);
             return;
           }
         }
       }
-      if (node.is<ast::LocalRef>() && handlers.contains(node.get<ast::LocalRef>().local)) {
-        result.unsupported = EffectFinding{node.offset(), "a checked scoped handler cannot escape its local perform calls"};
-        return;
+      if (node.is<ast::LocalRef>()) {
+        const auto local = node.get<ast::LocalRef>().local;
+        const auto binding = handlers.find(local);
+        if (binding != handlers.end()) {
+          const auto site = current_call();
+          const auto name = world.ins.names.spelling(locals[local].name);
+          result.unsupported = EffectFinding{
+              .offset = site.offset,
+              .message = std::format("checked scoped handler '{}' can only be used through a direct 'perform' call", name),
+              .width = site.width, .handler_restriction = EffectHandlerRestriction{
+                  "call 'perform' directly on the handler variable in this scope", binding->second.source}};
+          return;
+        }
       }
       if (!result.grade_jump && (node.is<ast::Goto>() || node.is<ast::Switch>()))
         result.grade_jump = EffectCalls::Jump{node.offset(), node.is<ast::Switch>()};
@@ -2330,21 +2396,42 @@ static bool effect_handler_parameter(ast::Red node, ast::u32 index) {
   return node.is<ast::LocalRef>() && node.get<ast::LocalRef>().local == index;
 }
 
-static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters) {
+static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters,
+                                std::optional<EffectHandlerSite>& unexpected_operation) {
   if (!root.is<ast::Compound>()) return false;
+  const auto record = [&](const ast::Red& statement) {
+    auto expression = statement;
+    if (statement.is<ast::ExprStmt>()) {
+      const auto child = statement.get<ast::ExprStmt>().expr;
+      if (child.id == ast::NodeId::none) return;
+      expression = effect_child(statement, child);
+    }
+    if (expression.width()) unexpected_operation = EffectHandlerSite{expression.offset(), expression.width()};
+  };
   const auto statements = root.ast().children(root.get<ast::Compound>().stmts);
   if (constructor) {
     if (parameters != 1 || statements.size() != 2) return false;
     const auto init = effect_child(root, statements[0]);
     const auto body = effect_child(root, statements[1]);
-    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>() ||
-        !body.ast().children(body.get<ast::Compound>().stmts).empty())
+    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>()) return false;
+    const auto operations = body.ast().children(body.get<ast::Compound>().stmts);
+    if (!operations.empty()) {
+      record(effect_child(body, operations.front()));
       return false;
+    }
     const auto field = init.get<ast::MemberInit>();
     return field.field == 0 && field.init.id != ast::NodeId::none &&
            effect_handler_parameter(effect_child(init, field.init), 0);
   }
-  if (statements.size() != 1) return false;
+  if (statements.size() != 1) {
+    for (auto child : statements) {
+      const auto operation = effect_child(root, child);
+      if (operation.is<ast::Return>()) continue;
+      record(operation);
+      break;
+    }
+    return false;
+  }
   const auto statement = effect_child(root, statements.front());
   if (!statement.is<ast::Return>()) return false;
   const auto value = statement.get<ast::Return>().value;
@@ -2372,36 +2459,46 @@ struct VerifyEffectHandler {
   struct Key {
     TuId tu;
     EntityId operation;
-    obj::target target;
+    WorldId target;
     bool operator==(const Key&) const = default;
   };
-  using Value = bool;
+  struct Value {
+    bool verified = false;
+    std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
+  };
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& analysis = co_await cx.fetch<TuSema>(key.tu);
     const auto& unit = analysis.unit;
     const auto definition = std::ranges::find(unit.functions, key.operation, &FunctionDef::entity);
     const auto entity = std::ranges::find(unit.entities, key.operation, &Entity::id);
-    if (definition == unit.functions.end() || !definition->this_type ||
-        definition->body.tree == ast::NodeId::none || definition->decl.contracts != ast::NodeId::none ||
+    if (definition == unit.functions.end() || definition->body.tree == ast::NodeId::none) co_return Value{};
+    Value unverified{.wrapper = EffectWrapperEvidence{{definition->item, definition->body_offset}, 1}};
+    if (!definition->this_type || definition->decl.contracts != ast::NodeId::none ||
         (entity != unit.entities.end() && !entity->asm_label.empty()))
-      co_return false;
-    const auto& world = *universe().world_for(source_target(key.target));
+      co_return unverified;
+    const auto& world = *universe().world_for(key.target);
     const auto owner = world.types.rec(*definition->this_type).inner;
     const auto* handler = scoped_effect_handler(world, owner);
     if (!handler || handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type)
-      co_return false;
+      co_return unverified;
     const auto shape = std::ranges::find(analysis.shapes.classes, world.types.class_of(owner), &ClassShape::entity);
     if (shape == analysis.shapes.classes.end() || !shape->bases.empty() || shape->fields.size() != 1 ||
         shape->union_ || shape->has_mutable_field)
-      co_return false;
+      co_return unverified;
     const auto reference = world.types.rec(shape->fields.front());
     if (reference.kind != sema::TypeKind::reference || reference.rvalue_ref ||
         world.types.canonical(reference.inner) != world.types.canonical(handler->args[1].type))
-      co_return false;
+      co_return unverified;
     const auto& function = world.entities.rec(key.operation);
     const auto signature = world.types.rec(definition->decl.type);
-    co_return effect_handler_body(ast::Red(world.ins.ast, definition->body.tree),
-                                  function.kind == sema::EntityKind::constructor, signature.params.size());
+    std::optional<EffectHandlerSite> unexpected_operation;
+    if (effect_handler_body(ast::Red(world.ins.ast, definition->body.tree),
+                            function.kind == sema::EntityKind::constructor, signature.params.size(), unexpected_operation))
+      co_return Value{.verified = true};
+    if (unexpected_operation)
+      unverified.wrapper = EffectWrapperEvidence{
+          {definition->item, definition->body_offset + unexpected_operation->offset}, unexpected_operation->width, true};
+    co_return unverified;
   }
 };
 
@@ -2417,12 +2514,20 @@ struct CheckEffectBody {
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& calls = co_await cx.fetch<EffectCallsFor>(key.body);
     if (calls.unsupported) co_return Value{calls.unsupported, {}};
-    const auto& world = *universe().world_for(source_target(key.body.target));
+    const auto& world = *universe().world_for(key.body.target);
     const auto& caller = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, key.function});
     if (!caller || caller->trusted) co_return Value{};
-    for (const auto& [operation, offset] : calls.handler_operations)
-      if (!(co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.target})))
-        co_return Value{EffectFinding{offset, "scoped handler wrapper must bind and forward to its function without other operations"}, {}};
+    for (const auto& [operation, site] : calls.handler_operations) {
+      const auto& wrapper = co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.target});
+      if (!wrapper.verified)
+        co_return Value{EffectFinding{
+            .offset = site.offset,
+            .message = "scoped handler wrapper must bind and forward to its function without other operations",
+            .width = site.width,
+            .handler_restriction = EffectHandlerRestriction{
+                .help = "use the YCXX Policies scoped handler, or keep other operations outside the wrapper",
+                .wrapper = wrapper.wrapper}}, {}};
+    }
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
     for (const auto& call : calls.calls) {
@@ -2509,7 +2614,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   const pp::FileId file{tu.n};
   const pp::Source& source = cx.fetch<pp::SourceOf>(file);
   const auto& world = *universe().world_for(*source.config.target);
-  const obj::target body_target = object_target(*source.config.target);
+  const WorldId body_target = world_id(*source.config.target);
   std::vector<const FunctionDef*> definitions;
   std::vector<OwnershipBody> bodies;
   std::vector<const FunctionDef*> effect_definitions;
@@ -2662,9 +2767,10 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
     Message message{at ? std::optional(at->offset) : std::nullopt, true, problem.message, at ? at->where : ""};
-    message.source = range(locations, problem.origin.at);
+    message.source = range(locations, problem.origin.at, problem.width);
     message.code = problem.code;
     message.help = problem.help;
+    message.documentation_url = problem.documentation_url;
     for (const auto& note : problem.notes)
       message.notes.push_back(note.origin ? related(origin_locations(*note.origin), note.origin->at, 1, note.text)
                                           : DiagnosticNote{note.text});
@@ -2783,7 +2889,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         message.notes.push_back(related(locations, {def.item, def.body_offset + origin.offset}, std::max(1u, origin.width),
                                         std::format("{} is initialized here", finding.live_owner)));
       } else if (finding.owner_parameter) {
-        message.notes.push_back({std::format("{} enters this function as a live parameter", finding.live_owner)});
+        const auto declaration = locations.signature(in, {def.item, def.body_offset});
+        message.notes.push_back({std::format("{} enters this function as a live parameter", finding.live_owner),
+                                 declaration ? locations.tokens(in, *declaration) : std::nullopt});
       }
       switch (finding.exit) {
       case OwnershipExit::none: break;
@@ -2914,6 +3022,17 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
             ? "declare the implementation's effects, or bind a function with a known effect contract"
             : "declare the called function's effects, or call a function with a known effect contract";
       }
+    }
+    if (const auto& handler = finding->handler_restriction) {
+      message.code = "policy.effect_handler";
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      message.help = handler->help;
+      if (const auto& binding = handler->binding)
+        message.notes.push_back(related(locations, {def.item, def.body_offset + binding->offset}, binding->width,
+                                        "this argument binds the local handler to its implementation"));
+      if (const auto& evidence = handler->wrapper)
+        message.notes.push_back(related(locations, evidence->at, evidence->width, evidence->unexpected_operation
+            ? "this extra operation prevents verification of the wrapper" : "the checker could not verify this wrapper definition"));
     }
     messages.push_back(std::move(message));
   }

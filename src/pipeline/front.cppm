@@ -204,18 +204,23 @@ struct FunctionVisibility {
 // The attributes of the unit's symbols, from every declaration in it.
 void apply_symbol_attributes(TranslationUnit& tu, const std::set<EntityId>& hidden_declarations,
                              const std::set<EntityId>& inline_declarations, const std::set<EntityId>& weak_declarations,
-                             const std::map<EntityId, FunctionVisibility>& function_visibility, bool elf) {
+                             const std::map<EntityId, FunctionVisibility>& function_visibility,
+                             ast::ObjectFormat format) {
+  const bool elf = format == ast::ObjectFormat::elf;
+  const bool wasm = format == ast::ObjectFormat::wasm;
   if (!inline_declarations.empty())
     for (Variable& v : tu.variables) v.inline_definition = inline_declarations.contains(v.entity);
+  if (wasm && !weak_declarations.empty())
+    for (Variable& v : tu.variables)
+      v.explicit_weak = weak_declarations.contains(v.entity) && !inline_declarations.contains(v.entity);
   if (!inline_declarations.empty())
     for (Entity& e : tu.entities) e.inline_function = e.is_function && inline_declarations.contains(e.id);
   if (hidden_declarations.empty() && function_visibility.empty() && weak_declarations.empty()) return;
   using Visibility = ast::GnuVisibility;
   for (Entity& e : tu.entities) {
     const bool inline_entity = inline_declarations.contains(e.id);
-    e.weak_reference = elf && !e.is_function && !inline_entity && weak_declarations.contains(e.id);
-    // An inline variable falls outside the ordinary data visibility profile.
-    e.hidden = hidden_declarations.contains(e.id) && (e.is_function || !inline_entity);
+    e.weak_reference = !inline_entity && weak_declarations.contains(e.id) && ((elf && !e.is_function) || wasm);
+    e.hidden = hidden_declarations.contains(e.id);
     if (!e.is_function || inline_entity) continue;
     const auto found = function_visibility.find(e.id);
     if (found == function_visibility.end()) continue;
@@ -361,12 +366,15 @@ struct UnitPart {
   std::set<EntityId> described_exception_classes;
   // A candidate C2/D2 alias and the layouts its eligibility depends on.
   std::vector<std::pair<EntityId, std::vector<EntityId>>> base_object_variant_layouts;
+  std::map<EntityId, std::uint32_t> constructor_priorities;
+  std::map<EntityId, std::uint32_t> var_init_priorities;
 };
 
 // The C++ runtime symbols the unit references, declared on first use.
 template <class Declare>
 struct Runtime {
   sema::World& world;
+  TranslationUnit& tu;
   Declare& declare;
   EntityId atexit_ = EntityId::none, dso_ = EntityId::none, acquire_ = EntityId::none, release_ = EntityId::none,
            abort_ = EntityId::none;
@@ -381,6 +389,10 @@ struct Runtime {
   }
   QualType vp() { return world.types.pointer(world.types.builtin(sema::Builtin::void_)); }
   QualType int_() { return world.types.builtin(sema::Builtin::int_); }
+  // Static guard variable word type: 32-bit on ILP32 (wasm32), 64-bit on LP64.
+  QualType guard_word() {
+    return world.types.builtin(world.target.pointer_size == 4 ? sema::Builtin::int_ : sema::Builtin::long_long);
+  }
   // `int __cxa_atexit(void (*)(void*), void*, void*)` and `__dso_handle`.
   EntityId atexit() {
     if (atexit_ == EntityId::none) {
@@ -391,31 +403,88 @@ struct Runtime {
     }
     return atexit_;
   }
+  // On WebAssembly, D1 destructors return `this` (`(P) -> P`), while `__cxa_atexit` invokes its
+  // callback with signature `(P) -> ()`. Synthesize a deduplicated internal `void(void*)` wrapper.
+  EntityId atexit_wrapper(EntityId dtor, QualType object_type, ast::ItemId item) {
+    if (!world.target.is_wasm() || dtor == EntityId::none) return dtor;
+    ast::Interners& ins = world.ins;
+    const QualType void_t = world.types.builtin(sema::Builtin::void_);
+    const QualType vptr = vp();
+    const QualType fn_type = world.types.function(void_t, std::span(&vptr, 1), false, ast::LangLinkage::c);
+    sema::EntityRec wr{sema::EntityKind::function, ins.names.intern("__cxx_atexit_dtor"), fn_type,
+                       ast::LangLinkage::c, ast::Linkage::internal, {}, dtor};
+    wr.head = ast::seed("ycxx.pipeline.wasm-atexit-wrapper");
+    const EntityId wrapper = world.entities.entity(std::move(wr));
+    if (std::ranges::contains(tu.functions, wrapper, &FunctionDef::entity)) return wrapper;
+    QualType elem = object_type;
+    while (world.types.is_array(elem)) elem = world.types.rec(elem).inner;
+    const QualType obj_ptr = world.types.pointer(sema::Types::unqualified(elem));
+    ast::DeclSema d{};
+    d.kind = ast::DeclKind::function;
+    d.type = fn_type;
+    d.linkage = ast::Linkage::internal;
+    d.storage = ast::Storage::static_;
+    d.access = ast::Access::public_;
+    d.flags = sema::decl_flag::definition;
+    d.attributes = ins.intern_seq(std::span<const ast::NodeId>{});
+    d.constraint = ast::NodeId::none;
+    d.constraints = ast::ConstId::none;
+    d.contracts = ast::NodeId::none;
+    const ast::ParamSema param{EntityId::none, vptr, ins.names.intern("p"), ast::NodeId::none, 0};
+    d.params = ins.intern_seq(std::span(&param, 1));
+    d.template_params = ins.intern_seq(std::span<const ast::TemplateParamSema>{});
+    d.entity = wrapper;
+    declare(d, std::nullopt);
+    tu.entities.back().special = Special::wasm_atexit_wrapper;
+    tu.entities.back().scope = dtor;
+    ast::Builder b(ins);
+    const auto prvalue = [](QualType t) { return ast::ExprInfo{t, ast::ValueCategory::prvalue, 0}; };
+    const ast::Child param_lval{b.add(ast::LocalRef{{vptr, ast::ValueCategory::lvalue, 0}, 0}, 0), 0};
+    const ast::Child param_val{b.add(ast::ImplicitConversion{prvalue(vptr), ast::ConversionKind::lvalue_to_rvalue,
+                                                             EntityId::none, param_lval}, 0), 0};
+    const ast::Child receiver{b.add(ast::ImplicitConversion{prvalue(obj_ptr), ast::ConversionKind::pointer,
+                                                            EntityId::none, param_val}, 0), 0};
+    const ast::Child call_dtor{b.add(ast::MemberCall{prvalue(void_t), dtor, receiver, b.list({})}, 0), 0};
+    const ast::Child stmt{b.add(ast::ExprStmt{call_dtor}, 0), 0};
+    const ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list({stmt})}, 0), 0});
+    ast::LocalRec local{};
+    local.name = param.name;
+    local.type = vptr;
+    local.entity = EntityId::none;
+    local.decl = ast::NodeId::none;
+    local.flags = sema::local_flag::parameter;
+    ast::BodySema body{root.id, ins.intern_seq(std::span<const ast::LocalRec>(&local, 1)),
+                       ins.intern_seq(std::span<const ast::ExpansionRec>{}),
+                       ins.intern_seq(std::span<const std::uint32_t>{})};
+    body.closures = ins.intern_seq(std::span<const ast::ClosureDef>{});
+    tu.functions.push_back({wrapper, d, body, item, 0, std::nullopt});
+    return wrapper;
+  }
   EntityId dso() {
     if (dso_ == EntityId::none) dso_ = declared("__dso_handle", world.types.builtin(sema::Builtin::char_), false);
     return dso_;
   }
-  // `int __cxa_guard_acquire(int64_t*)`, `void __cxa_guard_release(int64_t*)`.
+  // `int __cxa_guard_acquire(guard_t*)`, `void __cxa_guard_release(guard_t*)`.
   EntityId acquire() {
     if (acquire_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       acquire_ = declared("__cxa_guard_acquire", world.types.function(int_(), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return acquire_;
   }
   EntityId release() {
     if (release_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       release_ = declared("__cxa_guard_release",
                           world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
     return release_;
   }
-  // `void __cxa_guard_abort(int64_t*)`: an initializer that throws leaves the guard unset
+  // `void __cxa_guard_abort(guard_t*)`: an initializer that throws leaves the guard unset
   // (Itanium C++ ABI §3.3.3).
   EntityId abort() {
     if (abort_ == EntityId::none) {
-      QualType g = world.types.pointer(world.types.builtin(sema::Builtin::long_long));
+      QualType g = world.types.pointer(guard_word());
       abort_ = declared("__cxa_guard_abort",
                         world.types.function(world.types.builtin(sema::Builtin::void_), std::span(&g, 1), false, ast::LangLinkage::c), true);
     }
@@ -517,18 +586,20 @@ struct Runtime {
 // constant if it has one, else zero; one initialized by code, or with a destructor, also gets a
 // guard variable, and the function the runtime entry points its initialization calls.
 template <class R>
-void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
-                   std::span<const ast::LocalRec> locals, R& runtime) {
+void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index,
+                   std::span<const ast::LocalRec> locals, R& runtime, bool threadsafe_statics) {
   ast::Interners& ins = world.ins;
   for (const ast::LocalRec& l : locals) {
     if (l.entity == EntityId::none || l.decl == ast::NodeId::none || !ins.ast.is<ast::StaticVar>(l.decl)) continue;
     auto s = ins.ast.get<ast::StaticVar>(l.decl);
     bool code = s.destructor != EntityId::none || (s.value == ast::ConstId::none && s.init.id != ast::NodeId::none);
     const sema::EntityRec& r = world.entities.rec(l.entity);
+    const EntityId fn_entity = tu.functions[fn_index].entity;
+    const ast::ItemId fn_item = tu.functions[fn_index].item;
     auto local = [&](EntityId e, QualType t, bool guard) {
       tu.entities.push_back({e, std::string(ins.names.spelling(r.name)), t, false, ast::LangLinkage::cxx, ast::Linkage::internal,
                              false, std::nullopt, EntityId::none, Special::none});
-      tu.entities.back().local_function = f.entity;
+      tu.entities.back().local_function = fn_entity;
       tu.entities.back().discriminator = r.ordinal;
       tu.entities.back().guard = guard;
     };
@@ -536,19 +607,25 @@ void static_locals(sema::World& world, TranslationUnit& tu, FunctionDef& f,
     tu.variables.push_back({l.entity, l.type, s.value, std::nullopt, code});
     tu.variables.back().guarded = true;
     if (!code) continue;
-    QualType gt = world.types.builtin(sema::Builtin::long_long);
+    QualType gt = runtime.guard_word();
     sema::EntityRec gr{sema::EntityKind::variable, r.name, gt, ast::LangLinkage::cxx, ast::Linkage::none, {}, l.entity};
     gr.head = ast::seed("ycxx.pipeline.static-guard");
     EntityId g = world.entities.entity(std::move(gr));
     local(g, gt, true);
     tu.variables.push_back({g, gt, ast::ConstId::none, std::nullopt, true});
     tu.variables.back().guarded = true;
-    f.guards.push_back({l.entity, g});
-    f.guard_acquire = runtime.acquire();
-    f.guard_release = runtime.release();
+    EntityId dtor_cb = EntityId::none;
     if (s.destructor != EntityId::none) {
-      f.atexit = runtime.atexit();
-      f.dso = runtime.dso();
+      // On Wasm, atexit_wrapper appends a trampoline to tu.functions, which can reallocate it;
+      // re-index tu.functions[fn_index] after the call.
+      dtor_cb = runtime.atexit_wrapper(s.destructor, l.type, fn_item);
+      tu.functions[fn_index].atexit = runtime.atexit();
+      tu.functions[fn_index].dso = runtime.dso();
+    }
+    tu.functions[fn_index].guards.push_back({l.entity, g, dtor_cb});
+    if (world.target.threads && threadsafe_statics) {
+      tu.functions[fn_index].guard_acquire = runtime.acquire();
+      tu.functions[fn_index].guard_release = runtime.release();
     }
   }
 }
@@ -560,6 +637,7 @@ void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, Qua
                        ast::ItemId item);
 template <class Declare, class R>
 void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dynamic> dynamic,
+                   const std::map<EntityId, std::uint32_t>& var_init_priorities,
                    Declare& declare, R& runtime, std::string_view source) {
   if (dynamic.empty()) return;
   ast::Interners& ins = world.ins;
@@ -585,7 +663,7 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
   std::set<EntityId> shared;
   for (const Variable& v : tu.variables)
     if (v.coalesced && v.dynamic) shared.insert(v.entity);
-  const QualType guard_type = types.builtin(sema::Builtin::long_long);
+  const QualType guard_type = runtime.guard_word();
   auto guard_of = [&](EntityId variable) {
     if (!shared.contains(variable)) return EntityId::none;
     const sema::EntityRec& r = world.entities.rec(variable);
@@ -601,10 +679,18 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::ranges::find(tu.variables, variable, &Variable::entity)->guarded = true;
     return g;
   };
-  // One function per declaration, so that what fails points at it; startup runs them in order.
+  auto prio_of = [&](EntityId variable) -> std::uint32_t {
+    const auto it = var_init_priorities.find(variable);
+    return it == var_init_priorities.end() ? 65535u : it->second;
+  };
+  // One function per declaration (split when declarators have distinct init_priority), so that what
+  // fails points at it; startup runs them in priority then definition order.
   for (std::size_t first = 0, n = 0; first < dynamic.size(); ++n) {
+    const std::uint32_t prio = prio_of(dynamic[first].variable);
     std::size_t last = first;
-    while (last < dynamic.size() && dynamic[last].item == dynamic[first].item) ++last;
+    while (last < dynamic.size() && dynamic[last].item == dynamic[first].item &&
+           prio_of(dynamic[last].variable) == prio)
+      ++last;
     std::string fn_name = n == 0 ? base : std::format("{}.{}", base, n);
     EntityId fn = entity(sema::EntityKind::function, fn_name, fn_type, ast::LangLinkage::cxx, ast::Linkage::internal);
     symbol(fn, fn_type);
@@ -613,11 +699,15 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
     std::vector<ast::Child> stmts;
     for (const Dynamic& x : dynamic.subspan(first, last - first)) {
       ast::Child init{x.init.id == ast::NodeId::none ? ast::NodeId::none : b.adopt(x.init.id), 0};
-      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, x.destructor, atexit, dso, guard_of(x.variable)}, 0), 0});
+      const EntityId dtor = x.destructor != EntityId::none ? runtime.atexit_wrapper(x.destructor, x.type, x.item)
+                                                           : EntityId::none;
+      stmts.push_back({b.add(ast::StaticInit{x.variable, x.type, init, dtor, atexit, dso, guard_of(x.variable)}, 0), 0});
     }
     ast::Child root = b.commit(ast::Child{b.add(ast::Compound{b.list(stmts)}, 0), 0});
     init_function_def(world, tu, fn, fn_type, root.id, dynamic[first].item);
-    tu.init_functions.push_back({fn, entity(sema::EntityKind::variable, fn_name + ".ptr", vp, ast::LangLinkage::cxx, ast::Linkage::internal)});
+    tu.init_functions.push_back(
+        {fn, entity(sema::EntityKind::variable, fn_name + ".ptr", vp, ast::LangLinkage::cxx, ast::Linkage::internal),
+         prio});
     first = last;
   }
 }
@@ -2008,6 +2098,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // The Linux targets whose back ends emit Itanium unwind tables with landing pads (#1991).
   const bool linux_unwind = target_is_linux || world.target.triple == ast::aarch64_linux.triple;
   const bool exceptions_enabled = program.exceptions_enabled();
+  const bool threadsafe_statics = program.threadsafe_statics();
   std::set<std::uint32_t> seen;
   std::set<EntityId> inline_declarations;
   std::set<EntityId> noexcept_declarations;
@@ -2172,7 +2263,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         names_tu_local(program, r.scope, /*include_value_types=*/true)) linkage = ast::Linkage::internal;
     return linkage;
   };
-  auto declare = [&](const ast::DeclSema& d, std::optional<ast::Loc> at) {
+  auto declare = [&](const ast::DeclSema& d, std::optional<ast::Loc> at, EntityId complete_entry = EntityId::none) {
     EntityId e = d.entity;
     if (e == EntityId::none) return;
     if (d.kind == ast::DeclKind::function && (d.flags & sema::decl_flag::definition)) part.defined.insert(e);
@@ -2212,10 +2303,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
     emitted.explicit_object = fn && d.explicit_object;
+    emitted.non_static_member = world.target.is_wasm() && fn && (d.flags & sema::decl_flag::member) &&
+                                !(d.flags & sema::decl_flag::static_) && !d.explicit_object;
     // An inheriting constructor ([class.inhctor.init]) is named with the class that declares the
     // constructor it inherits, and that constructor's template arguments and signature (Itanium
     // C++ ABI §5.1.4.3).
-    const EntityId inherited_origin = special == Special::constructor ? program.inherited_constructor_origin(e) : EntityId::none;
+    const EntityId inherited_origin = special == Special::constructor || special == Special::base_object_constructor
+        ? program.inherited_constructor_origin(complete_entry == EntityId::none ? e : complete_entry)
+        : EntityId::none;
     if (inherited_origin != EntityId::none) emitted.inherited_base = world.entities.rec(inherited_origin).scope;
     if (fn) {
       const auto* owner = r.scope == EntityId::none ? nullptr : world.entities.find(r.scope);
@@ -2310,7 +2405,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
     }
   };
-  Runtime<decltype(declare)> runtime{world, declare};
+  Runtime<decltype(declare)> runtime{world, tu, declare};
   auto outline_openmp = [&](std::size_t owner_index) {
     if (!region.openmp) return;
     auto& owner = tu.functions[owner_index];
@@ -2327,6 +2422,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
       if (node.is<ast::OpenMpTaskyield>()) declare_runtime(node.get<ast::OpenMpTaskyield>().runtime);
+      if (node.is<ast::OpenMpParallelConditionBody>()) declare_runtime(node.get<ast::OpenMpParallelConditionBody>().runtime);
       if (node.is<ast::OpenMpTaskloopControl>()) declare_runtime(node.get<ast::OpenMpTaskloopControl>().threads);
       if (node.is<ast::OpenMpTaskReductionBody>()) {
         const auto reduction = node.get<ast::OpenMpTaskReductionBody>();
@@ -2360,10 +2456,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
       const bool task = node.is<ast::OpenMpTask>();
-      if (!loop && !task && !node.is<ast::OpenMpParallel>()) return;
+      const bool teams = node.is<ast::OpenMpTeams>();
+      if (!loop && !task && !teams && !node.is<ast::OpenMpParallel>()) return;
       ast::DeclSema d{};
       d.entity = loop ? node.get<ast::OpenMpFor>().worker
-                      : task ? node.get<ast::OpenMpTask>().worker : node.get<ast::OpenMpParallel>().worker;
+                      : task ? node.get<ast::OpenMpTask>().worker
+                      : teams ? node.get<ast::OpenMpTeams>().worker : node.get<ast::OpenMpParallel>().worker;
       d.type = world.entities.rec(d.entity).type;
       d.kind = ast::DeclKind::function;
       d.linkage = ast::Linkage::internal;
@@ -2382,6 +2480,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 
       if (task) {
         declare_runtime(node.get<ast::OpenMpTask>().submit);
+      } else if (teams) {
+        declare_runtime(node.get<ast::OpenMpTeams>().runtime);
       } else {
         const auto v = world.types.builtin(sema::Builtin::void_);
         const auto vp = world.types.pointer(v);
@@ -2405,6 +2505,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       body.deduced = 0;
       body.deduced_type = {};
       workers.push_back({d.entity, d, body, owner.item, node.offset()});
+      if (teams) workers.back().openmp_parallel_runtime = owner.openmp_parallel_runtime;
     };
     visit(ast::Red(ins.ast, owner.body.tree, owner.body_offset));
     tu.functions.insert(tu.functions.end(), std::make_move_iterator(workers.begin()), std::make_move_iterator(workers.end()));
@@ -3263,7 +3364,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     table.type = world.entities.rec(entity).type;
     declare(table, at);
   };
-  for (FunctionDef& f : tu.functions) {
+  const std::size_t function_count = tu.functions.size();
+  for (std::size_t fi = 0; fi < function_count; ++fi) {
+    FunctionDef& f = tu.functions[fi];
     f.explicit_weak = weak_declarations.contains(f.entity) && !inline_declarations.contains(f.entity);
     if (f.destructor_table != EntityId::none)
       declare_virtual_table(f.destructor_table, ast::Loc{f.item, f.body_offset});
@@ -3287,7 +3390,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         declare_virtual_table(table, ast::Loc{f.item, f.body_offset});
       }
     }
-    static_locals(world, tu, f, locals, runtime);
+    static_locals(world, tu, fi, locals, runtime, threadsafe_statics);
   }
   if (has_typed_cast) {
     // Any definition that can reach native emission needs its RTTI checked here. The object
@@ -3391,7 +3494,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       d.kind = ast::DeclKind::function;
       d.entity = variant;
       d.type = world.entities.rec(f).type;
-      declare(d, location);
+      declare(d, location, f);
     };
     for (EntityId f : refs) {
       const auto& callee = world.entities.rec(f);
@@ -3399,13 +3502,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const EntityId variant = destructor_variant(world, f, callee.kind == sema::EntityKind::constructor
                                                                  ? sema::EntityKind::base_object_constructor
                                                                  : sema::EntityKind::base_object_destructor);
+      const bool omit_parameters = program.inheriting_constructor_omits_parameters(f);
       if (const auto at = model.nonvirtual_sub_vtts.find(callee.scope); at != model.nonvirtual_sub_vtts.end()) {
-        complete_entries.push_back({f, variant, at->second});
-        base_entries.push_back({f, variant, at->second});
+        complete_entries.push_back({f, variant, at->second, omit_parameters});
+        base_entries.push_back({f, variant, at->second, omit_parameters});
       } else if (const auto at = model.virtual_sub_vtts.find(callee.scope); at != model.virtual_sub_vtts.end()) {
-        complete_entries.push_back({f, variant, at->second});
+        complete_entries.push_back({f, variant, at->second, omit_parameters});
       } else if (delegating && callee.scope == entity.scope && f != tu.functions[i].entity) {
-        base_entries.push_back({f, variant, 0});
+        base_entries.push_back({f, variant, 0, omit_parameters});
       } else {
         continue;
       }
@@ -3443,6 +3547,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     FunctionDef base = complete;
     base.entity = base.decl.entity = destructor_variant(
         world, complete.entity, constructor ? sema::EntityKind::base_object_constructor : sema::EntityKind::base_object_destructor);
+    if (program.inheriting_constructor_omits_parameters(complete.entity))
+      base.decl.params = ins.intern_seq(std::span<const ast::ParamSema>{});
     base.vtt_parameter = true;
     base.skipped_bases = layout.virtual_bases;
     base.secondary_vptrs = model.static_vptrs;
@@ -3451,7 +3557,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     base.vtt_table = EntityId::none;
     virtual_base_variants.insert(complete.entity);
     virtual_base_variants.insert(base.entity);
-    declare(base.decl, location);
+    declare(base.decl, location, complete.entity);
     tu.functions.push_back(std::move(base));
   }
   // The other classes with virtual bases have their layout (#310) but no table group here: a
@@ -3475,8 +3581,48 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     if (!tu.virtual_base_emission) tu.virtual_base_emission = ast::Loc{f.item, f.body_offset};
     return false;
   });
+  for (Entity& e : tu.entities) {
+    const auto* sa = program.symbol_attrs(e.id);
+    std::string_view export_name =
+        (sa && !sa->export_name.empty()) ? std::string_view{sa->export_name} : std::string_view{};
+    std::string_view import_module =
+        (sa && !sa->import_module.empty()) ? std::string_view{sa->import_module} : std::string_view{};
+    std::string_view import_name =
+        (sa && !sa->import_name.empty()) ? std::string_view{sa->import_name} : std::string_view{};
+    if (e.is_function && (export_name.empty() || import_module.empty() || import_name.empty())) {
+      auto next_pattern = [&](EntityId cur) -> EntityId {
+        if (const EntityId t = world.entities.rec(cur).templ; t != EntityId::none) return t;
+        return program.member_pattern_entity(cur);
+      };
+      int depth = 0;
+      for (EntityId tmpl = next_pattern(e.id); tmpl != EntityId::none && depth < 16;
+           ++depth, tmpl = next_pattern(tmpl)) {
+        if (const auto* tsa = program.symbol_attrs(tmpl)) {
+          if (export_name.empty() && !tsa->export_name.empty()) export_name = tsa->export_name;
+          if (import_module.empty() && !tsa->import_module.empty()) import_module = tsa->import_module;
+          if (import_name.empty() && !tsa->import_name.empty()) import_name = tsa->import_name;
+        }
+      }
+    }
+    if (!sa && export_name.empty() && import_module.empty() && import_name.empty()) continue;
+    if (sa) e.used |= sa->used;
+    if (e.is_function) {
+      // Match Clang 23: ignore export_name on internal-linkage (static / anon-ns) functions.
+      if (e.linkage == ast::Linkage::external && !e.has_local_binding() && !export_name.empty())
+        e.export_name = std::string(export_name);
+      if (!import_module.empty()) e.import_module = std::string(import_module);
+      if (!import_name.empty()) e.import_name = std::string(import_name);
+      if (sa && sa->constructor_priority) part.constructor_priorities[e.id] = *sa->constructor_priority;
+    } else if (sa && sa->init_priority) {
+      part.var_init_priorities[e.id] = *sa->init_priority;
+    }
+  }
+  for (Variable& v : tu.variables) {
+    if (const auto* sa = program.symbol_attrs(v.entity); sa && sa->var_align > v.align)
+      v.align = sa->var_align;
+  }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.object_format == ast::ObjectFormat::elf);
+                          world.target.object_format);
   part.attributed_members = std::move(attributed_members);
   part.classes_with_unapplied_rtti_abi = std::move(classes_with_unapplied_rtti_abi);
   part.inline_declarations = std::move(inline_declarations);
@@ -3500,6 +3646,8 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
   std::set<EntityId> weak_declarations, attributed_members;
   std::set<EntityId> classes_with_unapplied_rtti_abi, described_exception_classes;
   std::map<EntityId, FunctionVisibility> function_visibility;
+  std::map<EntityId, std::uint32_t> constructor_priorities;
+  std::map<EntityId, std::uint32_t> var_init_priorities;
   std::vector<Dynamic> dynamic;
   std::set<EntityId> dynamic_variables;
   std::vector<DynamicClassEmission> dynamic_classes;
@@ -3525,16 +3673,31 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     for (Entity& e : p.tu.entities) {
       if (entities.insert(e.id).second) {
         tu.entities.push_back(std::move(e));
-      } else if (e.namespace_static || !e.asm_label.empty()) {
+      } else if (e.namespace_static || !e.asm_label.empty() || e.non_static_member || e.used ||
+                 !e.export_name.empty() || !e.import_module.empty() || !e.import_name.empty()) {
         // A group may read another declaration out of order. Compare written positions.
         auto& kept = *std::ranges::find(tu.entities, e.id, &Entity::id);
         kept.namespace_static |= e.namespace_static;
+        kept.non_static_member |= e.non_static_member;
+        kept.used |= e.used;
+        if (!e.export_name.empty() && kept.linkage == ast::Linkage::external && !kept.has_local_binding())
+          kept.export_name = std::move(e.export_name);
+        if (!e.import_module.empty()) kept.import_module = std::move(e.import_module);
+        if (!e.import_name.empty()) kept.import_name = std::move(e.import_name);
         if (!e.asm_label.empty() && (kept.asm_label.empty() ||
             (kept.asm_label_at && e.asm_label_at && label_order(*e.asm_label_at) > label_order(*kept.asm_label_at)))) {
           kept.asm_label = std::move(e.asm_label);
           kept.asm_label_at = e.asm_label_at;
         }
       }
+    }
+    for (const auto& [fn_id, prio] : p.constructor_priorities) {
+      auto [it, added] = constructor_priorities.try_emplace(fn_id, prio);
+      if (!added && prio != 65535u) it->second = prio;
+    }
+    for (const auto& [var_id, prio] : p.var_init_priorities) {
+      auto [it, added] = var_init_priorities.try_emplace(var_id, prio);
+      if (!added && prio != 65535u) it->second = prio;
     }
     for (FunctionDef& f : p.tu.functions)
       if (functions.insert(f.entity).second) tu.functions.push_back(std::move(f));
@@ -3673,11 +3836,28 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       declare(d, location);
     }
   }
-  Runtime<decltype(declare)> runtime{world, declare};
+  Runtime<decltype(declare)> runtime{world, tu, declare};
   emit_adjusting_entries(tu, world, dynamic_classes, declare);
   emit_dynamic_tables(tu, world, dynamic_classes, plain_rtti, std::move(peer_primary_bases), inline_declarations,
                       described_exception_classes, declare);
-  init_function(world, tu, dynamic, declare, runtime, source);
+  // Emit __attribute__((constructor)) entries before C++ dynamic global initializers so
+  // same-priority (65535) constructors run before dynamic global init (matching Clang 23).
+  if (!constructor_priorities.empty()) {
+    const QualType vp = world.types.pointer(world.types.builtin(ast::Builtin::void_));
+    std::size_t ctor_n = 0;
+    for (const FunctionDef& f : tu.functions) {
+      const auto found = constructor_priorities.find(f.entity);
+      if (found == constructor_priorities.end()) continue;
+      const std::string slot_name = std::format("__ycxx_ctor_attr.{}.ptr", ctor_n++);
+      sema::EntityRec r{sema::EntityKind::variable, ins.names.intern(slot_name), vp,
+                        ast::LangLinkage::cxx, ast::Linkage::internal, {}, EntityId::none};
+      r.head = ast::seed("ycxx.pipeline.ctor_attr_slot");
+      const EntityId slot = world.entities.entity(std::move(r));
+      tu.init_functions.push_back({f.entity, slot, found->second});
+    }
+  }
+  init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
+  std::ranges::stable_sort(tu.init_functions, {}, &InitFunction::priority);
   auto unwind_provider = [&](EntityId callee) {
     return !defined.contains(callee) && !noexcept_declarations.contains(callee) && asm_label(callee).empty();
   };
@@ -3702,7 +3882,8 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
                           f.cleanup_call == ast::NodeId::none && !f.hosted_catch &&
                           f.unwind_through_constructor == EntityId::none;
       if (f.unwind_cleanups && tu.cleanup_resume == EntityId::none) tu.cleanup_resume = runtime.resume();
-      if (f.unwind_cleanups && !f.guards.empty()) f.guard_abort = runtime.abort();
+      if (f.unwind_cleanups && !f.guards.empty() && f.guard_acquire != EntityId::none)
+        f.guard_abort = runtime.abort();
       // Its throw-expressions unwind to its landing pads (#2162).
       if (f.unwind_cleanups) {
         f.unwind_throws = certify_throws(ins, tu, f, runtime, uncertain_layouts, classes_with_unapplied_rtti_abi,
@@ -3720,7 +3901,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
       }
     }
   apply_symbol_attributes(tu, hidden_declarations, inline_declarations, weak_declarations, function_visibility,
-                          world.target.object_format == ast::ObjectFormat::elf);
+                          world.target.object_format);
   vague_linkage(tu, inline_declarations);
   return tu;
 }
@@ -3808,14 +3989,15 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
   const SemaResult& sema = co_await cx.fetch<TuSema>(tu);
   for (const SemaMessage& m : sema.messages) {
     const auto token = std::min<std::size_t>(m.token, region.locs.size() - 1);
-    const pp::TokLoc at = region.site(token);
+    pp::TokLoc at = region.site(token);
     // Only the token left behind by the rejected call is already explained by its arity error.
     // Several different tokens can share one outer macro expansion's location.
     if (m.details.code == "sema.undeclared" &&
         std::ranges::binary_search(region.unexpanded_macro_calls, token)) continue;
-    Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
     auto& in = *universe().in;
-    placed.source = m.details.range ? locations.tokens(in, *m.details.range) : locations.tokens(token, token);
+    auto source = m.details.range ? locations.tokens(in, *m.details.range, &at) : locations.tokens(token, token);
+    Message placed{at.offset, m.error, m.text, locations.at(at), m.token, m.warning};
+    placed.source = std::move(source);
     placed.code = m.details.code;
     placed.clause = m.details.clause;
     placed.help = m.details.help;

@@ -96,7 +96,7 @@ enum class Diag : std::uint32_t {
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
   openmp_standalone_substatement [[=message{Severity::error, "a standalone OpenMP directive cannot be an immediate substatement"}]],
   openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, order(concurrent), data sharing, num_threads, or integer reduction(+:variable)"}]],
-  openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with invariant start and bound, '<', '<=' or '!=', and unit increment"}]],
+  openmp_loop [[=message{Severity::error, "expected an OpenMP int loop with invariant start and bound, '<', '<=' or '!=', and a positive literal increment"}]],
   openmp_reduction_num_threads [[=message{Severity::error, "num_threads is not supported yet with an OpenMP reduction"}]],
   openmp_shared_reduction [[=message{Severity::error, "an OpenMP variable cannot be both shared and reduced on the same combined loop"}]],
   openmp_private_reduction [[=message{Severity::error, "an OpenMP variable cannot be both private and reduced on the same loop"}]],
@@ -122,15 +122,46 @@ enum class Diag : std::uint32_t {
   openmp_flush_clause [[=message{Severity::error, "expected an OpenMP flush list or one of seq_cst, acquire, release, or acq_rel"}]],
   openmp_flush_list [[=message{Severity::error, "expected a nonempty OpenMP flush list of named variables"}]],
   openmp_flush_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp flush' are ignored"}]],
-  openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, literal if, scalar final, or in_reduction on an OpenMP task"}]],
+  openmp_task_clause [[=message{Severity::error, "expected shared, private, firstprivate, depend, affinity, literal if, scalar final, or in_reduction on an OpenMP task"}]],
+  openmp_task_affinity [[=message{Severity::error, "expected a supported named object, array element, or contiguous section in OpenMP task affinity"}]],
   openmp_taskloop_clause [[=message{Severity::error, "expected OpenMP taskloop data, num_tasks, grainsize, if, final, nogroup, reduction, or in_reduction clause"}]],
   openmp_task_reduction_item [[=message{Severity::error, "expected a signed int addition reduction item on the OpenMP task construct"}]],
   openmp_taskloop_extra_tokens [[=message{Severity::warning, "extra tokens after OpenMP taskloop nogroup are ignored"}]],
   openmp_simd_nesting [[=message{Severity::error, "this OpenMP construct is not permitted in a SIMD region"}]],
-  openmp_simd_clause [[=message{Severity::error, "expected a supported if, simdlen, safelen, order, or nontemporal clause on OpenMP SIMD"}]],
+  openmp_simd_clause [[=message{Severity::error, "expected a supported scalar data, if, simdlen, safelen, order, or nontemporal clause on OpenMP SIMD"}]],
+  openmp_simd_reduction [[=message{Severity::error, "expected one automatic int, float, or double addition reduction item on OpenMP SIMD"}]],
+  openmp_simd_reduction_conflict [[=message{Severity::error, "an OpenMP SIMD reduction item cannot be an index, a loop bound, or another private item"}]],
+  openmp_simd_lastprivate_type [[=message{Severity::error, "the experimental OpenMP SIMD lastprivate clause requires an unqualified supported scalar type"}]],
+  openmp_simd_lastprivate_conflict [[=message{Severity::error, "an OpenMP SIMD lastprivate variable cannot also be private"}]],
   openmp_simd_length [[=message{Severity::error, "OpenMP simdlen must not exceed safelen"}]],
   openmp_simd_concurrent_safelen [[=message{Severity::error, "OpenMP order(concurrent) cannot be combined with safelen on SIMD"}]],
   openmp_simd_loop [[=message{Severity::error, "expected an OpenMP SIMD loop with an automatic int index and a canonical positive step"}]],
+  openmp_assume_clause [[=message{Severity::error, "expected a supported assumption clause on OpenMP assume"}]],
+  openmp_assume_condition [[=message{Severity::error, "expected an OpenMP assume condition with a supported constant logical value"}]],
+  openmp_assume_extra_tokens [[=message{Severity::warning, "extra tokens at the end of '#pragma omp assume' are ignored"}]],
+  openmp_assume_body [[=message{Severity::error, "expected a structured statement after OpenMP assume"}]],
+  openmp_assume_exit [[=message{Severity::error, "a return is not permitted in this OpenMP assumed region"}]],
+  openmp_parallel_condition [[=message{Severity::error, "expected one supported scalar if expression on OpenMP parallel"}]],
+  openmp_teams_clause [[=message{Severity::error, "expected supported data sharing, num_teams, or thread_limit on OpenMP teams"}]],
+  openmp_teams_body [[=message{Severity::error, "expected a structured statement after OpenMP teams"}]],
+  openmp_teams_nesting [[=message{Severity::error, "host OpenMP teams requires the initial task outside other OpenMP regions"}]],
+  openmp_teams_default_none [[=message{Severity::error, "an automatic object used by OpenMP teams default(none) requires an explicit data-sharing attribute"}]],
+  openmp_distribute_binding [[=message{Severity::error, "this OpenMP distribute requires an enclosing host teams region"}]],
+  openmp_distribute_clause [[=message{Severity::error, "expected a supported static dist_schedule clause on OpenMP distribute"}]],
+  openmp_distribute_loop [[=message{Severity::error, "expected an OpenMP distribute loop with an automatic int index and a canonical unit step"}]],
+  openmp_loop_teams_binding [[=message{Severity::error, "this OpenMP loop bind(teams) requires an enclosing host teams region"}]],
+  openmp_loop_binding_combination [[=message{Severity::error, "this OpenMP loop binding does not yet support collapse(2), reduction, or lastprivate"}]],
+  openmp_flatten_depth [[=message{Severity::error, "expected OpenMP flatten with depth two"}]],
+  openmp_flatten_loops [[=message{Severity::error, "expected two perfectly nested rectangular OpenMP flatten loops with declared int indices"}]],
+  openmp_flatten_full_unroll [[=message{Severity::error, "full unroll of an OpenMP flattened loop is unsupported"}]],
+  openmp_fuse_clause [[=message{Severity::error, "expected literal looprange(first,count) or depth(1) on OpenMP fuse"}]],
+  openmp_fuse_range [[=message{Severity::error, "OpenMP fuse looprange exceeds the associated loop sequence"}]],
+  openmp_fuse_loops [[=message{Severity::error, "expected a sequence of OpenMP fuse loops with declared int indices"}]],
+  openmp_stripe_sizes [[=message{Severity::error, "expected one or two positive literal sizes on OpenMP stripe"}]],
+  openmp_stripe_loops [[=message{Severity::error, "expected perfectly nested rectangular OpenMP stripe loops with declared int indices"}]],
+  openmp_tile_sizes [[=message{Severity::error, "expected two positive literal sizes on OpenMP tile"}]],
+  openmp_tile_loops [[=message{Severity::error, "expected two perfectly nested rectangular OpenMP tile loops with declared int indices"}]],
+  openmp_tile_workshare [[=message{Severity::error, "unsupported clause on an OpenMP tiled worksharing loop"}]],
   openmp_taskloop_nogroup_reduction [[=message{Severity::error, "OpenMP taskloop nogroup cannot be used with reduction"}]],
   openmp_taskloop_granularity_nonpositive [[=message{Severity::warning, "OpenMP taskloop granularity must be positive. Using one."}]],
   openmp_taskloop_reduction_conflict [[=message{Severity::error, "an OpenMP taskloop reduction variable cannot have another explicit data-sharing attribute"}]],
@@ -140,6 +171,7 @@ enum class Diag : std::uint32_t {
   openmp_taskloop_loop [[=message{Severity::error, "expected an OpenMP taskloop with an automatic int index and canonical unit step"}]],
   openmp_taskloop_index_data [[=message{Severity::error, "an OpenMP taskloop index cannot be shared, firstprivate, or reduced"}]],
   openmp_task_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, or inout: automatic scalar list)"}]],
+  openmp_task_mutex_depend [[=message{Severity::error, "expected OpenMP task depend(in, out, inout, or mutexinoutset: automatic scalar list)"}]],
   openmp_task_body [[=message{Severity::error, "expected a structured statement after the OpenMP task directive"}]],
   openmp_task_capture [[=message{Severity::error, "an OpenMP task value capture requires a supported scalar type"}]],
   openmp_task_nesting [[=message{Severity::error, "this directive nesting is outside the experimental OpenMP task subset"}]],
@@ -171,11 +203,11 @@ enum class Diag : std::uint32_t {
   openmp_barrier_operands [[=message{Severity::error, "the OpenMP barrier directive takes no operands"}]],
   openmp_barrier_nesting [[=message{Severity::error, "an OpenMP barrier cannot be closely nested in a worksharing region"}]],
   openmp_workshare_clause [[=message{Severity::error, "expected OpenMP static scheduling, order(concurrent), private, lastprivate, integer reduction, or nowait"}]],
-  openmp_generic_loop_clause [[=message{Severity::error, "expected bind(parallel), order(concurrent), private, lastprivate, or integer reduction on OpenMP loop"}]],
+  openmp_generic_loop_clause [[=message{Severity::error, "expected bind, order(concurrent), private, lastprivate, or integer reduction on OpenMP loop"}]],
   openmp_collapse_nest [[=message{Severity::error, "OpenMP collapse(2) requires two perfectly nested rectangular int loops"}]],
   openmp_collapse_combination [[=message{Severity::error, "OpenMP collapse(2) with reduction, unroll, schedule, or nowait is not supported yet"}]],
   openmp_lastprivate_duplicate [[=message{Severity::error, "an OpenMP lastprivate variable may only be listed once"}]],
-  openmp_generic_loop_binding [[=message{Severity::error, "OpenMP loop requires bind(parallel) or a closely enclosing parallel construct"}]],
+  openmp_generic_loop_binding [[=message{Severity::error, "OpenMP loop requires explicit binding or a closely enclosing parallel or teams construct"}]],
   openmp_concurrent_api [[=message{Severity::error, "an OpenMP runtime call is not allowed in a concurrent loop"}]],
   openmp_order_modifier_colon [[=message{Severity::warning, "missing ':' after OpenMP order modifier"}]],
   openmp_concurrent_nesting [[=message{Severity::error, "this OpenMP construct is not allowed inside a concurrent loop"}]],
@@ -228,6 +260,7 @@ enum class Diag : std::uint32_t {
   deduction_guide_scope [[=message{Severity::error, "a deduction guide for '{0:n}' must be declared in the scope of the class template"}]],
   deduction_guide_template [[=message{Severity::error, "'{0:n}' does not name a class template a deduction guide can be declared for"}]],
   auto_undeduced [[=message{Severity::error, "'{0:n}' is used before its return type is deduced"}]],
+  auto_undeduced_dependency [[=message{Severity::error, "instantiating '{0:n}' failed before its return type could be deduced"}]],
   decltype_auto_alone [[=message{Severity::error, "'decltype(auto)' must be the whole declared type"}]],
   auto_not_allowed [[=message{Severity::error, "a placeholder type is not allowed here"}]],
   constrained_auto_context [[=message{Severity::error, "constrained 'auto' is not supported in this declaration"}]],
@@ -565,6 +598,8 @@ enum class Diag : std::uint32_t {
   no_template_matches [[=message{Severity::error, "no template named '{0:n}' has this specialization"}]],
   explicit_instantiation_specifier [[=message{Severity::error, "an explicit instantiation cannot be '{0:k}'"}]],
   explicit_instantiation_body [[=message{Severity::error, "an explicit instantiation cannot define its function"}]],
+  explicit_instantiation_namespace [[=message{Severity::error, "explicit instantiation of '{0:n}' is outside a namespace enclosing it"}]],
+  explicit_instantiation_class_template_id [[=message{Severity::error, "an explicit class instantiation needs a template-id"}]],
   ambiguous_specialization [[=message{Severity::error, "the specialization of '{0:n}' is ambiguous"}]],
   specialized_after_use [[=message{Severity::error, "'{0:n}' is explicitly specialized after its first use"}]],
   partial_same_as_primary [[=message{Severity::error, "the partial specialization of '{0:n}' has the primary template's own arguments"}]],
@@ -772,10 +807,27 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+  template_argument_head_missing [[=message{Severity::error, "template '{0:n}' needs an argument for parameter {1}, but the receiving parameter does not supply one"}]],
+  template_argument_head_extra [[=message{Severity::error, "template '{0:n}' has no parameter for argument {1} supplied by the receiving parameter"}]],
+  template_argument_head_kind [[=message{Severity::error, "template '{0:n}' takes {2:n} at parameter {1}, but the receiving parameter supplies {3:n}"}]],
+  template_argument_head_help [[=message{Severity::error, "supply a template that accepts the argument list declared in '{0:n}'"}]],
+  conflicting_object_type [[=message{Severity::error, "'{0:n}' has type '{1:n}' here and type '{2:n}' in its earlier declaration"}]],
+  conflicting_function_return [[=message{Severity::error, "'{0:n}' returns '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_alias_type [[=message{Severity::error, "'{0:n}' aliases '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_object_type_unspelled [[=message{Severity::error, "'{0:n}' has a different type from its earlier declaration"}]],
+  conflicting_function_return_unspelled [[=message{Severity::error, "'{0:n}' has a different return type from its earlier declaration"}]],
+  conflicting_alias_type_unspelled [[=message{Severity::error, "'{0:n}' names a different type from its earlier declaration"}]],
+  earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
+  conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
+  conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
+  openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_flush_extra_tokens:
+    case Diag::openmp_taskyield_extra_tokens:
+    case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};
     case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
@@ -790,7 +842,10 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::template_argument_needs_type: return {"template.argument_kind", "temp.arg.type"};
     case Diag::template_argument_needs_value: return {"template.argument_kind", "temp.arg.nontype"};
     case Diag::template_argument_needs_template: return {"template.argument_kind", "temp.arg.template"};
-    case Diag::template_argument_head: return {"template.argument_compatibility", "temp.arg.template"};
+    case Diag::template_argument_head:
+    case Diag::template_argument_head_missing:
+    case Diag::template_argument_head_extra:
+    case Diag::template_argument_head_kind: return {"template.argument_compatibility", "temp.arg.template"};
     case Diag::template_argument_value:
     case Diag::template_argument_conversion: return {"template.argument_conversion", "temp.arg.nontype"};
     case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
@@ -801,6 +856,12 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
+    case Diag::conflicting_object_type:
+    case Diag::conflicting_object_type_unspelled: return {"sema.conflicting_object_type", "basic.link"};
+    case Diag::conflicting_function_return:
+    case Diag::conflicting_function_return_unspelled: return {"sema.conflicting_function_return", "over.load"};
+    case Diag::conflicting_alias_type:
+    case Diag::conflicting_alias_type_unspelled: return {"sema.conflicting_alias_type", "dcl.typedef"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;

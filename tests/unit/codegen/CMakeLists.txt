@@ -27,3 +27,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   ycxxc_unit_test(x86_64 x86_64_test.cpp ycxxc_x86_64 ycxxc_pipeline ycxxc_unit_codegen)
   target_sources(unit_x86_64 PRIVATE FILE_SET CXX_MODULES FILES native.cppm)
 endif()
+
+ycxxc_unit_test(wasm wasm_test.cpp ycxxc_wasm ycxxc_link)
+
+find_program(YCXX_WASM_VALIDATE wasm-validate)
+find_program(YCXX_WASM_LD wasm-ld)
+find_program(YCXX_WASMTIME wasmtime)
+if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME)
+  add_test(NAME unit.wasm_codegen_oracle
+    COMMAND ${CMAKE_COMMAND}
+      -DDRIVER=$<TARGET_FILE:unit_wasm>
+      -DWASM_VALIDATE=${YCXX_WASM_VALIDATE}
+      -DWASM_LD=${YCXX_WASM_LD}
+      -DWASMTIME=${YCXX_WASMTIME}
+      -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm_oracle.cmake)
+endif()

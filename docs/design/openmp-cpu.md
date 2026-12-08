@@ -435,6 +435,19 @@ without changing the public handle. The implementation uses libc and POSIX
 threads and links with `-nostdlib++`.
 [OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
+## Host nestable locks
+
+[#2967](https://github.com/yrashk/ycxx/issues/2967) extends the hosted lock routines with
+`omp_nest_lock_t`. Each initialized lock stores its owner and an acquisition count.
+The owner may acquire it repeatedly. Each release decreases the count, and the last
+release makes the lock available. The test routine returns the updated nesting count
+on success or zero when another owner holds the lock.
+
+Spec and GCC modes bind ownership to the task. Initialization through `<omp.h>` in Clang
+compatibility mode binds it to the executing thread. The lock stores that choice for
+all later calls, including calls from other translation units. Hints are advisory.
+[OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection
@@ -442,6 +455,25 @@ statements as the associated body of standalone `parallel`. The C++ substatement
 the implicit scope. The resulting statement uses the existing OpenMP capture walk and outlining
 path. Validation still checks that control flow cannot branch into or out of the structured block.
 [Structured blocks](https://www.openmp.org/spec-html/6.1/openmpse32.html)
+
+Block-associated `assume` validates the supported `no_openmp_constructs`,
+`no_openmp_routines`, `no_openmp`, and `no_parallelism` clauses and then
+lowers the associated block normally. The assumptions are advisory in this
+implementation. Compatibility mode controls optional operands and whether
+the tested return from the block is accepted.
+
+## Hosted teams and loop binding
+
+Hosted `teams` uses a one-dimensional league and establishes the initial
+team number, league size, and nested worker limit for each league member.
+The compatibility setting controls how the league and child teams use the
+outer thread limit. `distribute` assigns canonical integer iterations to
+league members and uses cyclic ownership for literal static chunks.
+Generic `loop` can use a teams or thread binding for the supported shapes.
+
+An integral `if` on `parallel` is evaluated at encounter. A false condition
+executes a serialized region with the supported inquiry behavior and restores
+the enclosing context before continuing.
 
 ## Direct function calls
 
@@ -536,6 +568,13 @@ through the task-queue mutex. The encountering task can resume with unrelated ch
 still outstanding. The deferrable `nowait` form remains open under #2723.
 [Taskwait construct](https://www.openmp.org/spec-html/6.1/openmpse148.html)
 
+Hosted `affinity` on a task validates named objects, elements, and supported
+contiguous sections as placement hints. Task readiness continues to follow
+its dependencies. For a scalar `mutexinoutset` locator, tied sibling tasks
+with matching addresses reserve that locator while running. Ready tasks with
+unrelated locators can still run, and matching ordinary input and output
+dependencies preserve their required ordering.
+
 ## Literal task conditions
 
 [#2851](https://github.com/yrashk/ycxx/issues/2851) accepts `if` with an optional `task:`
@@ -593,6 +632,21 @@ Worksharing can consume the groups produced by partial unroll. Its static schedu
 chunk size apply to those groups. Each body still observes the index value of the original
 loop. Full and bare unroll produce no loop for a surrounding worksharing construct.
 [Unroll construct](https://www.openmp.org/spec-html/6.1/openmpse106.html)
+
+## Rectangular loop tiling
+
+Standalone `tile sizes` transforms a supported rectangular integer nest
+into an outer grid of tile starts and inner loops bounded by each tile and
+the original range. Positive literal strides are applied to logical
+iterations. Partial tiles keep the original endpoint and empty axes perform
+no visits. Host worksharing can distribute the outer grid, and supported
+stacked directives tile the generated grid again.
+
+The supported `stripe` forms group canonical iterations according to the
+selected compatibility traversal. `fuse` interleaves matching iterations
+across explicitly selected loops and preserves remaining iterations of
+longer loops. Standalone rectangular `flatten` enumerates the product of its
+axes in nested-loop order and can apply partial unroll to that sequence.
 
 ## Arithmetic loop starts and bounds
 
@@ -716,6 +770,14 @@ It evaluates the `if` expression once, validates literal lengths and named
 The loop keeps a predeclared induction variable private until copy-out. Spec
 and GCC modes copy its post-loop value even when the body is never entered.
 Clang mode preserves the original value on an empty range.
+
+Standalone SIMD also accepts `private` and `lastprivate` for supported
+automatic scalars and one addition reduction on `int`, `float`, or `double`.
+Private objects use separate storage. The final completed iteration supplies
+`lastprivate` values, and the reduction combines its private accumulator with
+the incoming original. An explicitly private induction variable stays in
+private storage in spec and GCC modes. Clang mode publishes its final value
+when the body runs.
 
 Hosted `for simd` and `parallel for simd` run one lane per thread. They keep
 the underlying worksharing schedule, captures, addition reduction, and atomic

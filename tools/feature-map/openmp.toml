@@ -28,23 +28,39 @@ id = "parallel"
 name = "Parallel regions and teams"
 group = "execution"
 status = "partial"
-note = "Native host workers, ordinary structured blocks, and nested team limits."
-issues = [2739, 2741]
+note = "Native host workers, conditional parallel regions, nested limits, and host teams leagues."
+issues = [2739, 2741, 2943, 2948]
 coverage_tests = [
     "own/openmp/ordinary-calls.run.cpp",
     "own/openmp/parallel-nesting.run.cpp",
     "own/openmp/parallel-region.run.cpp",
     "own/openmp/structured-statements.run.cpp",
+    "own/openmp/host-teams-spec.run.cpp",
+    "own/openmp/host-teams-gcc.run.cpp",
+    "own/openmp/host-teams-clang.run.cpp",
+    "own/openmp/parallel-if.run.cpp",
+    "own/openmp/parallel-if-clang.run.cpp",
 ]
+
+[[feature]]
+id = "assumptions"
+name = "Assumptions"
+group = "execution"
+status = "partial"
+note = "Block-associated host assumptions with compatibility-specific clause and control-flow handling."
+issues = [2938]
+coverage_tests = ["own/openmp/assume-host.run.cpp", "own/openmp/assume-host-return-clang.run.cpp"]
 
 [[feature]]
 id = "worksharing"
 name = "Worksharing and scheduling"
 group = "execution"
 status = "partial"
-note = "Combined and standalone integer loops with static scheduling, plus single and masked regions."
-issues = [2746, 2752, 2767, 2797]
+note = "Static scheduling, league distribution, supported loop bindings, and single and masked regions."
+issues = [2746, 2752, 2767, 2797, 2947, 2950]
 coverage_tests = [
+    "own/openmp/host-distribute.run.cpp",
+    "own/openmp/host-loop-binding.run.cpp",
     "own/openmp/combined-index-gcc.run.cpp",
     "own/openmp/combined-index.run.cpp",
     "own/openmp/combined-loop-controls.run.cpp",
@@ -87,17 +103,17 @@ id = "tasking"
 name = "Tasks, taskgroups, and dependencies"
 group = "execution"
 status = "partial"
-note = "Tied explicit tasks, scalar captures, direct-child taskwait, and team-barrier completion."
-issues = [2829, 2840, 2842, 2927, 2930, 3128]
-coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp", "own/openmp/taskgroup-descendants.run.cpp", "own/openmp/taskgroup-nested.run.cpp", "own/openmp/task-depend-chain.run.cpp", "own/openmp/task-depend-locators.run.cpp", "own/openmp/taskwait-depend-lists.run.cpp", "own/openmp/taskwait-depend-orders.run.cpp", "own/openmp/task-if-depend.run.cpp", "own/openmp/task-if-literals.run.cpp", "own/openmp/task-final-bare.run.cpp", "own/openmp/task-final-condition-capture.run.cpp", "own/openmp/task-final-included.run.cpp", "own/openmp/task-final-parallel.run.cpp", "own/openmp/task-final-state.run.cpp", "own/openmp/task-final-serialized-clang.run.cpp", "own/openmp/task-final-serialized-gcc.run.cpp", "own/openmp/task-final-serialized-spec.run.cpp", "own/openmp/taskyield.run.cpp", "own/openmp/taskloop-canonical-bound-captures.run.cpp", "own/openmp/taskloop-initial-thread.run.cpp", "own/openmp/taskloop-parallel-snapshots.run.cpp", "own/openmp/taskloop-signed-endpoints.run.cpp", "own/openmp/taskloop-condition.run.cpp", "own/openmp/taskloop-condition-bare-final-spec.run.cpp", "own/openmp/taskloop-reduction-add.run.cpp", "own/openmp/taskloop-predeclared-index-spec.run.cpp", "own/openmp/taskloop-predeclared-index-gcc.run.cpp", "own/openmp/taskloop-predeclared-index-clang.run.cpp", "own/openmp/taskloop-granularity.run.cpp", "own/openmp/taskloop-granularity-empty-reduction.run.cpp", "own/openmp/taskloop-granularity-clamp-gcc.run.cpp", "own/openmp/taskloop-granularity-relaxed-spec.run.cpp", "own/openmp/taskloop-nogroup.run.cpp", "own/openmp/taskgroup-reduction.run.cpp", "own/openmp/taskgroup-reduction-global.run.cpp", "own/openmp/taskgroup-reduction-global-descendant.run.cpp", "own/openmp/masked-combinations.run.cpp", "own/openmp/masked-combinations-filter-spec.run.cpp", "own/openmp/masked-combinations-filter-gcc.run.cpp", "own/openmp/masked-combinations-filter-clang.run.cpp", "own/openmp/masked-master-gcc.run.cpp", "own/openmp/masked-master-clang.run.cpp", "own/openmp/taskloop-simd.run.cpp"]
+note = "Tied tasks and taskloops, scalar dependencies and mutual exclusion, and advisory task affinity."
+issues = [2829, 2840, 2842, 2927, 2930, 2940, 2941, 3128]
+coverage_tests = ["own/openmp/tasks-and-taskwait.run.cpp", "own/openmp/tasks-worksharing.run.cpp", "own/openmp/tasks-lexical-descendants.run.cpp", "own/openmp/taskgroup-descendants.run.cpp", "own/openmp/taskgroup-nested.run.cpp", "own/openmp/task-depend-chain.run.cpp", "own/openmp/task-depend-locators.run.cpp", "own/openmp/taskwait-depend-lists.run.cpp", "own/openmp/taskwait-depend-orders.run.cpp", "own/openmp/task-if-depend.run.cpp", "own/openmp/task-if-literals.run.cpp", "own/openmp/task-final-bare.run.cpp", "own/openmp/task-final-condition-capture.run.cpp", "own/openmp/task-final-included.run.cpp", "own/openmp/task-final-parallel.run.cpp", "own/openmp/task-final-state.run.cpp", "own/openmp/task-final-serialized-clang.run.cpp", "own/openmp/task-final-serialized-gcc.run.cpp", "own/openmp/task-final-serialized-spec.run.cpp", "own/openmp/taskyield.run.cpp", "own/openmp/taskloop-canonical-bound-captures.run.cpp", "own/openmp/taskloop-initial-thread.run.cpp", "own/openmp/taskloop-parallel-snapshots.run.cpp", "own/openmp/taskloop-signed-endpoints.run.cpp", "own/openmp/taskloop-condition.run.cpp", "own/openmp/taskloop-condition-bare-final-spec.run.cpp", "own/openmp/taskloop-reduction-add.run.cpp", "own/openmp/taskloop-predeclared-index-spec.run.cpp", "own/openmp/taskloop-predeclared-index-gcc.run.cpp", "own/openmp/taskloop-predeclared-index-clang.run.cpp", "own/openmp/taskloop-granularity.run.cpp", "own/openmp/taskloop-granularity-empty-reduction.run.cpp", "own/openmp/taskloop-granularity-clamp-gcc.run.cpp", "own/openmp/taskloop-granularity-relaxed-spec.run.cpp", "own/openmp/taskloop-nogroup.run.cpp", "own/openmp/taskgroup-reduction.run.cpp", "own/openmp/taskgroup-reduction-global.run.cpp", "own/openmp/taskgroup-reduction-global-descendant.run.cpp", "own/openmp/masked-combinations.run.cpp", "own/openmp/masked-combinations-filter-spec.run.cpp", "own/openmp/masked-combinations-filter-gcc.run.cpp", "own/openmp/masked-combinations-filter-clang.run.cpp", "own/openmp/masked-master-gcc.run.cpp", "own/openmp/masked-master-clang.run.cpp", "own/openmp/taskloop-simd.run.cpp", "own/openmp/task-affinity.run.cpp", "own/openmp/task-mutex-depend.run.cpp", "own/openmp/task-mutex-depend-order.run.cpp"]
 
 [[feature]]
 id = "simd"
 name = "SIMD and declare simd"
 group = "execution"
 status = "partial"
-note = "One-lane standalone and worksharing SIMD loops with supported scheduling, data clauses, and ordering."
-issues = [2723, 2931, 2933, 3131, 3136]
+note = "One-lane SIMD loops with supported scheduling, scalar private and lastprivate, and addition reductions."
+issues = [2723, 2931, 2933, 2936, 3131, 3136]
 coverage_tests = [
     "own/openmp/simd.run.cpp",
     "own/openmp/simd-concurrent-safelen-clang.run.cpp",
@@ -106,6 +122,10 @@ coverage_tests = [
     "own/openmp/simd-empty-index-gcc.run.cpp",
     "own/openmp/simd-empty-index-spec.run.cpp",
     "own/openmp/worksharing-simd.run.cpp",
+    "own/openmp/simd-data.run.cpp",
+    "own/openmp/simd-data-private-index-clang.run.cpp",
+    "own/openmp/simd-data-private-index-gcc.run.cpp",
+    "own/openmp/simd-data-private-index-spec.run.cpp",
 ]
 
 [[feature]]
@@ -113,14 +133,25 @@ id = "transforms"
 name = "Loop transforms"
 group = "execution"
 status = "partial"
-note = "Standalone and worksharing unroll with bare, full, and partial forms."
-issues = [2836, 2837, 2723]
+note = "Unroll and rectangular tiling, plus supported host stripe, fuse, and flatten transformations."
+issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
     "own/openmp/unroll-runtime-endpoints.run.cpp",
     "own/openmp/unroll-standalone.run.cpp",
     "own/openmp/unroll-worksharing.run.cpp",
+    "own/openmp/host-tile.run.cpp",
+    "own/openmp/worksharing-tile.run.cpp",
+    "own/openmp/stacked-tile.run.cpp",
+    "own/openmp/host-stripe.run.cpp",
+    "own/openmp/host-stripe-gcc.run.cpp",
+    "own/openmp/host-stripe-clang.run.cpp",
+    "own/openmp/host-fuse.run.cpp",
+    "own/openmp/host-fuse-gcc.run.cpp",
+    "own/openmp/host-fuse-clang.run.cpp",
+    "own/openmp/host-flatten.run.cpp",
+    "own/openmp/host-flatten-gcc.run.cpp",
 ]
 
 [[feature]]
@@ -220,14 +251,17 @@ id = "mutual-exclusion"
 name = "Critical regions and locks"
 group = "synchronization"
 status = "partial"
-note = "Named and unnamed critical regions, contention-group isolation, and simple locks."
-issues = [2784, 2792]
+note = "Critical regions, contention-group isolation, and simple and nestable host locks."
+issues = [2784, 2792, 2967]
 coverage_tests = [
     "own/openmp/critical-contention-groups.run.cpp",
     "own/openmp/critical-hint-zero.run.cpp",
     "own/openmp/critical.run.cpp",
     "own/openmp/simple-lock-array.run.cpp",
     "own/openmp/simple-locks.run.cpp",
+    "own/openmp/nest-lock.run.cpp",
+    "own/openmp/nest-lock-clang.run.cpp",
+    "own/openmp/nest-lock-hint-clang.run.cpp",
 ]
 
 [[feature]]

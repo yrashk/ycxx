@@ -35,6 +35,7 @@ struct PolicyAlias {
 struct PolicySite {
   PolicyAlias declaration;
   ast::Loc at;
+  ast::u32 width = 1;
 };
 
 struct PolicyAnnotationSite {
@@ -43,6 +44,7 @@ struct PolicyAnnotationSite {
   QualType annotation_type;
   ast::ConstId value;
   ast::Loc at;
+  ast::u32 width = 1;
 };
 
 struct PolicyOrigin {
@@ -61,6 +63,8 @@ struct PolicyProblem {
   std::string code = "policy.invalid_declaration";
   std::string help{};
   std::vector<PolicyProblemNote> notes{};
+  ast::u32 width = 1;
+  std::string documentation_url{};
 };
 
 // An internal-linkage declaration in a shared header can have the same entity handle in
@@ -271,18 +275,27 @@ AnnotationKind annotation_kind(const sema::World& world, QualType type) {
   return AnnotationKind::other;
 }
 
-std::expected<EffectBound, std::string_view> read_effect_bound(const sema::World& world, const ast::TemplateArg& arg,
-                                                               bool trusted) {
-  constexpr std::string_view bad_set = "effect bound requires ycxx::effects::set of unqualified class or enum tags or at_most grades";
-  if (arg.kind != ast::TemplateArgKind::type) return std::unexpected(bad_set);
+struct EffectLimitConflict {
+  QualType tag;
+  std::optional<ast::u64> first;
+  std::optional<ast::u64> second;
+};
+
+using EffectBoundError = std::variant<std::string_view, EffectLimitConflict>;
+
+std::expected<EffectBound, EffectBoundError> read_effect_bound(const sema::World& world, const ast::TemplateArg& arg,
+                                                             bool trusted) {
+  const auto bad_set = std::unexpected(EffectBoundError{std::string_view(
+      "effect bound requires ycxx::effects::set of unqualified class or enum tags or at_most grades")});
+  if (arg.kind != ast::TemplateArgKind::type) return bad_set;
   const auto [kind, declaration] = marker(world, class_entity(world, arg.type));
   if (kind != Marker::effect_set || declaration->args.size() != 1 ||
       declaration->args.front().kind != ast::TemplateArgKind::pack)
-    return std::unexpected(bad_set);
+    return bad_set;
 
   std::vector<std::pair<QualType, std::optional<ast::u64>>> entries;
   for (const auto& tag : world.ins.seqs.elements(declaration->args.front().elems)) {
-    if (tag.kind != ast::TemplateArgKind::type) return std::unexpected(bad_set);
+    if (tag.kind != ast::TemplateArgKind::type) return bad_set;
     auto type = world.types.canonical(tag.type);
     std::optional<ast::u64> maximum;
     const auto [entry, grade] = marker(world, class_entity(world, type));
@@ -290,26 +303,27 @@ std::expected<EffectBound, std::string_view> read_effect_bound(const sema::World
       if (ast::cv_of(type) != ast::Cv::none || grade->args.size() != 2 ||
           grade->args[0].kind != ast::TemplateArgKind::type || grade->args[1].kind != ast::TemplateArgKind::value ||
           !world.ins.values.is<ast::VInt>(grade->args[1].value))
-        return std::unexpected(bad_set);
+        return bad_set;
       const auto bits = ast::int_bits(world.ins, grade->args[1].value);
-      if (bits.hi != 0 || bits.lo == 0) return std::unexpected(bad_set);
+      if (bits.hi != 0 || bits.lo == 0) return bad_set;
       maximum = bits.lo;
       type = world.types.canonical(grade->args[0].type);
       if (marker(world, class_entity(world, type)).marker == Marker::effect_grade)
-        return std::unexpected(bad_set);
+        return bad_set;
     }
     const auto kind = world.types.rec(type).kind;
     if (ast::cv_of(type) != ast::Cv::none || (kind != sema::TypeKind::class_ && kind != sema::TypeKind::enum_))
-      return std::unexpected(bad_set);
+      return bad_set;
     entries.emplace_back(type, maximum);
   }
-  std::ranges::sort(entries, {}, &decltype(entries)::value_type::first);
+  std::ranges::sort(entries);
   EffectBound out{{}, trusted, {}};
   out.tags.reserve(entries.size());
   std::optional<ast::u64> previous;
   for (const auto& [tag, maximum] : entries) {
     if (!out.tags.empty() && out.tags.back() == tag) {
-      if (maximum != previous) return std::unexpected("conflicting usage grades for the same effect tag in a set");
+      if (maximum != previous)
+        return std::unexpected(EffectBoundError{EffectLimitConflict{tag, previous, maximum}});
       continue;
     }
     previous = maximum;
@@ -593,14 +607,26 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
                                             std::span<const PolicySite> sites,
                                             std::span<const PolicyAnnotationSite> annotations) {
   PolicyDeclarations out;
-  std::map<EntityId, ast::Loc> definitions;
+  std::map<EntityId, const PolicySite*> definitions;
   std::set<EntityId> seen;
-  std::vector<std::pair<EntityId, ast::Loc>> pending;
-  for (const auto& site : sites) definitions.try_emplace(site.declaration.entity, site.at);
+  std::vector<std::pair<EntityId, const PolicySite*>> pending;
+  for (const auto& site : sites) definitions.try_emplace(site.declaration.entity, &site);
   for (const auto& site : std::views::reverse(sites))
-    if (site.declaration.active) pending.emplace_back(site.declaration.entity, site.at);
+    if (site.declaration.active) pending.emplace_back(site.declaration.entity, &site);
   auto report = [&](ast::Loc at, std::string message) {
     out.problems.push_back({{unit, at}, std::move(message)});
+  };
+  auto report_annotation = [&](const PolicyAnnotationSite& annotation, std::string message,
+                               std::string code, std::string help) {
+    auto at = annotation.at;
+    auto width = annotation.width;
+    if (width > 1) {
+      ++at.offset;
+      --width;
+    }
+    out.problems.push_back({.origin = {unit, at}, .message = std::move(message), .code = std::move(code),
+                            .help = std::move(help), .width = width,
+                            .documentation_url = "https://ycxx.org/guides/editors/#declare-ownership-with-annotations"});
   };
   auto resource = [&](QualType type, Ownership mode, ast::Loc at) {
     out.resources.emplace_back(type, mode, PolicyOrigin{unit, at});
@@ -608,19 +634,40 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
   auto operation = [&](EntityId entity, OwnershipEffect effect, ast::Loc at) {
     out.operations.emplace_back(policy_operation(world, entity, unit), effect, PolicyOrigin{unit, at});
   };
-  auto effect_bound = [&](EntityId entity, const ast::TemplateArg& arg, bool trusted, ast::Loc at) {
+  auto effect_bound = [&](EntityId entity, const ast::TemplateArg& arg, bool trusted, ast::Loc at,
+                          ast::u32 width = 1) {
     auto bound = read_effect_bound(world, arg, trusted);
-    if (bound)
+    if (bound) {
       out.effect_bounds.emplace_back(policy_operation(world, entity, unit), std::move(*bound),
                                      PolicyOrigin{unit, at});
-    else report(at, std::string(bound.error()));
+      return;
+    }
+    const auto* conflict = std::get_if<EffectLimitConflict>(&bound.error());
+    if (!conflict) {
+      report(at, std::string(std::get<std::string_view>(bound.error())));
+      return;
+    }
+    if (width > 1) {
+      ++at.offset;
+      --width;
+    }
+    const auto describe_limit = [](std::optional<ast::u64> count) {
+      if (!count) return std::string("unlimited uses per call");
+      return std::format("at most {} use{} per call", *count, *count == 1 ? "" : "s");
+    };
+    out.problems.push_back({.origin = {unit, at},
+                            .message = std::format("effect set gives '{}' conflicting per-call limits", effect_name(world, conflict->tag)),
+                            .code = "policy.effect_limit_conflict", .help = "keep one entry for this effect with the intended limit",
+                            .notes = {{std::format("one entry allows {} and another allows {}", describe_limit(conflict->first),
+                                                   describe_limit(conflict->second))}},
+                            .width = width, .documentation_url = "https://ycxx.org/guides/editors/#declare-per-call-effect-limits"});
   };
   for (const auto& annotation : annotations) {
     const auto [effect_marker, declaration] = marker(world, class_entity(world, annotation.annotation_type));
     if (effect_marker == Marker::effect_contract || effect_marker == Marker::trusted_effect_contract) {
       if (declaration->args.size() == 1)
         effect_bound(annotation.declaration, declaration->args.front(),
-                     effect_marker == Marker::trusted_effect_contract, annotation.at);
+                     effect_marker == Marker::trusted_effect_contract, annotation.at, annotation.width);
       else report(annotation.at, "invalid effect contract annotation");
       continue;
     }
@@ -633,25 +680,39 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
     if (kind == AnnotationKind::resource || kind == AnnotationKind::move_constructor) {
       const auto type = world.types.canonical(annotation.declaration_type);
       if (class_entity(world, type) != annotation.declaration) {
-        report(annotation.at, kind == AnnotationKind::resource
-                                ? "an ownership resource annotation applies to a class declaration"
-                                : "a move-transfer annotation applies to a class declaration");
+        if (kind == AnnotationKind::resource)
+          report_annotation(annotation, "an ownership resource annotation applies to a class declaration",
+                            "policy.ownership_resource_placement",
+                            "attach 'resource_mode::affine' or 'resource_mode::linear' to the class that owns the resource");
+        else
+          report_annotation(annotation, "a move-transfer annotation applies to a class declaration",
+                            "policy.ownership_move_placement",
+                            "attach 'move_constructor::transfers' to the affine or linear class whose move constructor transfers ownership");
       } else if (kind == AnnotationKind::move_constructor) {
-        if (value.hi != 0 || value.lo != 1) report(annotation.at, "unknown move-transfer annotation");
+        if (value.hi != 0 || value.lo != 1)
+          report_annotation(annotation, "unsupported value for a move-constructor annotation",
+                            "policy.ownership_move_value",
+                            "use 'move_constructor::transfers' on an affine or linear class whose move constructor transfers ownership");
         else out.move_transfers.emplace_back(type, PolicyOrigin{unit, annotation.at});
       } else if (value.hi != 0 || (value.lo != 1 && value.lo != 2)) {
-        report(annotation.at, "unknown ownership resource annotation");
+        report_annotation(annotation, "unsupported value for an ownership resource annotation",
+                          "policy.ownership_resource_value",
+                          "use 'resource_mode::affine' for at-most-once consumption or 'resource_mode::linear' "
+                          "when every checked path must consume or transfer the resource");
       } else resource(type, value.lo == 1 ? Ownership::affine : Ownership::linear, annotation.at);
     } else if (kind == AnnotationKind::operation) {
       if (value.hi != 0 || value.lo < 1 || value.lo > static_cast<ast::u64>(OwnershipEffect::verified_observe)) {
-        report(annotation.at, "unknown ownership operation annotation");
+        report_annotation(annotation, "unsupported value for an ownership operation annotation",
+                          "policy.ownership_operation_value",
+                          "use a named 'operation' value such as 'operation::observes', matching how the function handles the resource");
       } else operation(annotation.declaration, static_cast<OwnershipEffect>(value.lo), annotation.at);
     }
   }
   while (!pending.empty()) {
-    auto [id, at] = pending.back();
+    auto [id, site] = pending.back();
     pending.pop_back();
-    if (auto origin = definitions.find(id); origin != definitions.end()) at = origin->second;
+    if (auto origin = definitions.find(id); origin != definitions.end()) site = origin->second;
+    const auto at = site->at;
     const auto [kind, decl] = marker(world, id);
     if (kind == Marker::other) {
       report(at, "unrecognized entry in ownership policy");
@@ -666,7 +727,7 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
       }
       const auto entries = world.ins.seqs.elements(args.front().elems);
       for (const auto& entry : std::views::reverse(entries))
-        pending.emplace_back(entry.kind == ast::TemplateArgKind::type ? class_entity(world, entry.type) : EntityId::none, at);
+        pending.emplace_back(entry.kind == ast::TemplateArgKind::type ? class_entity(world, entry.type) : EntityId::none, site);
       continue;
     }
     if (kind == Marker::affine || kind == Marker::linear || kind == Marker::move_transfers) {
@@ -697,7 +758,7 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
     if (kind == Marker::effect_bound || kind == Marker::trusted_effect_bound) {
       const auto function = args.size() == 3 && args[1].kind == ast::TemplateArgKind::value
                                 ? function_address(world.ins, args[1].value) : std::nullopt;
-      if (function) effect_bound(*function, args[2], kind == Marker::trusted_effect_bound, at);
+      if (function) effect_bound(*function, args[2], kind == Marker::trusted_effect_bound, at, site->width);
       else report(at, "an effect bound must name a function by address");
       continue;
     }
