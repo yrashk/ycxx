@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
 <title id="t">C++26 feature map: impact-weighted coverage 81%</title>
-<desc id="d">181 features: 70 done, 97 partial, 14 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
+<desc id="d">181 features: 70 done, 98 partial, 13 missing. Each cell is a feature, numbered as in the table below; its area is how much real code uses it and its color how complete it is, from red (missing) through gray to blue (done).</desc>
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 81%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 81.1% to 81.1% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 98 partial, 13 missing · unmeasured partial rows (hatched) count as ½: 81.4% to 81.4% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -74,7 +74,7 @@
 <text x="209.3" y="129.0" font-size="10" fill="#ffffff">declarations</text>
 <text x="209.3" y="140.0" font-size="10" fill="#ffffff">(using T = …)</text>
 </g>
-<g><title>#24 Namespaces, unnamed namespaces, namespace aliases, using-declarations and -directives: done, coverage 100% (draft examples 6/8), usage 4.82</title>
+<g><title>#24 Namespaces, unnamed namespaces, namespace aliases, using-declarations and -directives: done, coverage 100% (draft examples 7/8), usage 4.82</title>
 <rect x="290.2" y="91.0" width="79.9" height="87.0" rx="2" fill="#3987e5"/>
 <text x="293.2" y="106.0" font-size="13.0" font-weight="600" fill="#ffffff">24</text>
 <text x="293.2" y="118.0" font-size="10" fill="#ffffff">Namespaces,</text>
@@ -256,8 +256,8 @@
 <text x="22.0" y="795.0" font-size="10" fill="#ffffff">single and</text>
 <text x="22.0" y="806.0" font-size="10" fill="#ffffff">multiple …</text>
 </g>
-<g><title>#35 Virtual functions, abstract classes, `override` and `final`: partial, coverage 79% (draft examples 11/14), usage 4.35</title>
-<rect x="108.7" y="490.1" width="87.4" height="71.2" rx="2" fill="#466e9f"/>
+<g><title>#35 Virtual functions, abstract classes, `override` and `final`: partial, coverage 86% (draft examples 12/14), usage 4.35</title>
+<rect x="108.7" y="490.1" width="87.4" height="71.2" rx="2" fill="#4376b6"/>
 <text x="111.7" y="505.1" font-size="13.0" font-weight="600" fill="#ffffff">35</text>
 <text x="111.7" y="517.1" font-size="10" fill="#ffffff">Virtual</text>
 <text x="111.7" y="528.1" font-size="10" fill="#ffffff">functions,</text>
@@ -1253,9 +1253,9 @@
 <text x="1106.1" y="799.9" font-size="10" fill="#ffffff">function-t…</text>
 <text x="1106.1" y="810.9" font-size="10" fill="#ffffff">stack …</text>
 </g>
-<text x="1180.8" y="649.4" font-size="11" font-weight="600" fill="#f0f6fc">Modules<tspan dx="5" font-weight="400" fill="#9198a1">0%</tspan></text>
-<g><title>#125 Named modules: interface and implementation units, partitions, `export`, `import`: missing, coverage 0% (draft examples 5/17), usage 2.82</title>
-<rect x="1180.8" y="654.4" width="44.8" height="70.7" rx="2" fill="#e66767"/>
+<text x="1180.8" y="649.4" font-size="11" font-weight="600" fill="#f0f6fc">Modules<tspan dx="5" font-weight="400" fill="#9198a1">23%</tspan></text>
+<g><title>#125 Named modules: interface and implementation units, partitions, `export`, `import`: partial, coverage 41% (draft examples 7/17), usage 2.82</title>
+<rect x="1180.8" y="654.4" width="44.8" height="70.7" rx="2" fill="#66514c"/>
 <text x="1183.8" y="669.4" font-size="13.0" font-weight="600" fill="#ffffff">125</text>
 <text x="1183.8" y="681.4" font-size="10" fill="#ffffff">Named</text>
 <text x="1183.8" y="692.4" font-size="10" fill="#ffffff">modul…</text>
