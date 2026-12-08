@@ -7389,3 +7389,88 @@ commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[supplemental]]
+revision = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+anchors = ["src/parse/openmp.cpp:1320:51 catalog-use", "src/parse/openmp.cpp:1322:49 catalog-use", "src/parse/openmp.cpp:1309:51 catalog-use", "src/parse/openmp.cpp:1310:70 catalog-use", "src/parse/openmp.cpp:1311:49 catalog-use", "src/parse/openmp.cpp:1295:51 catalog-use", "src/parse/openmp.cpp:1297:49 catalog-use"]
+
+[[route]]
+name = "openmp.aligned.item_type"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1320:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1322:49 catalog-use"]
+
+[[route.verification]]
+commit = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-scalar', '#pragma omp simd aligned(scalar:64)', 'scalar', 'item_type',",
+    "        Case('aligned-pragma', '  _Pragma(\"omp simd aligned(scalar:64)\")', '_Pragma', 'item_type',",
+    "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
+    "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
+    "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
+    "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
+    "                assert finding['codeDescription'] == {'href': reference}, finding",
+    "                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding",
+    "            verify_editor(2, 2, 2)",
+    "            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)",
+    "            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.repeat"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1309:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1310:70 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1311:49 catalog-use"]
+
+[[route.verification]]
+commit = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-repeat', '#pragma omp parallel for simd aligned(data:64) aligned(data:32)', 'data', 'repeat',",
+    "                    assert related['message'] == first_note and related['location'] == {",
+    "                                              and any(first_note in row and '\\x1b[1;36m' in row for row in pane))))",
+    "                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report",
+    "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
+    "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
+    "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
+    "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
+    "                assert finding['codeDescription'] == {'href': reference}, finding",
+    "                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding",
+    "            verify_editor(2, 2, 2)",
+    "            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)",
+    "            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.value"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use"]
+
+[[route.verification]]
+commit = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-zero', '#pragma omp simd aligned(data:0)', '0', 'value',",
+    "        Case('aligned-expression', '#pragma omp simd aligned(data:32 * (1 + 1))', '32 * (1 + 1)', 'value',",
+    "        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',",
+    "            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report",
+    "            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):",
+    "                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
+    "                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())",
+    "                assert finding['codeDescription'] == {'href': reference}, finding",
+    "                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding",
+    "            verify_editor(2, 2, 2)",
+    "            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)",
+    "            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
