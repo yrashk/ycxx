@@ -165,11 +165,11 @@ tools/fetch-c23-suites clang --archive /path/to/llvm-project-23.1.6.src.tar.xz
 python3 -m unittest discover -s tools/c23-suites
 ```
 
-The pin file records each release revision, archive SHA-256 and inventory SHA-256. Fetching
-streams the archive and publishes only allowed test files, supporting fixtures and license
-metadata after verification. The cache records every retained path and source digest in
-`inventory.json`. Source files retain their upstream bytes and relative paths. Cache reads verify
-the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
+The pin file records each release revision, compressed archive size, archive SHA-256 and
+inventory SHA-256. Fetching verifies the compressed bytes before extracting allowlisted test
+files, supporting fixtures and license metadata. The cache records every retained path and
+source digest in `inventory.json`. Source files retain their upstream bytes and relative paths.
+Cache reads verify the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
 
 | Suite | Pinned revision | Initial inventory |
 | --- | --- | --- |

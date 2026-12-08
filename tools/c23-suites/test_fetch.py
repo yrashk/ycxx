@@ -8,6 +8,7 @@ import runpy
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 
 FETCH = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'fetch-c23-suites'))
@@ -31,6 +32,7 @@ def pin(data, files):
     return {
         'revision': 'test-revision',
         'sha256': hashlib.sha256(data).hexdigest(),
+        'size': len(data),
         'inventory_sha256': FETCH['inventory_digest'](files),
         'root': 'release',
         'files': ['tests/*'],
@@ -69,6 +71,17 @@ class FetchSuites(unittest.TestCase):
                     FETCH['fetch']('suite', self.pin, self.cache, source)
                 self.assertEqual(list(self.cache.iterdir()), [source])
 
+    def test_unverified_archives_do_not_reach_tar(self):
+        changed_byte = self.data[:-1] + bytes([self.data[-1] ^ 1])
+        for data, reason in [(changed_byte, 'SHA-256'), (self.data + b'extra', 'size'),
+                             (self.data[:-1], 'size')]:
+            with self.subTest(reason=reason):
+                source = self.write_archive(data)
+                with mock.patch('tarfile.open', side_effect=AssertionError('unverified tar access')):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        FETCH['fetch']('suite', self.pin, self.cache, source)
+                self.assertEqual(list(self.cache.iterdir()), [source])
+
     def test_archive_cannot_follow_links_or_escape_staging(self):
         cases = [
             ('release/tests/../../outside', b'escape'),
@@ -93,8 +106,23 @@ class FetchSuites(unittest.TestCase):
         altered = json.loads(manifest.read_text())
         altered['files']['tests/case.c'] = hashlib.sha256(path.read_bytes()).hexdigest()
         manifest.write_text(json.dumps(altered))
-        with self.assertRaisesRegex(ValueError, 'cached test files differ'):
+        with self.assertRaisesRegex(ValueError, 'cache inventory SHA-256 differs'):
             FETCH['fetch']('suite', self.pin, self.cache, None)
+
+    def test_unexpected_cached_file_is_rejected_before_open(self):
+        destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
+        unexpected = destination / 'tests/extra.c'
+        unexpected.write_bytes(b'unexpected case')
+        open_file = Path.open
+
+        def guarded_open(path, *args, **kwargs):
+            if path == unexpected:
+                raise AssertionError('unexpected cached file was opened')
+            return open_file(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'open', guarded_open):
+            with self.assertRaisesRegex(ValueError, 'unexpected file'):
+                FETCH['fetch']('suite', self.pin, self.cache, None)
 
 
 if __name__ == '__main__':

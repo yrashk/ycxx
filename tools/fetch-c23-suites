@@ -6,7 +6,7 @@ import fnmatch
 import hashlib
 import json
 import os
-import shutil
+import re
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
@@ -17,23 +17,12 @@ PINS = Path(__file__).resolve().parent / 'c23-suites' / 'pins.json'
 CHUNK_SIZE = 1024 * 1024
 
 
-class ArchiveStream:
-    """Hash the exact compressed archive bytes as tar reads them."""
-
-    def __init__(self, raw):
-        self.raw = raw
-        self.digest = hashlib.sha256()
-
-    def read(self, size):
-        data = self.raw.read(size)
-        self.digest.update(data)
-        return data
-
-
-def digest_file(source):
+def digest_file(source, destination=None):
     digest = hashlib.sha256()
     while data := source.read(CHUNK_SIZE):
         digest.update(data)
+        if destination is not None:
+            destination.write(data)
     return digest.hexdigest()
 
 
@@ -44,9 +33,30 @@ def inventory_digest(files):
     return digest.hexdigest()
 
 
-def read_members(stream, pin, payload):
-    members = {}
-    with tarfile.open(fileobj=stream, mode='r|*') as archive:
+def selected(path, pin):
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in pin['files'])
+
+
+def authenticate_archive(raw, pin, compressed):
+    remaining = pin['size']
+    digest = hashlib.sha256()
+    while remaining:
+        data = raw.read(min(CHUNK_SIZE, remaining))
+        if not data:
+            raise ValueError('archive size differs from the pin')
+        digest.update(data)
+        compressed.write(data)
+        remaining -= len(data)
+    if raw.read(1):
+        raise ValueError('archive size differs from the pin')
+    if digest.hexdigest() != pin['sha256']:
+        raise ValueError('archive SHA-256 differs from the pin')
+    compressed.seek(0)
+
+
+def extract_members(compressed, pin, staging):
+    files = {}
+    with tarfile.open(fileobj=compressed, mode='r|*') as archive:
         for member in archive:
             path = PurePosixPath(member.name)
             if path.is_absolute() or '..' in path.parts:
@@ -54,46 +64,42 @@ def read_members(stream, pin, payload):
             if not path.parts or path.parts[0] != pin['root']:
                 raise ValueError(f'unexpected archive root in {member.name!r}')
             relative = PurePosixPath(*path.parts[1:]).as_posix()
-            if member.isdir() or not any(fnmatch.fnmatchcase(relative, pattern) for pattern in pin['files']):
+            if member.isdir() or not selected(relative, pin):
                 continue
-            if not member.isfile() or relative in members:
+            if not member.isfile() or relative in files:
                 raise ValueError(f'non-regular or duplicate test member {member.name!r}')
-            members[relative] = (payload.tell(), member.size)
-            with archive.extractfile(member) as source:
-                shutil.copyfileobj(source, payload, length=CHUNK_SIZE)
-    return members
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open('xb') as destination:
+                files[relative] = digest_file(source, destination)
+    if not files or inventory_digest(files) != pin['inventory_sha256']:
+        raise ValueError('test inventory SHA-256 differs from the pin')
+    return files
 
 
 def checked_members(raw, pin, staging):
-    stream = ArchiveStream(raw)
-    # Keep selected bytes in an unnamed file until the complete archive is verified.
-    # Unselected members are never copied into the staging directory or payload.
-    with tempfile.TemporaryFile(dir=staging) as payload:
-        members = read_members(stream, pin, payload)
-        # Tar can stop at the end markers before consuming the compressed stream trailer.
-        while stream.read(CHUNK_SIZE):
-            pass
-        if stream.digest.hexdigest() != pin['sha256']:
-            raise ValueError('archive SHA-256 differs from the pin')
-        if not members:
-            raise ValueError('archive contains no selected test files')
-        files = {}
-        for relative, (offset, remaining) in members.items():
-            target = staging / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            payload.seek(offset)
-            digest = hashlib.sha256()
-            with target.open('xb') as destination:
-                while remaining:
-                    data = payload.read(min(CHUNK_SIZE, remaining))
-                    if not data:
-                        raise ValueError(f'incomplete test payload for {relative}')
-                    digest.update(data)
-                    destination.write(data)
-                    remaining -= len(data)
-            files[relative] = digest.hexdigest()
+    # Authenticate a bounded private copy before giving the archive to the decompressor.
+    with tempfile.TemporaryFile(dir=staging) as compressed:
+        authenticate_archive(raw, pin, compressed)
+        return extract_members(compressed, pin, staging)
+
+
+def pinned_files(manifest, pin):
+    inventory = json.loads(manifest.read_text(encoding='utf-8'))
+    if (not isinstance(inventory, dict) or
+            (inventory.get('revision'), inventory.get('sha256')) != (pin['revision'], pin['sha256'])):
+        raise ValueError(f'cache pin differs at {manifest.parent}')
+    files = inventory.get('files')
+    if not isinstance(files, dict) or not files:
+        raise ValueError(f'invalid cache inventory at {manifest.parent}')
+    for path, checksum in files.items():
+        relative = PurePosixPath(path)
+        if (relative.is_absolute() or '..' in relative.parts or relative.as_posix() != path
+                or not selected(path, pin) or not isinstance(checksum, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', checksum)):
+            raise ValueError(f'invalid cache inventory member {path!r}')
     if inventory_digest(files) != pin['inventory_sha256']:
-        raise ValueError('test inventory SHA-256 differs from the pin')
+        raise ValueError(f'cache inventory SHA-256 differs from the pin at {manifest.parent}')
     return files
 
 
@@ -101,23 +107,24 @@ def read_cache(destination, pin):
     manifest = destination / 'inventory.json'
     if destination.is_symlink() or manifest.is_symlink() or not manifest.is_file():
         raise ValueError(f'invalid cache inventory at {destination}')
-    inventory = json.loads(manifest.read_text(encoding='utf-8'))
-    if (not isinstance(inventory, dict) or
-            (inventory.get('revision'), inventory.get('sha256')) != (pin['revision'], pin['sha256'])):
-        raise ValueError(f'cache pin differs at {destination}')
-    files = inventory['files']
-    found = {}
+    files = pinned_files(manifest, pin)
+    found = set()
     for path in destination.rglob('*'):
         if path.is_symlink():
             raise ValueError(f'unexpected symlink in cache at {path}')
         if path.is_dir() or path == manifest:
             continue
+        relative = path.relative_to(destination).as_posix()
+        if relative not in files:
+            raise ValueError(f'unexpected file in cache at {path}')
         if not path.is_file():
             raise ValueError(f'non-regular file in cache at {path}')
         with path.open('rb') as source:
-            found[path.relative_to(destination).as_posix()] = digest_file(source)
-    if not files or found != files or inventory_digest(found) != pin['inventory_sha256']:
-        raise ValueError(f'cached test files differ from their inventory at {destination}')
+            if digest_file(source) != files[relative]:
+                raise ValueError(f'cached file SHA-256 differs from the pin at {path}')
+        found.add(relative)
+    if found != files.keys():
+        raise ValueError(f'cache is missing files from its inventory at {destination}')
     return files
 
 
