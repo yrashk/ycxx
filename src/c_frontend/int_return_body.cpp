@@ -146,13 +146,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return index;
   };
-  const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
-    if (kind(at) != kw_return) return failure(unsupported_statement, at);
-    u32 semicolon_at = at + 1;
-    if (kind(semicolon_at) == semi) return failure(missing_return_value, semicolon_at);
+  const auto expression_end = [&](u32 semicolon_at) -> std::expected<u32, IntReturnBodyError> {
     while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
     if (kind(semicolon_at) != semi) return failure(expected_semicolon, semicolon_at);
     return semicolon_at;
+  };
+  const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
+    if (kind(at) != kw_return) return failure(unsupported_statement, at);
+    if (kind(at + 1) == semi) return failure(missing_return_value, at + 1);
+    return expression_end(at + 1);
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const u32 expression_at = at + 1;
@@ -207,17 +209,20 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at);
   };
 
-  if (kind(statement_at) == kw_if) {
-    const u32 if_at = statement_at;
-    if (kind(if_at + 1) != l_paren) return failure(expected_if_open_paren, if_at + 1);
-    const u32 condition_at = if_at + 2;
+  const auto control = kind(statement_at);
+  if (control == kw_if || control == kw_while) {
+    const bool looping = control == kw_while;
+    const u32 control_at = statement_at;
+    if (kind(control_at + 1) != l_paren)
+      return failure(looping ? expected_while_open_paren : expected_if_open_paren, control_at + 1);
+    const u32 condition_at = control_at + 2;
     u32 close_paren = condition_at;
     u32 depth = 0;
     for (; ; ++close_paren) {
       const auto token = kind(close_paren);
       if (token == r_paren && depth == 0) break;
       if (token == eof || token == r_brace || token == semi || token == kw_return || token == kw_else)
-        return failure(expected_if_close_paren, close_paren);
+        return failure(looping ? expected_while_close_paren : expected_if_close_paren, close_paren);
       if (token == l_brace)
         return std::unexpected(IntReturnBodyError{begin + close_paren, IntExpressionProblem::unsupported_token});
       if (token == l_paren) ++depth;
@@ -226,19 +231,52 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
                                              ResolveIntLocal{resolve});
     if (!test) return std::unexpected(IntReturnBodyError{test.error().token, test.error().problem});
-    // The controlling expression is its own full expression. Convert the admitted integer
-    // value by comparing against zero in its own type (N3096 §§6.8, 6.8.4.1, N3220 §§6.8.1, 6.8.5.2).
+    // Convert the controlling full expression by comparing its value with zero in its
+    // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
     const auto truth = int_truth_value(builder, *test, bool_type);
-    const u32 then_at = close_paren + 1;
-    const auto then_end = return_end(then_at);
-    if (!then_end) return std::unexpected(then_end.error());
-    const auto then_return = build_return(then_at, *then_end);
-    if (!then_return) return std::unexpected(then_return.error());
-    statement_at = *then_end + 1;
-    const auto conditional = builder.add(ast::If{{}, {truth, condition_at - if_at}, {*then_return, then_at - if_at}, {}},
-                                         statement_at - if_at);
-    statements.push_back({conditional, if_at});
+    const u32 body_at = close_paren + 1;
+    if (looping) {
+      if (kind(body_at) != identifier) return failure(unsupported_while_body, body_at);
+      const auto slot = find_local(name_at(body_at));
+      if (!slot || locals[*slot].type != int_type) return failure(unsupported_while_assignment_target, body_at);
+      if (kind(body_at + 1) != equal) return failure(expected_while_assignment, body_at + 1);
+      const u32 rhs_at = body_at + 2;
+      if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
+      const auto rhs_end = expression_end(rhs_at);
+      if (!rhs_end) return std::unexpected(rhs_end.error());
+      const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
+                                              ResolveIntLocal{resolve});
+      if (!rhs) return std::unexpected(IntReturnBodyError{rhs.error().token, rhs.error().problem});
+      const auto converted = convert_int_expression(builder, *rhs, int_type);
+      const auto object = int_local_designator(builder, int_type, *slot);
+      const u32 assignment_width = *rhs_end - body_at;
+      // In C the assignment result is a non-lvalue and this grammar discards it.
+      // Normalize the storage operation under a void conversion. The shared RHS-first
+      // lowering is valid because designating a known plain int slot has no observable
+      // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
+      const auto store = builder.add(ast::Assign{{int_type, ast::ValueCategory::lvalue, 0}, ast::AssignOp::assign,
+          {object.node, 0}, {converted, rhs_at - body_at}, int_type}, assignment_width);
+      const auto void_type = ast::builtin(in, ast::Builtin::void_);
+      const auto discarded = builder.add(
+          ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
+      const auto body = builder.add(ast::ExprStmt{{discarded, 0}}, assignment_width + 1);
+      statement_at = *rhs_end + 1;
+      // The shared loop lowers the condition before each execution of the body
+      // (N3096 §6.8.5.1/1 and N3220 §6.8.6.2/1).
+      const auto loop = builder.add(ast::While{{truth, condition_at - control_at}, {body, body_at - control_at}},
+                                    statement_at - control_at);
+      statements.push_back({loop, control_at});
+    } else {
+      const auto then_end = return_end(body_at);
+      if (!then_end) return std::unexpected(then_end.error());
+      const auto then_return = build_return(body_at, *then_end);
+      if (!then_return) return std::unexpected(then_return.error());
+      statement_at = *then_end + 1;
+      const auto conditional = builder.add(ast::If{{}, {truth, condition_at - control_at},
+          {*then_return, body_at - control_at}, {}}, statement_at - control_at);
+      statements.push_back({conditional, control_at});
+    }
   }
 
   const auto semicolon_at = return_end(statement_at);

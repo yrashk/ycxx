@@ -498,6 +498,65 @@ int main() {
     }
   }
 
+  constexpr std::string_view loop_source = "int f(void) { int n = 5; while (n) n = n - 1; return n; }";
+  const auto loop_input = pp::preprocess(loop_source, "while.c");
+  const auto loop_body = analyze(loop_input.region);
+  check(loop_input.diags.empty() && loop_body, "analyze a single while with a discarded assignment");
+  if (loop_body) {
+    const auto start = body_begin(loop_input.region);
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(loop_body->tree).stmts);
+    check(statements.size() == 3 && in.ast.is<ast::While>(statements[1].id),
+          "the declaration, While and final return are distinct statements");
+    if (statements.size() == 3 && in.ast.is<ast::While>(statements[1].id)) {
+      const auto loop = in.ast.get<ast::While>(statements[1].id);
+      const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+      const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+      const auto ignored = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
+      const auto assign = in.ast.get<ast::Assign>(ignored.operand.id);
+      const auto lhs = in.ast.get<ast::LocalRef>(assign.lhs.id);
+      const auto rhs = in.ast.get<ast::Binary>(assign.rhs.id);
+      const auto lhs_read = in.ast.get<ast::ImplicitConversion>(rhs.lhs.id);
+      const auto anchor = start + statements[1].at;
+      const auto& locs = loop_input.region.locs;
+      check(truth.conversion == ast::ConversionKind::boolean && ignored.conversion == ast::ConversionKind::to_void &&
+            ast::is_void(in, ignored.info.type) && assign.op == ast::AssignOp::assign &&
+            lhs.local == 0 && lhs.info.category == ast::ValueCategory::lvalue && rhs.op == ast::BinaryOp::sub &&
+            lhs_read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            in.ast.get<ast::LocalRef>(lhs_read.operand.id).local == lhs.local &&
+            locs[anchor].offset == loop_source.find("while") &&
+            locs[anchor + loop.condition.at].offset == loop_source.find("n)") &&
+            locs[anchor + loop.body.at].offset == loop_source.find("n = n") &&
+            locs[anchor + loop.body.at + assign.rhs.at].offset == loop_source.find("n - 1"),
+            "reuse the original slot, discard the assigned value, and keep the condition, target and RHS locations");
+    }
+    const auto lowered = generate(*loop_body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "the loop and assignment lower to verified shared L1");
+    if (lowered) {
+      const auto& ir_body = lowered->body;
+      const auto entry_edges = ir_body.succs_of(ir_body.terminator(ir::BlockId{0}));
+      check(entry_edges.size() == 1, "enter through the condition block");
+      if (entry_edges.size() == 1) {
+        const auto head = entry_edges.front().target;
+        const auto branch = ir_body.terminator(head);
+        const auto edges = ir_body.succs_of(branch);
+        check(ir_body.node(branch).op == ir::Op::cond_br && edges.size() == 2 &&
+              std::ranges::any_of(ir_body.nodes_of(head), [&](ir::NodeId n) { return ir_body.node(n).op == ir::Op::load; }),
+              "the loop condition reads the current local and selects the body or exit");
+        if (edges.size() == 2) {
+          const auto body = edges.front().target;
+          const auto body_nodes = ir_body.nodes_of(body);
+          const auto count = [&](ir::Op op) {
+            return std::ranges::count(body_nodes, op, [&](ir::NodeId n) { return ir_body.node(n).op; });
+          };
+          const auto back = ir_body.succs_of(ir_body.terminator(body));
+          check(count(ir::Op::load) == 1 && count(ir::Op::store) == 1 &&
+                back.size() == 1 && back.front().target == head,
+                "one old-value read and one store run per iteration before re-entering the condition");
+        }
+      }
+    }
+  }
+
   // The pointer parameter has a value in its original slot and the written indirection
   // designates an int object (N3096 §6.5.3.2/4, N3220 §6.5.4.2/4).
   struct PointerCase {
@@ -604,6 +663,13 @@ int main() {
   expect_failure("int f(void) { if (1) { return 7; } return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) if (2) return 7; return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { while 1) n=0; return 0; }", IntReturnBodyProblem::expected_while_open_paren, 2);
+  expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
+  expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 5);
+  expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
+  expect_failure("int f(void) { int n=2; while(n) n+=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
+  expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
   const auto invalid_constant = pp::preprocess("int f(void) { return 08; }", "bad-octal.c");
   const auto invalid = analyze(invalid_constant.region);
   check(!invalid_constant.diags.empty() && !invalid &&
