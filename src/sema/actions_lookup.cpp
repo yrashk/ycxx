@@ -1006,25 +1006,34 @@ auto Sema::variable_template_id(const ast::DeclSema& tmpl, std::span<const Templ
       owner != EntityId::none && w_->entities.rec(owner).kind == EntityKind::class_ &&
       types().is_dependent(types().class_type(owner)))
     return dependent_variable_template_id(tmpl, args, begin, end, false, false, {}, written);
+  const auto resolved = resolve_variable_template_id(tmpl, args, begin, end, written);
+  if (!resolved) return {NodeId::none, begin, end};
+  const auto [spec, type] = *resolved;
+  if (!unevaluated) demands.push_back({spec, ast::Loc{item_, loc_base_ + begin}, type});
+  ExprInfo info{types().referee(type), ValueCategory::lvalue, 0};
+  return node(ast::DeclRef{info, spec}, begin, end, info);
+}
+
+auto Sema::resolve_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
+                                        u32 begin, u32 end, std::span<const WrittenTemplateArgument> written)
+    -> std::optional<std::pair<EntityId, QualType>> {
   auto full = template_arguments(tmpl, args, begin, end, written);
-  if (!full) return {NodeId::none, begin, end};
+  if (!full) return std::nullopt;
   std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
   const Bindings bindings = Bindings::of(params.empty() ? 0 : params[0].depth, *full);
   const EntityRec& entity = w_->entities.rec(tmpl.entity);
   const NameId name = entity.name;
   if (entity.kind == EntityKind::variable_template &&
       !check_named_type_constraints(tmpl, args.size(), *full, bindings, begin))
-    return {NodeId::none, begin, end};
+    return std::nullopt;
   auto t = templates().substitute(tmpl.type, bindings);
   if (!t) {
     diag(begin, Diag::template_args_mismatch, name);
-    return {NodeId::none, begin, end};
+    return std::nullopt;
   }
   EntityId spec = variable_specialization(tmpl.entity, *full);
   if (auto st = q_->specialization_type(spec)) t = *st;
-  if (!unevaluated) demands.push_back({spec, ast::Loc{item_, loc_base_ + begin}, *t});
-  ExprInfo info{types().referee(*t), ValueCategory::lvalue, 0};
-  return node(ast::DeclRef{info, spec}, begin, end, info);
+  return std::pair{spec, *t};
 }
 
 auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag> {
