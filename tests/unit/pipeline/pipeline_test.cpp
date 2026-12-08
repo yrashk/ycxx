@@ -400,15 +400,18 @@ template <class T> struct Pair { T first; T second; };
 template <class T> Result<T> probe(T value, int) { return value + 1; }
 template <class T> int probe(T, long) { return 7; }
 template <class T> Pair<Result<T>> pair_of(T value) { return {value, value + 1}; }
+template <class T> Result<T> reuse_prefix(Identity<T>, T value, Identity<T>) { return value; }
 }
 int check() {
   auto pair = detail::pair_of(41);
-  return detail::probe(41, 0) + detail::probe('x', 0) + pair.second;
+  return detail::probe(41, 0) + detail::probe('x', 0) + pair.second
+      + detail::reuse_prefix(detail::Identity<int>{}, 41, detail::Identity<int>{});
 }
 )cpp";
   const std::string_view symbols[] = {
       "_ZN6detail5probeIiEENS_8IdentityIT_E4typeES2_i",
       "_ZN6detail7pair_ofIiEENS_4PairINS_8IdentityIT_E4typeEEES3_",
+      "_ZN6detail12reuse_prefixIiEENS_8IdentityIT_E4typeES3_S2_S3_",
       "_ZN6detail5probeIcEEiT_l",
   };
   pl::Session session;
