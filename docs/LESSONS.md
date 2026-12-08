@@ -4568,3 +4568,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the invocation inside the directive, and keep the resulting span non-editable.
   For `_Pragma`, the decoded tokens may only identify the operator or the macro
   that generated it. [#3497](https://github.com/yrashk/ycxx/issues/3497)
+- **State the role of each checked object in a contract conflict.** A verified effect record
+  can provide a checked definition or record a caller's requirement. Explain each role and tell
+  the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)

@@ -67,6 +67,18 @@ each requested bit must also appear in the granted mask.
 
 See the [YCXX Policies package](../../packages/ycxx-policies/README.md).
 
+### Resolve checked-link effect conflicts
+
+`fx::contract<Effects>` requires YCXX to check the function definition against the declared
+effects. A caller that uses `fx::trusted_contract<Effects>` relies on that bound as a promise.
+When checked objects disagree about the same function, the link report names both objects and
+says whether the conflicting object records a verified guarantee or requires a verified definition.
+
+Use the same function declaration and verified contract in the callers and provider, then
+rebuild the objects with `-fcheck-policies`. If callers intentionally trust an external adapter,
+give them the same function declaration and trusted contract, including the effects and their
+per-call limits.
+
 ### Declare ownership with annotations
 
 Applications can compose typed C++ declarations and reflection annotations. Place
