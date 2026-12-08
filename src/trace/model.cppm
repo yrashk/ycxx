@@ -39,6 +39,7 @@ struct Event {
   // A live trace's start of a frame (#939): it is running, and its outcome, end and memory come
   // with its end. A running event's `end_ns` is its start until a live view moves it to now.
   bool running = false;
+  std::string warnings{};
   bool operator==(const Event&) const = default;
 };
 
@@ -352,9 +353,11 @@ std::string stream_line(const Event& e, const Style& s, bool here = false, std::
     body += here ? t : sgr(s, "2", t);
   }
   if (e.repeat > 1) body += here ? std::format(" ×{}", e.repeat) : sgr(s, "2", std::format(" ×{}", e.repeat));
-  if (!e.errors.empty()) body += here ? " ← error here" : std::format(" (error below: {})", below);
+  if (!here && !e.errors.empty()) body += std::format(" (error below: {})", below);
   out += here ? sgr(s, error_here_sgr, body) : body;
+  if (!e.warnings.empty()) out += sgr(s, "1;33", " (warnings)");
   if (here) {
+    out += sgr(s, error_here_sgr, " ← error here");
     const bool rich = std::string_view(e.errors).substr(0, e.errors.find('\n')).contains(": error: ");
     std::string_view emphasis = error_sgr;
     for (auto line : e.errors | std::views::split('\n')) {
@@ -450,6 +453,7 @@ std::string json_line(const Event& e, bool here = false, std::optional<std::uint
   if (!request.empty()) out += ",\"request\":" + json_string(request);
   if (!e.value.empty()) out += ",\"value\":" + json_string(e.value);
   if (!e.errors.empty()) out += std::format(R"(,"errors":{},"error_here":{})", json_string(e.errors), here);
+  if (!e.warnings.empty()) out += ",\"warnings\":" + json_string(e.warnings);
   if (at) out += std::format(R"(,"error_at":{})", *at);
   if (e.repeat > 1) out += std::format(R"(,"repeat":{})", e.repeat);
   // POSIX filenames can contain bytes that JSON cannot represent as a path.
@@ -1138,7 +1142,7 @@ class Tree {
   }
   bool same_instant(std::int32_t a, std::int32_t b) const {
     const Event &x = nodes_[a].ev, &y = nodes_[b].ev;
-    return x.cell == y.cell && x.kind == y.kind && x.outcome == y.outcome && x.errors == y.errors;
+    return x.cell == y.cell && x.kind == y.kind && x.outcome == y.outcome && x.errors == y.errors && x.warnings == y.warnings;
   }
   // The last child of `p` just came: it folds into the one before it if they are alike.
   void fold_last(std::int32_t p) {
