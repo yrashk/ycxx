@@ -325,10 +325,10 @@ with tempfile.TemporaryDirectory() as directory:
     run(nested_parameter, "-fcheck-policies", "-fsyntax-only", error="ownership checking requires by-value resource parameters")
 
     for case, body, diagnostic in (
-        ("temporary", "const Permit& view = issue();", "a shared borrow must bind directly to a named owner"),
-        ("self", "const Permit& view = view;", "a shared reborrow must resolve to a named owner"),
+        ("temporary", "const Permit& view = issue();", "this temporary cannot be the source of shared borrow 'view'"),
+        ("self", "const Permit& view = view;", "shared borrow 'view' names itself in its initializer"),
         ("self_shadow", "const Permit& view = p; { const Permit& view = view; inspect(view); }",
-         "a shared reborrow must resolve to a named owner"),
+         "shared borrow 'view' names itself in its initializer"),
         ("pointer", "const auto& view = p; const auto& alias = view; const void* address = &alias;",
          "outside the checked protocol"),
         ("capture", "const auto& view = p; auto closure = [&view] { inspect(view); };",

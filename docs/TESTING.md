@@ -90,6 +90,16 @@ to record its diagnostic in an existing row. Pass exact test IDs, such as
 `draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
 diagnostic on every supported host before updating a shared row.
 
+On Linux, `tools/test` and daemon CTests run under a child subreaper to clean up detached
+test processes after a run. `YCXX_TEST_DAEMON=1` leaves the user's daemon under their control.
+When running a daemon test script directly, put
+`python3 tests/daemon/supervise.py` before the test command.
+
+Detached daemon tests can exhaust process slots when PID 1 leaves exited children
+unreaped. If unrelated compiler and daemon jobs fail with `EAGAIN`, check for zombies
+under PID 1. The supervisor checks child ownership with `waitid` and reaps during the
+run so incremental tests can observe each daemon PID disappear (#1079).
+
 ### Independent C23 fixtures
 
 The driver discovers regular `.accept.c`, `.reject.c`, `.pp.c` and `.run.c`

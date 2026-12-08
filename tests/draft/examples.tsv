@@ -517,7 +517,7 @@ class.virtual-9	class.virtual	15	source/classes.tex:4079	run	Supply A and VB2 fr
 class.virtual-10	class.virtual	16	source/classes.tex:4100	accept	
 class.abstract-1	class.abstract	2	source/classes.tex:4159	accept	
 class.abstract-2	class.abstract	2	source/classes.tex:4176	reject	
-class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	
+class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	Supply the preceding example's pure virtual declarations and check the abstract and concrete alternatives.
 class.access.general-1	class.access.general	3	source/classes.tex:4298	accept	
 class.access.general-2	class.access.general	4	source/classes.tex:4321	accept	
 class.access.general-3	class.access.general	4	source/classes.tex:4339	reject	
@@ -638,7 +638,7 @@ temp.param-3	temp.param	10	source/templates.tex:475	accept
 temp.param-4	temp.param	13	source/templates.tex:544	reject	
 temp.param-5	temp.param	14	source/templates.tex:565	reject	
 temp.param-6	temp.param	15	source/templates.tex:580	accept	
-temp.param-7	temp.param	18	source/templates.tex:624	accept	
+temp.param-7	temp.param	18	source/templates.tex:624	accept	Compile the equivalent declarations separately and check that both default arguments are available.
 temp.param-8	temp.param	19	source/templates.tex:655	reject	
 temp.param-9	temp.param	20	source/templates.tex:672	reject	
 temp.param-10	temp.param	21	source/templates.tex:689	reject	
@@ -781,7 +781,7 @@ temp.inst-9	temp.inst	15	source/templates.tex:6987	reject	Check the diagnostic i
 temp.inst-10	temp.inst	18	source/templates.tex:7025	accept	
 temp.inst-11	temp.inst	19	source/templates.tex:7050	reject	
 temp.inst-12	temp.inst	19	source/templates.tex:7069	skip	ill-formed, no diagnostic required: no verdict to test
-temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	
+temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	Supply the omitted member definition before its explicit instantiation, as required by [temp.explicit].
 temp.explicit-2	temp.explicit	6	source/templates.tex:7176	reject	
 temp.explicit-3	temp.explicit	13	source/templates.tex:7267	accept	
 temp.expl.spec-1	temp.expl.spec	1	source/templates.tex:7310	accept	
@@ -805,7 +805,7 @@ temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject
 temp.deduct.general-5	temp.deduct.general	5	source/templates.tex:8047	accept	
 temp.deduct.general-6	temp.deduct.general	7	source/templates.tex:8108	skip	ill-formed, no diagnostic required: no verdict to test
 temp.deduct.general-7	temp.deduct.general	8	source/templates.tex:8140	accept	
-temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	reject	Put the hard-error calls in functions and observe each substitution failure selecting the fallback.
+temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	reject	Check the errors at the lambda body expressions, exercise a valid default, and verify that substitution failures select the fallback.
 temp.deduct.general-9	temp.deduct.general	10	source/templates.tex:8202	accept	
 temp.deduct.general-10	temp.deduct.general	11	source/templates.tex:8226	reject	
 temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control.

@@ -1683,6 +1683,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   complete-object call that evaluates a side effect and a written base initializer that leaves
   the virtual subobject to its most derived class. Learned on #2690.
 
+- **A displaced virtual primary can leave an empty slot in a complete table.** Its slot
+  still occupies a pointer-sized word, even without a target entity. Use the same slot
+  emission for complete and construction tables so a missing target writes zero without
+  a relocation. Check both paths with an automatic diamond object whose shared root has
+  a virtual destructor. Learned on #2492.
+
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
   lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
@@ -2322,11 +2328,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   instantiation. Test `sizeof` on each side of the definition and test an element address taken
   before it. Learned on #1773.
 
+- **A scoped handler rejection can involve two different source sites.** Keep the written
+  binding argument for an invalid construction and retain the original successful binding
+  when a later use aliases the handler. If verification rejects the wrapper itself, show its
+  definition when the compiler has one. Learned on #3464.
+- **A generic lambda body can already own the return deduction failure.** Keep the call site
+  that required the body and attach it to the original error. An unevaluated call to a lambda
+  with a written return type may use the signature without needing the body. Learned on #3450.
+
 ## Evidence and tests
 
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
+
+- **A reject fixture can accept an unrelated error on the expected line.** The lambda-deduction
+  example's `sizeof` was unsupported on the line that also held the invalid lambda body.
+  The old fixture reported XPASS after the trailing-return case was fixed, even though the
+  default argument could never be used.
+  - Put the code that should trigger the diagnostic on a separate line and exercise a valid
+    use of the same mechanism. Learned on #2349.
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
@@ -3397,6 +3418,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
 
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
+- **A resolved target still needs to support the command that selected it.** Use the resolved
+  rule kind to explain why a library or host executable cannot be built directly. Anchor the
+  report at the authored rule token in the workspace manifest. Check build, preview and
+  inspection separately because they accept different target kinds (#3473).
+
 - **An emitted field has its own source range.** Keep the range alongside the rule's
   expansion when remapping the lowered declaration to its workspace invocation. Use both
   locations when the target's schema rejects the field, including witness planning (#3432).
@@ -4122,6 +4151,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the owning trace event and the written specialization and requirement in a real terminal.
   - Learned on #2781.
 
+- **An identical spelling in a borrow initializer can name the new reference.** Use the
+  resolved local slot to identify self-reference. Keep the written initializer as the primary
+  range and the new declarator as a related range. Exercise a shadowed outer borrow so the
+  diagnostic cannot accidentally point at the earlier reference.
+  - Learned on #3328.
+
 - **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
   an ordinary helper and run two nested teams through different synchronization rounds.
   Keep each team's barrier lifetime tied to formation and join.
@@ -4545,3 +4580,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   against pinned GCC. Exercise ordered visits and the unroll tail in the
   native fixtures. Preserve the initialized unroll request when composing
   `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)
+
+- **Distinguish a generated directive from expanded operands.** A written pragma
+  may contain macros that supply its ignored suffix. Project those tokens onto
+  the invocation inside the directive, and keep the resulting span non-editable.
+  For `_Pragma`, the decoded tokens may only identify the operator or the macro
+  that generated it. [#3497](https://github.com/yrashk/ycxx/issues/3497)
+- **State the role of each checked object in a contract conflict.** A verified effect record
+  can provide a checked definition or record a caller's requirement. Explain each role and tell
+  the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)
+
+- **A checked array borrow depends on the index that selects the owner.** An unsupported index
+  has a different repair from an initializer that does not identify a tracked owner.
+  - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
+    index from one outside the array, and verify repaired literal selections. (#3528)
