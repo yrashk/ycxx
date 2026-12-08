@@ -4750,3 +4750,72 @@ assertions = [
     "source.write_text(include + bad.replace('char', '3'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "sema.placeholder_return.failed_template_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''sites = ('parse(value)', 'decode(value)', 'record(Device{})')''',
+    '''assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw''',
+    '''assert report.count(': error:') == 1 and report.count('required here') == 3 and cause in report, report''',
+    '''assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report''',
+    '''assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled''',
+    '''assert styled.count(b'\x1b[1;36mnote\x1b[0m:') == 3, styled''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):''',
+    '''assert event['kind'] == kind and event['outcome'] == outcome, event''',
+    '''assert event['errors'] == final['diagnostics'] == report, (event, final)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''command=['cxx', '--trace-engine=interactive', *args]''',
+    '''any(cause in row and '\x1b[1;31m' in row for row in pane)''',
+    '''sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3''',
+    '''and all(any(site in row for row in pane) for site in sites)''',
+    '''assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())''',
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''notification = editor.wait(report_for_current_source, 'failed deduction with the three written calls')''',
+    '''[diagnostic] = notification['params']['diagnostics']''',
+    '''[inner, middle, outer] = diagnostic['relatedInformation']''',
+    '''assert note['location'] == {'uri': file.as_uri(), 'range': {
+                    'start': {'line': line, 'character': column},
+                    'end': {'line': line, 'character': column + len(spelling)},
+                }}, diagnostic''',
+    '''editor.change(source, prefix + '\n' + call, 2)
+        check_notes(3)''',
+]
+surfaces = ["lsp"]
+
+[[route]]
+name = "sema.placeholder_return.failed_member_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.placeholder_return.genuine_undeduced"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
