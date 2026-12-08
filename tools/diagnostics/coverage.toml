@@ -1295,12 +1295,12 @@ assertions = [
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "5950c549251b75a8e137799f2756d7bba750a541"
+commit = "93622cf0d1b571ee4677f18f18bcc39440ed07f4"
 regression = "tests/daemon/link_input_diagnostics.py"
 assertions = [
     '''    main(sys.argv[1])''',
     '''check_link_input_failure(env, (linux, '-nostdlib', malformed, '-o', 'app'),''',
-    ''''bad\\u{a}format.o: truncated ELF header')''',
+    ''''bad\\u{a}format.o: truncated ELF header', repair)''',
     '''[origin] = [event for event in records if event.get('error_here')]''',
     '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
     '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
@@ -1316,6 +1316,63 @@ assertions = [
     '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.hosted_malformed_elf"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Hosted object-file decoding is part of the linker, outside the editor's source check." }
+
+[[route.verification]]
+commit = "05d59cdf2630ea7afd9f33718963b6f7b358b55b"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    '''    main(sys.argv[1])''',
+    '''assert probe == (0, b'', b'') and (env.scope / 'hosted-probe').is_file(), probe''',
+    '''hosted = (linux, '-nostdlib++', 'main.cpp', malformed, '-o', 'app')''',
+    '''check_link_input_failure(env, hosted, 'bad\\u{a}format.o: truncated ELF header', repair)''',
+    """repair = 'rebuild this link input for the selected target, or replace it with an intact file'""",
+    '''for execution in (env.cold, env.daemon):
+        environment = dict(execution, LC_ALL='C')
+        assert env.cxx(args, env.scope, environment) == (1, b'', expected.encode())
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *args], env.scope, environment)''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''    status, colored = terminal(env, args, LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    if repair is not None:
+        assert b'\x1b[1;32mhelp' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''    fragments = [('31', f'ycxx: error: {headline}'), ('36', f'note: {note}')]
+    if repair is not None:
+        fragments.append(('32', f'help: {repair}'))''',
+    '''    def selected(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        return ('LinkInputs' in [line.strip() for line in plain_lines(pane)]
+                and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)
+                        for color, text in fragments))''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''        assert env.cxx((linux, '-c', 'shared.cpp', '-o', malformed), env.scope, env.cold) == (0, b'', b'')
+        assert env.cxx(hosted, env.scope, env.daemon) == (0, b'', b'')
+        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+        (env.scope / 'app').unlink()''',
+    '''        with tempfile.TemporaryDirectory(prefix='ycxx-link-input-', dir='/tmp') as directory:
+            script_input = Path(directory) / 'valid.o'
+            script_input.write_bytes((env.scope / malformed).read_bytes())
+            (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
+            scripted = env.cxx(hosted, env.scope, env.cold)
+            assert scripted == (0, b'', b''), scripted
+            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "driver.link_inputs.hosted_runtime_resolution"
