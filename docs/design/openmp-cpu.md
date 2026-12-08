@@ -448,6 +448,16 @@ compatibility mode binds it to the executing thread. The lock stores that choice
 all later calls, including calls from other translation units. Hints are advisory.
 [OpenMP lock routines](https://www.openmp.org/spec-html/6.1/openmpch35.html)
 
+## Default host allocation
+
+[#2971](https://github.com/yrashk/ycxx/issues/2971) provides `omp_alloc`, `omp_calloc`,
+`omp_aligned_alloc`, `omp_aligned_calloc`, and `omp_free` for the default host allocator.
+The allocating routines use libc and POSIX aligned allocation. The aligned forms preserve
+both the requested alignment and the default C object alignment. The calloc forms reject
+an unrepresentable size before allocating and zero the full allocation before returning.
+The packaged header exposes the allocator enumeration and the C++ default arguments.
+[OpenMP memory-allocation routines](https://www.openmp.org/spec-html/6.1/openmpse248.html)
+
 ## Unbraced structured statements
 
 [#2755](https://github.com/yrashk/ycxx/issues/2755) accepts expression, iteration, and selection

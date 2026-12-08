@@ -4639,6 +4639,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
     index from one outside the array, and verify repaired literal selections. (#3528)
 
+- **Probe active shortfalls alongside serialization.** Clang's strict thread
+  request accepts a worker cap of one but reports an unsatisfied request when
+  a higher cap leaves the parallel region active. Test both default fatal and
+  supplied warning diagnostics. [#3402](https://github.com/yrashk/ycxx/issues/3402)
 - **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
   Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
   warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)
