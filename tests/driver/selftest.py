@@ -85,7 +85,10 @@ class C23Fixtures(unittest.TestCase):
                        '-print-file-name=include', '--precompile', '--driver-mode=cpp',
                        '-Xclang=-E', '-Xpreprocessor -E', '-Wp,-M', '-Wl,helper.o',
                        '--config=test.cfg', '-specs=test.specs', '-ooutput', '--output=output',
-                       '-- helper.c', '-', 'helper.c', '-include', '-I @options', '-D -E')
+                       '-Bcompilers', '-B compilers', '-fuse-ld=alternate', '--ld-path=alternate',
+                       '-fpreprocessed', '-x c++', '-std=c17', '--target=arm64-apple-darwin',
+                       '--sysroot alternate', '-- helper.c', '-', 'helper.c', '-include',
+                       '-I @options', '-D -E')
             for flags in blocked:
                 with self.subTest(flags=flags), mock.patch.object(kinds, 'run', side_effect=AssertionError):
                     test = discover.Test('own/flags.accept.c', fixture, 'own', 'accept', {'FLAGS': [flags]})
@@ -103,6 +106,9 @@ class C23Fixtures(unittest.TestCase):
             repo = Path(tmp)
             invalid = repo / 'invalid.accept.c'
             invalid.write_text('int invalid(void) { return ; ; }\n')
+            needs_macro = repo / 'needs-macro.accept.c'
+            needs_macro.write_text('int declared = 9;\n#define declared undeclared_name\n'
+                                   'int witness(void) { return declared; }\n')
             no_main = repo / 'no-main.run.c'
             no_main.write_text('int isolate(void) { return 0; }\n')
             (repo / 'helper.c').write_text('int main(void) { return 0; }\n')
@@ -112,8 +118,11 @@ class C23Fixtures(unittest.TestCase):
             valid = repo / 'valid.run.c'
             valid.write_text('int main(void) { return FROM_HEADER == EXPECTED ? 0 : 1; }\n')
             cases = ((invalid, 'accept', '', 'FAIL'), (invalid, 'accept', '-E', 'UNRESOLVED'),
+                     (needs_macro, 'accept', '', 'FAIL'),
+                     (needs_macro, 'accept', '-fpreprocessed', 'UNRESOLVED'),
                      (no_main, 'run', '', 'FAIL'), (no_main, 'run', 'helper.c', 'UNRESOLVED'),
-                     (valid, 'run', '-I inc -D EXPECTED=7 -U UNUSED -include forced.h', 'PASS'))
+                     (valid, 'run', '-O2 -Wall -Werror -I inc -D EXPECTED=7 -U UNUSED -include forced.h', 'PASS'),
+                     (valid, 'run', '-Og -Wall -Iinc -DEXPECTED=7 -include forced.h', 'PASS'))
             for compiler in peers:
                 ctx = kinds.Ctx(repo, compiler, compilers, 'clang', repo / 'work', 15)
                 for path, kind, flags, expected in cases:

@@ -715,22 +715,17 @@ def check_requirements(test, host, lacks):
 
 C23_FLAG_OPERANDS = {
     '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros',
-    '-D', '-U', '-F', '-iframework', '-L', '-l',
-    '-isysroot', '--sysroot', '-target', '--target', '-arch',
+    '-D', '-U', '-F', '-iframework', '-L',
 }
-C23_DRIVER_ACTIONS = {
-    '-E', '-S', '-c', '-fsyntax-only', '-M', '-MM', '-###',
-    '-fdriver-only', '-emit-llvm', '-emit-ast', '-emit-pch', '-fmodule-header',
-    '-analyze', '-cc1', '-cc1as', '-h', '-help', '-version',
-    '-dumpmachine', '-dumpversion', '-dumpfullversion', '-dumpspecs',
-    '--', '--preprocess', '--compile', '--assemble', '--syntax-only',
-    '--dependencies', '--user-dependencies', '--precompile', '--analyze',
-    '--help', '--target-help', '--version',
+C23_JOINED_FLAG_OPERANDS = ('-I', '-D', '-U', '-F', '-L')
+C23_FLAG_SWITCHES = {
+    '-W', '-w', '-pedantic', '-pedantic-errors', '-nostdinc',
+    '-ffreestanding', '-fhosted', '-fno-builtin', '-fsigned-char', '-funsigned-char',
+    '-fcompat=spec', '-fcompat=gcc', '-fcompat=clang',
+    '-lm', '-latomic', '-pthread',
 }
-C23_DRIVER_ACTION_PREFIXES = (
-    '-o', '--output', '-print-', '--print-', '-ccc-', '-fmodule-header=',
-    '-X', '-Wp,', '-Wa,', '-Wl,', '-mllvm', '--driver-mode',
-    '--config', '-specs', '--specs', '-wrapper', '--wrapper', '-fplugin',
+C23_SUBJECT_OPTION = re.compile(
+    r'-O(?:[0-3gsz]|fast)?|-g[0-3]?|-W[a-z][a-z0-9_-]+(?:=[a-zA-Z0-9_+-]+)?'
 )
 
 
@@ -740,17 +735,15 @@ def check_c23_fixture_flags(flags):
         if (flag in ('-ansi', '-std', '--std') or
                 flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
             raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
-        if flag in C23_DRIVER_ACTIONS or flag.startswith(C23_DRIVER_ACTION_PREFIXES):
-            raise Unresolved(f'C23 fixture FLAGS must preserve the requested compiler stage ({flag})')
-        # GCC accepts shortened long options. Admit only long spellings with known operands.
-        if flag.startswith('--') and flag.partition('=')[0] not in C23_FLAG_OPERANDS:
-            raise Unresolved(f'C23 fixture FLAGS do not support this long option ({flag})')
         if flag in C23_FLAG_OPERANDS:
             operand = next(args, None)
             if operand is None or operand.startswith(('-', '@')):
                 raise Unresolved(f'C23 fixture FLAGS require an operand after {flag}')
         elif not flag.startswith('-') or flag == '-':
             raise Unresolved(f'C23 fixture FLAGS cannot add a compiler input ({flag})')
+        elif (flag not in C23_FLAG_SWITCHES and not flag.startswith(C23_JOINED_FLAG_OPERANDS)
+                and not C23_SUBJECT_OPTION.fullmatch(flag)):
+            raise Unresolved(f'C23 fixture FLAGS do not admit compiler option ({flag})')
 
 
 def execute(test, ctx, *, named_results=None, report_details=None):

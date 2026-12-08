@@ -101,10 +101,11 @@ C23 identifier and preprocessing number spellings compare by designated
 characters using pinned Unicode 17.0 identifier tables. The matcher preserves
 string and character literal spellings. The default peer comparison also uses
 C23 tokens. `PP-COMPARE: exact` compares the preprocessed lines without line markers.
-C23 fixture flags must preserve the dialect, compiler stage and single source.
-Use flags such as `-D NAME=value`, `-I dir` and `-include header.h` for compiler
-settings, and spell supported long options such as `--sysroot` in full. Use
-dedicated driver tests for phase, language or input selection.
+C23 fixture flags admit a limited set of settings for the single source,
+including `-D NAME=value`, `-I dir`, `-include header.h`, warning options such
+as `-Werror`, and optimization options such as `-O2`. The runner supplies the
+compiler, dialect, stage, source and output. Set target and sysroot on
+`tools/test` and use dedicated driver tests for command-line selection.
 The test driver accepts C and C++ fixture selections together.
 
 YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
