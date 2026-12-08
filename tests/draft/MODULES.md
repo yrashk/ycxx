@@ -190,9 +190,9 @@ behavior and pair it with a test of the portable guarantee.
   implementation-defined. #3151 tracks configuration of that choice. #3086
   compares the header-unit and textual-include paths in an ordered example.
 - [module.global.frag]/2 leaves several declaration-reachability substitutions
-  unspecified. [module.reach]/2 similarly permits additional reachable units.
-  #2854 and #2894 track witnesses for the required dependencies and the observed
-  peer choices.
+  unspecified. [module.reach]/2 permits additional units on which the program
+  point has an interface dependency to be reachable. #2854 and #2894 track
+  witnesses for the required dependencies and the observed peer choices.
 - [module.unit]/1–3 and [module.private.frag]/1 include ill-formed cases with
   no diagnostic required. The inventory separates those cases from required
   diagnostics for module tokens, import cycles, and private-fragment placement.
