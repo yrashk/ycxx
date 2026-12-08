@@ -1350,10 +1350,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
   and several workers exercises the bound without a long-running test. Learned on #2746.
 
+- **A failed comparison can explain the substituted value as well as the expression.** The
+  entry thunk's return value identifies the integer comparison and its converted operands
+  remain in the interpreter frame. Observe those operands during evaluation and present the
+  result on the original constraint. An overloaded operator or an unevaluated constraint
+  operand cannot supply those comparison values.
+  - Learned on #3614.
+
 - **A capability constraint can report which requested rights a token lacks.** Give the
   missing-bit check a descriptive name, preserving the constrained overload and private issuance.
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
+
+- **Manifest field errors have distinct evidence even when they share a headline.** Check that
+  the selected plan keeps an escaped field's full visible caret and omits a rename suggestion
+  when the correctly spelled field is already present. Compare the selected report with JSON.
+  - Learned on #3628.
 
 - **A watch request and its child can display the same report through different paths.** The
   request pane combines build diagnostics, tool output, a status line, and watched files.

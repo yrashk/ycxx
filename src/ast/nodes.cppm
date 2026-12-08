@@ -65,6 +65,7 @@ struct Unary {
 enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
 
 struct Binary {
+  static constexpr u8 rewritten_three_way = 0x80;  // The built-in comparison with a synthesized zero.
   ExprInfo info;
   BinaryOp op;
   [[=unsequenced]] Child lhs;
