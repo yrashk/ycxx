@@ -319,8 +319,12 @@ class yet. [#256](https://github.com/yrashk/ycxx/issues/256)
 
 A static constexpr or inline array member can take a braced initializer in any class, and its
 bound from that initializer, even one that expands a pack:
-`static constexpr std::size_t sizes[] = {sizeof(Ts)..., 0};`. A declaration without an
-initializer still needs its bound. [#1783](https://github.com/yrashk/ycxx/issues/1783)
+`static constexpr std::size_t sizes[] = {sizeof(Ts)..., 0};`.
+[#1783](https://github.com/yrashk/ycxx/issues/1783)
+
+A class template can declare `static int values[];` and define it outside the class as
+`template<class T> int Packet<T>::values[sizeof(T) + 2];`. An explicit specialization can
+deduce its own bound, as in `template<> int Packet<int>::values[] = {1};`.
 [#1773](https://github.com/yrashk/ycxx/issues/1773)
 
 On macOS, a class template's non-static array member can use any value-dependent constant

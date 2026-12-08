@@ -1253,7 +1253,13 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
       const auto f = types.rec(candidate_type);
       candidate_type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
     }
-    if (types.canonical(member_type) == types.canonical(candidate_type) ||
+    // [basic.link]: the definition may supply the outer bound of a static member array.
+    const bool completes_array = !fn && r.is_static && types.is_array(member_type) &&
+                                 types.is_array(candidate_type) &&
+                                 types.rec(member_type).bound_value == ConstId::none &&
+                                 types.rec(candidate_type).bound_value != ConstId::none &&
+                                 types.rec(member_type).inner == types.rec(candidate_type).inner;
+    if (completes_array || types.canonical(member_type) == types.canonical(candidate_type) ||
         (r.is_virtual && same_function_parameters(member_type, sem.type) &&
          types.canonical(types.rec(r.type).inner) == types.canonical(types.rec(sem.type).inner))) {
       if (candidate_type != sem.type && d.noexcept_condition) {
@@ -1624,12 +1630,17 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     auto bounded_form = sema::Construction::copy_list;
     bool bounded_layout = false;  // whether the list named a dependent layout argument
     bool dependent_bound = false;
+    if (d.unknown_bound && !spec.is_inline && !spec.is_constexpr && (ps_.is(Tk::semi) || ps_.is(Tk::comma))) {
+      // This is only a declaration ([class.static.data]); the definition supplies the bound.
+      d.type = types.array_unknown(d.type);
+      d.unknown_bound = false;
+    }
     if (d.unknown_bound) {
       d.unknown_bound = false;
       const bool listed = ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace);
       if (!(spec.is_inline || spec.is_constexpr) || early ||
           !(listed || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::string_lit))) {
-        s_.diag(d.name_at, Diag::not_supported, Tk::l_square);  // a later definition's bound (#1773)
+        s_.diag(d.name_at, Diag::not_supported, Tk::l_square);
         return false;
       }
       if (!listed) {
