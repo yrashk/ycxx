@@ -83,6 +83,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      - name: Site pipeline trace for WebAssembly (tools/site/pipeline-trace --target wasm32-unknown-unknown)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: |
+          apt-get install -y -qq wabt >/dev/null || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm32-unknown-unknown --host wasm32 --out build/site-data/pipeline-wasm32.json
+
+      - name: Site pipeline trace file (wasm32)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-wasm32
+          path: build/site-data/pipeline-wasm32.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # ycxx.org's home-page demo (#1989): vim, a shell and the resident ycxx with its interactive
       # trace in tmux, played from tools/site/demo/scenario.toml and recorded as an asciicast. Main
       # only; the Pages workflow downloads it. A failure here never fails the run.
