@@ -374,6 +374,39 @@ def check_plain_watch(ycxx, scope, env):
         watch.close()
 
 
+def check_colored_unknown_field_watch(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    valid = manifest.read_text(encoding='utf-8')
+    changed = valid.replace('    deps =', '    dpes =')
+    assert changed != valid
+    executable = scope / '.ycxx' / 'out' / 'app'
+    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                   command=['build', 'app', '--watch'])
+    try:
+        assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
+        previous = executable.read_bytes()
+        replace_source(scope, 'build.ycxx', changed)
+        assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
+        assert b"\x1b[1;31merror\x1b[0m: unknown field 'dpes' for cpp.executable" in terminal.out, terminal.out
+        assert b'\x1b[1;31m^~~~\x1b[0m' in terminal.out, terminal.out
+        assert b"\x1b[1;32mhelp\x1b[0m: did you mean 'deps'?" in terminal.out, terminal.out
+        assert executable.read_bytes() == previous
+        start = len(terminal.out)
+        replace_source(scope, 'build.ycxx', valid)
+        assert terminal.read_until(lambda out: b'app is up to date' in out[start:] or b'Built app' in out[start:],
+                                   timeout=15), terminal.out
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(terminal.pid, signal.SIGINT)
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+        if manifest.read_text(encoding='utf-8') != valid:
+            replace_source(scope, 'build.ycxx', valid)
+    interrupted = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT
+    exited = os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 1)
+    assert cooked and (interrupted or exited), (status, cooked)
+
+
 def check_interactive_watch_diagnostics(ycxx, env):
     with tempfile.TemporaryDirectory(prefix='ycxx-project-watch-report-') as workspace:
         scope = Path(workspace).resolve()
@@ -524,6 +557,7 @@ def main():
             finally:
                 watch.close()
             check_plain_watch(ycxx, scope, env)
+            check_colored_unknown_field_watch(ycxx, scope, env)
             check_interactive_watch_diagnostics(ycxx, env)
         finally:
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)
