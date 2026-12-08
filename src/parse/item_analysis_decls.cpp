@@ -4127,7 +4127,8 @@ bool ItemAnalysis::validate_covariant_override(EntityId cls, QualType derived, Q
   if (!path) return invalid();
   if (!s_.check_base_path(derived_type.inner, base_class, path, paths, at, false)) return false;
   if (!s_.accessible_naming_base(derived_class, base_class, true)) {
-    s_.diag(at, Diag::inaccessible_base, types.class_type(base_class), types.class_type(derived_class));
+    s_.diag(at, Diag::inaccessible_base, sema::Types::unqualified(base_type.inner),
+            sema::Types::unqualified(derived_type.inner));
     return false;
   }
 
