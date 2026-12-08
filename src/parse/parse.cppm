@@ -9211,7 +9211,8 @@ Program::Classified Program::classify_special_member(u32 item, EntityId cls, con
     } else {
       const QualType from = const_source && !mutable_ ? types.add_cv(t, sema::Cv::const_) : t;
       const Ex source = object(source_name, from, move);
-      result = assignment ? sm.assign(sema::Sema::AsgOp::assign, object(target_name, t, false), source, 0)
+      result = assignment ? sm.assign(sema::Sema::AsgOp::assign, object(target_name, t, false), source, 0,
+                                      /*qualified_member=*/true)
                           : sm.construct(sema::Types::unqualified(t), {source}, 0, 0, sema::Construction::direct, destination);
     }
     sm.pop_scope();
@@ -10331,7 +10332,8 @@ Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool r
       return xvalue ? sm.static_cast_to(element, w_->types.rvalue_ref(element.ok() ? element.type() : t), 0) : element;
     };
     const auto assign = [&](this const auto& self_, Ex to, Ex from, QualType t) -> bool {
-      if (!w_->types.is_array(t)) return append(sm.assign(sema::Sema::AsgOp::assign, to, from, 0));
+      if (!w_->types.is_array(t))
+        return append(sm.assign(sema::Sema::AsgOp::assign, to, from, 0, /*qualified_member=*/true));
       Ex first = to, source_first = from;
       QualType element = w_->types.canonical(t);
       while (w_->types.is_array(element)) {
@@ -10339,7 +10341,7 @@ Ex Program::copy_assignment_body(sema::Sema& sm, EntityId cls, Ex source, bool r
         first = element_of(first, 0, false, element);
         source_first = element_of(source_first, 0, move, element);
       }
-      const Ex probe = sm.assign(sema::Sema::AsgOp::assign, first, source_first, 0);
+      const Ex probe = sm.assign(sema::Sema::AsgOp::assign, first, source_first, 0, /*qualified_member=*/true);
       if (!probe.ok()) return false;
       const auto assigned = sm.as<ast::Assign>(probe);
       if (!w_->types.is_class(element) || (assigned && assigned->op == ast::AssignOp::trivial_class_copy)) {

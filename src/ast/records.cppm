@@ -342,7 +342,7 @@ using SeqElements = closed_list<NodeId, EntityId, QualType, NameId, ParamSema, D
                                 MemberRec, LocalRec, u8, u32, ConstId, TemplateArg, TemplateParamSema, PackRefRec,
                                 ExpansionRec, ClosureDef, AnnotationSema, VirtualMemberSelection, WrittenRequirement,
                                 TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope, UsingEnumRec,
-                                PackExtentRec, OpenMpDependence, OpenMpLoopSizes>;
+                                PackExtentRec, OpenMpDependence, OpenMpLoopSizes, VirtualAssignmentDispatch>;
 
 static_assert(std::ranges::all_of(SeqElements::infos, [](std::meta::info t) {
   if (std::meta::is_class_type(t)) return check_record(t);

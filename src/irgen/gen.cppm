@@ -6324,6 +6324,16 @@ class Gen {
     return std::nullopt;
   }
   // Itanium ABI §3.2.4: the address point sits at offset zero in this root subobject.
+  ValueId virtual_function_pointer(ValueId receiver, ast::QualType callee, std::uint32_t slot_index) {
+    const auto table_type = facts_.pointer_to(callee);
+    const auto receiver_type = facts_.pointer_to(table_type);
+    const ValueId vptr = pure(ir::Op::ptr_cast, receiver_type, {receiver}, {word(ty(receiver_type))});
+    const ValueId table = load({vptr, table_type});
+    const ValueId index = int_constant(facts_.ptrdiff_type(), slot_index);
+    const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(callee))});
+    return load({slot, callee});
+  }
+
   std::optional<ValueId> virtual_member_call(At a, std::optional<ValueId> into = std::nullopt) {
     const auto c = get<ast::VirtualMemberCall>(a);
     const auto selection = in_.seqs.at(c.selection, 0);
@@ -6335,16 +6345,10 @@ class Gen {
     if (fn_.thunk) unsupported(a, "in constant evaluation");
     if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     const ValueId receiver = rvalue(child(a, c.object));
-    const auto table_type = facts_.pointer_to(c.callee);
-    const auto receiver_type = facts_.pointer_to(table_type);
-    const ValueId vptr = pure(ir::Op::ptr_cast, receiver_type, {receiver}, {word(ty(receiver_type))});
-    const ValueId table = load({vptr, table_type});
-    const ValueId index = int_constant(facts_.ptrdiff_type(), selection.slot);
-    const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(c.callee))});
     // As `member_call`: the receiver, then the address of the object a class result initializes
     // ([stmt.return]), then the arguments, a class one being its argument object's address
     // ([expr.call]/7). `call_pointer`'s masks do not count the callee.
-    std::vector<ValueId> args{load({slot, c.callee}), receiver};
+    std::vector<ValueId> args{virtual_function_pointer(receiver, c.callee, selection.slot), receiver};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args))
@@ -6393,6 +6397,15 @@ class Gen {
       At rhs = child(a, c.rhs);
       uint32_t byval = 0;
       ValueId value = pass_argument(rhs, into ? 2 : 1, byval);
+      if (in_.seqs.size(c.virtual_dispatch) != 0) {
+        if (fn_.thunk) unsupported(a, "in constant evaluation");
+        const auto dispatch = in_.seqs.at(c.virtual_dispatch, 0);
+        const ValueId receiver = rvalue(child(a, c.object));
+        std::vector<ValueId> args{virtual_function_pointer(receiver, dispatch.callee, dispatch.slot), receiver};
+        if (into) args.push_back(*into);
+        args.push_back(value);
+        return call_pointer(facts_.pointee(dispatch.callee), result_type(c.info), args, byval, into ? 2 : 0);
+      }
       std::vector<ValueId> args{rvalue(child(a, c.object))};
       if (into) args.push_back(*into);
       args.push_back(value);

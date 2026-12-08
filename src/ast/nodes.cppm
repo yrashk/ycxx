@@ -406,6 +406,13 @@ struct DynamicCastPointer {
   [[=sequenced]] Child operand;
 };
 
+// The ABI call type and table slot for assignment through a virtual function.
+struct VirtualAssignmentDispatch {
+  QualType callee;
+  u32 slot;
+  constexpr bool operator==(const VirtualAssignmentDispatch&) const = default;
+};
+
 // Assignment notation calls a member function with the argument sequenced before its object
 // ([expr.assign], [over.match.oper]). `object` is the implicit pointer argument.
 struct AssignmentCall {
@@ -413,6 +420,7 @@ struct AssignmentCall {
   EntityId function;
   [[=sequenced(0)]] Child rhs;
   [[=sequenced(1)]] Child object;
+  SeqId<VirtualAssignmentDispatch> virtual_dispatch{};
 };
 
 // Aggregate initialization after analysis ([dcl.init.aggr], [dcl.init.general]). The sequence

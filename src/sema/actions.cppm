@@ -8495,7 +8495,7 @@ public:
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
 
   // [expr.assign]
-  Ex assign(AsgOp op, Ex l, Ex r, u32 op_at);
+  Ex assign(AsgOp op, Ex l, Ex r, u32 op_at, bool qualified_member = false);
 
   // [expr.assign]/9: `x = {…}` assigns `T{…}`, list-initialized, to an object of type T.
   Ex assign_list(Ex l, const Braced& b, u32 op_at);
