@@ -4258,6 +4258,145 @@ def conflicting_namespace_declarations(env):
         assert editor.finish() == 0
 
 
+def policy_verified_effect_definition(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'bounded.hpp'
+    unit = scope / 'caller.cpp'
+    prefix = ('#include <ycxx/effects.hpp>\nnamespace fx = ycxx::effects;\nstruct Send;\n'
+              'using One = fx::set<fx::at_most<Send, 1>>;\n'
+              '[[=fx::trusted_contract<One>{}]] int transmit(int) noexcept;\n'
+              '[[=fx::contract<One>{}]] int send(int) noexcept;\n')
+    body = 'int send(int n) noexcept { return transmit(n); }\n'
+    caller = ('#include "bounded.hpp"\n[[=fx::contract<One>{}]] int run(int n) noexcept {\n'
+              '  return send(n);\n}\n')
+    guide = 'https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts'
+    args = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args],
+    }]))
+    inline = 'inline ' + body
+    header.write_text(prefix)
+    for name, contents, reason, advice in (
+        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),
+        ('inline', caller + inline, 'its externally linked definition is inline',
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
+    ):
+        unit.write_text(contents)
+        cause = f"cannot verify the effect contract for 'send' because {reason}"
+        status, stdout, raw = env.cxx(args, scope, env.cold)
+        assert status == 1 and not stdout and cause.encode() in raw and guide.encode() in raw, raw
+        assert advice.encode() in raw and b'bounded.hpp:6:3: error:' in raw, raw
+        if name == 'inline':
+            assert b'caller.cpp:5:12: note: the inline definition is here' in raw and b'    |            ^~~~\n' in raw, raw
+        else:
+            assert b'the inline definition is here' not in raw, raw
+
+        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+            assert env.cxx(args, scope, execution) == (1, b'', raw)
+            status, stdout, stream = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [owner] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and owner['kind'] == 'Build' and owner['outcome'] == outcome, records
+            assert owner['errors'] == final['diagnostics'] == raw.decode(), records
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 385),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(output)]
+            shown = [line.strip() for line in plain_lines(pane)]
+            return ('Build' in shown
+                    and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any(advice in row and '\x1b[1;32m' in row for row in pane)
+                    and (name == 'missing'
+                         or any(shown[i:i + 2] == [f'5 | {inline.rstrip()}', '|            ^~~~']
+                                and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1))))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    immediate = scope / 'consteval.cpp'
+    immediate.write_text(prefix.rsplit('\n', 2)[0] + '\n'
+                         '[[=fx::contract<One>{}]] consteval int immediate_send(int n) noexcept { return n; }\n')
+    status, stdout, report = env.cxx([*args[:-1], immediate.name], scope, env.cold)
+    assert status == 1 and not stdout and b"'immediate_send' because the checked inputs have no supported definition" in report, report
+
+    provider = scope / 'provider.cpp'
+    include = '#include "bounded.hpp"\n'
+    unit.write_text(caller)
+    assert env.cxx(args, scope, env.cold)[0] == 1
+    for blanks in (0, 2):
+        provider.write_text('\n' * blanks + include + inline)
+        for execution in (env.cold, env.daemon):
+            status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+            assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+            assert f'provider.cpp:{2 + blanks}:12: note: the inline definition is here'.encode() in report, report
+            assert b'    |            ^~~~\n' in report, report
+    provider.write_text(include + body)
+    header.write_text(prefix.replace(']] int send(', ']] inline int send('))
+    for execution in (env.cold, env.daemon):
+        status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+        assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+        assert b'provider.cpp:2:5: note: the inline definition is here' in report, report
+        assert b"Remove any written 'inline' specifier" in report, report
+    header.write_text(prefix)
+    for execution in (env.cold, env.daemon):
+        assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')
+
+    unit.write_text(caller + inline)
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, prefix)
+        editor.open(unit, caller)
+        missing = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                              and message['params']['uri'] == header.as_uri()
+                              and any('the checked inputs have no supported definition' in report['message']
+                                      for report in message['params']['diagnostics']),
+                              'the effect declaration needs a supported definition')
+        [missing_diagnostic] = missing['params']['diagnostics']
+        assert missing_diagnostic['code'] == 'policy.effect_definition'
+        assert missing_diagnostic['codeDescription'] == {'href': guide}
+        assert missing_diagnostic['range'] == ownership_source_range(5, 2, '='), missing_diagnostic
+        assert 'include that file in the checked invocation' in missing_diagnostic['message'], missing_diagnostic
+        assert not missing_diagnostic.get('relatedInformation'), missing_diagnostic
+
+        editor.change(unit, caller + inline, 2)
+        publication = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                  and message['params']['uri'] == header.as_uri()
+                                  and any('externally linked definition is inline' in report['message']
+                                          for report in message['params']['diagnostics']),
+                                  'the effect declaration points to an inline definition')
+        [diagnostic] = publication['params']['diagnostics']
+        assert diagnostic['code'] == 'policy.effect_definition'
+        [definition] = diagnostic['relatedInformation']
+        assert definition['message'] == 'the inline definition is here' and definition['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(4, 11, 'send'),
+        }, diagnostic
+        repaired = caller + body
+        editor.change(unit, repaired, 3)
+        editor.change(header, prefix + '\n', 2)
+        assert editor.diagnostics(header, 2, 'single supported effect definition') == []
+        unit.write_text(repaired)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -4272,6 +4411,8 @@ def main():
             function_deduction_reports(env)
         elif sys.argv[2:] == ['borrow-bindings']:
             policy_borrow_bindings(env)
+        elif sys.argv[2:] == ['verified-effect-definitions']:
+            policy_verified_effect_definition(env)
         elif sys.argv[2:] == ['conflicting-namespace-declarations']:
             conflicting_namespace_declarations(env)
         elif sys.argv[2:] == ['openmp-aligned']:
@@ -4304,6 +4445,7 @@ def main():
             floating_literal_reports(env)
             floating_preprocessor_reports(env)
             policy_budget_missing_limit(env)
+            policy_verified_effect_definition(env)
             policy_runtime_budget_constraint(env)
             policy_runtime_mode_reports(env)
             portable_variant_transfer_reports(env)

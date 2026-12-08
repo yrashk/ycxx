@@ -136,6 +136,11 @@ struct TuFront {
     for (const Message& m : v.messages) m.append_trace_error(out, tracer);
     return out;
   }
+  static std::string warnings(const Value& v, const engine::Tracer& tracer) {
+    std::string out;
+    for (const Message& m : v.messages) m.append_trace_warning(out, tracer);
+    return out;
+  }
 };
 
 // Go-to-definition (#170, ast.md §8.5): the entity named at a byte offset of a file of a unit (the
