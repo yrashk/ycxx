@@ -5,6 +5,12 @@ what to do, and where it was learned. Read this file before starting work. Add a
 recover from a time sink, fix an entry that turned out wrong, and delete one that no longer
 applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves a pointer here.
 
+- **An idle daemon can still exhaust a test executor after exiting.** On #1079, detached
+  test processes became zombies under a PID 1 that did not reap. Run daemon tests under the
+  Linux test subreaper. Check for PID 1 zombies if unrelated compiler and daemon jobs start
+  failing together with `EAGAIN`. The optional procfs `children` file was absent in the managed
+  executor, so the supervisor checks procfs candidates with `waitid` before signaling them.
+
 ## Orchestration and sessions
 
 - **A rewrite must own the temporary file it cleans up.** A predictable sibling name can

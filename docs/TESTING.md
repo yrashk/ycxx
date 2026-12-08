@@ -86,6 +86,10 @@ to record its diagnostic in an existing row. Pass exact test IDs, such as
 `draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
 diagnostic on every supported host before updating a shared row.
 
+On Linux, `tools/test` and daemon CTests run under a child subreaper to clean up detached
+test processes after a run. When running a daemon test script directly, put
+`python3 tests/daemon/supervise.py` before the test command.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
