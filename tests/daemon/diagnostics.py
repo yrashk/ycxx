@@ -4008,7 +4008,8 @@ def policy_verified_effect_definition(env):
         ('missing', caller, 'the checked inputs have no supported definition',
          'if its definition is in another source file, include that file in the checked invocation'),
         ('inline', caller + inline, 'its externally linked definition is inline',
-         'keep the effect contract on the declaration and provide one non-inline definition in a checked source file'),
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
     ):
         unit.write_text(contents)
         cause = f"cannot verify the effect contract for 'send' because {reason}"
@@ -4073,6 +4074,13 @@ def policy_verified_effect_definition(env):
             assert f'provider.cpp:{2 + blanks}:12: note: the inline definition is here'.encode() in report, report
             assert b'    |            ^~~~\n' in report, report
     provider.write_text(include + body)
+    header.write_text(prefix.replace(']] int send(', ']] inline int send('))
+    for execution in (env.cold, env.daemon):
+        status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+        assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+        assert b'provider.cpp:2:5: note: the inline definition is here' in report, report
+        assert b"Remove any written 'inline' specifier" in report, report
+    header.write_text(prefix)
     for execution in (env.cold, env.daemon):
         assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')
 

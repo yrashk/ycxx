@@ -1631,7 +1631,10 @@ struct PolicyRegistryFor {
     };
     for (std::size_t i = 0; i < translation_units.size(); ++i) {
       const auto& unit = translation_units[i].get();
+      std::set<EntityId> inline_functions;
       for (const auto& entity : unit.entities) {
+        if (entity.inline_function && registry.effects.contains(policy_operation(world, entity.id, units[i])))
+          inline_functions.insert(entity.id);
         if (entity.asm_label.empty()) continue;
         const auto operation = policy_operation(world, entity.id, units[i]);
         if (registry.ownership.effect(operation) == Effect::verified_observe) labeled_observers.insert(operation);
@@ -1647,9 +1650,10 @@ struct PolicyRegistryFor {
         const auto effect = registry.effects.find(operation);
         if (effect == registry.effects.end() || effect->second.trusted) continue;
         const bool immediate = def.decl.flags & sema::decl_flag::consteval_;
-        const bool external_inline = !operation.second && def.body.tree != ast::NodeId::none &&
+        const bool external_inline = !operation.second && !strong && def.body.tree != ast::NodeId::none &&
                                      def.decl.contracts == ast::NodeId::none && !immediate &&
-                                     (def.decl.flags & sema::decl_flag::inline_) && !(def.decl.flags & sema::decl_flag::constexpr_);
+                                     !(def.decl.flags & sema::decl_flag::constexpr_) &&
+                                     ((def.decl.flags & sema::decl_flag::inline_) || inline_functions.contains(def.entity));
         const auto [definition, fresh] = checked_effects.try_emplace(operation,
             CheckedEffectDefinition{supported && !immediate});
         if (!fresh) {
@@ -1684,7 +1688,8 @@ struct PolicyRegistryFor {
               .origin = origin,
               .message = std::format("cannot verify the effect contract for '{}' because its externally linked definition is inline", spelling),
               .code = "policy.effect_definition",
-              .help = "keep the effect contract on the declaration and provide one non-inline definition in a checked source file",
+              .help = "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+                      "Remove any written 'inline' specifier",
               .notes = {{"the inline definition is here", def->second.inline_definition}},
               .documentation_url = verified_effect_definition_guide,
           });
