@@ -3224,6 +3224,13 @@ def policy_resource_signatures(env):
          'Permit issue_another() noexcept { return issue(); }\n'
          'namespace own = ycxx::ownership;\n'
          'using IssueAnother = own::use_policy<own::creates<decltype(&issue_another), &issue_another>>;'),
+        ('callback', 'Callback get_callback()', 'Callback', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a callback signature that takes and returns non-resource types',
+         'using SafeCallback = void (*)(int);\nSafeCallback get_callback() { return nullptr; }'),
+        ('conversion', 'explicit operator Permit()', 'explicit operator Permit()', 'resource_return',
+         'cannot return a resource through result type', 'Permit', 'use a registered factory',
+         'explicit operator int() { return 42; }'),
     )
     flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -3236,15 +3243,21 @@ def policy_resource_signatures(env):
         for name, declaration, span, code, cause, evidence, help_text, repair in cases:
             unit = scope / f'signature-{name}.cpp'
             args = [*flags, unit.name]
-            prefix = prelude + ('struct Bundle { Permit owner; };\n' if name == 'wrapper' else '')
+            context = {'wrapper': 'struct Bundle { Permit owner; };\n',
+                       'callback': 'using Callback = void (*)(Permit&);\n',
+                       'conversion': 'struct Maker {\n'}
+            prefix = prelude + context.get(name, '')
+            suffix = '};\n' if name == 'conversion' else ''
             line = prefix.count('\n')
-            if name == 'factory':
+            if name in ('factory', 'conversion'):
                 body = ' { return issue(); }'
+            elif name == 'callback':
+                body = ' { return nullptr; }'
             elif code == 'resource_return':
                 body = ' { auto p = issue(); const Permit& view = p; return view; }'
             else:
                 body = ' {}'
-            text = prefix + declaration + body + '\n'
+            text = prefix + declaration + body + '\n' + suffix
             unit.write_text(text)
             column = declaration.index(span)
             excerpt = f'{line + 1} | {declaration}{body}'
@@ -3298,7 +3311,7 @@ def policy_resource_signatures(env):
             assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic
             assert diagnostic['range'] == {'start': {'line': line, 'character': column},
                                            'end': {'line': line, 'character': column + len(span)}}, diagnostic
-            repaired = prefix + repair + '\n'
+            repaired = prefix + repair + '\n' + suffix
             editor.change(unit, repaired, 2)
             assert editor.diagnostics(unit, 2, f'repaired ownership signature in {unit.name}') == []
             unit.write_text(repaired)

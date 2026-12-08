@@ -2789,12 +2789,17 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (item == items.items.end() || item->names.size() != 1) return declaration;
     const auto& function = item->names.front();
     if (!parameter) {
-      // With templates, qualified names or a trailing type, the written signature is
-      // a more reliable location than treating the tokens before the function name as its result.
+      // Only a simple prefix declarator places the result type before the function name.
       if (def.decl.has_trailing_return || item->template_depth || item->qualifier_begin != item->qualifier_end ||
           function.offset <= declaration.offset || function.offset >= def.body_offset)
         return declaration;
-      return OwnershipSpan{declaration.offset, function.offset - declaration.offset};
+      const auto width = function.offset - declaration.offset;
+      const auto before_name = std::span(region.tokens).subspan(item->begin + declaration.offset, width);
+      const auto name_kind = region.tokens[item->begin + function.offset].kind;
+      if (name_kind != lex::Tk::identifier ||
+          std::ranges::any_of(before_name, [](const auto& token) { return token.kind == lex::Tk::l_paren; }))
+        return declaration;
+      return OwnershipSpan{declaration.offset, width};
     }
     if (name.empty() || function.offset >= def.body_offset) return declaration;
     std::optional<ast::u32> match;
@@ -2848,8 +2853,14 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       const auto type = world.types.spell(signature->type);
       const auto canonical = world.types.canonical(signature->type);
       const auto record = world.types.rec(canonical);
+      const bool direct_owner = registry.ownership.ownership(canonical) != Ownership::ordinary;
       const bool aliases_owner = (record.kind == sema::TypeKind::reference || record.kind == sema::TypeKind::pointer) &&
                                  registry.ownership.ownership(world.types.canonical(record.inner)) != Ownership::ordinary;
+      const bool callback = record.kind == sema::TypeKind::function ||
+                            ((record.kind == sema::TypeKind::pointer || record.kind == sema::TypeKind::reference ||
+                              record.kind == sema::TypeKind::member_pointer) &&
+                             world.types.kind(world.types.canonical(record.inner)) == sema::TypeKind::function);
+      constexpr std::string_view callback_help = "use a callback signature that takes and returns non-resource types";
       std::string cause;
       std::string_view code, help, name;
       if (const auto parameter = signature->parameter) {
@@ -2867,15 +2878,19 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                                 std::format("ownership checking cannot accept {} of type '{}' because its type uses a resource indirectly",
                                             subject, type);
         code = "policy.ownership.resource_parameter";
-        help = aliases_owner ? "take the resource by value if this function should own it, or use a registered observer to inspect it" :
-                               "pass the registered resource itself by value if it should enter this function";
+        if (aliases_owner) help = "take the resource by value if this function should own it, or use a registered observer to inspect it";
+        else if (callback) help = callback_help;
+        else help = "pass the registered resource itself by value if it should enter this function";
       } else {
-        cause = std::format("ownership checking cannot return a resource through result type '{}'", type);
+        cause = direct_owner || aliases_owner ?
+            std::format("ownership checking cannot return a resource through result type '{}'", type) :
+            std::format("ownership checking cannot use result type '{}' because it uses a resource indirectly", type);
         code = "policy.ownership.resource_return";
         if (aliases_owner) help = "keep the alias within this function and return a non-resource result, such as a scalar value";
-        else if (registry.ownership.ownership(canonical) != Ownership::ordinary)
+        else if (direct_owner)
           help = "keep the resource within this function, or use a registered factory if the function issues a new resource";
-        else help = "keep the resource within this function and return a result that does not contain or refer to it";
+        else if (callback) help = callback_help;
+        else help = "return a result whose type does not contain or refer to a checked resource";
       }
       const auto span = signature_range(def, signature->parameter.has_value(), name);
       auto message = source_message({def.item, span.offset}, span.width, std::move(cause));
