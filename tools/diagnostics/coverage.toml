@@ -5334,6 +5334,24 @@ assertions = [
 ]
 surfaces = ["terminal", "json"]
 
+[[route.verification]]
+commit = "d74d635d3c52005a67dcc7848a2fbfd37fce49e5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    "            for spelling, printable in ((rb'bad\\nkey', r'bad\\u{a}key'), ('bad\\u202ekey'.encode(), r'bad\\u{202e}key')):\n                manifest.write_bytes(b'cpp.executable \"app\" {\\n    \"' + spelling + b'\" = []\\n}\\n')\n                summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)\n                [field] = [item for item in events if item.get('kind') == 'ProjectPlan']\n                [report] = summary['diagnostics']\n                assert field['errors'] == report and report.startswith(\n                    f\"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\\n\"), report\n                shown = run_client(ycxx, scope, env, 'show', 'app')\n                assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown\n                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')\n                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown\n                status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')\n                assert status == 1 and not output and b'\\x1b[1;31merror\\x1b[0m' in styled, styled\n                assert '\\n'.join(plain_lines(styled.decode().splitlines())) + '\\n' == report, styled\n                check_selected_without_suggestion(report)",
+    "            def check_selected_without_suggestion(report):\n                heading, excerpt, marker = [line.strip() for line in report.splitlines()]\n                trace = Tui(str(ycxx), scope, colored, size=(40, 340),\n                            command=['build', 'app', '--trace-engine=interactive'])\n\n                def selected(output):\n                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                    rows = [row.strip() for row in plain_lines(pane)]\n                    return ('ProjectPlan' in rows and not any(row.startswith('help:') for row in rows)\n                            and any(rows[i:i + 3] == [heading, excerpt, marker]\n                                    and '\\x1b[1;31m' in pane[i] and '\\x1b[1;31m' in pane[i + 2]\n                                    for i in range(len(rows) - 2)))\n\n                try:\n                    assert trace.read_until(lambda out: any('ProjectPlan' in row.partition('│')[0]\n                                                             for row in plain_lines(Tui.frame_of(out))), timeout=15)\n                    trace.send(b'x')\n                    assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())\n                finally:\n                    trace.send(b'q')\n                    status, cooked = trace.wait()\n                    os.close(trace.fd)\n                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)",
+    "            manifest.write_text(text.replace('soruces', 'sources'))\n            result = run_client(ycxx, scope, env, 'build', 'app')\n            assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr\n            shown = run_client(ycxx, scope, env, 'show', 'app', '--tree')\n            assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown",
+    "    check_nested_scope(ycxx)\n    check_manifest_field_diagnostic(ycxx)\n    check_invalid_manifest_field_encoding(ycxx)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.project_build COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_build.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["interactive"]
+
 [[route]]
 name = "project.plan.unknown_field.suppressed_suggestion"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
@@ -5350,6 +5368,24 @@ assertions = [
     '''assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled''',
 ]
 surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "d74d635d3c52005a67dcc7848a2fbfd37fce49e5"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    "            manifest.write_text(text.replace('}\\n', '    sources = [\"main.cpp\"]\\n}\\n'))\n            result = run_client(ycxx, scope, env, 'build', 'app')\n            assert result.returncode == 1 and result.stderr.startswith(\n                expected.removesuffix(\"help: did you mean 'sources'?\\n\") + 'Build failed · app ('\n            ), result.stderr\n            status, output, styled = terminal_build(ycxx, scope, colored)\n            assert status == 1 and not output and b'\\x1b[1;31m^~~~~~~\\x1b[0m' in styled, styled\n            assert b'\\x1b[1;32mhelp\\x1b[0m' not in styled, styled\n            assert '\\n'.join(plain_lines(styled.decode().splitlines())).startswith(\n                expected.removesuffix(\"help: did you mean 'sources'?\\n\") + 'Build failed · app ('), styled\n            suppressed = expected.removesuffix(\"help: did you mean 'sources'?\\n\")\n            summary, events = traced_build(ycxx, scope, env, 'already specified replacement field', succeeds=False)\n            [planned] = [item for item in events if item.get('kind') == 'ProjectPlan']\n            assert planned['errors'] == suppressed and summary['diagnostics'] == [suppressed], (planned, summary)\n            check_selected_without_suggestion(suppressed)",
+    "            def check_selected_without_suggestion(report):\n                heading, excerpt, marker = [line.strip() for line in report.splitlines()]\n                trace = Tui(str(ycxx), scope, colored, size=(40, 340),\n                            command=['build', 'app', '--trace-engine=interactive'])\n\n                def selected(output):\n                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                    rows = [row.strip() for row in plain_lines(pane)]\n                    return ('ProjectPlan' in rows and not any(row.startswith('help:') for row in rows)\n                            and any(rows[i:i + 3] == [heading, excerpt, marker]\n                                    and '\\x1b[1;31m' in pane[i] and '\\x1b[1;31m' in pane[i + 2]\n                                    for i in range(len(rows) - 2)))\n\n                try:\n                    assert trace.read_until(lambda out: any('ProjectPlan' in row.partition('│')[0]\n                                                             for row in plain_lines(Tui.frame_of(out))), timeout=15)\n                    trace.send(b'x')\n                    assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())\n                finally:\n                    trace.send(b'q')\n                    status, cooked = trace.wait()\n                    os.close(trace.fd)\n                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)",
+    "            manifest.write_text(text.replace('soruces', 'sources'))\n            result = run_client(ycxx, scope, env, 'build', 'app')\n            assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr\n            shown = run_client(ycxx, scope, env, 'show', 'app', '--tree')\n            assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown",
+    "    check_nested_scope(ycxx)\n    check_manifest_field_diagnostic(ycxx)\n    check_invalid_manifest_field_encoding(ycxx)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.project_build COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_build.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["json", "interactive"]
 
 [[route]]
 name = "project.plan.unknown_field.authored_library"
