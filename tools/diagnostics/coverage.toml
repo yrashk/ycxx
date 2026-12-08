@@ -54,7 +54,35 @@ reviewed = [
     "src/sema/diag.cppm:220:3 Diag-error",
     "src/parse/parser.cppm:8212:28 catalog-use",
     "src/sema/diag.cppm:221:3 Diag-error",
+    "src/project_build/plan.cppm:687:7 build-manifest",
 ]
+
+[[route]]
+name = "project.plan.target_kind.host_library_or_unknown"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
+
+[[route.verification]]
+commit = "28dc809d5c90aebac968d123d846b20af407379a"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_project_root_kind(ycxx)''',
+    '''('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",''',
+    '''('core', 2, 'cpp.library', "target 'core' is a library",''',
+    '''('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",''',
+    '''assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan''',
+    ''''end_line': line, 'end_column': column + len(kind)}, plan''',
+    '''assert events[-1]['diagnostics'] == [expected], events[-1]''',
+    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview''',
+    '''assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())''',
+    '''assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.target_kind.non_native_rule"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
 
 [[route]]
 name = "lex.multichar"
