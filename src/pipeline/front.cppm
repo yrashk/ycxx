@@ -136,6 +136,11 @@ struct TuFront {
     for (const Message& m : v.messages) m.append_trace_error(out, tracer);
     return out;
   }
+  static std::string warnings(const Value& v, const engine::Tracer& tracer) {
+    std::string out;
+    for (const Message& m : v.messages) m.append_trace_warning(out, tracer);
+    return out;
+  }
 };
 
 // Go-to-definition (#170, ast.md §8.5): the entity named at a byte offset of a file of a unit (the
@@ -4072,6 +4077,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     placed.code = m.details.code;
     placed.clause = m.details.clause;
     placed.help = m.details.help;
+    if (placed.code.starts_with("openmp.aligned."))
+      placed.documentation_url = "https://www.openmp.org/spec-html/6.1/openmpse80.html#aligned-clause";
     for (const UnplacedNote& note : m.details.notes)
       placed.notes.push_back({note.text, note.range ? locations.tokens(in, *note.range) : std::nullopt});
     if (const auto& insert = m.details.insertion) {

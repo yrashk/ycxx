@@ -67,6 +67,19 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
     "src/project_build/plan.cppm:687:7 build-manifest",
     "28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use",
+    "src/sema/diag.cppm:89:3 Diag-warning",
+    "src/sema/actions_expr.cpp:58:44 catalog-use",
+    "src/sema/diag.cppm:90:3 Diag-warning",
+    "src/sema/actions_expr.cpp:61:65 catalog-use",
+    "src/sema/diag.cppm:91:3 Diag-warning",
+    "src/sema/actions_expr.cpp:62:67 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1309:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1310:70 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1311:49 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1320:51 catalog-use",
+    "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1322:49 catalog-use",
 ]
 
 [[route]]
@@ -7425,3 +7438,638 @@ commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "literal.floating_range.float_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float high = 0x1p128f;', '0x1p128f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('float-overflow.cpp', 'float high = 0x1p128f;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.double_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('double', 'double high64 = 1e309;', '1e309'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('double-overflow.cpp', 'double high = 1e309;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.extended_overflow"
+anchors = ["src/sema/diag.cppm:89:3 Diag-warning", "src/sema/actions_expr.cpp:58:44 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('long double', 'long double high_ext = 1e5000L;', '1e5000L'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('extended-overflow.cpp', 'long double high = 1e5000L;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.gcc_underflow"
+anchors = ["src/sema/diag.cppm:90:3 Diag-warning", "src/sema/actions_expr.cpp:61:65 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.clang_underflow"
+anchors = ["src/sema/diag.cppm:91:3 Diag-warning", "src/sema/actions_expr.cpp:62:67 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.fixed_width_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "fixed.write_text('auto high32 = 0x1p128f32;\\nauto high64 = 1e309f64;\\n')",
+    "(1, b'0x1p128f32', b'_Float32'), (2, b'1e309f64', b'_Float64')",
+    "assert headline + b\"'\" + kind + b\"' and becomes infinity\" in warm[2]",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_definition.inline"
+anchors = ["src/pipeline/policies.cppm:2309:5 placed-message"]
+
+[[route.verification]]
+commit = "b94875458cbaad4e461e18395ded710828af6523"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''        ('inline', caller + inline, 'its externally linked definition is inline',
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
+    ):''',
+    '''        if name == 'inline':
+            assert b'caller.cpp:5:12: note: the inline definition is here' in raw and b'    |            ^~~~\n' in raw, raw
+        else:
+            assert b'the inline definition is here' not in raw, raw''',
+    '''    for blanks in (0, 2):
+        provider.write_text('\n' * blanks + include + inline)
+        for execution in (env.cold, env.daemon):
+            status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+            assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+            assert f'provider.cpp:{2 + blanks}:12: note: the inline definition is here'.encode() in report, report
+            assert b'    |            ^~~~\n' in report, report
+    provider.write_text(include + body)
+    header.write_text(prefix.replace(']] int send(', ']] inline int send('))
+    for execution in (env.cold, env.daemon):
+        status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+        assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+        assert b'provider.cpp:2:5: note: the inline definition is here' in report, report
+        assert b"Remove any written 'inline' specifier" in report, report
+    header.write_text(prefix)
+    for execution in (env.cold, env.daemon):
+        assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')''',
+    '''        editor.change(unit, caller + inline, 2)
+        publication = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                  and message['params']['uri'] == header.as_uri()
+                                  and any('externally linked definition is inline' in report['message']
+                                          for report in message['params']['diagnostics']),
+                                  'the effect declaration points to an inline definition')
+        [diagnostic] = publication['params']['diagnostics']
+        assert diagnostic['code'] == 'policy.effect_definition'
+        [definition] = diagnostic['relatedInformation']
+        assert definition['message'] == 'the inline definition is here' and definition['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(4, 11, 'send'),
+        }, diagnostic''',
+    '''            policy_budget_missing_limit(env)
+            policy_verified_effect_definition(env)''',
+    '''if __name__ == '__main__':
+    main()''',
+    '''    for name, contents, reason, advice in (
+        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),
+        ('inline', caller + inline, 'its externally linked definition is inline',
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
+    ):
+        unit.write_text(contents)
+        cause = f"cannot verify the effect contract for 'send' because {reason}"
+        status, stdout, raw = env.cxx(args, scope, env.cold)
+        assert status == 1 and not stdout and cause.encode() in raw and guide.encode() in raw, raw
+        assert advice.encode() in raw and b'bounded.hpp:6:3: error:' in raw, raw
+        if name == 'inline':
+            assert b'caller.cpp:5:12: note: the inline definition is here' in raw and b'    |            ^~~~\n' in raw, raw
+        else:
+            assert b'the inline definition is here' not in raw, raw''',
+    '''        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+            assert env.cxx(args, scope, execution) == (1, b'', raw)
+            status, stdout, stream = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [owner] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and owner['kind'] == 'Build' and owner['outcome'] == outcome, records
+            assert owner['errors'] == final['diagnostics'] == raw.decode(), records''',
+    '''        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 385),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(output)]
+            shown = [line.strip() for line in plain_lines(pane)]
+            return ('Build' in shown
+                    and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any(advice in row and '\x1b[1;32m' in row for row in pane)
+                    and (name == 'missing'
+                         or any(shown[i:i + 2] == [f'5 | {inline.rstrip()}', '|            ^~~~']
+                                and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1))))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)''',
+    '''        repaired = caller + body
+        editor.change(unit, repaired, 3)
+        editor.change(header, prefix + '\n', 2)
+        assert editor.diagnostics(header, 2, 'single supported effect definition') == []
+        unit.write_text(repaired)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_definition.no_supported_body"
+anchors = ["src/pipeline/policies.cppm:2309:5 placed-message"]
+
+[[route.verification]]
+commit = "b94875458cbaad4e461e18395ded710828af6523"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),''',
+    '''    immediate = scope / 'consteval.cpp'
+    immediate.write_text(prefix.rsplit('\n', 2)[0] + '\n'
+                         '[[=fx::contract<One>{}]] consteval int immediate_send(int n) noexcept { return n; }\n')
+    status, stdout, report = env.cxx([*args[:-1], immediate.name], scope, env.cold)
+    assert status == 1 and not stdout and b"'immediate_send' because the checked inputs have no supported definition" in report, report''',
+    '''unit.write_text(caller)
+    assert env.cxx(args, scope, env.cold)[0] == 1''',
+    '''    header.write_text(prefix)
+    for execution in (env.cold, env.daemon):
+        assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')''',
+    '''        editor.open(unit, caller)
+        missing = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                              and message['params']['uri'] == header.as_uri()
+                              and any('the checked inputs have no supported definition' in report['message']
+                                      for report in message['params']['diagnostics']),
+                              'the effect declaration needs a supported definition')
+        [missing_diagnostic] = missing['params']['diagnostics']
+        assert missing_diagnostic['code'] == 'policy.effect_definition'
+        assert missing_diagnostic['codeDescription'] == {'href': guide}
+        assert missing_diagnostic['range'] == ownership_source_range(5, 2, '='), missing_diagnostic
+        assert 'include that file in the checked invocation' in missing_diagnostic['message'], missing_diagnostic
+        assert not missing_diagnostic.get('relatedInformation'), missing_diagnostic''',
+    '''            policy_budget_missing_limit(env)
+            policy_verified_effect_definition(env)''',
+    '''if __name__ == '__main__':
+    main()''',
+    '''    for name, contents, reason, advice in (
+        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),
+        ('inline', caller + inline, 'its externally linked definition is inline',
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
+    ):
+        unit.write_text(contents)
+        cause = f"cannot verify the effect contract for 'send' because {reason}"
+        status, stdout, raw = env.cxx(args, scope, env.cold)
+        assert status == 1 and not stdout and cause.encode() in raw and guide.encode() in raw, raw
+        assert advice.encode() in raw and b'bounded.hpp:6:3: error:' in raw, raw
+        if name == 'inline':
+            assert b'caller.cpp:5:12: note: the inline definition is here' in raw and b'    |            ^~~~\n' in raw, raw
+        else:
+            assert b'the inline definition is here' not in raw, raw''',
+    '''        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+            assert env.cxx(args, scope, execution) == (1, b'', raw)
+            status, stdout, stream = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [owner] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and owner['kind'] == 'Build' and owner['outcome'] == outcome, records
+            assert owner['errors'] == final['diagnostics'] == raw.decode(), records''',
+    '''        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 385),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(output)]
+            shown = [line.strip() for line in plain_lines(pane)]
+            return ('Build' in shown
+                    and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any(advice in row and '\x1b[1;32m' in row for row in pane)
+                    and (name == 'missing'
+                         or any(shown[i:i + 2] == [f'5 | {inline.rstrip()}', '|            ^~~~']
+                                and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1))))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)''',
+    '''        repaired = caller + body
+        editor.change(unit, repaired, 3)
+        editor.change(header, prefix + '\n', 2)
+        assert editor.diagnostics(header, 2, 'single supported effect definition') == []
+        unit.write_text(repaired)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[supplemental]]
+revision = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+anchors = ["src/parse/openmp.cpp:1320:51 catalog-use", "src/parse/openmp.cpp:1322:49 catalog-use", "src/parse/openmp.cpp:1309:51 catalog-use", "src/parse/openmp.cpp:1310:70 catalog-use", "src/parse/openmp.cpp:1311:49 catalog-use", "src/parse/openmp.cpp:1295:51 catalog-use", "src/parse/openmp.cpp:1297:49 catalog-use"]
+
+[[route]]
+name = "openmp.aligned.item_type"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1320:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1322:49 catalog-use"]
+
+[[route.verification]]
+commit = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-scalar', '#pragma omp simd aligned(scalar:64)', 'scalar', 'item_type',",
+    "        Case('aligned-pragma', '  _Pragma(\"omp simd aligned(scalar:64)\")', '_Pragma', 'item_type',",
+    "    (scope / 'compile_commands.json').write_text(json.dumps([\n        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}\n        for case in cases\n    ]))\n    editor = Editor(env, scope)\n    try:\n        for case in cases:\n            unit = scope / (case.name + '.cpp')\n            source = prefix + case.directive + '\\n' + suffix\n            unit.write_text(source)\n            flags = [*mode, unit.name]\n            column = case.directive.rindex(case.highlight)\n            primary = '^' + '~' * (len(case.highlight) - 1)\n            previous = case.directive.index(case.highlight)\n            repeated = case.code == 'repeat'",
+    "            status, stdout, raw = env.cxx(flags, scope, env.cold)\n            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw\n            report = raw.decode()\n            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report\n            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report\n            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report\n            if repeated:\n                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report\n                assert f'  2 | {case.directive}\\n    | {\" \" * previous}{primary}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == final['exit_status'] == 1 and not stdout, (origin, final)\n                assert origin['kind'] == owner and origin['outcome'] == outcome, origin\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, flags)\n            assert status == 1 and b'\\x1b[1;31merror' in styled and b'\\x1b[1;31m' + primary.encode() in styled, styled\n            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled\n            if repeated:\n                assert b'\\x1b[1;36mnote' in styled and b'\\x1b[1;36m' + primary.encode() in styled, styled",
+    "            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),\n                       command=['cxx', '--trace-engine=interactive', *flags])\n\n            def selected_alignment(output):\n                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                rows = [row.strip() for row in plain_lines(pane)]\n\n                def has_marker(at, color):\n                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {\" \" * at}{primary}'\n                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))\n\n                return ('TuFront' in rows and any(case.cause in row and '\\x1b[1;31m' in row for row in pane)\n                        and any(case.help in row and '\\x1b[1;32m' in row for row in pane)\n                        and has_marker(column, '\\x1b[1;31m')\n                        and (not repeated or (has_marker(previous, '\\x1b[1;36m')\n                                              and any(first_note in row and '\\x1b[1;36m' in row for row in pane))))\n\n            try:\n                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)\n                view.send(b'x')\n                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())\n            finally:\n                view.send(b'q')\n                state, cooked = view.wait()\n                os.close(view.fd)\n            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)",
+    "            def verify_editor(version, line, indent):\n                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                        and item['params']['uri'] == unit.as_uri()\n                                        and item['params'].get('version') == version, case.name)\n                [finding] = published['params']['diagnostics']\n                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding\n                assert finding['codeDescription'] == {'href': reference}, finding\n                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding\n                assert case.cause in finding['message'] and case.help in finding['message'], finding\n                if repeated:\n                    [related] = finding['relatedInformation']\n                    assert related['message'] == first_note and related['location'] == {\n                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),\n                    }, finding\n\n            editor.open(unit, source)\n            verify_editor(1, 1, 0)\n            editor.change(unit, prefix + '\\n  ' + case.directive + '\\n' + suffix, 2)\n            verify_editor(2, 2, 2)\n            repaired = prefix + case.repaired + '\\n' + suffix\n            editor.change(unit, repaired, 3)\n            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')\n    finally:\n        assert editor.finish() == 0",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.repeat"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1309:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1310:70 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1311:49 catalog-use"]
+
+[[route.verification]]
+commit = "6a43231a27a55f8be9f10fa153798ab96ec59e49"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-repeat', '#pragma omp parallel for simd aligned(data:64) aligned(data:32)', 'data', 'repeat',",
+    "    (scope / 'compile_commands.json').write_text(json.dumps([\n        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}\n        for case in cases\n    ]))\n    editor = Editor(env, scope)\n    try:\n        for case in cases:\n            unit = scope / (case.name + '.cpp')\n            source = prefix + case.directive + '\\n' + suffix\n            unit.write_text(source)\n            flags = [*mode, unit.name]\n            column = case.directive.rindex(case.highlight)\n            primary = '^' + '~' * (len(case.highlight) - 1)\n            previous = case.directive.index(case.highlight)\n            repeated = case.code == 'repeat'",
+    "            status, stdout, raw = env.cxx(flags, scope, env.cold)\n            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw\n            report = raw.decode()\n            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report\n            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report\n            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report\n            if repeated:\n                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report\n                assert f'  2 | {case.directive}\\n    | {\" \" * previous}{primary}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == final['exit_status'] == 1 and not stdout, (origin, final)\n                assert origin['kind'] == owner and origin['outcome'] == outcome, origin\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, flags)\n            assert status == 1 and b'\\x1b[1;31merror' in styled and b'\\x1b[1;31m' + primary.encode() in styled, styled\n            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled\n            if repeated:\n                assert b'\\x1b[1;36mnote' in styled and b'\\x1b[1;36m' + primary.encode() in styled, styled",
+    "            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),\n                       command=['cxx', '--trace-engine=interactive', *flags])\n\n            def selected_alignment(output):\n                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                rows = [row.strip() for row in plain_lines(pane)]\n\n                def has_marker(at, color):\n                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {\" \" * at}{primary}'\n                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))\n\n                return ('TuFront' in rows and any(case.cause in row and '\\x1b[1;31m' in row for row in pane)\n                        and any(case.help in row and '\\x1b[1;32m' in row for row in pane)\n                        and has_marker(column, '\\x1b[1;31m')\n                        and (not repeated or (has_marker(previous, '\\x1b[1;36m')\n                                              and any(first_note in row and '\\x1b[1;36m' in row for row in pane))))\n\n            try:\n                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)\n                view.send(b'x')\n                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())\n            finally:\n                view.send(b'q')\n                state, cooked = view.wait()\n                os.close(view.fd)\n            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)",
+    "            def verify_editor(version, line, indent):\n                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                        and item['params']['uri'] == unit.as_uri()\n                                        and item['params'].get('version') == version, case.name)\n                [finding] = published['params']['diagnostics']\n                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding\n                assert finding['codeDescription'] == {'href': reference}, finding\n                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding\n                assert case.cause in finding['message'] and case.help in finding['message'], finding\n                if repeated:\n                    [related] = finding['relatedInformation']\n                    assert related['message'] == first_note and related['location'] == {\n                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),\n                    }, finding\n\n            editor.open(unit, source)\n            verify_editor(1, 1, 0)\n            editor.change(unit, prefix + '\\n  ' + case.directive + '\\n' + suffix, 2)\n            verify_editor(2, 2, 2)\n            repaired = prefix + case.repaired + '\\n' + suffix\n            editor.change(unit, repaired, 3)\n            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')\n    finally:\n        assert editor.finish() == 0",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.value"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use"]
+
+[[route.verification]]
+commit = "b47f84eb1dddbea402d8014dba755130100a6cd3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-too-large', '#pragma omp simd aligned(data:2147483648)', '2147483648', 'value',",
+    "        Case('aligned-zero', '#pragma omp simd aligned(data:0)', '0', 'value',",
+    "        Case('aligned-expression', '#pragma omp simd aligned(data:32 * (1 + 1))', '32 * (1 + 1)', 'value',",
+    "        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',",
+    "    (scope / 'compile_commands.json').write_text(json.dumps([\n        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}\n        for case in cases\n    ]))\n    editor = Editor(env, scope)\n    try:\n        for case in cases:\n            unit = scope / (case.name + '.cpp')\n            source = prefix + case.directive + '\\n' + suffix\n            unit.write_text(source)\n            flags = [*mode, unit.name]\n            column = case.directive.rindex(case.highlight)\n            primary = '^' + '~' * (len(case.highlight) - 1)\n            previous = case.directive.index(case.highlight)\n            repeated = case.code == 'repeat'",
+    "            status, stdout, raw = env.cxx(flags, scope, env.cold)\n            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw\n            report = raw.decode()\n            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report\n            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report\n            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report\n            if repeated:\n                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report\n                assert f'  2 | {case.directive}\\n    | {\" \" * previous}{primary}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == final['exit_status'] == 1 and not stdout, (origin, final)\n                assert origin['kind'] == owner and origin['outcome'] == outcome, origin\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, flags)\n            assert status == 1 and b'\\x1b[1;31merror' in styled and b'\\x1b[1;31m' + primary.encode() in styled, styled\n            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled\n            if repeated:\n                assert b'\\x1b[1;36mnote' in styled and b'\\x1b[1;36m' + primary.encode() in styled, styled",
+    "            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),\n                       command=['cxx', '--trace-engine=interactive', *flags])\n\n            def selected_alignment(output):\n                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                rows = [row.strip() for row in plain_lines(pane)]\n\n                def has_marker(at, color):\n                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {\" \" * at}{primary}'\n                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))\n\n                return ('TuFront' in rows and any(case.cause in row and '\\x1b[1;31m' in row for row in pane)\n                        and any(case.help in row and '\\x1b[1;32m' in row for row in pane)\n                        and has_marker(column, '\\x1b[1;31m')\n                        and (not repeated or (has_marker(previous, '\\x1b[1;36m')\n                                              and any(first_note in row and '\\x1b[1;36m' in row for row in pane))))\n\n            try:\n                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)\n                view.send(b'x')\n                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())\n            finally:\n                view.send(b'q')\n                state, cooked = view.wait()\n                os.close(view.fd)\n            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)",
+    "            def verify_editor(version, line, indent):\n                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                        and item['params']['uri'] == unit.as_uri()\n                                        and item['params'].get('version') == version, case.name)\n                [finding] = published['params']['diagnostics']\n                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding\n                assert finding['codeDescription'] == {'href': reference}, finding\n                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding\n                assert case.cause in finding['message'] and case.help in finding['message'], finding\n                if repeated:\n                    [related] = finding['relatedInformation']\n                    assert related['message'] == first_note and related['location'] == {\n                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),\n                    }, finding\n\n            editor.open(unit, source)\n            verify_editor(1, 1, 0)\n            editor.change(unit, prefix + '\\n  ' + case.directive + '\\n' + suffix, 2)\n            verify_editor(2, 2, 2)\n            repaired = prefix + case.repaired + '\\n' + suffix\n            editor.change(unit, repaired, 3)\n            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')\n    finally:\n        assert editor.finish() == 0",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "openmp.aligned.value.missing_operand"
+anchors = ["6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1295:51 catalog-use", "6a43231a27a55f8be9f10fa153798ab96ec59e49:src/parse/openmp.cpp:1297:49 catalog-use"]
+
+[[route.verification]]
+commit = "b47f84eb1dddbea402d8014dba755130100a6cd3"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('aligned-no-value', '#pragma omp simd aligned(data:)', ':', 'value',",
+    "    (scope / 'compile_commands.json').write_text(json.dumps([\n        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}\n        for case in cases\n    ]))\n    editor = Editor(env, scope)\n    try:\n        for case in cases:\n            unit = scope / (case.name + '.cpp')\n            source = prefix + case.directive + '\\n' + suffix\n            unit.write_text(source)\n            flags = [*mode, unit.name]\n            column = case.directive.rindex(case.highlight)\n            primary = '^' + '~' * (len(case.highlight) - 1)\n            previous = case.directive.index(case.highlight)\n            repeated = case.code == 'repeat'",
+    "            status, stdout, raw = env.cxx(flags, scope, env.cold)\n            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw\n            report = raw.decode()\n            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\\n'), report\n            assert f'  2 | {case.directive}\\n    | {\" \" * column}{primary}\\n' in report, report\n            assert f'help: {case.help}\\n' in report and f'see: {reference}\\n' in report, report\n            if repeated:\n                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\\n' in report, report\n                assert f'  2 | {case.directive}\\n    | {\" \" * previous}{primary}\\n' in report, report",
+    "            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == final['exit_status'] == 1 and not stdout, (origin, final)\n                assert origin['kind'] == owner and origin['outcome'] == outcome, origin\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, flags)\n            assert status == 1 and b'\\x1b[1;31merror' in styled and b'\\x1b[1;31m' + primary.encode() in styled, styled\n            assert b'\\x1b[1;32mhelp' in styled and re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled\n            if repeated:\n                assert b'\\x1b[1;36mnote' in styled and b'\\x1b[1;36m' + primary.encode() in styled, styled",
+    "            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),\n                       command=['cxx', '--trace-engine=interactive', *flags])\n\n            def selected_alignment(output):\n                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                rows = [row.strip() for row in plain_lines(pane)]\n\n                def has_marker(at, color):\n                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {\" \" * at}{primary}'\n                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))\n\n                return ('TuFront' in rows and any(case.cause in row and '\\x1b[1;31m' in row for row in pane)\n                        and any(case.help in row and '\\x1b[1;32m' in row for row in pane)\n                        and has_marker(column, '\\x1b[1;31m')\n                        and (not repeated or (has_marker(previous, '\\x1b[1;36m')\n                                              and any(first_note in row and '\\x1b[1;36m' in row for row in pane))))\n\n            try:\n                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)\n                view.send(b'x')\n                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())\n            finally:\n                view.send(b'q')\n                state, cooked = view.wait()\n                os.close(view.fd)\n            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)",
+    "            def verify_editor(version, line, indent):\n                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                        and item['params']['uri'] == unit.as_uri()\n                                        and item['params'].get('version') == version, case.name)\n                [finding] = published['params']['diagnostics']\n                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding\n                assert finding['codeDescription'] == {'href': reference}, finding\n                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding\n                assert case.cause in finding['message'] and case.help in finding['message'], finding\n                if repeated:\n                    [related] = finding['relatedInformation']\n                    assert related['message'] == first_note and related['location'] == {\n                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),\n                    }, finding\n\n            editor.open(unit, source)\n            verify_editor(1, 1, 0)\n            editor.change(unit, prefix + '\\n  ' + case.directive + '\\n' + suffix, 2)\n            verify_editor(2, 2, 2)\n            repaired = prefix + case.repaired + '\\n' + suffix\n            editor.change(unit, repaired, 3)\n            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')\n    finally:\n        assert editor.finish() == 0",
+    "            openmp_aligned_diagnostics(env)\n            openmp_ignored_suffix_diagnostics(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal", "json", "interactive", "lsp"]
