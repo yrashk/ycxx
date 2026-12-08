@@ -4055,6 +4055,12 @@ def policy_verified_effect_definition(env):
             os.close(trace.fd)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
+    immediate = scope / 'consteval.cpp'
+    immediate.write_text(prefix.rsplit('\n', 2)[0] + '\n'
+                         '[[=fx::contract<One>{}]] consteval int immediate_send(int n) noexcept { return n; }\n')
+    status, stdout, report = env.cxx([*args[:-1], immediate.name], scope, env.cold)
+    assert status == 1 and not stdout and b"'immediate_send' because the checked inputs have no supported definition" in report, report
+
     editor = Editor(env, scope)
     try:
         editor.open(header, prefix)
