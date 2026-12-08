@@ -2397,6 +2397,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
 
+- **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
+  found a correct GCC rejection followed by another error when the fixture used the invalid
+  declaration. Keep a single-constraint fixture independent of the failed declaration so its
+  marked error locations check the language rule across compilers.
+
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
   reported success. Named observations revealed an incorrect expectation on both compilers
