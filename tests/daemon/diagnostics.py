@@ -3552,19 +3552,20 @@ def policy_capability_constraint_cases(env):
     cases = (
         ('empty-rights.cpp', 'require', 'reader.require<0>(1)', 'reader.require<1>(1)',
          'struct Store;\nvoid use(const caps::token<Store, 1>& reader) {\n  reader.require<0>(1);\n}\n',
-         'Required != 0', ('Required = 0',), '0 != 0'),
+         'Required != 0', ('Required = 0',)),
         ('consumer-grants.cpp', 'publish', 'publish<2>()', 'publish<1>()',
          'template<caps::rights_mask Required> requires caps::grants<1, Required>\n'
          'void publish() {}\nvoid use() { publish<2>(); }\n',
-         'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2'), '2 == 0'),
+         'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
     )
+    comparisons = {'empty-rights.cpp': '0 != 0', 'consumer-grants.cpp': '2 == 0'}
     flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
     cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
     (scope / 'compile_commands.json').write_text(json.dumps([
         {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
     ]))
 
-    for name, function, call, repaired, body, requirement, values, comparison in cases:
+    for name, function, call, repaired, body, requirement, values in cases:
         unit = scope / name
         source = prefix + body
         unit.write_text(source)
@@ -3572,7 +3573,7 @@ def policy_capability_constraint_cases(env):
         [line] = [line for line, text in enumerate(declarations) if requirement in text]
         column = declarations[line].index(requirement)
         headline = f"no matching function for call to '{function}'"
-        note = f"this constraint evaluated to false with '{comparison}'"
+        note = f"this constraint evaluated to false with '{comparisons[name]}'"
         bindings = ['this specialization supplies ' + value for value in values]
 
         status, stdout, report = env.cxx(options, scope, env.daemon)
