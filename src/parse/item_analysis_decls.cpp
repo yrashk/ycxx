@@ -1385,6 +1385,58 @@ auto ItemAnalysis::merge_defaults(std::vector<ast::ParamSema>& params, std::span
   return defaults_trail(params, d.params, d.name_at);
 }
 
+void ItemAnalysis::conflicting_type(Diag kind, u32 at, NameId name, const ast::DeclSema& earlier, QualType written) {
+  const bool returns = kind == Diag::conflicting_function_return;
+  const auto before = returns ? s_.types().rec(earlier.type).inner : earlier.type;
+  const auto after = returns ? s_.types().rec(written).inner : written;
+  auto previous = s_.types().spell(before);
+  auto attempted = s_.types().spell(after);
+  if (previous == attempted) {
+    // Unqualified names can hide the distinction between types from different scopes.
+    bool fully_spelled = true;
+    const auto qualified = [&](EntityId entity) {
+      std::string result;
+      for (auto scope = entity; scope != EntityId::none;) {
+        const auto& record = p_->world().entities.rec(scope);
+        const auto name = s_.ins().names.spelling(record.name);
+        if (name.empty() || name == "(anonymous)" || record.unnamed_type_ordinal || record.enum_linkage_name ||
+            record.templ != EntityId::none ||
+            (record.kind != sema::EntityKind::namespace_ && record.kind != sema::EntityKind::class_ &&
+             record.kind != sema::EntityKind::enum_)) {
+          fully_spelled = false;
+          return std::string{};
+        }
+        result = result.empty() ? std::string(name) : std::string(name) + "::" + result;
+        scope = record.scope;
+      }
+      return result;
+    };
+    previous = s_.types().spell_with_names(before, qualified);
+    attempted = s_.types().spell_with_names(after, qualified);
+    if (!fully_spelled || previous == attempted) {
+      switch (kind) {
+        case Diag::conflicting_object_type: kind = Diag::conflicting_object_type_unspelled; break;
+        case Diag::conflicting_function_return: kind = Diag::conflicting_function_return_unspelled; break;
+        case Diag::conflicting_alias_type: kind = Diag::conflicting_alias_type_unspelled; break;
+        default: std::unreachable();
+      }
+      previous.clear();
+      attempted.clear();
+    }
+  }
+  const auto location = s_.diagnostic_location(at);
+  engine::Diagnostic report{location, sema::diag_id(kind), {s_.arg(name)}, engine::DiagnosticRange{location, 1}};
+  if (!previous.empty() && !attempted.empty()) {
+    report.args.push_back(s_.arg(s_.ins().names.intern(attempted)));
+    report.args.push_back(s_.arg(s_.ins().names.intern(previous)));
+  }
+  if (const auto prior = p_->diagnostic_declaration(earlier.entity, earlier.type, k_))
+    report.notes.push_back({engine::DiagnosticRange{*prior, 1}, sema::diag_id(Diag::earlier_declaration), {}});
+  const auto help = returns ? Diag::conflicting_return_help : Diag::conflicting_type_help;
+  report.notes.push_back({{}, sema::diag_id(help), {}, true});
+  s_.emit_diagnostic(std::move(report));
+}
+
 auto ItemAnalysis::declare_alias(NameId name, u32 at, QualType type) -> bool {
   sema::Types& types = s_.types();
   if (types.has_placeholder(type)) {  // [dcl.spec.auto.general]/6: no placeholder in a typedef
@@ -1396,14 +1448,20 @@ auto ItemAnalysis::declare_alias(NameId name, u32 at, QualType type) -> bool {
                      types.canonical(o.type) == types.canonical(type);
     return !same_type;
   };
+  const auto report_clash = [&](const ast::DeclSema& earlier) {
+    if (earlier.kind == ast::DeclKind::type_alias && !(earlier.flags & sema::decl_flag::template_))
+      conflicting_type(Diag::conflicting_alias_type, at, name, earlier, type);
+    else
+      s_.diag(at, Diag::conflicting_declaration, name);
+  };
   for (DeclId p : q_.visible_decls(name))
     if (auto ds = p_->decl_sema(p); ds && ds->entity != EntityId::none && same_scope(*ds) && clashes(*ds)) {
-      s_.diag(at, Diag::conflicting_declaration, name);
+      report_clash(*ds);
       return false;
     }
   for (const auto& o : s_.own)
     if (o.name == name && clashes(o.sema)) {
-      s_.diag(at, Diag::conflicting_declaration, name);
+      report_clash(o.sema);
       return false;
     }
   if (clashes_with_using(name, at, ast::DeclKind::type_alias, type)) return false;

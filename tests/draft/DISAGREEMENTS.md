@@ -12,7 +12,7 @@ filed against the subclause (`cwg-issues.tsv`): an open one is often the cause, 
 can mean the example or the compiler predates the resolution. Triage notes go in the issue
 that fixes the test or the compiler, not here.
 
-162 tests; both oracles disagree on 69.
+161 tests; both oracles disagree on 68.
 
 | test | draft | Clang 23 | GCC 16 | CWG issues on the subclause |
 |---|---|---|---|---|
@@ -110,7 +110,6 @@ that fixes the test or the compiler, not here.
 | [class.pre-1](class/class.pre-1.accept.cpp) | accept | agrees | rejects: error at unannotated line 9 — 9: explicit specialization of 'template&lt;class&gt; struct N::A' outside its namespace must use a nested-name-specifier [-fpermissive] | 1 resolved |
 | [class.union.anon-3](class/class.union.anon-3.reject.cpp) | reject | agrees | no error at line 8; error at unannotated line 1 — 1: multiple fields in union 'U' initialized | open: [2767](https://wg21.link/cwg2767), [2773](https://wg21.link/cwg2773); 2 resolved |
 | [class.virtual-5](class/class.virtual-5.reject.cpp) | reject | agrees | accepts | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |
-| [class.virtual-9](class/class.virtual-9.accept.cpp) | accept | rejects: error at unannotated line 1, 4, 9 — 1: expected class name; 4: expected class name | rejects: error at unannotated line 1, 4, 9 — 1: expected class-name before '{' token; 4: expected class-name before '{' token | open: [2119](https://wg21.link/cwg2119), [2554](https://wg21.link/cwg2554); 7 resolved |
 | [class.abstract-3](class/class.abstract-3.accept.cpp) | accept | rejects: error at unannotated line 1, 8 — 1: expected class name; 8: expected class name | rejects: error at unannotated line 1, 8 — 1: expected class-name before '{' token; 8: expected class-name before '{' token | open: [230](https://wg21.link/cwg230), [1420](https://wg21.link/cwg1420); 1 resolved |
 | [class.access.general-4](class/class.access.general-4.accept.cpp) | accept | rejects: error at unannotated line 3, 4, 12, 19 — 3: expected ';' at end of declaration list; 4: expected ';' at end of declaration list | rejects: error at unannotated line 16, 17 — 16: 'typedef int A::I' is private within this context; 17: 'typedef int A::I' is private within this context | open: [3068](https://wg21.link/cwg3068); 1 resolved |
 | [class.access.general-5](class/class.access.general-5.reject.cpp) | reject | no error at line 10; error at unannotated line 7 — 7: 'TT' is a protected member of 'C&lt;B&gt;' | agrees | open: [3068](https://wg21.link/cwg3068); 1 resolved |

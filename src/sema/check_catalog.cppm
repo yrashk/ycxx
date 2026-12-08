@@ -14,6 +14,19 @@ struct SourceCheck {
   bool operator==(const SourceCheck&) const = default;
 };
 
+enum class UnavailableCheckReason : std::uint8_t { manual_review, unsupported };
+
+struct UnavailableCheck {
+  UnavailableCheckReason reason;
+  std::size_t begin;
+  std::size_t end;
+};
+
+struct CatalogEntry {
+  SourceCheck check;
+  std::optional<UnavailableCheck> unavailable = std::nullopt;
+};
+
 struct CatalogError {
   std::size_t begin;
   std::size_t end;
@@ -21,6 +34,6 @@ struct CatalogError {
   std::string message;
 };
 
-std::expected<std::vector<SourceCheck>, CatalogError> parse_catalog(std::string_view text);
+std::expected<std::vector<CatalogEntry>, CatalogError> parse_catalog(std::string_view text);
 
 }  // namespace ycxx::sema::query
