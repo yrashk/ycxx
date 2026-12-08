@@ -714,6 +714,8 @@ def execute(test, ctx, *, named_results=None, report_details=None):
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     flags = ' '.join(test.directives.get('FLAGS', [])).split()
+    if ctx.cut.name != 'ycxx':
+        flags = [f for f in flags if f != f'-fcompat={ctx.cut.name}']
     timeout = int(test.one('TIMEOUT', ctx.timeout))
     tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
     try:
