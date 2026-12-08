@@ -699,7 +699,8 @@ auto ItemAnalysis::declaration() -> void {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_template);
       return bad();
     }
-    if (!ps_.template_head(0)) return bad();
+    if (!ps_.template_head(0, /*keyword=*/true, /*template_parameter_head=*/false,
+                           /*defer_lambda_defaults=*/true)) return bad();
     head_requires_clause();
     // `template<class U> template<class T> R X<U>::f(T)`: a member template of a class template
     // defined outside it ([temp.mem]/1); its body is in the scope of both heads.
