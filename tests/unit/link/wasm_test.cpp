@@ -222,6 +222,20 @@ void test_comdat() {
   auto o1 = make_comdat_obj("c1.o", 11, 0xAA, 101, 0x11, false, true);
   auto o2 = make_comdat_obj("c2.o", 22, 0xBB, 202, 0x22, true, true);
 
+  {
+    auto prevailing = o1;
+    prevailing.wasm->linking->symbols[2].name = "prevailing_global";
+    auto dependent = o2;
+    auto& module = *dependent.wasm;
+    module.globals.push_back({{ow::val_type::i32(), false}, {0x23, 0, 0x0B}});  // global.get 0; end
+    module.linking->symbols.push_back({ow::symbol_kind::global, binding_global, "read_discarded", 1, 0, 0, 0, 0});
+    const lw::options read{.no_entry = true, .exports = {"read_discarded"}};
+    const auto failure = lw::link_with_diagnostics(std::array{prevailing, dependent}, read);
+    check(!failure && failure.error().missing_definition ==
+                          ycxx::link::undefined_symbol{"comdat_glob", "c2.o", ycxx::obj::target::wasm32},
+          "a live initializer cites its own input when its global was lost with a COMDAT group");
+  }
+
   lw::options opts;
   opts.no_entry = true;
   opts.exports = {"caller_in_obj2", "comdat_data", "comdat_glob", "comdat_tag", "comdat_tab", "__wasm_call_ctors"};

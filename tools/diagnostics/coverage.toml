@@ -6049,3 +6049,23 @@ surfaces = ["terminal", "json", "interactive"]
 name = "link.undefined_symbol.wasm_initializer"
 anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
 inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_global_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_table_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_tag_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_discarded_global_initializer"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }

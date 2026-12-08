@@ -1994,7 +1994,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
               return std::unexpected("global.get index out of range in init expression");
             const std::uint32_t si = in.def_global_to_sym[def];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
-              if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = mark_reference(in.sym_to_global[si], oi, si); !r) return std::unexpected(std::move(r.error()));
             } else {
               if (in.comdat_discarded.global[def])
                 return std::unexpected("live init_expr global.get references discarded COMDAT global");
