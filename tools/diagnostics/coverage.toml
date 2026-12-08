@@ -67,6 +67,12 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
     "src/project_build/plan.cppm:687:7 build-manifest",
     "28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error",
+    "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error",
 ]
 
 [[route]]
@@ -7389,3 +7395,71 @@ commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[supplemental]]
+revision = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
+anchors = ["src/sema/actions_calls.cpp:288:68 catalog-use", "src/sema/actions_calls.cpp:291:45 catalog-use", "src/sema/actions_calls.cpp:292:49 catalog-use", "src/sema/diag.cppm:846:3 Diag-error", "src/sema/diag.cppm:847:3 Diag-error", "src/sema/diag.cppm:848:3 Diag-error", "src/sema/diag.cppm:881:10 catalog-use"]
+
+[[inapplicable]]
+anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:881:10 catalog-use"]
+reason = "The reference lookup assigns the existing diagnostic code and draft clause to the structured report."
+
+[[route]]
+name = "constant.immediate_runtime_call.written_argument"
+anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error"]
+
+[[route.verification]]
+commit = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "def immediate_runtime_call_diagnostics(env):\n    from trace_tui import Tui, plain_lines\n\n    scope = env.scope.resolve()\n    unit = scope / 'sensor.cpp'\n    written = 'int read() { return encode(read_sensor()); }'\n    source = ('int read_sensor() { return 41; }\\n'\n              'consteval int encode(int value) { return value + 1; }\\n' + written + '\\n')\n    primary, enclosing = 'read_sensor()', 'encode(read_sensor())'\n    cause = \"call to runtime function 'read_sensor' prevents compile-time evaluation\"\n    context = \"this immediate call to 'encode' must be evaluated at compile time\"\n    help_text = \"pass a constant argument to 'encode', or use a function that can accept runtime input\"\n    args = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]\n    unit.write_text(source)\n    (scope / 'compile_commands.json').write_text(json.dumps([\n        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args]},\n    ]))\n    status, stdout, raw = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(args, scope, env.daemon), raw\n    report = raw.decode()\n    first, outer = written.index(primary), written.index(enclosing)\n    primary_mark, enclosing_mark = '^' + '~' * (len(primary) - 1), '^' + '~' * (len(enclosing) - 1)\n    assert report.startswith(f'{unit.name}:3:{first + 1}: error: {cause}\\n'), report\n    assert f'{unit.name}:3:{outer + 1}: note: {context}\\n' in report, report\n    assert f'  3 | {written}\\n    | {\" \" * first}{primary_mark}\\n' in report, report\n    assert f'  3 | {written}\\n    | {\" \" * outer}{enclosing_mark}\\n' in report, report\n    assert f'help: {help_text}\\n' in report and '/expr.const)' in report, report\n    status, ansi = terminal(env, args)\n    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == raw, ansi\n    assert b'\\x1b[1;31m' + primary_mark.encode() in ansi and b'\\x1b[1;36m' + enclosing_mark.encode() in ansi, ansi\n    assert b'\\x1b[1;32mhelp' in ansi, ansi\n\n    for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):\n        status, stdout, results = env.cxx(['--trace-engine=json', *args], scope, execution)\n        events = [json.loads(line) for line in results.splitlines()]\n        [origin] = [entry for entry in events if entry.get('error_here')]\n        [final] = [entry for entry in events if 'exit_status' in entry]\n        assert status == final['exit_status'] == 1 and not stdout, results\n        assert origin['kind'] == owner and origin['outcome'] == outcome, origin\n        assert origin['errors'] == final['diagnostics'] == report, (origin, final)\n\n    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 400),\n               command=['cxx', '--trace-engine=interactive', *args])\n\n    def selected_runtime_call(output):\n        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n        rows = [row.strip() for row in plain_lines(pane)]\n        return ('TuFront' in rows\n                and any(cause in row and '\\x1b[1;31m' in row for row in pane)\n                and any(context in row and '\\x1b[1;36m' in row for row in pane)\n                and any(help_text in row and '\\x1b[1;32m' in row for row in pane)\n                and any(marker == f'| {\" \" * first}{primary_mark}' and '\\x1b[1;31m' in row\n                        for marker, row in zip(rows, pane))\n                and any(marker == f'| {\" \" * outer}{enclosing_mark}' and '\\x1b[1;36m' in row\n                        for marker, row in zip(rows, pane)))\n\n    try:\n        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)\n        view.send(b'x')\n        assert view.read_until(selected_runtime_call, timeout=15), plain_lines(view.last_frame())\n    finally:\n        view.send(b'q')\n        state, cooked = view.wait()\n        os.close(view.fd)\n    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)\n\n    runtime = source.replace('consteval int encode', 'constexpr int encode')\n    constant = source.replace(enclosing, 'encode(41)') + 'static_assert(encode(41) == 42);\\n'\n    editor = Editor(env, scope)\n    try:\n        def editor_report(version, line):\n            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                    and item['params']['uri'] == unit.as_uri()\n                                    and item['params'].get('version') == version, 'runtime call in immediate invocation')\n            [diagnostic] = published['params']['diagnostics']\n            assert diagnostic['code'] == 'constant.not_constant' and cause in diagnostic['message'], diagnostic\n            assert help_text in diagnostic['message'] and diagnostic['codeDescription']['href'].endswith('/expr.const'), diagnostic\n            assert diagnostic['range'] == ownership_source_range(line, first, primary), diagnostic\n            [related] = diagnostic['relatedInformation']\n            assert related == {'message': context, 'location': {\n                'uri': unit.as_uri(), 'range': ownership_source_range(line, outer, enclosing),\n            }}, diagnostic\n\n        editor.open(unit, source)\n        editor_report(1, 2)\n        editor.change(unit, '\\n' + source, 2)\n        editor_report(2, 3)\n        for version, repaired in enumerate((runtime, constant), 3):\n            editor.change(unit, repaired, version)\n            assert editor.diagnostics(unit, version, 'valid immediate or runtime call') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')\n    finally:\n        assert editor.finish() == 0",
+    "            portable_variant_transfer_reports(env)\n            immediate_runtime_call_diagnostics(env)\n            primary_once_warning(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "constant.immediate_runtime_call.explicit_argument_with_default"
+anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error"]
+
+[[route.verification]]
+commit = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "    with_default = source.replace('encode(int value)', 'encode(int value = read_sensor())')\n    unit.write_text(with_default.replace(enclosing, 'encode()'))\n    status, stdout, fallback = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback\n    assert cause.encode() not in fallback, fallback\n    unit.write_text(with_default)\n    status, stdout, explicit = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and explicit.decode().startswith(f'{unit.name}:3:{first + 1}: error: {cause}\\n'), explicit",
+    "            portable_variant_transfer_reports(env)\n            immediate_runtime_call_diagnostics(env)\n            primary_once_warning(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal"]
+
+[[route]]
+name = "constant.immediate_runtime_call.escalated_specialization"
+anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error"]
+
+[[route.verification]]
+commit = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "    escalated = ('consteval int inner(int x) { return x; }\\n'\n                 'template<class T> constexpr int wrap(T x) { return inner(x); }\\n'\n                 'int read_sensor() { return 41; }\\n'\n                 'int read() { return wrap(read_sensor()); }\\n')\n    unit.write_text(escalated)\n    status, stdout, report = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and cause.encode() in report, report\n    assert b\"this immediate call to 'wrap' must be evaluated at compile time\" in report, report\n    assert b\"pass a constant argument to 'wrap', or use a function that can accept runtime input\" in report, report\n    unit.write_text(escalated.replace('wrap(read_sensor())', 'wrap(41)') + 'static_assert(wrap(41) == 41);\\n')\n    assert env.cxx(args, scope, env.cold) == (0, b'', b'')",
+    "            portable_variant_transfer_reports(env)\n            immediate_runtime_call_diagnostics(env)\n            primary_once_warning(env)",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
+surfaces = ["terminal"]
