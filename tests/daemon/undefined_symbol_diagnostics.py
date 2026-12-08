@@ -128,6 +128,14 @@ def check_wasm(env):
               '-Wl,--export=_Z7publishi', 'unused.cpp', 'root.cpp', '-o', 'forced.wasm']
     check_failure(env, forced, 'forced.wasm', "'_Z7publishi'", 'publish(int)', None)
 
+    explicit_data = env.scope / 'forced-payload.cpp'
+    explicit_data.write_text('extern int payload;\nint unused() { return payload; }\nextern "C" int run() { return 0; }\n')
+    forced_data = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+                   explicit_data.name, '-o', 'forced-payload.wasm']
+    check_failure(env, ['-Wl,--export=payload', *forced_data], 'forced-payload.wasm', None, 'payload', None)
+    assert env.cxx(forced_data, env.scope, env.cold) == (0, b'', b'')
+    assert (env.scope / 'forced-payload.wasm').read_bytes().startswith(b'\0asm')
+
     data = env.scope / 'data-user.cpp'
     data.write_text('extern int payload;\nextern "C" int run() { return payload; }\n')
     args = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
@@ -136,6 +144,7 @@ def check_wasm(env):
     data.write_text('int payload = 1;\nextern "C" int run() { return payload; }\n')
     assert env.cxx(args, env.scope, env.cold) == (0, b'', b'')
     assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
+
 
 
 def main(compiler):
