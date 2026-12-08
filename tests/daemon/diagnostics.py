@@ -2869,7 +2869,9 @@ def openmp_ignored_suffix_diagnostics(env):
             warning = (f'{unit.name}:2:{column + 1}: warning: {cause}\n'
                        f'  2 | {directive}\n    | {" " * column}{caret}\n'
                        f'help: {repair}\n')
-            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', warning.encode())
+            expected = (0, b'', warning.encode())
+            cold = env.cxx(flags, scope, env.cold)
+            assert cold == env.cxx(flags, scope, env.daemon) == expected, (cold, expected)
             assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')
 
             status, styled = terminal(env, flags)
@@ -2917,6 +2919,8 @@ def openmp_ignored_suffix_diagnostics(env):
                 assert diagnostic['range'] == ownership_source_range(line, start, ignored), diagnostic
                 assert cause in diagnostic['message'] and repair in diagnostic['message'], diagnostic
 
+            # LSP uses the most recent resident compile arguments for this file.
+            assert env.cxx(flags, scope, env.daemon) == expected
             editor.open(unit, source)
             verify_editor_range(1, 1, column)
             editor.change(unit, before + '\n  ' + directive + '\n' + after, 2)
