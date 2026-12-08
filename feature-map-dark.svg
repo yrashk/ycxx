@@ -962,7 +962,7 @@
 <text x="799.1" y="809.9" font-size="10" fill="#ffffff">Multi…</text>
 </g>
 <text x="843.9" y="297.1" font-size="11" font-weight="600" fill="#f0f6fc">Attributes<tspan dx="5" font-weight="400" fill="#9198a1">83%</tspan></text>
-<g><title>#43 Attribute syntax (`[[…]]`, `using` prefix, on namespaces, enumerators and members): done, coverage 100% (draft examples 0/2), usage 4.63</title>
+<g><title>#43 Attribute syntax (`[[…]]`, `using` prefix, on namespaces, enumerators and members): done, coverage 100% (draft examples 2/2), usage 4.63</title>
 <rect x="843.9" y="302.1" width="66.7" height="93.7" rx="2" fill="#3987e5"/>
 <text x="846.9" y="317.1" font-size="13.0" font-weight="600" fill="#ffffff">43</text>
 <text x="846.9" y="329.1" font-size="10" fill="#ffffff">Attribute</text>
