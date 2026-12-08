@@ -2874,6 +2874,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     tests outside their measured plan. Use the complete archive when its revision matches.
   - Learned on #2330.
 
+- **Authenticate a test archive before decoding it.** The #3426 cache review found that
+  a checksum after tar extraction let unverified bytes reach decompression. Bound and
+  verify the compressed input first. On a cache hit, match the allowlisted member inventory
+  before opening cached files. A valid archive can still select a different cache entry
+  when the pinned member inventory changes.
+
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
   commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
