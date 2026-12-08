@@ -38,6 +38,10 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
+- Native C23, beginning with per-source language selection, resident cache isolation and
+  an independent conformance corpus. The first executable milestone uses the existing native
+  Linux x86-64 pipeline. [#3414](https://github.com/yrashk/ycxx/issues/3414)
+
 - OpenMP 6.1 for C++. On hosted x86-64 Linux, compile and link with `-fopenmp=experimental`
   to use the supported CPU parallel regions, static loop reductions, and `<omp.h>` team queries.
   CPU conformance precedes `omp target` device offload.
