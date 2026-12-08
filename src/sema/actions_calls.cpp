@@ -62,7 +62,7 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
     demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, written_demand ? call : std::nullopt});
   }
   GenericBinding binding{template_args, current_function};
-  GenericResult t = q_->generic_instance(spec, known, binding);
+  FunctionTypeDeduction t = q_->generic_instance(spec, known, binding);
   if (!t.type) {
     if (!t.diagnosed) diag(at_, Diag::auto_undeduced, w_->entities.rec(m.entity).name);
     return std::nullopt;
@@ -736,7 +736,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
       demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt,
                          end > begin ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt});
   }
-  auto dt = deduced_function(fe, *type, begin);
+  auto dt = deduced_function(fe, *type, begin, end);
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
   const u32 invocation_at = bound.explicit_receiver ? bound.name_at : begin;
@@ -978,7 +978,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
         demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt, call_site});
     }
-    dt = deduced_function(fe, *type, begin);
+    dt = deduced_function(fe, *type, begin, end);
   }
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
@@ -3737,7 +3737,7 @@ auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
 }
 
-auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end) -> Ex {
+auto Sema::numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end) -> Ex {
   Ex callee = name_expr(name, begin, end, true);
   if (!callee.ok()) return callee;
   Ex fail{NodeId::none, begin, end};
@@ -3745,10 +3745,12 @@ auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin,
     undeclared(begin, name);
     return fail;
   }
+  const bool integer = number == lex::Tk::int_lit;
+  const auto cooked_form = integer ? LiteralOperatorForm::integer : LiteralOperatorForm::floating;
   bool cooked = false, raw = false, numeric_template = false;
   auto record = [&](QualType type) {
     auto form = literal_operator_form(type);
-    cooked |= form == LiteralOperatorForm::integer;
+    cooked |= form == cooked_form;
     raw |= form == LiteralOperatorForm::raw;
   };
   if (auto it = overloads_.find(std::to_underlying(callee.id)); it != overloads_.end()) {
@@ -3759,21 +3761,27 @@ auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin,
   } else {
     record(callee.type());
   }
-  if (!cooked) {
-    if (raw && numeric_template) diag(begin, Diag::integer_literal_operator_conflict);
-    else if (raw || numeric_template) diag(begin, Diag::integer_literal_operator_unsupported);
-    else diag(begin, Diag::integer_literal_operator_missing, name);
-    return fail;
+  if (cooked) {
+    if (!integer) return call(callee, {float_literal(lit, begin, end)}, end, begin);
+    if (lit.overflow) {
+      diag(begin, Diag::integer_literal_too_large);
+      return fail;
+    }
+    lex::Literal arg;
+    arg.base = lit.base;
+    arg.int_suffix = lex::IntSuffix::ull;
+    arg.value = lit.value;
+    return call(callee, {integer_literal(arg, begin, end)}, end, begin);
   }
-  if (lit.overflow) {
-    diag(begin, Diag::integer_literal_too_large);
-    return fail;
+  if (raw && !numeric_template) {
+    const auto spelling = lex::raw_numeric_spelling(lit);
+    Ex argument = string_lvalue(Builtin::char_, std::vector<u32>(spelling.begin(), spelling.end()), begin, end);
+    return call(callee, {argument}, end, begin);
   }
-  lex::Literal arg;
-  arg.base = lit.base;
-  arg.int_suffix = lex::IntSuffix::ull;
-  arg.value = lit.value;
-  return call(callee, {integer_literal(arg, begin, end)}, end, begin);
+  if (raw && numeric_template) diag(begin, Diag::integer_literal_operator_conflict);
+  else if (numeric_template) diag(begin, Diag::integer_literal_operator_unsupported);
+  else diag(begin, integer ? Diag::integer_literal_operator_missing : Diag::floating_literal_operator_missing, name);
+  return fail;
 }
 
 auto Sema::string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end) -> Ex {
@@ -3934,7 +3942,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
   for (const ast::DeclSema& d : *set.decls) {
     if (!(d.flags & decl_flag::template_)) {
       if (explicit_id || !constraints_satisfied(d)) continue;
-      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity) : std::optional(d.type);
+      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity).type : std::optional(d.type);
       if (ft && matches_target(*ft)) found.push_back({d.entity, *ft, &d});
       continue;
     }
@@ -3951,7 +3959,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
     auto ft = t.specialization_type(d, *deduced);
     if (!ft) continue;
     EntityId f = specialization(d, *deduced, *ft);
-    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f);
+    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f).type;
     // Its exception specification is needed only once it is selected (`overload_address`), so
     // its written, potentially-throwing form may stand for a non-throwing one here.
     if (ft && (matches_target(*ft) || (target && types().rec(*target).fn_noexcept && matches_target(with_noexcept(*ft)))))

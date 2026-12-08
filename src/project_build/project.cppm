@@ -176,7 +176,14 @@ struct HostWitnessTool {
   Artifact executable;
   std::vector<HostFileObservation> files;
   std::string error;
+  std::vector<std::string> advisories = {};
 };
+
+void append_advisories(std::vector<std::string>& out, const pipeline::Built& build) {
+  for (const auto& unit : build.units)
+    for (const auto& advisory : unit.advisories)
+      pipeline::render_diagnostic(out.emplace_back(), advisory, "ycxx", false, false, false);
+}
 
 struct HostWitnessImage {
   using Key = pipeline::RequestId;
@@ -207,6 +214,7 @@ struct HostWitnessImage {
       }
     }
     Value result;
+    append_advisories(result.advisories, built);
     for (const auto& [path, contents] : observed) result.files.push_back({path, contents});
     if (built.linked && !built.linked->image.empty()) result.executable = {built.linked->image, true};
     else {
@@ -453,7 +461,7 @@ Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<F
   }
   // Ordered archive bytes enter the link. A recipe edit with the same output
   // retains the existing native request, irrespective of the action receipt key.
-  return fingerprint(std::tie(plan.sources, generated, archives));
+  return fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
 }
 
 struct Demand {
@@ -465,6 +473,7 @@ struct Demand {
   std::vector<std::string> errors;
   std::vector<pipeline::Message> link_diagnostics;
   std::string link_report;
+  std::vector<std::string> advisories = {};
 };
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -663,6 +672,7 @@ struct WorkspaceBuild {
     const auto host_builds = co_await cx.par_map<pipeline::Build>(snapshot.host_requests);
     for (const auto& [index, built] : std::views::enumerate(host_builds)) {
       const auto& host = built.get();
+      append_advisories(demand.advisories, host);
       if (!host.linked || host.linked->image.empty()) {
         const auto errors = pipeline::Build::errors(host);
         demand.errors.push_back(std::format("host executable '{}': {}", plan.host_executables[index].name,
@@ -687,6 +697,7 @@ struct WorkspaceBuild {
     }
     (void)co_await cx.fetch<ModuleProviderReport>(prepared->request);
     const auto& native = co_await cx.fetch<pipeline::Build>(prepared->request);
+    append_advisories(demand.advisories, native);
     if (native.linked) {
       demand.image = native.linked->image;
       if (demand.image.empty()) {
@@ -761,10 +772,18 @@ HostInputOverlay host_overlay_for(const std::vector<std::string>& directories, c
   return std::make_shared<const pp::HostOverlay>(std::move(files));
 }
 
+void register_checks(pipeline::BuildKey& build, std::span<const SourcePlan> sources, pipeline::CheckLevel policies) {
+  build.check_policies = policies == pipeline::CheckLevel::error;
+  build.warn_policies = policies == pipeline::CheckLevel::warning;
+  if (std::ranges::any_of(sources, [](const auto& source) { return !source.checks.empty(); }))
+    for (const auto& source : sources) build.source_checks.push_back(source.checks);
+}
+
 pipeline::RequestId register_host_executable(pipeline::Session& session, const std::string& cwd,
                                              const HostExecutablePlan& executable, const ast::Target* host_target,
                                              const HostInputs& inputs) {
   pipeline::BuildKey build;
+  register_checks(build, executable.sources, executable.policies);
   const auto& overlay = inputs.overlay;
   const auto generated_main_directory = [&](const SourcePlan& source) -> std::optional<std::string> {
     if (overlay && overlay->files().contains(source.path)) return native(fs::path(source.path).parent_path());
@@ -790,7 +809,7 @@ pipeline::RequestId register_host_executable(pipeline::Session& session, const s
     build.units.push_back(register_project_unit(session, cwd, source, host_target, pp::View::disk, std::move(visible)));
   }
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = executable.name,
-                                   .archive_link = inputs.archives});
+                                   .archive_link = inputs.archives, .check_policies = build.check_policies});
   return session.request(std::move(build));
 }
 
@@ -798,6 +817,7 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
                                     const ast::Target* native_target, const ProjectPlan& plan,
                                     LookupActionOutputs output_at, std::string_view native_triple) {
   pipeline::BuildKey build;
+  register_checks(build, plan.sources, plan.policies);
   const auto view = native_triple.empty() ? pp::View::build : pp::View::explicit_target_build;
   for (const auto& source : plan.sources)
     build.units.push_back(register_project_unit(session, cwd, source, native_target, view));
@@ -805,7 +825,7 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
     return link_artifact(plan, input, output_at, native_triple);
   });
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = target,
-                                   .archive_link = std::move(archives)});
+                                   .archive_link = std::move(archives), .check_policies = build.check_policies});
   return session.request(std::move(build));
 }
 
@@ -2086,8 +2106,8 @@ std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestF
   if (planning_error) return std::move(planning_error);
   if (!field) return std::nullopt;
 
-  pipeline::Message message{
-      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  pipeline::Message message{.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(field->message),
+                            .where = "ycxx", .code = "build.unknown_field"};
   if (field->snapshot) {
     const pipeline::LineTable lines(*field->snapshot);
     const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);
@@ -2117,7 +2137,9 @@ std::expected<PlanInspection, std::string> inspect_built_project(
   RuleCompilerFingerprints fingerprints;
   const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax, planning_error);
+  std::optional<UnknownManifestField> field;
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, field, syntax, planning_error);
+  if (field) planning_error = planning_message(field, syntax, planning_error);
   if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
@@ -2294,11 +2316,21 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   const auto native_workspace_path = native(state_path);
   const auto native_workspace = fingerprint128(native_workspace_path);
   const RuleToolchain toolchain{executable_, worker_build_, tool_path};
+  std::set<std::string> reported_advisories;
+  std::vector<std::string> pending_advisories;
+  const auto report_advisories = [&](const std::vector<std::string>& advisories) {
+    for (const auto& advisory : advisories)
+      if (reported_advisories.insert(advisory).second) pending_advisories.push_back(advisory);
+  };
+  const auto finish = [&]() {
+    if (!cancelled()) report.diagnostics.append_range(std::move(pending_advisories));
+    return std::move(report);
+  };
   bool superseded = false;
   const auto fail = [&](std::string diagnostic) {
     report.status = 1;
     report.diagnostics.push_back(std::move(diagnostic));
-    return report;
+    return finish();
   };
   const auto* host_target = pp::native_target;
   if (!host_target) return fail("project building is unavailable on this host");
@@ -2490,7 +2522,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
           batch.error = std::format("host executable '{}': {}", plan.host_executables[i].name, tool->second.error);
       }
       for (const auto& [path, contents] : observed) batch.files.push_back({path, contents});
-      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) return batch;
+      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) {
+        for (const auto& entry : built) report_advisories(entry.second.advisories);
+        return batch;
+      }
     }
     return std::nullopt;
   };
@@ -2737,6 +2772,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   while (!cancelled()) {
     refresh();
     superseded = false;
+    reported_advisories.clear();
+    pending_advisories.clear();
     PreparedProject planned;
     planned.native_triple = native_triple;
     planned.manifest = manifest_stamp(cwd);
@@ -2795,7 +2832,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         }
         report.status = 1;
         report.execution_diagnostic = std::move(*action);
-        return report;
+        return finish();
       }
       const bool plan_rejected = syntax || planning_error;
       auto message = planning_message(planning_diagnostic, syntax, planning_error);
@@ -2817,7 +2854,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       }
       report.status = 1;
       report.planning_diagnostic = std::move(message);
-      return report;
+      return finish();
     }
     const ProjectPlan& plan = planned.plan;
     const Fp128 plan_id = fingerprint(plan);
@@ -2854,7 +2891,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         if (auto* action = std::get_if<pipeline::Message>(&inputs.error())) {
           report.status = 1;
           report.execution_diagnostic = std::move(*action);
-          return report;
+          return finish();
         }
         return fail(std::move(std::get<std::string>(inputs.error())));
       }
@@ -2950,7 +2987,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
             report.status = result.exit_status;
             report.execution_diagnostic = action_failure(cwd, target, "ExternalAction", generator.name, generator.action,
                                                       result, planned.manifest);
-            return report;
+            report_advisories(demand->advisories);
+            return finish();
           }
           if (!result.err.empty()) {
             report.tool_stderr_entries.push_back(report.diagnostics.size());
@@ -2991,7 +3029,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         report.link_diagnostics = std::move(demand->link_diagnostics);
         if (report.diagnostics.empty() && report.link_diagnostics.empty())
           report.diagnostics.push_back("build produced no executable");
-        return report;
+        report_advisories(demand->advisories);
+        return finish();
       }
       phase(BuildPhase::publishing);
       const auto started = std::chrono::steady_clock::now();
@@ -3035,10 +3074,11 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         else if (tracer->values()) event.value = std::format("published {} runtime assets", plan.runtime_assets.size());
         tracer->event(std::move(event));
       }
-      if (!publication) return report;
+      report_advisories(demand->advisories);
+      if (!publication) return finish();
       report.outputs_published = executable_published || *publication;
       report.output = native(output);
-      return report;
+      return finish();
     }
   }
   return fail("build cancelled");

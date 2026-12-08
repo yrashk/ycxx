@@ -316,6 +316,9 @@ placement argument and a visible written reserved allocation function.
 
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
+- On targets with landing pads, a throwing initializer's cleanup reuses the evaluated by-value
+  class placement arguments. Nontrivial argument objects stay alive through the cleanup call
+  and are destroyed afterward during unwinding ([#2558](https://github.com/yrashk/ycxx/issues/2558)).
 - A new-placement can pass several arguments to a user-declared global placement allocation
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
@@ -440,8 +443,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 ### User-defined literals
 
-Both targets support cooked integer user-defined literals through namespace-scope literal
-operators with an `unsigned long long` parameter, including constant evaluation.
+Both targets support cooked integer and floating-point user-defined literals through
+namespace-scope operators with `unsigned long long` and `long double` parameters, including
+constant evaluation. A matching cooked operator takes precedence over a raw operator. A raw
+numeric operator receives the numeric spelling up to the suffix through a `const char*`.
+Digit separators and exponent signs are preserved. [#3227](https://github.com/yrashk/ycxx/issues/3227)
 Cooked string operators take a pointer to a const code unit of the matching encoding and a
 `size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
 use the same call form. String literal operator template selection remains tracked in

@@ -1,9 +1,9 @@
 # Tests ycxx is expected to fail with the features it has (tests/features/ycxx.txt): one
-# `<test id> <reason>` per line, the reason being ycxx's first diagnostic. Most need what the α
-# subset lacks (classes, templates, the preprocessor's directives). An XPASS fails the run, so a
+# `<test id> <reason>` per line. A tab followed by `first-error: <message>` locks the first primary
+# compiler diagnostic to the recorded message. An XPASS fails the run, so a
 # line goes when ycxx starts passing its test (tests/driver/toolchain.py: ycxx_xfails).
 draft/basic/basic.contract.eval-1.accept.cpp 'struct' not supported yet
-draft/basic/basic.contract.eval-2.accept.cpp 'contract_assert' is not supported yet
+draft/basic/basic.contract.eval-2.accept.cpp 'contract_assert' is not supported yet	first-error: 'contract_assert' is not supported yet
 draft/basic/basic.contract.eval-3.accept.cpp 'contract_assert' not supported yet
 draft/basic/basic.def.odr-2.reject.cpp Initialization of constexpr b1 and b2 rejects references to automatic storage. The repeated underscore declarations also fail (#2290, #2420).
 draft/basic/basic.def.odr-3.reject.cpp The block function declaration fails before lookup, and the lambda parameter default produces no diagnostic for n (#2376, #300).
@@ -37,9 +37,9 @@ draft/class/class.compare.default-2.accept.cpp preprocessing directives are not 
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.copy.elision-2.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.free-1.reject.cpp errors elsewhere: 'new' is not supported yet
-draft/class/class.free-3.accept.cpp 'delete' is not supported yet
-draft/class/class.free-4.accept.cpp 'new' is not supported yet
+draft/class/class.free-1.reject.cpp errors elsewhere: 'new' is not supported yet	first-error: 'new' is not supported yet
+draft/class/class.free-3.accept.cpp 'delete' is not supported yet	first-error: 'delete' is not supported yet
+draft/class/class.free-4.accept.cpp 'new' is not supported yet	first-error: 'new' is not supported yet
 draft/class/class.friend-2.accept.cpp 'class' not supported yet
 draft/class/class.friend-4.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.friend-8.reject.cpp errors elsewhere: 'template' not supported yet
@@ -69,9 +69,9 @@ draft/dcl/dcl.attr.fallthrough-1.reject.cpp errors elsewhere: '(' not supported 
 draft/dcl/dcl.attr.grammar-1.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.grammar-2.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.nodiscard-1.accept.cpp 'struct' not supported yet
-draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'
+draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'	first-error: expected ';'
 draft/dcl/dcl.contract.func-3.reject.cpp errors elsewhere: 'template' not supported yet
-draft/dcl/dcl.contract.res-1.accept.cpp unexpected identifier 'post'
+draft/dcl/dcl.contract.res-1.accept.cpp unexpected identifier 'post'	first-error: unexpected identifier 'post'
 draft/dcl/dcl.contract.res-2.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.contract.res-3.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/dcl/dcl.enum-1.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -89,7 +89,7 @@ draft/dcl/dcl.init.list-12.accept.cpp preprocessing directives are not supported
 draft/dcl/dcl.init.list-14.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.init.list-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.link-2.accept.cpp 'typedef' not supported yet
-draft/dcl/dcl.link-5.reject.cpp errors elsewhere: conflicting declaration of 'f'
+draft/dcl/dcl.link-5.reject.cpp errors elsewhere: conflicting declaration of 'f'	first-error: conflicting declaration of 'f'
 draft/dcl/dcl.meaning.general-1.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/dcl.meaning.general-2.reject.cpp errors elsewhere: 'namespace' not supported yet
 draft/dcl/dcl.meaning.general-3.reject.cpp errors elsewhere: 'namespace' not supported yet
@@ -98,8 +98,9 @@ draft/dcl/dcl.ref-3.accept.cpp '&' not supported yet
 draft/dcl/dcl.spec.auto.general-5.accept.cpp 'auto' not supported yet
 draft/dcl/dcl.spec.auto.general-7.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/dcl/dcl.stc-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/dcl.struct.bind-1.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/dcl/dcl.struct.bind-3.accept.cpp 'struct' not supported yet
+draft/dcl/dcl.struct.bind-1.reject.cpp the parser rejects binding packs before checking the number of bindings (#285)
+draft/dcl/dcl.struct.bind-2.accept.cpp namespace-scope bindings and binding packs are unsupported (#285)
+draft/dcl/dcl.struct.bind-3.accept.cpp namespace-scope decomposition of a class with a bit-field is unsupported (#285)
 draft/dcl/dcl.type.auto.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.auto.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/dcl/dcl.type.decltype-1.accept.cpp '&&' not supported yet
@@ -108,11 +109,14 @@ draft/dcl/enum.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/enum.udecl-3.reject.cpp errors elsewhere: 'enum' not supported yet
 draft/dcl/namespace.udecl-1.accept.cpp 'enum' not supported yet
 draft/dcl/namespace.udecl-8.reject.cpp errors elsewhere: 'namespace' not supported yet
-draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'this' is not supported yet
+draft/dcl/namespace.udecl-9.reject.cpp errors elsewhere: 'this' is not supported yet	first-error: 'this' is not supported yet
+draft/except/except.ctor-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
 draft/except/except.handle-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
+draft/except/except.pre-2.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
 draft/except/except.spec-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/except/except.throw-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
 draft/expr/expr.await-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
+draft/expr/expr.call-3.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
 draft/expr/expr.const.cast-1.accept.cpp 'typedef' not supported yet
 draft/expr/expr.const.const-1.reject.cpp errors elsewhere: 'template' is not supported yet
 draft/expr/expr.const.core-3.accept.cpp 'auto' not supported yet
@@ -148,8 +152,7 @@ draft/expr/expr.reflect-1.reject.cpp errors elsewhere: preprocessing directives 
 draft/expr/expr.reflect-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.reflect-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/expr/expr.throw-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72)
-draft/lex/lex.ext-2.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/module/module.global.frag-1.accept.cpp 'template' is not supported yet
+draft/module/module.global.frag-1.accept.cpp 'template' is not supported yet	first-error: 'template' is not supported yet
 draft/module/module.interface-3.accept.cpp preprocessing directives are not supported yet
 draft/module/module.interface-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.interface-6.reject.cpp errors elsewhere: preprocessing directives are not supported yet
@@ -237,7 +240,6 @@ draft/temp/temp.spec.partial.match-3.reject.cpp errors elsewhere: 'template' not
 draft/temp/temp.spec.partial.member-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.spec.partial.member-2.accept.cpp 'template' not supported yet
 draft/temp/temp.spec.partial.order-1.accept.cpp 'template' not supported yet
-draft/temp/temp.static-2.accept.cpp a non-static data member cannot be an array of unknown bound (#1773)
 draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
 own/consteval/scalar-allocation/array.accept.cpp array allocation is not supported in constant evaluation (#321)
 own/consteval/scalar-allocation/class.accept.cpp class allocation is not supported in constant evaluation (#321)

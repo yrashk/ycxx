@@ -76,6 +76,16 @@ the test files because most are generated. A row can use `<test id>@<host> <reas
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
 
+Add a tab followed by `first-error: <message>` to record the exact first primary compiler
+diagnostic for a row. The driver checks the message without the source location. A different
+message or a failure without a compiler error is reported as FAIL. The JSON report records the
+observed message in `first_error`.
+
+After verifying a test's failure, run `tools/update-xfail-diagnostics build/test-logs/report.json TEST`
+to record its diagnostic in an existing row. Pass exact test IDs, such as
+`draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
+diagnostic on every supported host before updating a shared row.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
@@ -118,6 +128,11 @@ use a full-suite baseline or a baseline covering the same selection. The report 
 cases passing on both reference compilers and cases passing on each reference alone.
 Use `--openmp-compat gcc` or `--openmp-compat clang` to run ycxx in that compatibility
 mode. When supplying a baseline for such a run, use a report from the same mode.
+Use `--openmp-thread-limit N` to apply a worker cap to all three compilers' runs.
+The runner preserves a smaller limit supplied by a case. Exact-output examples repeat
+at the selected cap. An uncapped invocation keeps the default caps of 1, 2 and 8 for
+those examples. The JSON report records the explicit cap, and a baseline must use the
+same cap. The runner clears inherited OpenMP runtime settings before applying case settings.
 OpenMP VV host cases that invoke only the harness's offload logging probe appear as
 `host-with-offload-probe`. Add `--openmp-vv-host-probes` to include their original source
 and harness in a run with `OMP_TARGET_OFFLOAD=disabled`. The probe itself still compiles

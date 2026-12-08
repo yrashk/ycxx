@@ -26,16 +26,19 @@
 namespace ycxx::ownership {
 
 static_assert(YCXX_POLICIES_RUNTIME_CHECKS == 0 || YCXX_POLICIES_RUNTIME_CHECKS == 1,
-              "YCXX_POLICIES_RUNTIME_CHECKS must be 0 or 1");
+              "YCXX_POLICIES_RUNTIME_CHECKS must be 0 or 1. Use -DYCXX_POLICIES_RUNTIME_CHECKS=1 "
+              "to enable runtime guards or -DYCXX_POLICIES_RUNTIME_CHECKS=0 to disable them.");
 static_assert(YCXX_POLICIES_HOSTED_DIAGNOSTICS == 0 || YCXX_POLICIES_HOSTED_DIAGNOSTICS == 1,
-              "YCXX_POLICIES_HOSTED_DIAGNOSTICS must be 0 or 1");
+              "YCXX_POLICIES_HOSTED_DIAGNOSTICS must be 0 or 1. Use -DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1 "
+              "to explain hosted guard failures on stderr or -DYCXX_POLICIES_HOSTED_DIAGNOSTICS=0 "
+              "for trap-only guards.");
 
 #if YCXX_POLICIES_RUNTIME_CHECKS
 namespace detail {
 [[noreturn]] inline void ownership_violation([[maybe_unused]] guard_violation reason,
                                             [[maybe_unused]] unsigned long long expected = 0,
                                             [[maybe_unused]] unsigned long long actual = 0) noexcept {
-#if YCXX_POLICIES_HOSTED_DIAGNOSTICS
+#if (YCXX_POLICIES_HOSTED_DIAGNOSTICS) == 1
   report_guard_violation(reason, expected, actual);
 #endif
 #ifdef YCXX_POLICIES_HAS_TRAP

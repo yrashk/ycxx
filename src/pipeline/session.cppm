@@ -14,9 +14,13 @@ import ycxx.execution;
 import ycxx.ast;
 import ycxx.engine;
 import ycxx.items;
+import ycxx.json;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.check_catalog;
+import ycxx.sema.query;
 import :back;
+import :tuning;
 import :diagnostic;
 import :front;
 import :policies;
@@ -50,6 +54,8 @@ export namespace ycxx::pipeline {
 // `-fsyntax-only`), then the program's link. A batch that stops it restarts the whole root, whose
 // finished cells survive, so the answer is of one revision (daemon design §4.3).
 enum class Until : std::uint8_t { syntax, object, link };
+using sema::query::CheckLevel;
+using sema::query::SourceCheck;
 struct BuildKey {
   std::vector<TuId> units;
   Until until = Until::link;
@@ -57,6 +63,10 @@ struct BuildKey {
   bool want_dependencies = false;
   bool check_policies = false;
   OptimizationMode optimization = OptimizationMode::none;
+  bool warn_policies = false;
+  // Empty for ordinary compilation. Otherwise indexed in the same order as units.
+  std::vector<std::vector<SourceCheck>> source_checks = {};
+  TuningId tuning{};
   bool operator==(const BuildKey&) const = default;
 };
 // A request, numbered by the registry (`Session::request`): a key holds no vector.
@@ -77,6 +87,7 @@ struct UnitBuilt {
   std::optional<obj::object> object;  // with `object` or `link`, when the back end succeeded
   std::vector<Message> errors;  // the back end's
   std::vector<std::string> dependencies;  // with `want_dependencies`, when the back end succeeded
+  std::vector<Message> advisories = {};
 };
 struct Built {
   std::vector<UnitBuilt> units;
@@ -256,6 +267,7 @@ class Session {
     }
     return TuId{it->second};
   }
+  TuningId tuning(std::vector<TuningRule> rules) { return tuning_.add(std::move(rules)); }
   // The program `in` names, likewise.
   ProgramId program(ProgramInputs in) {
     Bind bind(universe_);
@@ -285,6 +297,7 @@ class Session {
       else if (k.program.n >= registry_base && k.program.n - registry_base < programs_.size())
         name += " → " + programs_[k.program.n - registry_base].identifier;
       if (k.check_policies) name += " -fcheck-policies";
+      if (k.warn_policies) name += " policy warnings";
       name_for_trace(trace_names().requests, it->second, std::move(name));
       requests_.push_back(std::move(k));
     }
@@ -418,7 +431,8 @@ class Session {
   sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
   ValueConstants consts_{world_};
   UnitStore units_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_};
+  TuningStore tuning_;
+  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_, &tuning_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;
@@ -442,6 +456,82 @@ class Session {
 }  // namespace ycxx::pipeline
 
 namespace ycxx::pipeline {
+
+namespace {
+
+struct CheckSourceUnit {
+  struct Key {
+    RequestId request;
+    std::size_t index;
+    bool operator==(const Key&) const = default;
+  };
+  using Value = std::vector<Message>;
+  static engine::query_task<Value> run(engine::Ctx& cx, const Key& key);
+  static engine::SourceSpan trace_span(const engine::Db& db, const Key& key) {
+    if (const auto* build = db.peek<BuildIn>(key.request)) return tu_span(db, build->units[key.index]);
+    return {};
+  }
+  static std::string errors(const Value& value, const engine::Tracer& tracer) {
+    std::string out;
+    for (const auto& message : value) message.append_trace_error(out, &tracer);
+    return out;
+  }
+};
+
+engine::query_task<CheckSourceUnit::Value> CheckSourceUnit::run(engine::Ctx& cx, const Key& key) {
+  const auto& build = cx.fetch<BuildIn>(key.request);
+  const auto tu = build.units[key.index];
+  const auto& analysis = co_await cx.fetch<TuSema>(tu);
+  const pp::FileId file{tu.n};
+  const auto& source = cx.fetch<pp::SourceOf>(file);
+  const auto& region = co_await cx.fetch<pp::Pp>(file);
+  const auto& items = co_await cx.fetch<items::RegionItems>(file);
+  auto& interners = *universe().in;
+  const auto& world = *universe().world_for(*source.config.target);
+  SourceLocations locations(cx, source, file, region, items);
+  std::map<std::string_view, sema::query::Query> queries;
+  Value findings;
+  for (const auto& rule : build.source_checks[key.index]) {
+    if (rule.level == CheckLevel::off) continue;
+    co_await cx.stop_point();
+    auto query = queries.find(rule.query);
+    if (query == queries.end()) {
+      const auto json = ycxx::json::parse_strict(rule.query);
+      const auto invalid_query = [&](std::string_view error) {
+        findings.push_back({.offset = std::nullopt,
+            .text = std::format("invalid query for {}: {}", rule.id, error), .where = "ycxx build"});
+      };
+      if (!json) {
+        invalid_query(json.error().message);
+        continue;
+      }
+      auto compiled = sema::query::Query::compile(*json);
+      if (!compiled) {
+        invalid_query(compiled.error().message);
+        continue;
+      }
+      query = queries.emplace(rule.query, std::move(*compiled)).first;
+    }
+    for (const auto& body : analysis.bodies) {
+      const ast::Red root(interners.ast, body.tree, body.offset);
+      for (const auto& match : query->second.find(world, root)) {
+        if (match.begin == match.end) continue;
+        const ast::Loc loc{body.item, match.begin};
+        const auto site = source_site(interners, region, items, loc);
+        if (!site || site->file != 0) continue;
+        findings.push_back({.offset = site->offset, .error = rule.level == CheckLevel::error,
+                            .text = std::format("{} [{}]", rule.message, rule.id), .where = locations.at(*site),
+                            .source = locations.tokens(interners, {{std::to_underlying(body.item), match.begin},
+                                                                  match.end - match.begin}),
+                            .code = rule.id});
+      }
+    }
+  }
+  std::ranges::stable_sort(findings, {}, &Message::offset);
+  co_return findings;
+}
+
+}  // namespace
 
 engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   const BuildKey& k = cx.fetch<BuildIn>(r);
@@ -477,15 +567,35 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     (*checkpoint)(first->path, cx.stop_token());
     co_await cx.stop_point();
   }
-  if (k.check_policies) {
+  std::vector<std::size_t> rejected_by_checks;
+  if (!k.source_checks.empty()) {
+    contract_assert(k.source_checks.size() == k.units.size());
+    std::vector<std::size_t> indices;
+    std::vector<CheckSourceUnit::Key> keys;
+    for (std::size_t i = 0; i < k.units.size(); ++i) {
+      if (!out.units[i].readable || out.units[i].front_failed || k.source_checks[i].empty()) continue;
+      indices.push_back(i);
+      keys.push_back({r, i});
+    }
+    const auto checked = co_await cx.par_map<CheckSourceUnit>(keys);
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+      auto& unit = out.units[indices[i]];
+      const auto& findings = checked[i].get();
+      for (const auto& message : findings)
+        (message.error ? unit.messages : unit.advisories).push_back(message);
+      if (std::ranges::any_of(findings, &Message::error)) rejected_by_checks.push_back(indices[i]);
+    }
+  }
+  if (k.check_policies || k.warn_policies) {
     std::vector<ast::u32> checked;
     for (std::size_t i = 0; i < k.units.size(); ++i)
       if (out.units[i].readable && !out.units[i].front_failed) checked.push_back(k.units[i].n);
     const auto sources = universe().in->intern_seq<ast::u32>(checked);
     auto effects = EffectVerification::complete_sources;
-    if (k.until == Until::object) effects = EffectVerification::deferred_objects;
-    if (k.until == Until::link) effects = effect_link_verification(cx.fetch<ProgramIn>(k.program));
-    const auto units = checked | std::views::transform([sources, defer = k.until != Until::syntax, effects](ast::u32 unit) {
+    if (k.check_policies && k.until == Until::object) effects = EffectVerification::deferred_objects;
+    if (k.check_policies && k.until == Until::link) effects = effect_link_verification(cx.fetch<ProgramIn>(k.program));
+    const auto units = checked | std::views::transform(
+        [sources, defer = k.check_policies && k.until != Until::syntax, effects](ast::u32 unit) {
       return PolicyCheckUnit{sources, TuId{unit}, defer, effects};
     });
     policies = co_await cx.par_map<CheckPolicies>(units);
@@ -494,6 +604,13 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     for (UnitBuilt& u : out.units) {
       if (!u.readable || u.front_failed) continue;
       const auto& messages = policies[j++].get().messages;
+      if (!k.check_policies) {
+        for (Message message : messages) {
+          message.error = false;
+          u.advisories.push_back(std::move(message));
+        }
+        continue;
+      }
       for (const Message& message : messages) {
         if (message.code != unsupported_effect_link_code) u.messages.push_back(message);
         else if (!std::exchange(reported_unsupported_mode, true)) {
@@ -504,14 +621,15 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       u.front_failed = !messages.empty();
       all = all && !u.front_failed;
     }
-    // A failed input can withhold part of the policy used to check every other input.
-    if (!all) co_return out;
   }
+  // Policy verification needs the whole checked source set, even when a catalog rejects one unit.
+  for (const auto i : rejected_by_checks) out.units[i].front_failed = true;
+  if ((k.check_policies && !all) || !rejected_by_checks.empty()) co_return out;
   if (k.until == Until::syntax) co_return out;
   std::vector<Tu::Key> compiled;
   for (std::size_t i = 0; i < k.units.size(); ++i)
     if (out.units[i].readable && !out.units[i].front_failed)
-      compiled.push_back({k.units[i], k.check_policies, k.optimization});
+      compiled.push_back({k.units[i], k.check_policies, k.optimization, k.tuning});
   {
     const auto tus = co_await cx.par_map<Tu>(compiled);
     std::size_t j = 0;

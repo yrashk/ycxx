@@ -43,6 +43,7 @@ import ycxx.ir.legalize;
 import ycxx.ir.lower;
 import ycxx.irgen;
 import ycxx.items;
+import ycxx.json;
 import ycxx.obj;
 import ycxx.pp;
 import ycxx.sema;
@@ -51,6 +52,7 @@ import ycxx.target.x86_64;
 import :diagnostic;
 import :lines;
 import :mangle;
+import :tuning;
 
 export namespace ycxx::pipeline {
 
@@ -473,6 +475,11 @@ class UnitStore {
     std::scoped_lock lock(m_);
     return units_.at(fp);
   }
+  const OptUnit* find(Fp128 fp) const {
+    std::scoped_lock lock(m_);
+    const auto it = units_.find(fp);
+    return it == units_.end() ? nullptr : &it->second;
+  }
 
  private:
   mutable std::mutex m_;
@@ -506,6 +513,7 @@ struct Universe {
   UnitStore* units = nullptr;
   sema::World* linux_world = nullptr;
   sema::World* aarch64_linux_world = nullptr;
+  TuningStore* tuning = nullptr;
 
   sema::World* world_for(const ast::Target& t) const {
     if (t.triple == ast::x86_64_linux.triple) return linux_world;
@@ -876,6 +884,7 @@ struct Lower {
 struct UnitRef {
   std::optional<Fp128> unit;
   std::optional<BackError> error;  // F did not lower
+  bool stable_shape = false;  // the unit has no process-local symbol operands
 };
 struct UnitQ {
   using Key = FnKey;
@@ -885,13 +894,12 @@ struct UnitQ {
   static std::string errors(const Value& v) { return v.error ? v.error->detail() : std::string(); }  // for traces
 };
 
-enum class OptimizationMode : std::uint8_t { none, heuristic, solver };
-
 struct OptKey {
   Fp128 unit;
   obj::target target = obj::target::aarch64_macos;
   std::uint8_t level = 0;
   OptimizationMode mode = OptimizationMode::none;
+  x86_64::CodegenOptions x86{};
   bool operator==(const OptKey&) const = default;
 };
 enum class RewriteOutcome : std::uint8_t { none, applied, no_candidates, rejected, unsupported_target };
@@ -918,25 +926,61 @@ struct Optimized {
   static std::string errors(const Value& v) { return v.ok() ? std::string() : v.error; }
 };
 
+enum class TuningOutcome : std::uint8_t { none, no_match, applied, rejected, ambiguous };
+
+struct TuningDecision {
+  struct Key {
+    Fp128 unit;
+    TuningId profile{};
+    std::uint8_t level = 0;
+    bool stable_graph = false;
+    TuningPoint point = TuningPoint::divrem;
+    obj::target target = obj::target::x86_64_linux;
+    x86_64::CodegenOptions x86{};
+    bool operator==(const Key&) const = default;
+  };
+  struct Value {
+    std::size_t contract = 0;
+    TuningOutcome outcome = TuningOutcome::no_match;
+    std::string reason;
+    std::vector<std::string> matches, shadowed, budget_exhausted;
+    std::uint32_t fused_pairs = 0;
+    std::uint32_t shortened_constants = 0;
+    std::uint32_t saved_bytes = 0;
+    std::uint32_t rewritten_nodes = 0;
+    std::optional<Fp128> rewritten_unit = std::nullopt;
+    obj::target target = obj::target::x86_64_linux;
+  };
+  static engine::query_task<Value> run(engine::Ctx& cx, Key k);
+  static std::string show(const Value& value);
+};
+
 // `codegen(F)`: `best_available(unit, B, S)` (§A8.3; optimization design §7: S is consulted only
 // for B ≥ 1, so -O0 is level 0 exactly).
 struct Codegen {
   struct Key {
     FnKey function;
     OptimizationMode mode = OptimizationMode::none;
+    TuningId tuning{};
     bool operator==(const Key&) const = default;
 
     friend void hash_into(Hasher& h, const Key& k) noexcept {
       hash_append(h, k.function);
       if (k.mode != OptimizationMode::none) h.uint(std::to_underlying(k.mode));
+      if (k.tuning.n) h.uint(k.tuning.n);
     }
     friend void trace_describe(std::string& out, const Key& k) { trace_describe(out, k.function); }
   };
   static engine::SourceSpan trace_span(const engine::Db& db, const Key& k) { return function_span(db, k.function); }
-  using Value = Machine;
+  struct Value {
+    Machine machine;
+    std::optional<Fp128> tuning_fingerprint = std::nullopt;
+    TuningOutcome tuning = TuningOutcome::none;
+    std::vector<std::string> tuning_rules{};
+  };
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
-  static std::string show(const Value& v) { return Optimized::show(v); }
-  static std::string errors(const Value& v) { return Optimized::errors(v); }
+  static std::string show(const Value& v);
+  static std::string errors(const Value& v) { return Optimized::errors(v.machine); }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -960,6 +1004,7 @@ struct Tu {
     TuId tu;
     bool check_policies = false;
     OptimizationMode optimization = OptimizationMode::none;
+    TuningId tuning{};
     bool operator==(const Key&) const = default;
 
     friend void hash_into(Hasher& h, const Key& k) noexcept {
@@ -967,6 +1012,7 @@ struct Tu {
       if (k.check_policies || k.optimization != OptimizationMode::none)
         h.uint(std::uint8_t(k.check_policies));
       if (k.optimization != OptimizationMode::none) h.uint(std::to_underlying(k.optimization));
+      if (k.tuning.n) h.uint(k.tuning.n);
     }
     friend void trace_describe(std::string& out, const Key& k) { trace_describe(out, k.tu); }
   };
@@ -1769,6 +1815,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   const FunctionDef& d = src.def;
   irgen::FunctionInput input{d.entity, d.decl, d.body, d.item, d.body_offset};
   input.exceptions_enabled = !config || config->exceptions_enabled;
+  if (config) input.compatibility = config->compatibility;
   input.this_type = d.this_type;
   input.openmp_runtime = d.openmp_runtime;
   input.openmp_parallel_runtime = d.openmp_parallel_runtime;
@@ -1908,6 +1955,69 @@ std::string Optimized::show(const Machine& m) {
     return decision + std::format("{} bytes, {} relocations\n", m.code->bytes.size(), m.code->relocs.size()) +
            aarch64::disassemble(*m.code, [](EntityId e) { return entity_name(e); });
   return m.error.empty() ? decision : decision + "error: " + m.error;
+}
+
+namespace {
+
+std::string_view tuning_outcome(TuningOutcome outcome) {
+  switch (outcome) {
+    case TuningOutcome::none: return "none";
+    case TuningOutcome::no_match: return "no_match";
+    case TuningOutcome::applied: return "applied";
+    case TuningOutcome::rejected: return "rejected";
+    case TuningOutcome::ambiguous: return "ambiguous";
+  }
+  std::unreachable();
+}
+
+}  // namespace
+
+std::string TuningDecision::show(const Value& v) {
+  const auto outcome = tuning_outcome(v.outcome);
+  const auto& contract = tuning_contracts[v.contract];
+  auto result = json::dump(json::Object{
+      {"decision", std::string(contract.decision)}, {"strategy", std::string(contract.strategy_name)},
+      {"phase", std::string(contract.phase)}, {"input", std::string(contract.input)},
+      {"target", std::string(source_target(v.target).triple)},
+      {"outcome", std::string(outcome)}, {"reason", v.reason}, {"rules", json::to_json(v.matches)},
+      {"shadowed", json::to_json(v.shadowed)}, {"budgetExhausted", json::to_json(v.budget_exhausted)},
+      {"fusedPairs", v.fused_pairs}, {"shortenedConstants", v.shortened_constants},
+      {"rewrittenNodes", v.rewritten_nodes}, {"savedBytes", v.saved_bytes},
+  });
+  std::string out = std::format("{} ({})\nDecision {}\nPhase {}\nStrategy {}\n", outcome, v.reason,
+                                contract.decision, contract.phase, contract.strategy_name);
+  for (const auto& id : v.matches) out += std::format("Rule {}\n", id);
+  for (const auto& id : v.shadowed) out += std::format("Shadowed rule {}\n", id);
+  for (const auto& id : v.budget_exhausted) out += std::format("Match budget exhausted for rule {}\n", id);
+  if (v.fused_pairs)
+    out += std::format("{} fused pair(s), {} bytes saved\n", v.fused_pairs, v.saved_bytes);
+  if (v.shortened_constants)
+    out += std::format("{} shortened constant(s), {} bytes saved\n", v.shortened_constants, v.saved_bytes);
+  if (v.rewritten_nodes)
+    out += std::format("{} rewritten L2 instruction(s), {} bytes saved\n", v.rewritten_nodes, v.saved_bytes);
+  return out + "tuning_result=" + result + '\n';
+}
+
+std::string Codegen::show(const Value& v) {
+  std::string out = Optimized::show(v.machine);
+  if (!v.machine.ok()) return out;
+  if (v.tuning_fingerprint) {
+    const auto fp = *v.tuning_fingerprint;
+    out += std::format("tuning_fingerprint={:016x}{:016x}\n", fp.hi, fp.lo);
+    if (const auto* unit = universe().units->find(fp)) {
+      const auto graph = capture_tuning_graph(unit->body.f, *universe().in);
+      if (!graph.empty()) out += "tuning_graph=" + graph + '\n';
+    }
+  }
+  if (v.tuning != TuningOutcome::none) out += std::format("tuning={}\n", tuning_outcome(v.tuning));
+  for (const auto& id : v.tuning_rules) out += "tuning_rule=" + id + '\n';
+  if (v.machine.linux_code) {
+    out += "code_hex=";
+    for (const auto byte : v.machine.linux_code->bytes)
+      std::format_to(std::back_inserter(out), "{:02x}", byte);
+    out += '\n';
+  }
+  return out;
 }
 
 engine::query_task<FunctionIrValue> FunctionIr::run(engine::Ctx& cx, FnKey k) {
@@ -2067,6 +2177,10 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   // the original L1: its body can call immediate functions that have no native definition.
   // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
   if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
+  // A cleanup can contain a synthetic terminate handler without a written try block.
+  const bool uses_native_handlers = f.body && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
+    return node.op == ir::Op::catch__begin;
+  });
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -2138,7 +2252,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     config.sysv_amd64 = true;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
     // irgen emits these only for local cleanups and handlers when the function's input allowed
     // them; a throw or rethrow straight into a handler has no invoke or resume (#2442).
@@ -2159,7 +2274,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
     if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
@@ -2179,7 +2295,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
@@ -2355,7 +2472,7 @@ engine::query_task<UnitRef> UnitQ::run(engine::Ctx& cx, FnKey k) {
     std::ranges::sort(*ids);
     ids->erase(std::ranges::unique(*ids).begin(), ids->end());
   }
-  co_return UnitRef{universe().units->add(std::move(u)), std::nullopt};
+  co_return UnitRef{universe().units->add(std::move(u)), std::nullopt, refs.empty()};
 }
 
 struct DivisionRewrite {
@@ -2537,21 +2654,25 @@ struct DivisionFusionSolve {
 };
 
 struct DivisionFusionValidate {
-  using Key = Fp128;
+  struct Key {
+    Fp128 unit;
+    x86_64::CodegenOptions x86;
+    bool operator==(const Key&) const = default;
+  };
   using Value = Machine;
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& u = universe().units->at(key);
-    const auto& fusion = co_await cx.fetch<DivisionFusionSolve>(key);
-    const auto& rewrites = co_await cx.fetch<DivisionModel>(key);
+    const auto& u = universe().units->at(key.unit);
+    const auto& fusion = co_await cx.fetch<DivisionFusionSolve>(key.unit);
+    const auto& rewrites = co_await cx.fetch<DivisionModel>(key.unit);
     co_await cx.stop_point();
 
     auto rewritten = rewrite_divisions(u.body.f, rewrites);
     const auto& body = rewritten ? *rewritten : u.body.f;
-    auto heuristic = x86_64::compile_function(body, u.local, u.got_symbols);
+    auto heuristic = x86_64::compile_function(body, u.local, u.got_symbols, {}, key.x86);
     co_await cx.stop_point();
     const auto candidates = std::uint32_t(rewrites.size());
     if (!heuristic) {
-      if (rewritten) heuristic = x86_64::compile_function(u.body.f, u.local, u.got_symbols);
+      if (rewritten) heuristic = x86_64::compile_function(u.body.f, u.local, u.got_symbols, {}, key.x86);
       co_await cx.stop_point();
       if (!heuristic)
         co_return Machine{std::nullopt, heuristic.error(), {}, RewriteOutcome::rejected,
@@ -2560,7 +2681,7 @@ struct DivisionFusionValidate {
                         candidates, 0, 0, FusionOutcome::rejected};
     }
     const auto outcome = rewritten ? RewriteOutcome::applied : RewriteOutcome::no_candidates;
-    auto paired = x86_64::compile_function(body, u.local, u.got_symbols, fusion.pairs);
+    auto paired = x86_64::compile_function(body, u.local, u.got_symbols, fusion.pairs, key.x86);
     co_await cx.stop_point();
     if (paired && paired->bytes.size() + fusion.saved_bytes == heuristic->bytes.size())
       co_return Machine{std::nullopt, {}, std::move(*paired), outcome, candidates,
@@ -2595,9 +2716,9 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
       const auto& rewrites = co_await cx.fetch<DivisionModel>(k.unit);
       candidates = std::uint32_t(rewrites.size());
       outcome = RewriteOutcome::no_candidates;
-      if (fusion && !fusion->pairs.empty()) co_return co_await cx.fetch<DivisionFusionValidate>(k.unit);
+      if (fusion && !fusion->pairs.empty()) co_return co_await cx.fetch<DivisionFusionValidate>({k.unit, k.x86});
       if (auto rewritten = rewrite_divisions(u.body.f, rewrites)) {
-        auto optimized = x86_64::compile_function(*rewritten, u.local, u.got_symbols);
+        auto optimized = x86_64::compile_function(*rewritten, u.local, u.got_symbols, {}, k.x86);
         co_await cx.stop_point();
         if (optimized)
           co_return Machine{std::nullopt, {}, std::move(*optimized), RewriteOutcome::applied,
@@ -2605,7 +2726,7 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
         outcome = RewriteOutcome::rejected;
       }
     }
-    auto m = x86_64::compile_function(u.body.f, u.local, u.got_symbols);
+    auto m = x86_64::compile_function(u.body.f, u.local, u.got_symbols, {}, k.x86);
     if (!m) co_return Machine{std::nullopt, m.error(), {}, outcome, candidates, 0, 0, fusion_outcome};
     co_return Machine{std::nullopt, {}, std::move(*m), outcome, candidates, 0, 0, fusion_outcome};
   }
@@ -2616,18 +2737,182 @@ engine::query_task<Machine> Optimized::run(engine::Ctx& cx, OptKey k) {
   co_return Machine{std::move(*m), {}, {}, outcome};
 }
 
-engine::query_task<Machine> Codegen::run(engine::Ctx& cx, Key key) {
+engine::query_task<TuningDecision::Value> TuningDecision::run(engine::Ctx& cx, Key key) {
+  co_await cx.stop_point();
+  const auto& function = universe().units->at(key.unit).body.f;
+  const auto& rules = universe().tuning->at(key.profile);
+  Value out;
+  out.target = key.target;
+  out.contract = std::ranges::find(tuning_contracts, key.point, &TuningContract::point) - tuning_contracts.begin();
+  std::vector<std::string> exact, patterns;
+  auto exact_contract = out.contract, pattern_contract = out.contract;
+  std::optional<std::string> graph;
+  Fp128 graph_fingerprint{};
+  std::uint32_t budget = 65'536;
+  for (const auto& rule : rules) {
+    if (tuning_contracts[rule.contract].point != key.point) continue;
+    if (rule.exact()) {
+      if (!key.stable_graph) continue;
+      if (!graph) {
+        graph = capture_tuning_graph(function, *universe().in);
+        graph_fingerprint = fingerprint128(std::string_view(*graph));
+      }
+      if (rule.fingerprint == graph_fingerprint && rule.graph == *graph) {
+        exact.push_back(rule.id);
+        exact_contract = rule.contract;
+      }
+    } else {
+      switch (match_tuning_pattern(function, rule.pattern, budget)) {
+        case PatternMatch::miss: break;
+        case PatternMatch::matched:
+          patterns.push_back(rule.id);
+          pattern_contract = rule.contract;
+          break;
+        case PatternMatch::budget_exhausted: out.budget_exhausted.push_back(rule.id); break;
+      }
+    }
+  }
+  co_await cx.stop_point();
+  if (!exact.empty()) {
+    out.matches = std::move(exact);
+    out.shadowed = std::move(patterns);
+    out.contract = exact_contract;
+  } else {
+    out.matches = std::move(patterns);
+    out.contract = pattern_contract;
+    // An unfinished peer may also match. Keep the baseline when the decision is incomplete.
+    if (!out.budget_exhausted.empty()) {
+      out.reason = "pattern_budget_exhausted";
+      co_return out;
+    }
+  }
+  if (out.matches.empty()) {
+    out.reason = "no_rule_matched";
+    co_return out;
+  }
+  if (out.matches.size() > 1) {
+    out.outcome = TuningOutcome::ambiguous;
+    out.reason = "multiple_rules_matched";
+    co_return out;
+  }
+
+  const auto& contract = tuning_contracts[out.contract];
+  switch (contract.strategy) {
+    case TuningStrategy::unsigned_power_of_two: {
+      const auto& rewrites = co_await cx.fetch<DivisionModel>(key.unit);
+      auto rewritten = rewrite_divisions(function, rewrites);
+      out.outcome = TuningOutcome::rejected;
+      if (!rewritten) {
+        out.reason = "no_eligible_operations";
+        co_return out;
+      }
+      if (!l2::verify(*rewritten)) {
+        out.reason = "ir_validation_failed";
+        co_return out;
+      }
+      auto candidate = universe().units->at(key.unit);
+      candidate.body.f = std::move(*rewritten);
+      const auto candidate_id = universe().units->add(std::move(candidate));
+      const auto& baseline = co_await cx.fetch<Optimized>({key.unit, key.target, key.level, contract.baseline});
+      const auto& machine = co_await cx.fetch<Optimized>({candidate_id, key.target, key.level, contract.baseline});
+      if (!machine.ok() || !baseline.ok()) {
+        out.reason = "emission_validation_failed";
+        co_return out;
+      }
+      const auto bytes = [](const Machine& value) {
+        return value.linux_code ? value.linux_code->bytes.size() : value.code->bytes.size();
+      };
+      if (bytes(machine) > bytes(baseline)) {
+        out.reason = "code_size_regression";
+        co_return out;
+      }
+      out.outcome = TuningOutcome::applied;
+      out.reason = "validated";
+      out.rewritten_unit = candidate_id;
+      out.rewritten_nodes = std::uint32_t(rewrites.size());
+      out.saved_bytes = std::uint32_t(bytes(baseline) - bytes(machine));
+      co_return out;
+    }
+    case TuningStrategy::zero_extended_immediate: {
+      const auto& machine = co_await cx.fetch<Optimized>(
+        {key.unit, key.target, key.level, contract.baseline, {true}});
+      if (machine.linux_code && machine.linux_code->shortened_constants) {
+        out.outcome = TuningOutcome::applied;
+        out.reason = "validated";
+        out.shortened_constants = machine.linux_code->shortened_constants;
+        out.saved_bytes = 5 * out.shortened_constants;
+      } else {
+        out.outcome = TuningOutcome::rejected;
+        out.reason = machine.ok() ? "no_eligible_constants" : "emission_validation_failed";
+      }
+      co_return out;
+    }
+    case TuningStrategy::unsigned_divrem_fusion: {
+      const auto& machine = co_await cx.fetch<Optimized>(
+        {key.unit, key.target, key.level, OptimizationMode::solver, key.x86});
+      if (machine.fused_pairs) {
+        out.outcome = TuningOutcome::applied;
+        out.reason = "validated";
+        out.fused_pairs = machine.fused_pairs;
+        out.saved_bytes = machine.saved_bytes;
+      } else {
+        out.outcome = TuningOutcome::rejected;
+        switch (machine.fusion) {
+          case FusionOutcome::none: out.reason = "no_fusion"; break;
+          case FusionOutcome::no_candidates: out.reason = "no_compatible_pairs"; break;
+          case FusionOutcome::invalid_model: out.reason = "invalid_fusion_model"; break;
+          case FusionOutcome::budget_exhausted: out.reason = "solver_budget_exhausted"; break;
+          case FusionOutcome::rejected: out.reason = "emission_validation_failed"; break;
+        }
+      }
+      co_return out;
+    }
+  }
+  std::unreachable();
+}
+
+engine::query_task<Codegen::Value> Codegen::run(engine::Ctx& cx, Key key) {
   const FnKey k = key.function;
   const obj::target target = object_target(unit_target(cx, k.tu));
   const UnitRef& unit = co_await cx.fetch<UnitQ>(k);
-  if (!unit.unit) co_return Machine{std::nullopt, unit.error ? unit.error->message : "no unit"};
+  if (!unit.unit) co_return Value{Machine{std::nullopt, unit.error ? unit.error->message : "no unit"}};
   // best_available(unit, B, S): the highest level S holds, never one below B.
   std::uint8_t level = cx.fetch<OptLevel>(target);
   if (level >= 1) {
     for (const SnapshotEntry& e : cx.fetch<OptCacheSnapshot>(target))
       if (e.unit == *unit.unit) level = std::max(level, e.level);
   }
-  co_return co_await cx.fetch<Optimized>({*unit.unit, target, level, key.mode});
+  const auto shape = unit.stable_shape ? unit.unit : std::nullopt;
+  if (key.tuning.n) {
+    const auto& rules = universe().tuning->at(key.tuning);
+    const auto has_point = [&](TuningPoint point) {
+      return std::ranges::any_of(rules, [&](const auto& rule) { return tuning_contracts[rule.contract].point == point; });
+    };
+    const TuningDecision::Value* decision = nullptr;
+    x86_64::CodegenOptions x86;
+    auto mode = key.mode;
+    auto input = *unit.unit;
+    if (has_point(TuningPoint::l2_division)) {
+      decision = &co_await cx.fetch<TuningDecision>(
+          {input, key.tuning, level, unit.stable_shape, TuningPoint::l2_division, target});
+      input = decision->rewritten_unit.value_or(input);
+    }
+    if (has_point(TuningPoint::constant_materialization)) {
+      decision = &co_await cx.fetch<TuningDecision>(
+          {input, key.tuning, level, unit.stable_shape, TuningPoint::constant_materialization, target});
+      x86.compact_integer_constants = decision->outcome == TuningOutcome::applied;
+    }
+    if (has_point(TuningPoint::divrem)) {
+      decision = &co_await cx.fetch<TuningDecision>(
+          {input, key.tuning, level, unit.stable_shape, TuningPoint::divrem, target, x86});
+      if (decision->outcome == TuningOutcome::applied) mode = OptimizationMode::solver;
+    }
+    const auto& machine = co_await cx.fetch<Optimized>({input, target, level, mode, x86});
+    if (decision) co_return Value{machine, shape, decision->outcome, decision->matches};
+    co_return Value{machine, shape};
+  }
+  const auto& machine = co_await cx.fetch<Optimized>({*unit.unit, target, level, key.mode});
+  co_return Value{machine, shape};
 }
 
 // ------------------------------------------------------------------------------------- tu(TU)
@@ -4021,12 +4306,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
 
   // Code: codegen(F) for every function, in definition order.
   auto ms = co_await cx.par_map<Codegen>(fns | std::views::transform([&](FnKey fn) {
-    return Codegen::Key{fn, k.optimization};
+    return Codegen::Key{fn, k.optimization, k.tuning};
   }));
   for (std::size_t i = 0; i < fns.size(); ++i) {
-    if (ms[i].get().ok()) continue;
+    if (ms[i].get().machine.ok()) continue;
     const auto& def = *definitions[i];
-    errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().error});
+    errors.push_back({ast::Loc{def.item, def.body_offset}, "codegen: " + ms[i].get().machine.error});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
   // How a Linux frame meets an exception no landing pad takes (#1991, #1931,
@@ -4099,7 +4384,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         const auto base_name = base_object_names.find(def.entity);
         const std::string_view name = !own || base_name == base_object_names.end() ? std::string_view{} : base_name->second;
         const bool catch_int = own && def.unwind == UnwindEligibility::hosted_catch && def.hosted_catch->int_binding.has_value();
-        code.push_back({code_entities[i], &*ms[i].get().linux_code, weak_definition(def, fns[i]), unwinds[i], name, catch_int});
+        code.push_back({code_entities[i], &*ms[i].get().machine.linux_code, weak_definition(def, fns[i]),
+                        unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
                             template_parameter_objects);
@@ -4108,10 +4394,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (std::size_t i = 0; i < fns.size(); ++i) {
       const auto& def = *definitions[i];
       const bool own = fns[i].piece == 0;
-      code.push_back({.entity = code_entities[i], .code = *ms[i].get().code,
+      code.push_back({.entity = code_entities[i], .code = *ms[i].get().machine.code,
                       .cleanup_free_unwind = (own && (def.unwind == UnwindEligibility::cleanup_free ||
                                                       def.unwind == UnwindEligibility::cleanup_free_with_throw)) ||
-                                             (darwin_through[i] && !ms[i].get().code->calls.empty()),
+                                             (darwin_through[i] && !ms[i].get().machine.code->calls.empty()),
                       .weak = weak_definition(def, fns[i]), .unwind = unwinds[i],
                       .catch_int = own && def.unwind == UnwindEligibility::hosted_catch &&
                                    def.hosted_catch->int_binding.has_value()});

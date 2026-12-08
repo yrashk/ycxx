@@ -680,6 +680,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   powers of two. The solver mode also selects compatible quotient/remainder pairs using
   an exact prefix model with emitted byte costs. The query engine traces modeling, solving,
   validation and fallback. [Unsigned division experiment](docs/design/optimization.md#93-unsigned-division-on-x86-64).
+- Project-owned JSON tuning profiles scope typed decisions to one or more target triples. They
+  can select division fusion and shorter `i64` constants on x86-64 Linux and apply a checked
+  power-of-two division rewrite on x86-64 Linux, AArch64 Linux, and arm64 Darwin.
+  Rules match a full positionless L2 graph or
+  an ordered block pattern. `-fycxx-tuning=path` opts in for a request. Engine traces report
+  outcomes per decision, and `ycxx tuning show` and `ycxx tuning coverage` inspect profiles
+  and observed decisions. [Compiler tuning guide](docs/guide/tuning.md).
 - `ycxx.bench` in `packages/ycxx-bench/` provides calibrated, warmed sampling and balanced
   comparisons, with typed callable properties and metadata. It reports clock and
   host context, retained samples, and practical comparison verdicts. The optimizer
@@ -1281,6 +1288,13 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
   (§9.3). Lists of records that hold nodes are drafts; other lists are interned eagerly.
 - **Red view** (`red.cppm`): a stack cursor with item-relative offsets and the parent chain, and
   `find(offset)` for descent.
+- **Semantic node queries** (`ycxx.sema.query`): JSON predicates for node kinds,
+  resolved callees, boolean composition, and tree relations over an analyzed root.
+  The SDK validates predicates with Draft 2020-12 JSON Schema and reports
+  each matching occurrence at its item-relative token range.
+  [Project builds](docs/guide/projects.md#run-source-checks-and-policies) can
+  load catalogs, select rules by ID, and enforce ownership and effect policies
+  at warning or error level.
 - **Compaction** (`compact.cppm`): holders mark live values, the survivors are renumbered with
   their fingerprints kept, and holders rewrite their values with the returned `Remap`. Covers
   `ast` and `seqs`.
@@ -1737,8 +1751,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads. A throwing destructor while other objects end is
-  refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
+  could throw is generated without pads. When a destructor throws on a normal exit, its pad
+  ends the objects still live in the protected region, including array elements and subobjects.
+  If a destructor throws during unwinding, its pad calls `std::terminate` (#2162).
+  The draft return-cleanup test observes the completed result's destruction separately from its
+  surrounding locals and temporaries, with GCC and Clang behavior recorded in `docs/compatibility.toml`.
+  A rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
   described is below (#1931). arm64 Darwin has the same pads, throw-expressions, class
@@ -3470,20 +3488,21 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   implicit object, including in a lambda that captures `this`. [#219](https://github.com/yrashk/ycxx/issues/219)
 - Tests: `tests/own/operators` and `tests/own/headers`.
 
-## Cooked user-defined literals (#289, #2202)
+## User-defined literals (#289, #2202, #3227)
 
 - A literal operator name has its own lookup spelling derived from the suffix identifier
   ([over.literal]). Compact and deprecated separated spellings name the same function.
-- An integer user-defined literal uses ordinary unqualified lookup at its point of use. When
-  the visible set contains an operator with an `unsigned long long` parameter, the existing
-  integer conversion rules build the argument and ordinary overload resolution builds the
-  call ([lex.ext], [lex.icon]). The call can run or be evaluated as a constant expression.
+- A numeric user-defined literal uses ordinary unqualified lookup at its point of use.
+  A matching `unsigned long long` or `long double` operator takes the cooked argument.
+  The raw `const char*` form receives the original numeric spelling up to the suffix,
+  including digit separators and exponent signs. The call can run or be evaluated as a
+  constant expression ([lex.ext], #3227).
 - A cooked string literal uses ordinary unqualified lookup at the literal and supplies its
   decoded array and the target's `size_t` code-unit count. The count excludes the final null
   terminator and includes embedded nulls. The operator can return a record in constant
   evaluation, including as an element's initializer in a namespace-scope array (#2202).
 - The Itanium mangler emits the `li` operator code followed by the suffix's source-name.
-  Tests in `tests/own/cooked-literals` cover lookup, integer forms, rejection, and a peer object.
+  Tests in `tests/own/cooked-literals` cover lookup, numeric and string forms, rejection, and a peer object.
 - #289 tracks the remaining literal call forms, including string literal operator template selection.
 
 ## Object model, step 1: classes by value (#116, 2026-11-18)
@@ -7820,8 +7839,10 @@ for calls and for selection against a static function-pointer target.
   function ([expr.new]/28). On Linux, an initializer that throws calls it with the storage and
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
-  `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  `unit.linux_local_unwind`). The release call uses the by-value ABI for a class placement
+  argument. Unwinding then destroys any nontrivial argument (#2558,
+  `tests/own/placement-new/by-value-release.run.cpp`).
+  Class-type placement arguments for arrays are diagnosed as not supported
   yet (#293).
 - A single object's global placement cleanup can name a function template specialization.
   Sema fills defaults, checks associated constraints, and demands the selected specialization
@@ -8234,8 +8255,11 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Tests: `tests/own/templates/static-member-outside-*` (9, agreeing with Clang and GCC; a PEER test
   links Clang's definitions), `member-variable-template-outside-class-template.run.cpp` (no longer
   XFAIL), `unit.darwin_static_member_definitions` and `unit.linux_static_member_definitions` (two
-  units and the oracle's, `nm`). 2 more draft examples pass ([temp.static]/1, [temp.spec.general]/7);
-  [temp.static]/2 waits on #1773 (an in-class array of unknown bound).
+  units and the oracle's, `nm`). 2 more draft examples pass ([temp.static]/1, [temp.spec.general]/7).
+- A non-inline static data member can be declared as an array of unknown bound. A later
+  definition supplies the outer bound, including after class template instantiation and when
+  an explicit specialization deduces its bound from an initializer ([class.static.data],
+  [temp.static], #1773). Tests: `tests/own/static-member-arrays/later-bound*` and [temp.static]/2.
 - `<iostream>` hello on macOS arm64: 494 → 490 errors at `2b453a7d6`. The four facet `id`s it
   reached (`numpunct`, `collate`, `num_get`, `num_put`) are defined. Eleven sites that reported this
   issue's diagnostic are member functions of `basic_ostream` and `basic_istream` whose classes fail
