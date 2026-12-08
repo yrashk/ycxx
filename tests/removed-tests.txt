@@ -3,6 +3,7 @@
 # was, kept sorted so that parallel changes touch different lines. Never remove a line: this is
 # the record of every test that stopped guarding something.
 tests/draft/basic/basic.link-1.accept.cpp #2376 Replaced by basic.link-1.run.cpp, which observes the linked functions and the object selected by the nested extern declaration.
+tests/draft/class/class.virtual-9.accept.cpp #3457 Replaced by class.virtual-9.run.cpp, which supplies the preceding declarations and checks the sibling branch's virtual dispatch.
 tests/draft/cpp/cpp.concat-3.accept.cpp #78 Replaced with a preprocessing token test of the original input and its specified expansion.
 tests/draft/cpp/cpp.module-2.reject.cpp #2417 The phase-four replacement checks the diagnostic at the dot following the newline and the emitted preprocessing tokens.
 tests/draft/cpp/cpp.module-3.accept.cpp #2417 The phase-four replacement checks the emitted tokens of the attribute list spanning lines.

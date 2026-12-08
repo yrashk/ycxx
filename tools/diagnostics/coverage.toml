@@ -30,6 +30,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:58:25 policy-runtime",
     "packages/ycxx-policies/include/ycxx/ownership/variant.hpp:39:38 policy-runtime",
@@ -53,6 +54,7 @@ reviewed = [
     "src/sema/diag.cppm:220:3 Diag-error",
     "src/parse/parser.cppm:8212:28 catalog-use",
     "src/sema/diag.cppm:221:3 Diag-error",
+    "src/parse/item_analysis_members.cpp:2459:28 catalog-use",
 ]
 
 [[route]]
@@ -2822,6 +2824,28 @@ regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''error="cannot verify the effects of 'read' because it has no effect contract"''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default''', '''assert "this call evaluates a default argument that calls 'read'" in unknown_default''']
 surfaces = ["terminal"]
 
+
+[[route.verification]]
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
+regression = "tests/daemon/policy_default_effect_arguments.py"
+assertions = [
+    "\n            check_default(env, editor, 'unchecked-default.cpp', '', UNVERIFIED, KNOWN_HELP, CALLER_KNOWN)\n",
+    "UNVERIFIED = \"cannot verify the effects of 'read' because it has no effect contract\"",
+    "    check_rendering(env, args, filename, 5, 'callee()', cause, notes, help_text)\n",
+    "assert diagnostic['range'] == {'start': {'line': 4, 'character': 9},",
+    "expected = {IMPLICIT: (4, 9), obligation: (3, 2)}\n    if contract:\n        expected[CALLEE] = (1, 2)",
+    "assert related.keys() == expected.keys() and len(diagnostic['relatedInformation']) == len(expected), related",
+    "\n    for note, (line, column) in expected.items():\n        assert related[note]['uri'] == unit.as_uri(), related\n        span = diagnostic['range'] if note == IMPLICIT else {'start': {'line': line, 'character': column},\n                                                             'end': {'line': line, 'character': column + 1}}\n        assert related[note]['range'] == span, related\n",
+    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []\n    unit.write_text(explicit)\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
+    "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
+    "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
+    "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
+    "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
+    "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
 [[route]]
 name = "policy.effect_call.default_with_disallowed_effect"
 anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
@@ -2831,6 +2855,28 @@ commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
 regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''default_report = syntax(default_call, error="'read' may use effect 'file::Read'")''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report''', '''assert "this call evaluates a default argument that calls 'read'" in default_report''', '''syntax(explicit_call)''']
 surfaces = ["terminal"]
+
+
+[[route.verification]]
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
+regression = "tests/daemon/policy_default_effect_arguments.py"
+assertions = [
+    "\n            check_default(env, editor, 'default-arg.cpp', DECLARED, FORBIDDEN, ALLOW_HELP, CALLER_ALLOWED)\n",
+    "FORBIDDEN = \"'read' may use effect 'file::Read', which the caller's contract does not allow\"",
+    "    check_rendering(env, args, filename, 5, 'callee()', cause, notes, help_text)\n",
+    "assert diagnostic['range'] == {'start': {'line': 4, 'character': 9},",
+    "expected = {IMPLICIT: (4, 9), obligation: (3, 2)}\n    if contract:\n        expected[CALLEE] = (1, 2)",
+    "assert related.keys() == expected.keys() and len(diagnostic['relatedInformation']) == len(expected), related",
+    "\n    for note, (line, column) in expected.items():\n        assert related[note]['uri'] == unit.as_uri(), related\n        span = diagnostic['range'] if note == IMPLICIT else {'start': {'line': line, 'character': column},\n                                                             'end': {'line': line, 'character': column + 1}}\n        assert related[note]['range'] == span, related\n",
+    "editor.change(unit, explicit, 2)\n    assert editor.diagnostics(unit, 2, 'an explicit argument bypasses the unverified default') == []\n    unit.write_text(explicit)\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
+    "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
+    "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
+    "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
+    "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
+    "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
 
 [[route]]
 name = "policy.effect_call.separate_contract_units"
@@ -2842,6 +2888,25 @@ commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
 regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''assert remote_report == syntax(*remote_sources, error=wrong_effect)''', '''assert f"{remote_caller}:2:3: note: this contract lists the effects"''', '''assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'"''']
 surfaces = ["terminal"]
+
+
+[[route.verification]]
+commit = "e3c6d30c606734f566032780071eed9fb2a839d4"
+regression = "tests/daemon/policy_default_effect_arguments.py"
+assertions = [
+    "\n        check_separate_units(env)\n",
+    "    for padding in (0, 2):\n        provider.write_text",
+    "        check_rendering(env, args, 'caller.cpp', 3, 'step(n)', cause, notes, ALLOW_HELP)\n",
+    "f'{provider.name}:{2 + padding}:3: note: {CALLEE}'",
+    "    (env.scope / 'caller-contract.cpp').write_text(caller_contract.replace('contract<Empty>', 'contract<Read>'))\n    assert env.cxx(args, env.scope, env.cold) == env.cxx(args, env.scope, env.daemon) == (0, b'', b'')",
+    "assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin",
+    "assert status == result['exit_status'] == 1 and not out and result['diagnostics'] == report, result",
+    "    assert status == 1 and re.sub(rb'\\x1b\\[[0-9;]*m', b'', ansi) == stderr, ansi",
+    "        assert trace.read_until(shows_cause, timeout=15), plain_lines(trace.last_frame())",
+    "and any(text[i:i + 2] == [excerpt, '| ' + ' ' * 9 + caret] and '\\x1b[1;31m' in pane[i + 1]",
+    "and all(any(note in row and '\\x1b[1;36m' in row for row in pane) for note in notes)",
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "policy.effect_call.scoped_handler_without_contract"
@@ -3776,6 +3841,43 @@ inapplicable = { lsp = "This guard executes in the consuming program.", json = "
 commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''(("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live"'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.runtime_configuration.native"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            policy_runtime_mode_reports(env)''',
+    '''        ('YCXX_POLICIES_RUNTIME_CHECKS', 'to enable runtime guards', 'to disable them.'),''',
+    '''        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled''',
+    '''            assert origin['errors'] == final['diagnostics'] == report.decode(), final''',
+    '''            assert trace.read_until(selected_setting, timeout=15), plain_lines(trace.last_frame())''',
+    '''            assert diagnostic['severity'] == 1 and diagnostic['message'] == message, diagnostic''',
+    '''            assert diagnostic['range']['start']['line'] == line, diagnostic''',
+    '''            assert cleared['params']['diagnostics'] == [], cleared''',
+    '''            assert env.cxx([*repairs, f'-D{macro}={value}', unit.name], scope, env.cold) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.package.runtime_configuration.external"
+anchors = ["packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:22:1 policy-package-constraint"]
+inapplicable = { lsp = "The standalone GCC and Clang syntax checks do not use the YCXX language server.", json = "The standalone compiler invocation does not run in the YCXX engine.", interactive = "The standalone compiler writes its own diagnostics outside the YCXX trace browser." }
+
+[[route.verification]]
+commit = "cd56a7522cad113b2108f0b3ef48ef1b0dc93c58"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''                ("YCXX_POLICIES_RUNTIME_CHECKS", b"to enable runtime guards", b"to disable them"),''',
+    '''                assert rejected.returncode == 1 and b"runtime.hpp:" in rejected.stderr, rejected''',
+    '''                assert f"{macro} must be 0 or 1".encode() in rejected.stderr, rejected''',
+    '''                assert all(f"-D{macro}={value}".encode() in rejected.stderr and description in rejected.stderr''',
+    '''                    assert repaired.returncode == 0 and not repaired.stderr, repaired''',
+]
 surfaces = ["terminal"]
 
 [[route]]
@@ -4775,7 +4877,7 @@ assertions = [
     "int value = cells<long, char>;",
     "argument 2 to template 'cells' must be a constant value",
     "supply a constant template argument for parameter type 'int'",
-    "assert trace.read_until(visible, timeout=15)",
+    "caret_row = '| ' + ' ' * column + '^~~~'",
     "editor.change(source, include + call.replace('char', '3'), 3)",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -5204,10 +5306,40 @@ name = "project.plan.unknown_field.emitted_generator"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
 
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''field_cause = "unknown field 'ouptuts' for wire.generator"''',
+    '''assert '\n'.join(related) + '\n' in report and report.endswith(f'help: {field_help}\n'), report''',
+    '''assert cached['diagnostics'] == [report] and not event_keys(replay, 'RuleWorker'), replay''',
+    '''check_expansion_views(ycxx, scope, env, report, field_cause, field_note, field_help, related=(related,))''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown''',
+    '''traced_build(ycxx, scope, env, 'repair the emitted field')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "project.plan.unknown_field.emitted_observer"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_unknown_witness_field(ycxx, scope, env, journal)''',
+    '''summary, events, watched = watch.build('reject observer with an unknown emitted field', succeeds=False)''',
+    '''assert report == event['errors'] and event['outcome'] == 'failed', event''',
+    '''assert ('<generated rule output>:5:5: note: the rule emitted the unknown field here\n'''',
+    '''assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report''',
+    '''assert publication(executable) == previous and journal_bytes(journal) == recorded''',
+    '''watch.build('repair the field emitted by the observer')''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "sema.placeholder_return.failed_template_instantiation_path"
@@ -5278,6 +5410,157 @@ anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
 [[route]]
 name = "sema.placeholder_return.genuine_undeduced"
 anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.namespace_conflict.object"
+anchors = ["src/parse/item_analysis_members.cpp:2459:28 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-object',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+    '''Case('conflicting-qualified',''',
+    '''Case('conflicting-qualified-pointer',''',
+    '''Case('conflicting-specialization',''',
+    '''Case('conflicting-array',''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.namespace_conflict.return"
+anchors = ["src/parse/item_analysis_members.cpp:2445:30 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-return',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.namespace_conflict.alias"
+anchors = ["src/parse/item_analysis_decls.cpp:1263:19 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-alias',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('required', 'AcceptsOne', 'Pair', 'DefaultPair',",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('kind', 'AcceptsTwo', 'Block', 'Pair', kind_cause)",
+    "template 'Block' takes a constant value at parameter 2, but the receiving parameter supplies a type",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.extra_supplied_argument"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('extra', 'AcceptsTwo', 'Single', 'Pair',",
+    "template 'Single' has no parameter for argument 2 supplied by the receiving parameter",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_pack_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('pack-kind', 'AcceptsPack', 'Block', 'Single', kind_cause)",
+    "template<template<class...> class F> struct AcceptsPack",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.variable.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/own/templates/explicit-argument-diagnostics.reject.cpp"
+assertions = [
+    "bound<Pair, long>",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+]
+surfaces = ["terminal"]
 
 [[route]]
 name = "sema.instantiation.generic_lambda_failed_return"

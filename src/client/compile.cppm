@@ -19,6 +19,8 @@ import ycxx.engine;
 import ycxx.pp;
 import ycxx.ast.target;
 import ycxx.hash;
+import ycxx.json;
+export import :host;
 
 export namespace ycxx::compile {
 
@@ -80,6 +82,8 @@ struct Done {
 };
 
 // Answers a driver query without a project or a build session, if argv asks for one.
+int tuning_command(std::span<const std::string_view> args);
+
 std::optional<Done> driver_query(std::span<const std::string> argv, bool terminal, bool json);
 
 // Render a command diagnostic when a compiler session could not start.
@@ -274,9 +278,19 @@ class WarningOptions {
 
 class WarningTracer final : public engine::Tracer {
  public:
-  WarningTracer(engine::Tracer& next, const WarningOptions& warnings) : next_(next), warnings_(warnings) {}
+  WarningTracer(engine::Tracer& next, const WarningOptions& warnings, std::optional<engine::TraceEvent> tuning)
+      : next_(next), warnings_(warnings), tuning_(std::move(tuning)) {}
 
-  void event(engine::TraceEvent e) noexcept override { next_.event(std::move(e)); }
+  void event(engine::TraceEvent e) noexcept override {
+    if (e.kind == engine::kind_name<pipeline::Build>() && e.parent == 0 && tuning_) {
+      auto input = std::move(*tuning_);
+      tuning_.reset();
+      input.parent = e.id;
+      input.start = input.end = e.start;
+      next_.event(std::move(input));
+    }
+    next_.event(std::move(e));
+  }
   bool values() const noexcept override { return next_.values(); }
   bool starts() const noexcept override { return next_.starts(); }
   void started(engine::TraceEvent e) noexcept override { next_.started(std::move(e)); }
@@ -288,6 +302,7 @@ class WarningTracer final : public engine::Tracer {
  private:
   engine::Tracer& next_;
   const WarningOptions& warnings_;
+  std::optional<engine::TraceEvent> tuning_;
 };
 
 // What the c++-compatible command line asks for.
@@ -304,6 +319,7 @@ struct Options {
   std::string sysroot;        // `--sysroot`, as written: the target's libraries too
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
+  std::optional<std::string> tuning_profile;
   bool shared = false;
   bool dynamiclib = false;
   std::optional<std::string> output, interpreter, soname, install_name;
@@ -375,7 +391,12 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     else if (a == "-O0") o.optimization = pipeline::OptimizationMode::none;
     else if (a == "-fycxx-optimize=heuristic") o.optimization = pipeline::OptimizationMode::heuristic;
     else if (a == "-fycxx-optimize=solver") o.optimization = pipeline::OptimizationMode::solver;
-    else if (a == "-E") o.stop = Options::Stop::preprocess;
+    else if (a.starts_with("-fycxx-tuning=")) {
+      const auto path = a.substr(std::string_view("-fycxx-tuning=").size());
+      if (path.empty() || o.tuning_profile)
+        return bad("'-fycxx-tuning' requires one profile path", "pass '-fycxx-tuning=path' once", "driver.tuning_profile");
+      o.tuning_profile = path;
+    } else if (a == "-E") o.stop = Options::Stop::preprocess;
     else if (a == "-MD") o.dependencies = true;
     else if (a.starts_with("-MF") || a.starts_with("-MT")) {
       const auto option = a.substr(0, 3);
@@ -618,7 +639,7 @@ pp::Config preprocessing_config(pp::Config config, const Request& r) {
   return pp::with_system_dirs(std::move(config), r.cwd, sdkroot);
 }
 
-std::expected<std::string, std::error_code> read_disk(const std::string& path) {
+std::expected<std::string, std::error_code> read_disk(const std::string& path, std::size_t max_bytes = std::string::npos) {
   const auto io_error = [] {
     return std::unexpected(std::error_code(errno ? errno : EIO, std::generic_category()));
   };
@@ -638,8 +659,26 @@ std::expected<std::string, std::error_code> read_disk(const std::string& path) {
     const auto count = std::fread(buffer.data(), 1, buffer.size(), file.get());
     if (std::ferror(file.get())) return io_error();
     if (count == 0) return bytes;
+    if (count > max_bytes - bytes.size()) return std::unexpected(std::make_error_code(std::errc::file_too_large));
     bytes.append(buffer.data(), count);
   }
+}
+
+// Fingerprint the running image once, independent of its name, install path or mtime.
+std::optional<Fp128> tuning_compiler_fingerprint() {
+  if constexpr (!detail::tuning_image_is_compiler) return std::nullopt;
+  static const auto build = [] -> std::optional<Fp128> {
+    const auto path = detail::tuning_use_procfs ? std::string("/proc/self/exe")
+                                               : pp::detail::executable_path().value_or("");
+    std::ifstream file(path, std::ios::binary);
+    Hasher hash;
+    std::array<char, 64 * 1024> bytes;
+    while (file.read(bytes.data(), bytes.size())) hash.bytes(std::span<const char>(bytes));
+    if (!file.eof() || file.bad()) return std::nullopt;
+    hash.bytes(std::span<const char>(bytes.data(), static_cast<std::size_t>(file.gcount())));
+    return hash.finish();
+  }();
+  return build;
 }
 
 // Configured Darwin runtime inputs share snapshots while their size and mtime match.
@@ -797,6 +836,32 @@ std::int32_t fail(Done& d, std::string_view message) {
   return d.exit_status = 1;
 }
 
+pipeline::Message tuning_problem(std::string_view path, const std::expected<std::string, std::error_code>& text,
+                                const pipeline::TuningError& error) {
+  const auto shown_path = ycxx::diagnostics::display_diagnostic_text(path);
+  pipeline::Message message{.offset = std::nullopt, .text = ycxx::diagnostics::display_diagnostic_text(error.message),
+                            .where = shown_path, .code = "driver.tuning_profile"};
+  if (text && error.range) {
+    const auto [begin, end] = *error.range;
+    const ycxx::diagnostics::LineTable lines(*text);
+    const auto first = lines.line_column(static_cast<std::uint32_t>(begin));
+    const auto last = lines.line_column(static_cast<std::uint32_t>(end));
+    const auto start = lines.start_of(first.line);
+    const auto length = std::min(text->find_first_of("\r\n", start), text->size());
+    message.offset = static_cast<std::uint32_t>(begin);
+    message.where = std::format("{}:{}:{}", shown_path, first.line, first.column);
+    message.source = pipeline::DiagnosticSource{std::string(path), first, last, text->substr(start, length - start)};
+    if (!error.pointer.empty())
+      message.notes.push_back({std::format("in tuning profile field {}",
+                                           ycxx::diagnostics::display_diagnostic_text(error.pointer))});
+    message.help = "export a fresh JSON profile from an eligible Codegen event with 'tools/tuning-profile'";
+  } else {
+    if (!text) message.text = std::format("cannot read tuning profile '{}': {}", shown_path, message.text);
+    message.where = "ycxx";
+  }
+  return message;
+}
+
 void fail_invocation(Done& d, const InvocationProblem& problem, bool terminal, bool json) {
   pipeline::render_diagnostic(d.err, problem.message, "ycxx", true, problem.plain,
                               !json && !problem.plain && problem.colors.value_or(terminal));
@@ -822,7 +887,33 @@ void trace_driver_failure(pipeline::Session& session, engine::Tracer* tracer, st
   if (!tracer) return;
   std::string errors;
   message.append_trace_error(errors, tracer);
-  trace_driver_failure(session, tracer, kind, std::move(key), std::move(errors));
+  engine::SourceSpan span;
+  if (const auto& origin = message.source)
+    span = {origin->file, origin->first.line, origin->first.column, origin->first.line, origin->first.column};
+  trace_driver_failure(session, tracer, kind, std::move(key), std::move(errors), std::move(span));
+}
+
+engine::TraceEvent tuning_input(pipeline::Session& session, std::string_view target,
+                               pipeline::OptimizationMode baseline, std::optional<Fp128> build,
+                               std::string_view status, const json::Array& rule_loads) {
+  engine::TraceEvent event;
+  event.id = session.db().reserve_trace_id();
+  event.kind = "CompilerTuning";
+  event.key = target;
+  event.outcome = engine::Outcome::input;
+  const auto compiler = build ? std::format("{:016x}{:016x}", build->hi, build->lo) : "unavailable";
+  event.value = std::format("compiler={} target={} profile={}", compiler, target, status);
+  if (!rule_loads.empty()) event.value += "\ntuning_loads=" + json::dump(rule_loads);
+  json::Array contracts;
+  for (const auto& contract : pipeline::tuning_contracts)
+    if (contract.supports(target) && contract.baseline == baseline)
+      contracts.emplace_back(json::Object{{"decision", std::string(contract.decision)},
+                                           {"phase", std::string(contract.phase)}, {"input", std::string(contract.input)},
+                                           {"action", std::string(contract.action)},
+                                           {"strategy", std::string(contract.strategy_name)},
+                                           {"baseline", std::string(pipeline::optimization_mode_name(baseline))}});
+  if (!contracts.empty()) event.value += "\ntuning_contracts=" + json::dump(contracts);
+  return event;
 }
 
 Done answer_query(const Options& options) {
@@ -993,14 +1084,18 @@ std::expected<DependencyFile, std::string> make_dependencies(
   // Use the preprocessor's physical main path and each header's first observed spelling.
   std::set<std::string> seen;
   std::size_t trailing = 0;
-  for (const std::string& path : dependencies) {
-    if (!seen.insert(absolute_in(r, path)).second) continue;
+  const auto append_dependency = [&](const std::string& path) {
+    if (!seen.insert(absolute_in(r, path)).second) return true;
     out.rule.append(trailing, '\\');
     out.rule += ' ';
     const auto slashes = append_make_path(out.rule, path);
-    if (!slashes) return bad_path;
+    if (!slashes) return false;
     trailing = *slashes;
-  }
+    return true;
+  };
+  for (const std::string& path : dependencies)
+    if (!append_dependency(path)) return bad_path;
+  if (opts.tuning_profile && !append_dependency(*opts.tuning_profile)) return bad_path;
   // Keep a final backslash separate from the newline so it cannot continue the rule.
   if (trailing != 0) out.rule += ' ';
   out.rule += '\n';
@@ -1315,6 +1410,53 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
               : opts->stop == Options::Stop::object ? pipeline::Until::object
                                                     : pipeline::Until::link;
   key.want_dependencies = opts->dependencies;
+  const auto target_triple = config.target->triple;
+  const auto supports_tuning = [&](const pipeline::TuningContract& contract) {
+    return contract.supports(target_triple) && contract.baseline == key.optimization;
+  };
+  std::optional<engine::TraceEvent> tuning_trace;
+  if (key.until != pipeline::Until::syntax && !opts->sources.empty() &&
+      (opts->tuning_profile || (tracer && tracer->values() && std::ranges::any_of(pipeline::tuning_contracts, supports_tuning)))) {
+    const auto build = tuning_compiler_fingerprint();
+    std::string_view status = "none";
+    json::Array rule_loads;
+    if (const auto& path = opts->tuning_profile) {
+      const auto text = read_disk(in_cwd(r, *path), 4 * 1024 * 1024);
+      auto profile = text ? pipeline::parse_tuning_profile(*text)
+                          : std::unexpected(pipeline::TuningError{text.error().message()});
+      if (!profile) {
+        const InvocationProblem problem{tuning_problem(*path, text, profile.error()),
+                                        opts->query, opts->plain_diagnostics, opts->color_diagnostics};
+        fail_invocation(d, problem, r.color_diagnostics, r.json_diagnostics);
+        trace_driver_failure(session, tracer, "CompilerTuning", *path, problem.message);
+        return d;
+      }
+      const auto load_status = [&](const pipeline::TuningProfileRule& entry) -> std::string_view {
+        const auto& contract = pipeline::tuning_contracts[entry.rule.contract];
+        if (!std::ranges::contains(entry.targets, target_triple)) return "target_mismatch";
+        if (!contract.supports(target_triple)) return "unsupported_target";
+        if (!build) return "compiler_unavailable";
+        if (entry.compiler != *build) return "stale_compiler";
+        if (contract.baseline != key.optimization) return "baseline_mismatch";
+        return "eligible";
+      };
+      std::vector<pipeline::TuningRule> active;
+      for (auto& entry : *profile) {
+        const auto rule_status = load_status(entry);
+        if (status == "none") status = rule_status;
+        else if (status != rule_status) status = "inactive";
+        if (tracer && tracer->values())
+          rule_loads.emplace_back(json::Object{{"id", entry.rule.id}, {"status", std::string(rule_status)}});
+        if (rule_status == "eligible") active.push_back(std::move(entry.rule));
+      }
+      if (!active.empty()) {
+        status = active.size() == profile->size() ? "loaded" : "partially_loaded";
+        key.tuning = session.tuning(std::move(active));
+      }
+    }
+    if (tracer && tracer->values())
+      tuning_trace = tuning_input(session, target_triple, key.optimization, build, status, rule_loads);
+  }
   for (const std::string& s : opts->sources)
     key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
   std::filesystem::path out = opts->output.value_or("a.out");
@@ -1493,12 +1635,12 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
          std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
-         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted)});
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), key.tuning});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
   std::optional<WarningTracer> warning_tracer;
-  if (tracer) warning_tracer.emplace(*tracer, opts->warnings);
+  if (tracer) warning_tracer.emplace(*tracer, opts->warnings, std::move(tuning_trace));
   std::optional<pipeline::Built> built = session.run<pipeline::Build>(
       session.request(std::move(key)), stop, &rs, warning_tracer ? &*warning_tracer : nullptr);
   if (!built) {
@@ -1620,6 +1762,83 @@ int finish(const Done& d) {
   std::cout << d.out << std::flush;
   std::cerr << d.err << std::flush;
   return d.exit_status;
+}
+
+int tuning_command(std::span<const std::string_view> args) {
+  constexpr std::string_view usage =
+      "usage: ycxx tuning show [--rule ID] [--format=json] PROFILE\n"
+      "       ycxx tuning coverage [--format=json] TRACE\n";
+  if (args.empty() || args[0] == "--help") {
+    std::print("{}", usage);
+    return args.empty() ? 2 : 0;
+  }
+  const bool show = args[0] == "show";
+  if (!show && args[0] != "coverage") {
+    std::print(std::cerr, "{}", usage);
+    return 2;
+  }
+
+  bool json = false;
+  std::string path;
+  std::optional<std::string_view> rule;
+  for (std::size_t i = 1; i < args.size(); ++i) {
+    const auto arg = args[i];
+    if (arg == "--help") {
+      std::print("{}", usage);
+      return 0;
+    }
+    if (arg == "--format=json" || arg == "--json") json = true;
+    else if (arg == "--rule" && show && !rule && i + 1 < args.size()) rule = args[++i];
+    else if ((arg == "-" || !arg.starts_with('-')) && path.empty()) path = arg;
+    else {
+      std::println(std::cerr, "ycxx: invalid tuning option '{}'", ycxx::diagnostics::display_diagnostic_text(arg));
+      return 2;
+    }
+  }
+  if (path.empty()) {
+    std::print(std::cerr, "{}", usage);
+    return 2;
+  }
+  if (!show) {
+    std::ifstream file;
+    if (path != "-") {
+      file.open(path, std::ios::binary);
+      if (!file) {
+        std::println(std::cerr, "ycxx: cannot read engine trace '{}'", ycxx::diagnostics::display_diagnostic_text(path));
+        return 1;
+      }
+    }
+    auto coverage = pipeline::summarize_tuning_trace(path == "-" ? std::cin : file, json);
+    if (!coverage) {
+      std::println(std::cerr, "ycxx: {}", coverage.error());
+      return 1;
+    }
+    std::print("{}", *coverage);
+    return 0;
+  }
+
+  const auto text = read_disk(path, 4 * 1024 * 1024);
+  auto profile = text ? pipeline::parse_tuning_profile(*text)
+                      : std::unexpected(pipeline::TuningError{text.error().message()});
+  if (!profile) {
+    std::string report;
+    pipeline::render_diagnostic(report, tuning_problem(path, text, profile.error()), "ycxx",
+                                true, false, diagnostic_terminal());
+    std::print(std::cerr, "{}", report);
+    return 1;
+  }
+  auto rules = std::span<const pipeline::TuningProfileRule>(*profile);
+  if (rule) {
+    const auto selected = std::ranges::find_if(rules, [&](const auto& entry) { return entry.rule.id == *rule; });
+    if (selected == rules.end()) {
+      std::println(std::cerr, "ycxx: no rule '{}' in '{}'", ycxx::diagnostics::display_diagnostic_text(*rule),
+                   ycxx::diagnostics::display_diagnostic_text(path));
+      return 1;
+    }
+    rules = rules.subspan(static_cast<std::size_t>(selected - rules.begin()), 1);
+  }
+  std::print("{}", pipeline::describe_tuning_profile(rules, json));
+  return 0;
 }
 
 }  // namespace ycxx::compile

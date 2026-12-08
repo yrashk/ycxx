@@ -1793,14 +1793,41 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   // constructor a using-declaration names is a candidate as though it were this class's, unless
   // one of this class's own constructors has the same parameter-type-list (/11). A base's own
   // inherited constructors are among those it names, unless the base hides them. `inherited`
-  // maps a candidate's index to its path: the direct base first, the class declaring it last.
-  std::map<std::size_t, std::vector<EntityId>> inherited;
+  // maps a candidate's index to its paths: the direct base first, the class declaring it last.
+  struct InheritedPaths {
+    std::vector<std::vector<EntityId>> paths;
+    std::optional<std::size_t> virtual_root;
+  };
+  std::map<std::size_t, InheritedPaths> inherited;
   struct Inheriting {
     std::vector<EntityId> path;
     std::vector<const ClassRec*> hiding;  // the classes on the way, whose constructors hide
+    std::optional<std::size_t> virtual_root;
+  };
+  const auto virtual_step = [](const ClassRec& from, EntityId to) {
+    return std::ranges::any_of(from.bases, [&](const BaseRec& base) {
+      return base.cls == to && base.virtual_;
+    });
+  };
+  const auto add_inherited = [&](Candidate candidate, const Inheriting& route) {
+    if (route.virtual_root) {
+      // [class.inhctor.init]/2, [class.mi]/4: the same suffix from the last virtual base
+      // reaches one subobject. Keep each path to initialize its other bases and fields.
+      const auto suffix = std::span(route.path).subspan(*route.virtual_root);
+      for (auto& [index, existing] : inherited) {
+        if (cands[index].entity != candidate.entity || !existing.virtual_root) continue;
+        if (!std::ranges::equal(suffix, std::span(existing.paths.front()).subspan(*existing.virtual_root))) continue;
+        existing.paths.push_back(route.path);
+        return;
+      }
+    }
+    candidate.inherited = true;
+    inherited.emplace(cands.size(), InheritedPaths{{route.path}, route.virtual_root});
+    cands.push_back(std::move(candidate));
   };
   std::vector<Inheriting> work;
-  for (const EntityId base : cr->inheriting_bases) work.push_back({{base}, {cr}});
+  for (const EntityId base : cr->inheriting_bases)
+    work.push_back({{base}, {cr}, virtual_step(*cr, base) ? std::optional<std::size_t>(0) : std::nullopt});
   while (!work.empty()) {
     const Inheriting at = std::move(work.back());
     work.pop_back();
@@ -1809,6 +1836,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     if (!br) continue;
     for (const EntityId next : br->inheriting_bases) {
       Inheriting further = at;
+      if (virtual_step(*br, next)) further.virtual_root = further.path.size();
       further.path.push_back(next);
       further.hiding.push_back(br);
       work.push_back(std::move(further));
@@ -1886,9 +1914,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (k.is_explicit || sr.params.empty() || k.required(sr.params.size()) > 1)) continue;
         if (sr.params.size() == 1 && Types::unqualified(types().canonical(sr.params[0])) == bt) continue;
         k.entity = specialization(td, *targs, *st);
-        k.inherited = true;
-        inherited.emplace(cands.size(), at.path);
-        cands.push_back(std::move(k));
+        add_inherited(std::move(k), at);
       } else {
         const TypeRec fr = types().rec(m.type);
         if (hidden(fr) || excluded(fr)) continue;
@@ -1900,9 +1926,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (m.is_explicit || fr.params.empty() || required > 1)) continue;
         if (args.size() < required || (args.size() > fr.params.size() && !fr.variadic)) continue;
         if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
-        k.inherited = true;
-        inherited.emplace(cands.size(), at.path);
-        cands.push_back(std::move(k));
+        add_inherited(std::move(k), at);
       }
     }
   }
@@ -1946,7 +1970,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   if (only.ctor != EntityId::none) {
     // An inheriting constructor's body calls the constructor selected where it was used.
     std::vector<Candidate> kept;
-    std::map<std::size_t, std::vector<EntityId>> kept_paths;
+    std::map<std::size_t, InheritedPaths> kept_paths;
     for (std::size_t i = 0; i < cands.size(); ++i) {
       const auto path = inherited.find(i);
       if (cands[i].entity != (path != inherited.end() ? only.origin : only.ctor)) continue;
@@ -2003,7 +2027,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   // An inherited constructor has its base constructor's access ([namespace.udecl]/19).
   const auto inherited_from = inherited.find(*chosen);
-  const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.back() : c;
+  const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.paths.front().back() : c;
   if (k.entity != EntityId::none && only.ctor == EntityId::none &&
       !check_access(access_class, k.pattern ? k.pattern->entity : k.entity, w_->entities.rec(access_class).name, begin))
     return fail;
@@ -2145,11 +2169,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   if (const auto from = inherited.find(*chosen); from != inherited.end()) {
     // [class.inhctor.init]: this class's constructor that initializes the base from the
     // arguments and the rest of the object as its implicit default constructor would.
-    // Through a base that inherits it in turn, that base's inheriting constructor ([namespace.udecl]/3).
-    const std::vector<EntityId>& path = from->second;
-    for (std::size_t i = path.size() - 1; i > 0 && callee != EntityId::none; --i)
-      callee = q_->inheriting_constructor(path[i - 1], path[i], callee, k.type);
-    if (callee != EntityId::none) callee = q_->inheriting_constructor(c, path.front(), callee, k.type);
+    callee = q_->inheriting_constructor(c, callee, from->second.paths, k.type);
     if (callee == EntityId::none) {
       diag(begin, Diag::not_supported, lex::Tk::kw_using);
       return fail;

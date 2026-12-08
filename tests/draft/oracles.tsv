@@ -319,8 +319,6 @@ class.virtual-7	d710cb521fa11147	clang	1	23: member 'f' found in multiple base c
 class.virtual-7	d710cb521fa11147	gcc	1	23: request for member 'f' is ambiguous
 class.virtual-8	8a45bb8da48e5e12	clang	1	13: virtual function 'A::f' has more than one final overrider in 'Error'
 class.virtual-8	8a45bb8da48e5e12	gcc	1	13: no unique final overrider for 'virtual void A::f()' in 'Error'
-class.virtual-9	d9e1d827f01fb4f2	clang	1	1: expected class name ;; 4: expected class name ;; 9: no member named 'f' in 'VB1a'
-class.virtual-9	d9e1d827f01fb4f2	gcc	1	1: expected class-name before '{' token ;; 4: expected class-name before '{' token ;; 9: 'struct VB1a' has no member named 'f'
 conv.fctptr-1	88ac6ab58c3e1865	clang	1	2: cannot initialize a variable of type 'void (**)() noexcept' with an rvalue of type 'void (**)()' ;; 5: no viable conversion from 'S' to 'void (*)() noexcept'
 conv.fctptr-1	88ac6ab58c3e1865	gcc	1	2: invalid conversion from 'void (**)()' to 'void (**)() noexcept' [-fpermissive] ;; 5: invalid user-defined conversion from 'S' to 'void (*)() noexcept' [-fpermissive]
 conv.lval-1	aa1fa481d333a936	clang	0	
