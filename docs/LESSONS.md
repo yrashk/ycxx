@@ -3440,6 +3440,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   to add ordinals. A raw filename byte and its written escape can display identically.
   - Learned on #2926.
 
+- **Check operand order when changing how the driver represents source files.** Exercise an
+  archive before and after the source that introduces an undefined symbol. Compare the default
+  object names, dependency files and link results between cold and resident requests.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so
