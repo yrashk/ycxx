@@ -772,7 +772,9 @@ def check_invalid_manifest_field_encoding(ycxx):
                     assert status == 1 and not output, (status, output, report)
                     assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
                                                            b'\x1b[1;32mhelp\x1b[0m')), report
-                    assert ('\n'.join(plain_lines(report.decode().splitlines())) + '\n').startswith(expected), report
+                    visible = plain_lines(report.decode().splitlines())
+                    first = next(row for row in visible if ': error: ' in row or ': warning: ' in row)
+                    assert first == headline and expected.rstrip() in '\n'.join(visible), report
 
                 trace = Tui(str(ycxx), scope, colored, size=(40, 275),
                             command=['build', 'app', '--trace-engine=interactive'])
@@ -780,10 +782,12 @@ def check_invalid_manifest_field_encoding(ycxx):
                 def selected_encoding_error(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                     rows = [row.strip() for row in plain_lines(pane)]
+                    source_row, marker_row = [row.strip() for row in expected.splitlines()[1:3]]
                     return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
                             and any('\x1b[1;31m' in row and 'contains invalid UTF-8' in row for row in pane)
-                            and any(row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0].split() == ['|', '^']
-                                    for row in pane)
+                            and any(visible == source_row and marker == marker_row
+                                    and '\x1b[1;31m' in styled and '^\x1b[0m' in styled
+                                    for visible, marker, styled in zip(rows, rows[1:], pane[1:]))
                             and any('\x1b[1;32m' in row and repair in row for row in pane))
 
                 try:
