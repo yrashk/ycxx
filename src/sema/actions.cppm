@@ -6062,7 +6062,8 @@ public:
         const auto failure = q_->constraint_failure(candidate.constraint);
         if (!failure.empty()) {
           diagnostic.notes.append_range(failure);
-          requirement = failure.back().id != diag_id(Diag::constraint_false);
+          const auto cause = failure.back().id;
+          requirement = cause != diag_id(Diag::constraint_false) && cause != diag_id(Diag::constraint_false_integer_comparison);
         }
       }
     }

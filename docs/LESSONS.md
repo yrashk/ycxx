@@ -1350,6 +1350,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
   and several workers exercises the bound without a long-running test. Learned on #2746.
 
+- **A failed comparison can explain the substituted value as well as the expression.** The
+  entry thunk's return value identifies the integer comparison and its converted operands
+  remain in the interpreter frame. Observe those operands during evaluation and present the
+  result on the original constraint. An overloaded operator or an unevaluated constraint
+  operand cannot supply those comparison values.
+  - Learned on #3614.
+
 - **A capability constraint can report which requested rights a token lacks.** Give the
   missing-bit check a descriptive name, preserving the constrained overload and private issuance.
   Check a partially authorized request and an empty request across portable compilers and YCXX.

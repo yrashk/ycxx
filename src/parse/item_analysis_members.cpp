@@ -3547,6 +3547,27 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
   return true;
 }
 
+std::optional<engine::DiagnosticNote> AtomAnalysis::integer_comparison_failure(engine::DiagnosticRange written) {
+  if (!evaluated_false_ || !comparison_) return std::nullopt;
+  const auto [predicate, type, left, right] = *comparison_;
+  const auto spelling = [predicate] {
+    using enum ir::Pred;
+    switch (predicate) {
+    case eq: return Tk::equalequal;
+    case ne: return Tk::exclaimequal;
+    case slt: case ult: case lt: return Tk::less;
+    case sle: case ule: case le: return Tk::lessequal;
+    case sgt: case ugt: case gt: return Tk::greater;
+    case sge: case uge: case ge: return Tk::greaterequal;
+    }
+    return Tk::eof;
+  }();
+  if (spelling == Tk::eof || !s_.types().builtin_of(type)) return std::nullopt;
+  auto& values = p_->world().values;
+  return engine::DiagnosticNote{written, sema::diag_id(Diag::constraint_false_integer_comparison),
+      {s_.arg(values.integer(type, left)), s_.arg(spelling), s_.arg(values.integer(type, right))}};
+}
+
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
@@ -3699,7 +3720,16 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     hard.insert(hard.end(), sink_.begin(), sink_.end());
     return false;
   }
-  sema::Evaluated v = sema::Evaluator(s_, q_).evaluate(s_.rvalue(e));
+  Ex top = e;
+  while (auto parens = s_.as<ast::Paren>(top)) top.id = parens->operand.id;
+  const auto binary = s_.as<ast::Binary>(top);
+  const bool integer_comparison = !fold_ && binary &&
+      s_.types().is_integral(s_.expression_info(binary->lhs.id, true).type) &&
+      s_.types().is_integral(s_.expression_info(binary->rhs.id, true).type);
+  sema::Evaluator evaluator(s_, q_);
+  const auto value = s_.rvalue(e);
+  sema::Evaluated v = integer_comparison
+      ? evaluator.evaluate_constraint(value, comparison_) : evaluator.evaluate(value);
   if (v.type_trait_failure) return std::nullopt;
   if (!v.value) {
     s_.diag(0, Diag::constraint_not_constant, v.reason);

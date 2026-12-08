@@ -843,6 +843,7 @@ enum class Diag : std::uint32_t {
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
   openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
+  constraint_false_integer_comparison [[=message{Severity::error, "this constraint evaluated to false with '{0:i} {1:k} {2:i}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
