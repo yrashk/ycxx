@@ -29,6 +29,11 @@ DIAG = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?:fatal )?er
 WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: ', re.M)
 PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
 UNLOCATED_ERROR = re.compile(r'^(?:[^\s:][^:\r\n]*: )?(?:fatal )?error: (?P<message>[^\r\n]+)', re.M)
+LINK_PROCESS_ERROR = re.compile(
+    r'^(?:(?:invalid|unknown|unrecognized|unsupported) (?:command[- ]line )?(?:argument|option|linker)\b'
+    r'|(?:cannot|could not|failed to|unable to) (?:execute|launch|run|spawn|start|find (?:a |the )?linker)\b'
+    r'|(?:missing argument|argument to)\b)'
+)
 NATIVE_FRONTEND_GUARDS = (
     'C23 preprocessing is unavailable',
     'expected a supported C ',
@@ -98,10 +103,17 @@ def first_error(text):
     return match['message'].strip() if match else None
 
 
-def has_unlocated_process_error(text, compiler_name):
-    """Recognize driver or subprocess errors without mistaking native frontend guards for them."""
-    return any(compiler_name != 'ycxx' or not match['message'].startswith(NATIVE_FRONTEND_GUARDS)
-               for match in UNLOCATED_ERROR.finditer(text))
+def has_unlocated_process_error(text, compiler_name, *, link_stage=False):
+    """Recognize driver failures. At link time require an option or launch error."""
+    for match in UNLOCATED_ERROR.finditer(text):
+        message = match['message']
+        if compiler_name == 'ycxx' and message.startswith(NATIVE_FRONTEND_GUARDS):
+            continue
+        if compiler_name == 'clang' and message.startswith('too many errors emitted, stopping now'):
+            continue
+        if not link_stage or LINK_PROCESS_ERROR.match(message):
+            return True
+    return False
 
 
 def has_native_frontend_guard(text, compiler_name):
