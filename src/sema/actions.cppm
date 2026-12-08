@@ -4745,7 +4745,11 @@ public:
   // [stmt.return], [expr.prim.id.unqual]: copy-initialize the result from an eligible local name
   // as an xvalue.
   Ex init_return(Ex e, QualType type) {
-    return convert(apply_implicit_move(e), type, e.begin);
+    // Reference binding and class conversions can observe the category. A built-in value
+    // conversion reads the operand, so keep its form for lowering.
+    if (types().is_reference(type) || types().is_class(type) || types().is_class(e.type()))
+      e = apply_implicit_move(e);
+    return convert(e, type, e.begin);
   }
 
   Ex init_deduced_return(Ex e, QualType type) {
