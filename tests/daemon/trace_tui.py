@@ -255,7 +255,21 @@ def compiler_warning_events(ycxx):
             assert all('errors' not in record and 'error_here' not in record for record in records), records
             if outcome == 'executed':
                 [front] = [record for record in records if record.get('kind') == 'TuFront']
-                assert front['warnings'] == report, front
+                assert front['outcome'] == 'executed' and front['warnings'] == report, front
+
+        for settings, expected in (({'YCXX_NO_DAEMON': '1'}, [('Build', 'executed'), ('TuFront', 'executed')]),
+                                   ({}, [('Build', 'reused')])):
+            status, styled = terminal(world, ('--trace-engine=stream', *args), **settings)
+            marker_sgr = '\x1b[1;33m (warnings)\x1b[0m'
+            actual = []
+            for row in styled.decode().splitlines():
+                if marker_sgr in row:
+                    [plain_row] = plain_lines([row])
+                    name, _, result = plain_row.partition('(tiny.cpp')
+                    kind = name.split()[-1]
+                    outcome = result.split(')', 1)[1].split()[0]
+                    actual.append((kind, outcome))
+            assert status == 0 and actual == expected and b'error here' not in styled, styled
 
         for flags, status_code in ((('-Wno-overflow',), 0), (('-Werror',), 1)):
             status, out, stream = world.cxx(('--trace-engine=json', *flags, *args), world.scope, world.daemon)
@@ -325,6 +339,24 @@ def compiler_warning_events(ycxx):
         [styled_origin] = [row for row in styled.decode().splitlines() if '← error here' in row]
         assert status == 1 and styled_origin.endswith(
             '\x1b[1;33m (warnings)\x1b[0m\x1b[1;97;41m ← error here\x1b[0m'), styled
+
+        mixed_view = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                         command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected_mixed(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            return (selected_warning(output, 'TuFront', '● executed')
+                    and any('static assertion failed' in row and '\x1b[1;31m' in row for row in pane))
+
+        try:
+            assert mixed_view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            mixed_view.send(b'x')
+            assert mixed_view.read_until(selected_mixed, timeout=15), plain_lines(mixed_view.last_frame())
+        finally:
+            mixed_view.send(b'q')
+            status, cooked = mixed_view.wait()
+            os.close(mixed_view.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
         unit.write_text('constexpr float tiny = 0x1p-149f;\nstatic_assert(tiny > 0);\n')
         assert world.cxx(('-Werror', *args), world.scope, world.cold) == (0, b'', b'')
