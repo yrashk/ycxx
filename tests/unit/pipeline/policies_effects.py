@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as directory:
         [[=fx::contract<Read>{}]] int run(int) noexcept;
     """)
     syntax(*sources, direct_annotations)
-    syntax(rules, caller, error="verified effect bound requires a unique supported definition")
+    syntax(rules, caller, error="cannot verify the effect contract for 'step' because no definition was provided")
     narrower = write("narrower.cpp", metadata.replace("&run, Read", "&run, Empty"))
     syntax(narrower, provider, caller, error="'step' may use effect")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
