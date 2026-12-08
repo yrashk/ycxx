@@ -863,9 +863,20 @@ struct DefaultSourceContext {
   ExprInfo info;
   [[=sequenced]] Child arg;
   bool observes_line = false;
+  bool observes_file = false;
+  bool observes_function = false;
   u32 line = 0;
   EntityId descriptor_type = EntityId::none;
-  ConstId descriptor_address = ConstId::none;
+  SeqId<ConstId> addresses;  // descriptor, file, function at the invocation, or empty at the declaration
+};
+
+enum class SourceTextKind : u8 { file, function };
+
+// A file or function name in a default argument, with its lexical fallback.
+struct SourceText {
+  ExprInfo info;
+  SourceTextKind kind;
+  ConstId lexical_address;
 };
 
 // ---------------------------------------------------------------- declarations (item trees)
@@ -1071,7 +1082,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           StaticInit, StaticVar, NewObject, DeleteObject, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
-                          ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
+                          ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation, SourceText,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
                           OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskReductionBody, OpenMpTaskwait, OpenMpTaskgroup,

@@ -121,6 +121,7 @@ class Flattener {
 public:
   Flattener(Session& s, Flat& out)
       : s_(&s), out_(&out), line_builtin_(s.spellings.name(lex::builtin_line_name)),
+        file_builtin_(s.spellings.name(lex::builtin_file_name)),
         location_builtin_(s.spellings.name(lex::builtin_source_location_name)) {}
 
   // Where a region's bindings are in the TU: a file of its table, and the definition's offset.
@@ -222,7 +223,7 @@ public:
         PTok t = r.tokens[k];
         if (t.tok.kind == Tk::identifier) {
           out_->has_line_builtin |= t.tok.payload == line_builtin_;
-          out_->has_location_builtin |= t.tok.payload == location_builtin_;
+          out_->has_location_builtin |= t.tok.payload == file_builtin_ || t.tok.payload == location_builtin_;
         }
         // The same file can occur under different #line directives. Capture the adjustment
         // here, before its physical file is shared in the flat table.
@@ -257,6 +258,7 @@ private:
   Session* s_;
   Flat* out_;
   u32 line_builtin_;
+  u32 file_builtin_;
   u32 location_builtin_;
   std::map<std::pair<FileId, u32>, u16> index_;
 };

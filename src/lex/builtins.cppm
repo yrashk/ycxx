@@ -170,7 +170,7 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // and Clang (sema's `builtin_coro_call`).
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
-  source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
+  source_line, source_file, source_function, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
   fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
@@ -185,6 +185,7 @@ enum class AtomicBuiltin : std::uint8_t {
 };
 
 inline constexpr std::string_view builtin_line_name = "__builtin_LINE";
+inline constexpr std::string_view builtin_file_name = "__builtin_FILE";
 inline constexpr std::string_view builtin_source_location_name = "__builtin_source_location";
 struct BuiltinFunctionInfo {
   std::string_view name;
@@ -435,6 +436,8 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{.name = "__builtin_mul_overflow", .function = BuiltinFunction::mul_overflow, .advertised = false},
     BuiltinFunctionInfo{.name = "__builtin_sub_overflow", .function = BuiltinFunction::sub_overflow, .advertised = false},
     BuiltinFunctionInfo{builtin_line_name, BuiltinFunction::source_line},
+    BuiltinFunctionInfo{builtin_file_name, BuiltinFunction::source_file},
+    BuiltinFunctionInfo{"__builtin_FUNCTION", BuiltinFunction::source_function},
     BuiltinFunctionInfo{builtin_source_location_name, BuiltinFunction::source_location},
     BuiltinFunctionInfo{.name = "__atomic_load_n", .function = BuiltinFunction::atomic,
                         .atomic_op = AtomicBuiltin::load},
