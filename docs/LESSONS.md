@@ -3339,6 +3339,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
