@@ -599,6 +599,8 @@ enum class Diag : std::uint32_t {
   no_template_matches [[=message{Severity::error, "no template named '{0:n}' has this specialization"}]],
   explicit_instantiation_specifier [[=message{Severity::error, "an explicit instantiation cannot be '{0:k}'"}]],
   explicit_instantiation_body [[=message{Severity::error, "an explicit instantiation cannot define its function"}]],
+  explicit_instantiation_namespace [[=message{Severity::error, "explicit instantiation of '{0:n}' is outside a namespace enclosing it"}]],
+  explicit_instantiation_class_template_id [[=message{Severity::error, "an explicit class instantiation needs a template-id"}]],
   ambiguous_specialization [[=message{Severity::error, "the specialization of '{0:n}' is ambiguous"}]],
   specialized_after_use [[=message{Severity::error, "'{0:n}' is explicitly specialized after its first use"}]],
   partial_same_as_primary [[=message{Severity::error, "the partial specialization of '{0:n}' has the primary template's own arguments"}]],
@@ -819,10 +821,14 @@ enum class Diag : std::uint32_t {
   earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
+  openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_flush_extra_tokens:
+    case Diag::openmp_taskyield_extra_tokens:
+    case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};
     case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};

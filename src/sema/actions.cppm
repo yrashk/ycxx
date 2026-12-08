@@ -105,6 +105,7 @@ struct GenericBinding {
 struct FunctionTypeDeduction {
   std::optional<QualType> type;
   bool diagnosed = false;
+  bool diagnosed_instance = false;  // a generic specialization owns the reported error
 };
 
 class Sema;
@@ -271,6 +272,8 @@ public:
                                                          QualType type) {
     return type;
   }
+  virtual std::optional<TemplateArg> replay_lambda_value_default(Sema&, EntityId, const ast::TemplateParamSema&,
+                                                                const Bindings&) { return std::nullopt; }
   // Whether function (or function template) `f` has a noexcept condition kept for its
   // specializations' replays.
   virtual bool deferred_exception(EntityId) { return false; }
@@ -1178,6 +1181,9 @@ public:
   // template and the canonical arguments (§B1.5), as a function template specialization's is.
   Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
                           std::span<const WrittenTemplateArgument> written = {});
+  std::optional<std::pair<EntityId, QualType>> resolve_variable_template_id(
+      const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+      std::span<const WrittenTemplateArgument> written = {});
   Ex dependent_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
                                     bool qualified = false, bool global = false, std::span<const NameId> qualifier = {},
                                     std::span<const WrittenTemplateArgument> written = {}) {

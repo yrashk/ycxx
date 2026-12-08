@@ -131,7 +131,6 @@ int main() {
   return observed == 2 ? 0 : 1;
 }
 '''
-xfail = "#2492: The nearly empty virtual base A needs primary-base layout and dispatch support."
 
 ["class.expl.init-2"]
 fingerprint = "05990c0e6cb6d58e"

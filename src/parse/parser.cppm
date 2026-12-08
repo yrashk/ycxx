@@ -137,6 +137,7 @@ struct Declarator {
   // The tokens of a trailing return type ([dcl.fct]/2), read again for each specialization of a
   // function template whose return type substitution cannot form (#1884).
   std::optional<std::pair<u32, u32>> trailing_tokens;
+  bool trailing_has_lambda = false;
   // `T x[] = {…}`: the outermost array bound is left to the initializer ([dcl.array]/8); `type`
   // is then the element type.
   bool unknown_bound = false;
@@ -1601,6 +1602,7 @@ public:
     std::optional<sema::ConstId> dependent_bound;
     std::optional<QualType> trailing;  // `-> T`: the trailing return type ([dcl.fct]/2)
     std::optional<std::pair<u32, u32>> trailing_tokens;  // its tokens
+    bool trailing_has_lambda = false;
     std::optional<u32> explicit_object_at;  // its first parameter's `this` ([dcl.fct]/6)
   };
   struct Level {
@@ -1723,6 +1725,7 @@ public:
       d.noexcept_condition = fn->noexcept_condition;
       d.noexcept_tokens = fn->noexcept_tokens;
       d.trailing_tokens = fn->trailing_tokens;
+      d.trailing_has_lambda = fn->trailing_has_lambda;
       d.explicit_object_at = fn->explicit_object_at;
     } else {
       d.ref_at = d.name_at;
@@ -2457,7 +2460,9 @@ public:
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
             const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
+            const u32 lambdas = lambdas_parsed_;
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            suffix.trailing_has_lambda = lambdas_parsed_ != lambdas;
             s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
@@ -3706,7 +3711,15 @@ public:
   // declaration ([basic.scope.pdecl]), so later ones and their defaults may name it. Not yet:
   // template template parameters, packs and type-constraints.
   // `keyword` false: a lambda's template-parameter-list, without `template` ([expr.prim.lambda.general]).
-  bool template_head(u16 depth, bool keyword = true, bool template_parameter_head = false) {
+  struct LambdaValueDefault {
+    u16 index;
+    std::pair<u32, u32> tokens;
+  };
+
+  std::span<const LambdaValueDefault> lambda_value_defaults() const { return lambda_value_defaults_; }
+
+  bool template_head(u16 depth, bool keyword = true, bool template_parameter_head = false,
+                     bool defer_lambda_defaults = false) {
     s_->template_scopes.emplace_back();
     s_->head_constraints.clear();
     if ((keyword && !expect(Tk::kw_template)) || !expect(Tk::less)) return false;
@@ -3714,7 +3727,8 @@ public:
     ++angle_;
     if (!is(Tk::greater)) {
       do {
-        auto p = template_parameter(depth, u16(s_->template_scopes.back().size()), ok, template_parameter_head);
+        auto p = template_parameter(depth, u16(s_->template_scopes.back().size()), ok, template_parameter_head,
+                                    defer_lambda_defaults);
         if (!p) break;
         // [temp.param]: the names of a head's parameters are distinct.
         for (const ast::TemplateParamSema& q : s_->template_scopes.back())
@@ -3739,7 +3753,8 @@ public:
     return true;
   }
 
-  std::optional<ast::TemplateParamSema> template_parameter(u16 depth, u16 index, bool& ok, bool template_parameter_head) {
+  std::optional<ast::TemplateParamSema> template_parameter(u16 depth, u16 index, bool& ok, bool template_parameter_head,
+                                                           bool defer_lambda_defaults) {
     ast::TemplateParamSema p{};
     p.depth = depth;
     p.index = index;
@@ -3878,6 +3893,8 @@ public:
     if (!p.pack && accept(Tk::equal)) {
       // A default template-argument is read as a value argument is ([temp.param]/16,
       // [temp.arg.nontype]), so a value-dependent one keeps its `VDep*` form.
+      const u32 default_begin = this->index();
+      const u32 lambdas = lambdas_parsed_;
       Ex e = template_argument_expression(/*replay_layout=*/false, t);
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
@@ -3888,11 +3905,14 @@ public:
       else if (e.ok() && s_->types().is_dependent(t) && !s_->dependent(e) && !s_->types().is_class(e.type()))
         dt = sema::Types::unqualified(s_->rvalue(e).type());
       auto v = s_->types().is(dt, Builtin::bool_) ? negated_template_variable(e) : std::nullopt;
-      if (!v) v = template_value(e, dt);
+      bool deferred = false;
+      const bool defer = defer_lambda_defaults && lambdas_parsed_ != lambdas;
+      if (!v) v = template_value(e, dt, defer ? &deferred : nullptr);
       if (!v) {
         ok = false;
         return std::nullopt;
       }
+      if (deferred) lambda_value_defaults_.push_back({index, {default_begin, this->index()}});
       p.has_default = 1;
       p.default_ = {ast::TemplateArgKind::value, s_->types().canonical(dt), *v};
     }
@@ -4183,7 +4203,7 @@ public:
   // The value of a template argument for a non-type parameter of type `t`: a converted constant
   // expression ([temp.arg.nontype]/1). One that names a template parameter is value-dependent and
   // stays a `VDep*` value ([temp.dep.constexpr]).
-  std::optional<sema::ConstId> template_value(Ex e, QualType t) {
+  std::optional<sema::ConstId> template_value(Ex e, QualType t, bool* deferred_default = nullptr) {
     if (!e.ok()) return std::nullopt;
     const auto concrete_class = [&](QualType type) {
       return s_->types().is_class(type) && !s_->types().is_dependent(type);
@@ -4262,6 +4282,11 @@ public:
       // `!is_ref_v<Inner>` with `Inner` a decltype-dependent type: kept as `is_ref_v<Inner>` is
       // (#2646). A class template's member declarations are read again with its arguments.
       if (auto negated = negated_template_variable(e, /*structural=*/false)) return *negated;
+      if (deferred_default) {
+        // Read a dependent lambda default again with the earlier arguments bound.
+        *deferred_default = true;
+        return s_->ins().intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -8009,6 +8034,7 @@ public:
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
   // context, then its compound-statement as the body of the closure's function call operator.
   Ex lambda_expression() {
+    ++lambdas_parsed_;
     // A lambda in a replayed initializer is read again with it.
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     DisableDependentDecayCopy disable{dependent_decay_copy_body};
@@ -8296,6 +8322,7 @@ public:
     }
     u32 body_begin = pos();
     int saved = std::exchange(angle_, 0);
+    const auto body_diagnostics = s_->diag_count();
     Ex body;
     {
       sema::Sema::ImmediateReferenceScope references(*s_, /*allowed=*/false);
@@ -8310,6 +8337,12 @@ public:
     }
     angle_ = saved;
     Ex r = s_->close_lambda(body, body_begin, pos());
+    if (hard_lambda_body_diagnostics_) {
+      // The lambda body is outside the immediate context of substitution.
+      for (const auto& diagnostic : std::span(s_->diagnostics()).subspan(body_diagnostics))
+        if (!std::ranges::contains(*hard_lambda_body_diagnostics_, diagnostic))
+          hard_lambda_body_diagnostics_->push_back(diagnostic);
+    }
     if (head) {
       s_->forget_packs(s_->template_scopes.back());
       s_->template_scopes.pop_back();
@@ -9353,6 +9386,7 @@ public:
   Ex openmp_distribute_loop(u32 begin, u32 chunk);
   Ex openmp_statement(bool immediate_substatement);
   Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  void openmp_ignored_suffix(u32 begin, Diag warning, std::size_t count);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
@@ -10914,6 +10948,10 @@ public:
       return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
     };
   }
+
+  void preserve_lambda_body_diagnostics(std::vector<engine::Diagnostic>& diagnostics) {
+    hard_lambda_body_diagnostics_ = &diagnostics;
+  }
   sema::Questions& questions() { return *q_; }
 
 private:
@@ -10937,6 +10975,9 @@ private:
   // nested unevaluated operands still do not require immediate invocation.
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
   bool in_template_type_argument_ = false;
+  u32 lambdas_parsed_ = 0;
+  std::vector<LambdaValueDefault> lambda_value_defaults_;
+  std::vector<engine::Diagnostic>* hard_lambda_body_diagnostics_ = nullptr;
   bool in_integral_template_default_ = false;
   bool in_value_template_default_ = false;  // in a non-type template parameter's default
   bool in_type_requirement_ = false;

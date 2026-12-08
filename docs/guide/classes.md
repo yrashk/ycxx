@@ -508,10 +508,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
   destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
   the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
-- Not supported yet with virtual bases: a nearly empty virtual base as a primary base
-  ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
-  ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- A nearly empty polymorphic virtual base can supply the primary vptr, including when two
+  branches of a diamond share that base. Nested virtual primaries and nearly empty primary
+  bases with additional empty subobjects still need layout support.
+  [#2492](https://github.com/yrashk/ycxx/issues/2492)
+- Covariant return types and implicit virtual assignment operators with virtual bases are
+  still open. [#2491](https://github.com/yrashk/ycxx/issues/2491) ·
+  [#2493](https://github.com/yrashk/ycxx/issues/2493)
 - The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
   otherwise, so each mode's objects match the oracle's
   ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
