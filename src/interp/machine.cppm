@@ -80,6 +80,13 @@ struct VirtualTarget {
   bool is_constexpr = false;
 };
 
+// The converted operands of the integer comparison returned by the evaluation entry.
+struct FailedIntegerComparison {
+  ir::Pred predicate;
+  QualType type;
+  ast::Bits128 left, right;
+};
+
 struct Config {
   Mode mode = Mode::constant;
   ast::Compatibility compatibility = ast::Compatibility::spec;
@@ -91,6 +98,7 @@ struct Config {
   std::function<std::optional<ConstantRecordLayout>(QualType)> local_scalar_array_layout{};
   std::function<std::optional<VirtualTarget>(EntityId, EntityId, EntityId, bool)> virtual_target{};
   EntityId constant_destructor = EntityId::none;
+  std::optional<FailedIntegerComparison>* failed_integer_comparison = nullptr;
 };
 
 // An interpreter-only observation of a generated call in the constant-evaluation entry.

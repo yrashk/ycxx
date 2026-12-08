@@ -2625,7 +2625,7 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     r = converted->second;
   }
   auto bin = [&](ast::BinaryOp k, Ex a, Ex c, QualType t) {
-    ExprInfo info{t, ValueCategory::prvalue, 0};
+    ExprInfo info{t, ValueCategory::prvalue, rewriting_three_way_ ? ast::Binary::rewritten_three_way : u8{0}};
     return node(ast::Binary{info, k, at(a, begin), at(c, begin)}, begin, end, info);
   };
   auto ordered = [&](ast::OrderedOp k, Ex a, Ex c, ExprInfo info) {
