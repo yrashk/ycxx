@@ -3892,6 +3892,10 @@ def conflicting_namespace_declarations(env):
         Case('conflicting-return', 'status', 'int status();', 'double status();', 'int status();',
              'sema.conflicting_function_return', 'over.load',
              "'status' returns 'double' here and 'int' in its earlier declaration"),
+        Case('conflicting-qualified-return', 'reading', 'namespace metrics { int reading(); }',
+             'long metrics::reading() { return 42; }', 'int metrics::reading() { return 42; }',
+             'sema.conflicting_function_return', 'over.load',
+             "'reading' returns 'long' here and 'int' in its earlier declaration"),
         Case('conflicting-alias', 'Count', 'using Count = int;', 'using Count = double;', 'using Count = int;',
              'sema.conflicting_alias_type', 'dcl.typedef',
              "'Count' aliases 'double' here and 'int' in its earlier declaration"),
@@ -3953,8 +3957,8 @@ def conflicting_namespace_declarations(env):
                 'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),
             }, diagnostic
 
-            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):
-                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 330),
+            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):
+                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 340),
                            command=['cxx', '--trace-engine=interactive', *args])
 
                 def selected(output):
@@ -3980,6 +3984,22 @@ def conflicting_namespace_declarations(env):
             assert editor.diagnostics(unit, 2, f'repair {case.name}') == []
             unit.write_text(repaired)
             assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+        control = scope / 'qualified-return-controls.cpp'
+        for text, spelling in (
+            ('namespace metrics { int reading(); }\nlong metrics::reading(double);\n', 'reading'),
+            ('namespace metrics { int reading(); }\nlong metrics::missing();\n', 'missing'),
+            ('namespace outside { int reading(); }\nnamespace metrics { using outside::reading; }\n'
+             'long metrics::reading();\n', 'reading'),
+        ):
+            control.write_text(text)
+            status, output, report = env.cxx([*options, control.name], scope, env.cold)
+            assert status == 1 and not output and f"no member named '{spelling}' in the namespace".encode() in report, report
+            assert b'returns' not in report and b'the earlier declaration is here' not in report, report
+
+        control.write_text('namespace metrics { int reading(int); long reading(double); }\n'
+                           'long metrics::reading(double) { return 42; }\n')
+        assert env.cxx([*options, control.name], scope, env.cold) == (0, b'', b'')
     finally:
         assert editor.finish() == 0
 
@@ -3998,6 +4018,8 @@ def main():
             function_deduction_reports(env)
         elif sys.argv[2:] == ['borrow-bindings']:
             policy_borrow_bindings(env)
+        elif sys.argv[2:] == ['conflicting-namespace-declarations']:
+            conflicting_namespace_declarations(env)
         else:
             command_line(env)
             class_semicolon_trace(env)

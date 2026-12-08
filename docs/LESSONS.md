@@ -3779,6 +3779,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **Qualified definitions can fail to match an earlier declaration for one specific reason.** An
+  exact function-type lookup folds return mismatches into failed name lookup.
+  - Do: retain the earlier declaration only if every other type component matches. Keep an
+    exact overload ahead of diagnostic evidence, and check a name reached through a using-declaration.
+  - Learned on #3591.
+
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
   fits the search form. A direct angle-bracket name is one preprocessing token.
