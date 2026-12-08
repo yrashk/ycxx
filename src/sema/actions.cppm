@@ -784,12 +784,17 @@ public:
   std::function<std::optional<ConstId>(Ex)> constant_of;
   // What constant evaluation answers for an immediate invocation ([expr.const]): its value, none
   // for a void call, or why it is not a constant expression. Set by the parser too.
+  struct RuntimeArgumentCall {
+    EntityId function;
+    engine::DiagnosticRange range;
+  };
   struct Evaluation {
     std::optional<ConstId> value;
     u64 reason = reason_unsupported;
     bool constant = false;
     bool function_instantiation_failure = false;
     std::optional<engine::Loc> failure_location = std::nullopt;
+    std::optional<RuntimeArgumentCall> runtime_argument_call = std::nullopt;
   };
   std::function<Evaluation(Ex)> evaluate_immediate;
 
