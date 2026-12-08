@@ -1677,6 +1677,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     two entities of the kind that differ only in the field you rely on (two constructors).
   - Learned on #1780.
 
+- **A base-object inheriting constructor can have fewer ABI parameters than its name encodes.**
+  When the inherited constructor initializes a virtual subobject, preserve the original parameter
+  types in the `CI2` symbol. Emit the entry with `this` and its VTT. Verify the change with a
+  complete-object call that evaluates a side effect and a written base initializer that leaves
+  the virtual subobject to its most derived class. Learned on #2690.
+
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
   lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
@@ -2317,6 +2323,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   before it. Learned on #1773.
 
 ## Evidence and tests
+
+- **Trace metadata can push a related span below a short test viewport.** Give a fixture that
+  checks both source excerpts room for the metadata and the full report. Keep the assertions
+  on the selected event and both colored underlines. Learned on #3472.
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
@@ -3382,10 +3392,24 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
 
+- **An emitted field has its own source range.** Keep the range alongside the rule's
+  expansion when remapping the lowered declaration to its workspace invocation. Use both
+  locations when the target's schema rejects the field, including witness planning (#3432).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
+
+- **A project check can fail to configure before it ever inspects C++.** Place a bad
+  rule ID on the manifest key and a bad level on the value. Retain the catalog's
+  reason when a rule cannot be enabled. Compare the same report in inspection and
+  the selected planning trace. [#3443](https://github.com/yrashk/ycxx/issues/3443)
+
+- **A type conflict needs the earlier declaration that supplied its type.** A first
+  declaration can omit an array's bound. Locate the earlier declaration that has
+  the bound being compared and test both spans across an include.
+  [#3446](https://github.com/yrashk/ycxx/issues/3446)
 
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
@@ -3864,6 +3888,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: name the selected alternative and both obligations. Test throwing construction,
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
+
+- **Template template argument checking already knows which inner argument failed.** Keep
+  that evidence when reporting a committed rejection. The number of declared parameters alone
+  cannot establish a mismatch because template defaults and packs can accept a different arity.
+  - Learned on #3232.
 
 - **A floating literal's type and value come from its spelling and target (#2701).** Keep
   lexer and target-specific sema warnings on their current paths. Name the actual literal type

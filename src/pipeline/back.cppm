@@ -4204,7 +4204,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const std::string_view entry = e.special == Special::constructor ? (inheriting ? "CI1" : "C1") :
                                    e.special == Special::destructor ? "D1" :
                                    e.special == Special::base_object_destructor ? "D2" :
-                                   e.special == Special::base_object_constructor ? "C2" :
+                                   e.special == Special::base_object_constructor ? (inheriting ? "CI2" : "C2") :
                                    e.special == Special::deleting_destructor ? "D0" : std::string_view(e.name);
     auto name = encode_symbol(e, entry);
     if (!name) {

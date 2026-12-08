@@ -1193,6 +1193,12 @@ int main() { return device::poll() + use_permit(false); }
                     'coverageNote': 'Requires a source review.',
                     'check': {'kind': 'unavailable', 'reason': 'manual-review'},
                 },
+                {
+                    'id': 'unsupported-rule',
+                    'title': 'Check remote calls',
+                    'coverageNote': 'Requires interprocedural analysis.',
+                    'check': {'kind': 'unavailable', 'reason': 'unsupported'},
+                },
             ],
         }
 
@@ -1215,6 +1221,67 @@ cpp.executable "app" {{
         def build(label, succeeds=True):
             report, _ = traced_build(ycxx, scope, env, label, succeeds=succeeds)
             return '\n'.join(report['diagnostics'])
+
+        def check_configuration(label, written, cause, help_text, catalog_reason=None):
+            line, source = next((line, source) for line, source in enumerate(manifest.read_text().splitlines(), 1)
+                                if written in source)
+            column = source.index(written) + 1
+            summary, events = traced_build(ycxx, scope, env, label, succeeds=False)
+            [report] = summary['diagnostics']
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan' and event.get('error_here')]
+            assert plan['outcome'] == 'failed' and plan['errors'] == report, plan
+            assert plan['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                    'end_line': line, 'end_column': column + len(written)}, plan
+            assert report.startswith(f'build.ycxx:{line}:{column}: error: {cause}\n'), report
+            assert f'help: {help_text}\n' in report and '#run-source-checks-and-policies' in report, report
+            if catalog_reason:
+                token = f'"{catalog_reason}"'
+                row, excerpt = next((row, text) for row, text in enumerate(catalog.read_text().splitlines(), 1)
+                                    if f'"reason": {token}' in text)
+                start = excerpt.index(token)
+                note_caret = '^' + '~' * (len(token) - 1)
+                note = (f"checks.json:{row}:{start + 1}: note: the catalog marks this rule '{catalog_reason}'\n"
+                        f'  {row} | {excerpt}\n'
+                        f'  {" " * len(str(row))} | {" " * start}{note_caret}\n')
+                assert note in report, report
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, stdout, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not stdout, (status, stdout, styled)
+            caret = b'^' + b'~' * (len(written) - 1)
+            assert b'\x1b[1;31merror\x1b[0m' in styled and b'\x1b[1;31m' + caret + b'\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' in styled, styled
+            assert ('\n'.join(plain_lines(styled.decode().splitlines())) + '\n').startswith(report), styled
+            if catalog_reason:
+                assert b'\x1b[1;36mnote\x1b[0m' in styled, styled
+                assert b'\x1b[1;36m' + note_caret.encode() + b'\x1b[0m' in styled, styled
+
+            return report
+
+        def check_selected_configuration(cause, help_text, report):
+            view = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(39, 325),
+                       command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                text = ' '.join(' '.join(plain_lines(pane)).split())
+                return (' '.join(report.split()) in text
+                        and any('\x1b[1;31m' in row and cause in row for row in pane)
+                        and any('\x1b[1;36m' in row and 'manual-review' in row for row in pane)
+                        and any('\x1b[1;32m' in row and help_text in row for row in pane))
+
+            try:
+                assert view.read_until(lambda out: any('ProjectPlan(app)' in row and cause in row
+                                                       for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                status, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
         executable = scope / '.ycxx/out/app'
         spent = "affine resource 'p' may already have been consumed"
@@ -1260,11 +1327,41 @@ cpp.executable "app" {{
             callee['callee'] = 'device::poll'
             catalog.write_text(json.dumps(catalog_data))
             assert poll in build('resident build rereads changed catalog', succeeds=False)
+            before_configuration_errors = executable.read_bytes()
 
-            configure('warning', 'off', rule='missing')
-            assert "unknown check rule 'project/missing'" in build('unknown rule', succeeds=False)
+            configure('warning', 'off', rule='pol-in-loop')
+            check_configuration('misspelled check rule', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'", "did you mean 'project/poll-in-loop'?")
+            manifest.write_text(manifest.read_text().replace('    check_catalogs = ["checks.json"]\n', ''))
+            check_configuration('unloaded check catalog', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'",
+                                "load a catalog that declares this rule through 'check_catalogs'")
+
+            configure('warnng', 'off')
+            level_help = "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication"
+            check_configuration('invalid source check level', '"warnng"', "unknown check level 'warnng'", level_help)
+            manifest.write_text(manifest.read_text().replace('"warnng"', '[]'))
+            check_configuration('non-string source check level', '[]', 'the check level must be a string', level_help)
+            configure('off', 'errror')
+            check_configuration('invalid policy level', '"errror"', "unknown policy level 'errror'", level_help)
+            manifest.write_text(manifest.read_text().replace('"errror"', '[]'))
+            check_configuration('non-string policy level', '[]', 'the policy level must be a string', level_help)
+
+            catalog.write_text(json.dumps(catalog_data, indent=2) + '\n')
             configure('error', 'off', rule='manual-rule')
-            assert "check rule 'project/manual-rule' is unavailable" in build('manual rule', succeeds=False)
+            manual_cause = "check rule 'project/manual-rule' requires manual review"
+            manual_help = "review this rule manually and set its level to 'off'"
+            manual = check_configuration('manual rule', '"project/manual-rule"', manual_cause, manual_help,
+                                         catalog_reason='manual-review')
+            check_selected_configuration(manual_cause, manual_help, manual)
+            configure('error', 'off', rule='unsupported-rule')
+            check_configuration('unsupported rule', '"project/unsupported-rule"',
+                                "check rule 'project/unsupported-rule' has no supported query",
+                                "set this rule to 'off' or choose a supported check", catalog_reason='unsupported')
+            assert executable.read_bytes() == before_configuration_errors
+            configure('off', 'off', rule='manual-rule')
+            assert not build('leave the manual rule disabled')
+            check_program(executable, 0)
             configure('error', 'off')
             callee['callee'] = 42
             malformed = json.dumps(catalog_data, indent=2) + '\n'
