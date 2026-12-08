@@ -222,6 +222,7 @@ export enum class Form : std::uint16_t {
   TBNZ [[=f(0x37000000, Size::fixed, {U(rd), I(tbit), L(rel14)})]],
   BL [[=f(0x94000000, Size::fixed, {S()}, Reloc::branch26)]],
   BLR [[=f(0xD63F0000, Size::fixed, {U(rn)})]],
+  BR [[=branch(f(0xD61F0000, Size::fixed, {U(rn)}))]],
   RET [[=branch(f(0xD65F03C0, Size::fixed, {}))]],
   BRK [[=branch(f(0xD4200000, Size::fixed, {I(imm16)}))]],
 
@@ -232,7 +233,9 @@ export enum class Form : std::uint16_t {
   ADDfi [[=pseudo({D(), F(), I(none)})]],            // the address of a frame object plus an offset
   LDRfi [[=pseudo({D(), F(), I(none)})]],            // a load from a frame object plus an offset
   STRfi [[=pseudo({U(none), F(), I(none)})]],        // a store to it
+  ZEROp [[=pseudo({U(none), I(none), I(none)})]],    // address, byte count, store alignment
   RETp [[=branch(pseudo({}))]],                      // the epilogue and RET
+  TAILp [[=branch(pseudo({}))]],                     // the epilogue and BR x17: a tail call
 };
 
 export constexpr std::size_t form_count = std::meta::enumerators_of(^^Form).size();

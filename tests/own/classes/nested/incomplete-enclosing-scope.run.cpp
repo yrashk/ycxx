@@ -1,3 +1,5 @@
+// CHECKS: item-record-2 item-qualified item-unqualified
+#include "../../coverage-checks.h"
 // #1216 [class.nest]/1, [basic.scope.class]/1, [basic.lookup.unqual]/2–4,
 // [class.member.lookup]/3–6, [class.mem.general]/10–11, [expr.prim.id.general]/2,4.
 namespace model {
@@ -19,7 +21,19 @@ int Outer::tag() { return 17; }
 
 static_assert(sizeof(model::Outer::Inner::record) == 3);
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
     const model::Outer::Inner item{{1, 2, 3}};
-    return item.record[2] == 3 && item.qualified() == 17 && item.unqualified() == 17 ? 0 : 1;
+    checks.check("item-record-2", bool(item.record[2] == 3));
+    checks.check("item-qualified", bool(item.qualified() == 17));
+    checks.check("item-unqualified", bool(item.unqualified() == 17));
+    return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

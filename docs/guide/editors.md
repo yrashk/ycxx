@@ -29,10 +29,23 @@ Linux or AArch64 Linux. YCXX:
 
 - checks registered resource policies across branches and loops
 - ends shared borrows after their last reachable use
-- verifies declared effect bounds and usage grades across direct calls in checked sources and
+- verifies declared effects and per-call limits across direct calls in checked sources and
   explicit objects
+- shows the earlier use of a consumed resource and explains per-call effect limits, with the
+  contract and contributing calls where available. If a called function supplies no finite limit,
+  the diagnostic points to that declaration too.
+
+A checked call requires a declared effect contract on the function it calls. The caller must
+permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
+call and points to the contracts that establish the obligation. When the call goes through a
+scoped handler, it also points to the argument that selected the handler's implementation.
 
 Applications can compose typed C++ declarations and reflection annotations.
+
+For a checked link, compile each explicit object with `-fcheck-policies` as well.
+If verification fails, the diagnostic names the object with missing or invalid evidence,
+or identifies the requiring object and the provider whose contract differs. Use the reported
+link mode when deciding whether to rebuild the objects or use a different link invocation.
 
 The standalone C++20 package provides these for GCC and Clang builds:
 
@@ -40,5 +53,9 @@ The standalone C++20 package provides these for GCC and Clang builds:
 - scoped capability tokens
 - effect budgets
 - scoped handlers
+
+YCXX shows the values used by a failed capability constraint next to its source expression.
+`Required = 0` means the request is empty. When the report shows both `Granted` and `Required`,
+each requested bit must also appear in the granted mask.
 
 See the [YCXX Policies package](../../packages/ycxx-policies/README.md).

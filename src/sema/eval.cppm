@@ -4,7 +4,7 @@
 // expression. Callees' bodies and namespace-scope variables come through `Questions`.
 //
 // The thunk imports the enclosing function's locals usable in constant expressions with their
-// known values. Supported by-value record parameters and direct named automatic receivers can
+// known values. Supported by-value record parameters and named automatic receivers can
 // also supply an object identity while their contents remain unavailable to constant evaluation.
 export module ycxx.sema:eval;
 
@@ -222,6 +222,11 @@ public:
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
+  // Evaluate the synthesized statements in the same frame as their result. A local iterator
+  // may point into that frame even when the result is an exportable value.
+  Evaluated evaluate_after(Ex e, std::span<const Ex> statements, bool reference_initializer = false) {
+    return evaluate(e, reference_initializer, {}, nullptr, EntityId::none, false, statements);
+  }
   Evaluated evaluate_immediate(Ex e) {
     return evaluate(e, false, {}, nullptr, EntityId::none, /*record_failure_location=*/true);
   }
@@ -314,10 +319,11 @@ private:
   // ([expr.const]). The result for a reference initializer is a pointer to the bound object.
   Evaluated evaluate(Ex e, bool reference_initializer,
                      irgen::FunctionInput::InitializedFields initialized_fields = {}, ByteEvaluation* bytes = nullptr,
-                     EntityId constant_destructor = EntityId::none, bool record_failure_location = false) {
+                     EntityId constant_destructor = EntityId::none, bool record_failure_location = false,
+                     std::span<const Ex> statements = {}) {
     if (!e.ok()) return {};
     if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
-    if (!reference_initializer)
+    if (!reference_initializer && statements.empty())
       if (auto value = tag_initializer_constant(e)) return {*value, 0, true};
     if (reference_initializer) {
       if (!e.glvalue()) return {};
@@ -336,28 +342,58 @@ private:
         return {lit->value, 0, true};
       return {};
     }
-    NodeId object_pointer = NodeId::none;
-    bool virtual_receiver = false;
-    if (const auto member = s_->as<ast::MemberCall>(e)) object_pointer = member->object.id;
-    if (const auto call = s_->as<ast::ImmediateVirtualCall>(e)) {
-      object_pointer = call->object.id;
-      virtual_receiver = true;
-    }
-    if (const auto call = s_->as<ast::VirtualMemberCall>(e);
-        call && in.seqs.at(call->selection, 0).function != EntityId::none) {
-      object_pointer = call->object.id;
-      virtual_receiver = true;
-    }
-    const auto receiver = direct_local_receiver(object_pointer);
     ast::Child root = s_->builder().commit(ast::Child{e.id, 0});
+    const ast::Red expression(in.ast, root.id, e.begin);
+    NodeId virtual_object = NodeId::none;
+    if (expression.is<ast::ImmediateVirtualCall>())
+      virtual_object = expression.get<ast::ImmediateVirtualCall>().object.id;
+    if (expression.is<ast::VirtualMemberCall>()) {
+      const auto call = expression.get<ast::VirtualMemberCall>();
+      if (in.seqs.at(call.selection, 0).function != EntityId::none) virtual_object = call.object.id;
+    }
+    const auto virtual_receiver = direct_local_receiver(in.ast, virtual_object);
     if (reference_initializer && irgen::materializes_temporary(in.ast, root.id))
       return {std::nullopt, reason_arg({interp::Reason::local_address, 0, {}})};
     NodeId ret = in.intern(ast::Return{root}, e.width());
+    NodeId body_root = ret;
+    u32 body_offset = 0;
+    if (!statements.empty()) {
+      body_offset = e.begin;
+      u32 body_end = e.end;
+      for (const Ex& statement : statements) {
+        body_offset = std::min(body_offset, statement.begin);
+        body_end = std::max(body_end, statement.end);
+      }
+      std::vector<ast::Child> body;
+      for (const Ex& statement : statements) body.push_back(Sema::at(statement, body_offset));
+      const Ex return_value = s_->node(ast::Return{Sema::at(e, e.begin)}, e.begin, e.end);
+      body.push_back(Sema::at(return_value, body_offset));
+      const Ex compound = s_->node(ast::Compound{s_->builder().list(body)}, body_offset, body_end);
+      body_root = s_->builder().commit(Sema::at(compound, body_offset)).id;
+    }
     std::vector<ast::LocalRec> locals(s_->locals().begin(), s_->locals().end());
     auto local_values = s_->local_values();
     std::vector<std::optional<ConstId>> filtered_values;
     std::vector<u32> opaque_record_locals;
     std::vector<u32> discardable_reference_parameters;
+    // An object of unknown value is imported only for a local the expression names, a lambda's
+    // capture included ([expr.const]). A class template's member function can have parameters of
+    // the current instantiation, which has no object to import while the template is defined
+    // ([temp.dep.type]); `if constexpr (true)` there names none of them (#2564).
+    std::vector<bool> named(locals.size());
+    std::vector<bool> member_receivers(locals.size());
+    const auto mark_named = [&](this const auto& self, const ast::Red& node) -> void {
+      if (node.is<ast::LocalRef>())
+        if (const u32 local = node.get<ast::LocalRef>().local; local < named.size()) named[local] = true;
+      if (s_->in_function_body && node.is<ast::MemberCall>()) {
+        if (const auto local = direct_local_receiver(in.ast, node.get<ast::MemberCall>().object.id);
+            local && *local < member_receivers.size())
+          member_receivers[*local] = true;
+      }
+      node.for_each_child(self);
+    };
+    if (statements.empty()) mark_named(expression);
+    else mark_named(ast::Red(in.ast, body_root, body_offset));
     for (std::size_t i = 0; i < locals.size(); ++i) {
       auto& l = locals[i];
       const bool parameter = (l.flags & local_flag::parameter) &&
@@ -369,12 +405,12 @@ private:
             filtered_values[i].reset();
           }
         } else if (s_->in_function_body) {
-          const bool named_receiver = receiver == i && l.entity == EntityId::none && l.name != s_->no_name() &&
+          const bool named_receiver = (virtual_receiver == i || member_receivers[i]) &&
+                                      l.entity == EntityId::none && l.name != s_->no_name() &&
                                       !(l.flags & ast::local_flag::structured_binding) &&
                                       s_->as<ast::LocalVar>({l.decl}).has_value();
-          if ((parameter || named_receiver) &&
-              (importable_local_record(l.type, std::nullopt) ||
-               (virtual_receiver && receiver == i && opaque_dynamic_record(l.type))))
+          if ((parameter || named_receiver) && named[i] &&
+              (importable_local_record(l.type, std::nullopt) || (virtual_receiver == i && opaque_dynamic_record(l.type))))
             opaque_record_locals.push_back(static_cast<u32>(i));
         }
       } else if (parameter && s_->in_function_or_lambda_body() && l.name != s_->no_name() &&
@@ -382,7 +418,7 @@ private:
         discardable_reference_parameters.push_back(static_cast<u32>(i));
         // The reference binds an unspecified object whose dynamic type is constexpr-unknown
         // ([expr.const]): its address and non-virtual member functions can be used, not its value.
-        if (evaluation_record_layout(s_->types().referee(l.type)))
+        if (named[i] && evaluation_record_layout(s_->types().referee(l.type)))
           opaque_record_locals.push_back(static_cast<u32>(i));
       }
       l.decl = NodeId::none;  // drafts of the enclosing frame
@@ -398,10 +434,10 @@ private:
     thunk.params = in.intern_seq(std::span<const ast::ParamSema>{});
     thunk.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
     irgen::FunctionInput input{EntityId::none, thunk,
-                               ast::BodySema{ret, in.intern_seq(std::span<const ast::LocalRec>(locals)),
+                               ast::BodySema{body_root, in.intern_seq(std::span<const ast::LocalRec>(locals)),
                                              in.intern_seq(std::span<const ast::ExpansionRec>{}), in.intern_seq(std::span<const u32>{}),
                                              ast::QualType{}, 0, in.intern_seq(std::span<const ast::ClosureDef>{})},
-                               s_->item(), 0, true, local_values};
+                               s_->item(), body_offset, true, local_values};
     input.initialized_fields = initialized_fields;
     input.opaque_record_locals = opaque_record_locals;
     input.discardable_reference_parameters = discardable_reference_parameters;
@@ -639,7 +675,7 @@ private:
       return s_->ins().intern_value(ast::VMemberPtr{Types::unqualified(types.canonical(t))});
     if (types.is_enum(t)) return values.integer(s_->underlying_of(t), 0);
     if (types.is_integral(t) || types.is_bit_int(t)) return values.integer(Types::unqualified(t), 0);
-    if (types.is_standard_floating(t))
+    if (types.is_value_floating(t))
       return ast::float_value(s_->ins(), s_->world().target, Types::unqualified(t), ast::Bits128{});
     return std::nullopt;
   }
@@ -651,18 +687,16 @@ private:
     if (!types.is_class(type) || Types::is_volatile(type)) return std::nullopt;
     const EntityId entity = types.class_of(type);
     const ClassRec* record = s_->class_rec(entity);
-    // An aggregate, a closure type, whose captures its lambda-expression initializes
-    // ([expr.prim.lambda.capture]/15), or a class a constructor initializes ([class.ctor]): its
-    // fields are its value whatever their access.
-    const bool aggregate = record && s_->is_aggregate(type) &&
-        std::ranges::all_of(record->bases, [](const BaseRec& b) { return b.access == ast::Access::public_; }) &&
-        std::ranges::all_of(record->fields, [&](const FieldRec& f) { return record->access_of(f.entity) == ast::Access::public_; });
+    // An aggregate, a class with no user-declared constructor, whose implicit default
+    // constructor runs its default member initializers ([class.default.ctor]/4), a closure type,
+    // whose captures its lambda-expression initializes ([expr.prim.lambda.capture]/15), or a class
+    // a constructor initializes ([class.ctor]): its fields are its value whatever their access, as
+    // in `std::formatter`'s private state (#2530). Only a polymorphic class has more.
+    const bool aggregate = s_->is_aggregate(type);
     // An unnamed union with a nontrivially destructible variant has a deleted destructor: only an
     // enclosing class, which manages the variant's lifetime itself, holds one (#2135).
     const bool unnamed_union = record && record->union_ && s_->ins().names.spelling(s_->world().entities.rec(entity).name).empty();
-    const bool has_ctors =
-        record && (record->user_ctors || record->implicit_default_ctor != EntityId::none || !record->default_deleted);
-    if (!record || (!aggregate && !record->closure && (!has_ctors || record->polymorphic)) ||
+    if (!record || record->polymorphic ||
         (record->union_ && !aggregate) || record->dynamic || record->vbase_layout ||
         std::ranges::any_of(record->bases, &BaseRec::virtual_) || record->unapplied_layout ||
         q_->class_layout_uncertain(entity) ||
@@ -693,8 +727,7 @@ private:
       const FieldRec& field = record->fields[i];
       const bool unsupported_bitfield =
           field.bit_width && (record->union_ || field.entity == EntityId::none || field.bit_width > 64);
-      if ((aggregate && record->access_of(field.entity) != ast::Access::public_) || unsupported_bitfield ||
-          field.no_unique_address || !constant_record_field(field.type))
+      if (unsupported_bitfield || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
@@ -782,13 +815,13 @@ private:
 
   // An ordinary dot call passes the address of its receiver. Import only that named
   // local, without evaluating its declaration or allocating slots for unrelated locals.
-  std::optional<u32> direct_local_receiver(NodeId object_pointer) {
-    if (object_pointer == NodeId::none) return std::nullopt;
-    const auto pointer = s_->as<ast::Unary>({object_pointer});
-    if (!pointer || pointer->op != ast::UnaryOp::address_of) return std::nullopt;
-    Ex object{pointer->operand.id};
-    while (const auto paren = s_->as<ast::Paren>(object)) object.id = paren->operand.id;
-    if (const auto local = s_->as<ast::LocalRef>(object)) return local->local;
+  static std::optional<u32> direct_local_receiver(const ast::Ast& tree, NodeId object_pointer) {
+    if (!tree.is<ast::Unary>(object_pointer)) return std::nullopt;
+    const auto pointer = tree.get<ast::Unary>(object_pointer);
+    if (pointer.op != ast::UnaryOp::address_of) return std::nullopt;
+    NodeId object = pointer.operand.id;
+    while (tree.is<ast::Paren>(object)) object = tree.get<ast::Paren>(object).operand.id;
+    if (tree.is<ast::LocalRef>(object)) return tree.get<ast::LocalRef>(object).local;
     return std::nullopt;
   }
 

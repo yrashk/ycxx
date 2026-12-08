@@ -1,8 +1,10 @@
 """The draft metric requires actual results for the whole pinned inventory."""
 import json
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import draft_results
 
@@ -41,8 +43,9 @@ class DraftResults(unittest.TestCase):
 
     def test_complete_shards_use_observed_verdicts(self):
         codes = ('PASS', 'XPASS', 'FAIL', 'XFAIL', 'UNSUPPORTED')
-        a = self.report('a.json', zip(self.tests[:2], codes[:2]))
-        b = self.report('b.json', zip(self.tests[2:], codes[2:]))
+        version = f'/build/bin/ycxx: ycxx 0.0.1 (git {self.revision[:11]}, 2026-12-05)'
+        a = self.report('a.json', zip(self.tests[:2], codes[:2]), ycxx=version)
+        b = self.report('b.json', zip(self.tests[2:], codes[2:]), ycxx=version)
         path = self.repo / 'snapshot.json'
         path.write_text(json.dumps(self.collect(a, b)))
         counts, meta = draft_results.load(self.repo, path, self.host)
@@ -69,6 +72,38 @@ class DraftResults(unittest.TestCase):
         self.assertEqual(len(meta['example_results']), 6)
         self.assertTrue(all(e['outcome'] is None for e in meta['example_results']))
 
+    def test_verified_feature_cases_supply_draft_outcomes(self):
+        cases = {self.tests[0]: 'PASS', self.tests[2]: 'XFAIL', 'own/sample.run.cpp': 'PASS'}
+        counts, meta = draft_results.site_results(self.repo, None, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (1, 2)})
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['outcomes'], {'PASS': 1, 'XFAIL': 1})
+        self.assertEqual(meta['unmeasured'], 3)
+        self.assertEqual(meta['skipped'], 1)
+        self.assertEqual([e['outcome'] for e in meta['example_results']],
+                         ['PASS', None, 'XFAIL', None, None, None])
+
+    def test_matching_archive_precedes_feature_cases(self):
+        cases = {self.tests[0]: 'PASS'}
+        archive = self.repo / 'snapshot.json'
+        report = self.report('complete.json', zip(self.tests, ['XFAIL'] * 4 + ['UNSUPPORTED']))
+        snapshot = self.collect(report)
+        archive.write_text(json.dumps(snapshot))
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (0, 5)})
+        self.assertEqual(meta['outcomes'], {'XFAIL': 4, 'UNSUPPORTED': 1})
+        self.assertEqual(meta['unmeasured'], 0)
+
+        older = '2' * 40
+        archive.write_text(json.dumps(snapshot | {'revision': older}))
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, cases, self.revision)
+        self.assertEqual(counts, {'basic': (1, 1)})
+        self.assertEqual(meta['revision'], self.revision)
+        self.assertEqual(meta['unmeasured'], 4)
+        counts, meta = draft_results.site_results(self.repo, archive, self.host, None, self.revision)
+        self.assertEqual(counts, {'basic': (0, 5)})
+        self.assertEqual(meta['revision'], older)
+
     def test_discoverable_test_requires_manifest_row(self):
         self.auxiliary.rename(self.auxiliary.with_name('unlisted.run.cpp'))
         with self.assertRaisesRegex(ValueError, 'generated draft tests do not match'):
@@ -93,6 +128,92 @@ class DraftResults(unittest.TestCase):
         for code in ('TIMEOUT', 'UNRESOLVED'):
             with self.subTest(code=code), self.assertRaisesRegex(ValueError, 'no conformance verdict'):
                 self.collect(self.report('no-verdict.json', [*outcomes[:-1], (self.tests[-1], code)]))
+
+    def test_build_revision_must_match_in_each_shard(self):
+        first = self.report('first.json', [(self.tests[0], 'PASS')])
+        outcomes = [(test, 'PASS') for test in self.tests[1:]]
+        for revision, problem in (('2' * 9, 'compiler revision .* does not match'),
+                                  (self.revision[:9] + '-dirty', 'compiler was built from a dirty checkout')):
+            version = f'/build/bin/ycxx: ycxx 0.0.1 (git {revision}, 2026-12-05)'
+            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, problem):
+                self.collect(first, self.report('last.json', outcomes, ycxx=version))
+
+    def test_a_release_build_can_omit_its_revision(self):
+        outcomes = {test: 'PASS' for test in self.tests}
+        report = self.report('release.json', outcomes.items(), ycxx='/bin/ycxx: ycxx 0.0.1')
+        self.assertEqual(self.collect(report)['results'], outcomes)
+
+
+
+class FeatureMeasurements(unittest.TestCase):
+    def test_case_listing_includes_unattributed_and_blocked_observations(self):
+        listing = runpy.run_path(str(Path(__file__).with_name('feature-map')))['case_listing']
+        case_type = listing.__globals__['CoverageCase']
+        discover = listing.__globals__['discover']
+        runnable = discover.Test('own/group.run.cpp', Path('group.run.cpp'), 'own', 'run', {'CHECKS': ['first second']})
+        blocked = discover.Test('own/blocked.run.cpp', Path('blocked.run.cpp'), 'own', 'run', {'CHECKS': ['unreached']})
+        first, second, whole = case_type(runnable, 'first'), case_type(runnable, 'second'), case_type(blocked)
+        plan = {case.id: (case, expected) for case, expected in ((first, 'PASS'), (second, 'PASS'), (whole, 'XFAIL'))}
+        report = {'cases': {key: expected for key, (_, expected) in plan.items()},
+                  'collapsed_checks': {whole.id: {'unreached': 'NOTRUN'}}}
+        with patch.dict(listing.__globals__, {'measurement_plan': lambda features, host: plan}):
+            rows = {row['id']: row for row in listing([], 'linux-x86_64', {'sample': [(first, 'PASS')]}, {},
+                                                     {'example_results': []}, report)}
+        self.assertEqual(rows[first.id]['features'], ['sample'])
+        self.assertEqual(rows[second.id]['features'], [])
+        self.assertEqual(rows[second.id]['outcome'], 'PASS')
+        self.assertEqual(rows[whole.id]['checks'], {'unreached': 'NOTRUN'})
+
+    def test_suite_reports_preserve_named_checks_and_require_complete_shards(self):
+        collect = runpy.run_path(str(Path(__file__).with_name('feature-map')))['reported_programs']
+        revision = '1' * 40
+        host = 'darwin-arm64'
+        version = f'ycxx 0.0.1 (git {revision[:9]}, 2026-12-05)'
+        grouped = 'own/group.run.cpp'
+        draft = 'draft/basic/basic-1.accept.cpp'
+        done = {'common': 'PASS', 'incomplete': 'XFAIL'}
+        record = {'name': grouped, 'code': 'PASS', 'output': 'group transcript', 'checks': done}
+        other = {'name': draft, 'code': 'PASS', 'output': ''}
+        plan = {grouped: None, draft: None}
+        meta = {'compiler under test': 'ycxx', 'target host': host, 'revision': revision, 'dirty': False,
+                'ycxx': f'/build/ycxx: {version}; features: run'}
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ('first.json', 'second.json'))
+            first.write_text(json.dumps({'meta': meta, 'tests': [record]}))
+            second.write_text(json.dumps({'meta': meta, 'tests': [other]}))
+            self.assertEqual(collect([first, second], host, revision, plan),
+                             (version, {grouped: ('PASS', 'group transcript', done),
+                                        draft: ('PASS', '', {})}))
+            with self.assertRaisesRegex(ValueError, 'omit 1 programs'):
+                collect([first], host, revision, plan)
+            with self.assertRaisesRegex(ValueError, 'duplicate outcome'):
+                collect([first, first, second], host, revision, plan)
+            second.write_text(json.dumps({'meta': meta | {'dirty': True}, 'tests': [other]}))
+            with self.assertRaisesRegex(ValueError, 'expected a clean ycxx run'):
+                collect([first, second], host, revision, plan)
+
+    def test_compiler_revision_must_match_even_when_all_verdicts_match(self):
+        read = runpy.run_path(str(Path(__file__).with_name('feature-map')))['read_measurements']
+        revision = '1' * 40
+        host = 'linux-x86_64'
+        test_id = 'draft/basic/basic-1.accept.cpp'
+        outcomes = {test_id: 'PASS'}
+        report = {'commit': revision, 'host': host, 'plan': 'plan digest', 'cases': outcomes}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(read.__globals__, {
+                'git_head': lambda _: revision, 'plan_digest': lambda _: report['plan'],
+                'measurement_plan': lambda features, target: {test_id: (None, 'PASS')},
+        }):
+            path = Path(directory) / 'measurement.json'
+            for compiler in ({}, {'compiler': 'ycxx 0.0.1'},
+                             {'compiler': f'ycxx 0.0.1 (git {revision[:9]}, 2026-12-05)'}):
+                with self.subTest(compiler=compiler):
+                    path.write_text(json.dumps(report | compiler))
+                    self.assertEqual(read(path, [], host), outcomes)
+            for build, reason in (('2' * 9, 'compiler revision .* does not match'),
+                                  (revision[:9] + '-dirty', 'compiler was built from a dirty checkout')):
+                with self.subTest(build=build), self.assertRaisesRegex(ValueError, reason):
+                    path.write_text(json.dumps(report | {'compiler': f'ycxx 0.0.1 (git {build}, 2026-12-05)'}))
+                    read(path, [], host)
 
 
 if __name__ == '__main__':

@@ -1,3 +1,4 @@
+// STDOUT-CHECKS: virtual-argument virtual-result wide-result virtual-destruction
 // #1877, #1822 [expr.call]/7, [stmt.return], [class.virtual], Itanium C++ ABI §3.1.2.3, §3.1.3:
 // virtual calls whose result or arguments are classes, through a primary table (B) and a
 // secondary one (B in C and D), so through this-adjusting entries that forward the result

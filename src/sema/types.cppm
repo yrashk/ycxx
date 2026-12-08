@@ -43,11 +43,12 @@ inline Builtin promoted(const ast::Target& target, Builtin b, u8 bit_width = 0) 
 inline Builtin common_integer(const ast::Target& target, Builtin a, Builtin b) { return *ast::usual_arithmetic(target, a, b); }
 
 constexpr std::string_view spelling(Builtin b) {
-  constexpr std::array<std::string_view, 23> names{
+  constexpr std::array<std::string_view, 28> names{
       "void", "std::nullptr_t", "bool", "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t",
       "char32_t", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", "long long",
-      "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double"};
-  static_assert(names.size() == std::to_underlying(Builtin::long_double) + 1);
+      "unsigned long long", "__int128", "unsigned __int128", "float", "double", "long double",
+      "_Float16", "_Float32", "_Float64", "_Float128", "__bf16"};
+  static_assert(names.size() == std::to_underlying(Builtin::bfloat16) + 1);
   auto i = std::to_underlying(b);
   return i < names.size() ? names[i] : "<builtin>";
 }
@@ -73,6 +74,7 @@ struct TypeRec {
   Cv fn_cv = Cv::none;               // a member function type's cv-qualifier-seq
   ast::RefQual fn_ref = ast::RefQual::none;
   bool fn_noexcept = false;
+  ConstId fn_noexcept_parameter = ConstId::none;
   bool rvalue_ref = false;           // a reference's kind; `inner` is what it refers to
   ConstId bound_value = ConstId::none;  // an array's bound or a pack index, possibly dependent
   ConstId written_index = ConstId::none;  // an index whose written expression affects type identity
@@ -124,9 +126,10 @@ public:
   }
   // The parameters are adjusted by #33's `function_type` ([dcl.fct]).
   QualType function(QualType ret, std::span<const QualType> params, bool variadic, LangLinkage linkage,
-                    Cv cv = Cv::none, ast::RefQual ref = ast::RefQual::none, bool nonthrowing = false) {
-    return ast::function_type(*ins_, ret, params,
-                              {.variadic = variadic, .cv = cv, .ref = ref, .noexcept_ = nonthrowing, .linkage = linkage});
+                    Cv cv = Cv::none, ast::RefQual ref = ast::RefQual::none, bool nonthrowing = false,
+                    ConstId noexcept_parameter = ConstId::none) {
+    return ast::function_type(*ins_, ret, params, {.variadic = variadic, .cv = cv, .ref = ref, .noexcept_ = nonthrowing,
+                                                 .linkage = linkage, .noexcept_parameter = noexcept_parameter});
   }
   QualType class_type(EntityId c) { return ins_->intern_type(ast::TClass{c}); }
   QualType enum_type(EntityId e) { return ins_->intern_type(ast::TEnum{e}); }
@@ -136,7 +139,9 @@ public:
   bool function_pointer_conversion(QualType from, QualType to) {
     from = canonical(from);
     to = canonical(to);
-    if (!is_function(from) || !is_function(to) || !rec(from).fn_noexcept || rec(to).fn_noexcept) return false;
+    if (!is_function(from) || !is_function(to) || !rec(from).fn_noexcept) return false;
+    const auto target_type = rec(to);
+    if (target_type.fn_noexcept || target_type.fn_noexcept_parameter != ConstId::none) return false;
     auto source = ins_->types.get<ast::TFunction>(from);
     const auto target = ins_->types.get<ast::TFunction>(to);
     source.noexcept_ = target.noexcept_;
@@ -212,14 +217,14 @@ public:
   QualType deferred_alias(EntityId alias, std::span<const ast::TemplateArg> args, QualType result, bool type_default) {
     return ins_->intern_type(ast::TDeferredAlias{alias, ins_->intern_seq(args), canonical(result), type_default});
   }
-  // A floating-point type ([basic.fundamental]); `float`, `double` and `long double` have values.
+  // Any floating-point type in the target type model ([basic.fundamental]).
   bool is_floating(QualType q) const {
     auto b = builtin_of(q);
     return b && ast::is_floating(*b);
   }
-  bool is_standard_floating(QualType q) const {
+  bool is_value_floating(QualType q) const {
     auto b = builtin_of(q);
-    return b && ast::is_standard_floating(*b);
+    return b && ast::is_value_floating(*b);
   }
 
   TypeRec rec(QualType q) const {
@@ -262,6 +267,7 @@ public:
       r.fn_ref = f.ref;
       r.fn_noexcept = f.noexcept_ != ConstId::none && ins_->values.is<ast::VInt>(f.noexcept_) &&
                       ast::int_bits(*ins_, f.noexcept_).lo != 0;
+      if (ins_->values.is<ast::VDepParam>(f.noexcept_)) r.fn_noexcept_parameter = f.noexcept_;
     } else if (t.is<ast::TClass>(c)) {
       r.kind = TypeKind::class_;
       r.entity = t.get<ast::TClass>(c).entity;
@@ -353,7 +359,8 @@ public:
     case TypeKind::reference: return is_dependent(r.inner);
     case TypeKind::member_pointer: return is_dependent(r.member_owner) || is_dependent(r.inner);
     case TypeKind::function:
-      return is_dependent(r.inner) || std::ranges::any_of(r.params, [&](QualType p) { return is_dependent(p); });
+      return r.fn_noexcept_parameter != ConstId::none || is_dependent(r.inner) ||
+             std::ranges::any_of(r.params, [&](QualType p) { return is_dependent(p); });
     case TypeKind::class_: return class_dependent && class_dependent(r.entity);
     default: return false;
     }
@@ -382,12 +389,10 @@ public:
   std::optional<Builtin> builtin_of(QualType q) const { return ast::builtin_of(*ins_, q); }
   bool is_void(QualType q) const { return ast::is_void(*ins_, q); }
   bool is_integral(QualType q) const { return builtin_of(q) && ast::is_integral(*builtin_of(q)); }
-  // [basic.fundamental]: the integral and floating-point types. An extended floating-point type
-  // ([basic.extended.fp]) has no values yet (#336), so it is not arithmetic here and its uses are
-  // diagnosed.
+  // [basic.fundamental]: integral types and the floating-point types with language-level values.
   bool is_arithmetic(QualType q) const {
     auto b = builtin_of(q);
-    return b && (ast::is_integral(*b) || ast::is_standard_floating(*b));
+    return b && (ast::is_integral(*b) || ast::is_value_floating(*b));
   }
   bool is_pointer(QualType q) const { return ast::is_pointer(*ins_, q); }
   bool is_member_pointer(QualType q) const { return ins_->types.is<ast::TMemberPtr>(ins_->types.canon(q)); }
@@ -687,6 +692,8 @@ struct EntityRec {
   std::vector<ast::TemplateParamSema> closure_head{};
   // An unnamed type in a class has a lexical ordinal in that scope (Itanium ABI §5.1.5.5).
   std::optional<u32> unnamed_type_ordinal{};
+  // An unnamed class has this spelling for linkage. It introduces no class tag.
+  bool typedef_class_name = false;
   // An unnamed enumeration's first enumerator and canonical underlying `type` denote it for
   // linkage purposes ([dcl.enum]/12). Neither binds the type's name in source lookup.
   std::optional<NameId> enum_linkage_name{};
@@ -708,6 +715,8 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+
+  bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
 
 class Entities {
@@ -761,8 +770,11 @@ public:
     // A closure's `head` includes its signature and ordinal in its scope (docs/design/closures.md).
     // A compiler-owned class uses `head` to distinguish it from declarations of the same name.
     if (r.kind == EntityKind::class_) f = ast::mix(f, r.head);
+    // Local enumeration definitions carry their ordinal within the function.
+    if (r.kind == EntityKind::enum_ && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.unnamed_type_ordinal)
       f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.unnamed-type-in-class")), *r.unnamed_type_ordinal);
+    if (r.typedef_class_name) f = ast::mix(f, ast::seed("ycxx.sema.typedef-class-name"));
     if (r.enum_linkage_name) {
       f = ast::mix(f, ins_->names.fp(*r.enum_linkage_name));
       f = ast::mix(f, types_->fp(r.type));
@@ -1096,6 +1108,10 @@ struct ClassRec {
   // (/11). Lookup finds them as members of this class ([class.member.lookup]); access is the
   // using-declaration's (/16), in `access`.
   std::vector<MemberDeclRec> introduced;
+  // The direct bases whose constructors its using-declarations inherit (`using B::B;`,
+  // [namespace.udecl]/3, [class.qual]/2). They are candidates when this class is constructed
+  // ([over.match.funcs.general]/8), and the class is not an aggregate ([dcl.init.aggr]/1).
+  std::vector<EntityId> inheriting_bases;
   // The enumerations its using-enum-declarations name ([enum.udecl]/2): their enumerators are
   // found as members of this class. A non-member enumeration's entry in `access` is the
   // declaration's.
@@ -1109,8 +1125,9 @@ struct ClassRec {
     EntityId base = EntityId::none;
   };
   std::vector<UsingMember> using_members;
-  // Member alias templates ([temp.alias], [temp.mem]): `type` is the pattern, at the member's own
-  // depth; named only with arguments (`Sema::member_alias_template`), so not among `types`.
+  // Member alias and class templates ([temp.alias], [temp.mem]): `type` is the pattern, at the
+  // member's own depth; named only with arguments (`Sema::member_alias_template`), so not among
+  // `types`.
   std::vector<NestedType> alias_templates;
   std::vector<EntityId> pure_final_overriders;
   bool is_abstract() const { return !pure_final_overriders.empty(); }
@@ -1133,6 +1150,9 @@ struct ClassRec {
   EntityId copy_ctor = EntityId::none;
   bool copy_deleted = false;
   bool copy_deleted_by_class_subobject = false;
+  // The implicit copy is deleted only because no implicit operation takes a volatile class
+  // member, which GCC copies as if it were not volatile (volatile-member-call-abi, #641).
+  bool copy_deleted_by_volatile_subobject = false;
   CopyState defaulted_copy = CopyState::ordinary;
   bool defaulted_copy_const = true;  // whether the implicit copy constructor takes `const C&` ([class.copy.ctor]/7)
   // The move constructor ([class.copy.ctor]/8): whether one is declared and not deleted, and
@@ -1530,6 +1550,8 @@ public:
       return false;
     // GCC passes classes with implicitly deleted subobject copies directly in this case.
     if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_class_subobject && !c->move_nontrivial) return true;
+    // GCC copies a volatile class member as if it were not volatile: trivially.
+    if (rule == ast::CallTriviality::gcc && c->copy_deleted_by_volatile_subobject) return true;
     return !c->copy_deleted || c->move_usable;
   }
 

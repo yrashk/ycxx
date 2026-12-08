@@ -1,0 +1,25 @@
+// An edited member definition adds, changes and removes a default used by an unchanged caller.
+--- main.cpp
+#include "member.hpp"
+static_assert(Scale::value() == 8);
+--- member.hpp
+struct Scale { static constexpr int value(int n); };
+constexpr int Scale::value(int n = 4) { return 2 * n; }
+=== edit
+--- main.cpp
+#include "member.hpp"
+static_assert(Scale::value() == 8); //! error
+--- member.hpp
+struct Scale { static constexpr int value(int n); };
+constexpr int Scale::value(int n = 5) { return 2 * n; }
+=== edit
+--- member.hpp
+struct Scale { static constexpr int value(int n); };
+constexpr int Scale::value(int n) { return 2 * n; }
+=== edit
+--- main.cpp
+#include "member.hpp"
+static_assert(Scale::value() == 8);
+--- member.hpp
+struct Scale { static constexpr int value(int n); };
+constexpr int Scale::value(int n = 4) { return 2 * n; }

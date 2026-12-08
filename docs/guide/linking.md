@@ -43,6 +43,10 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   [#484](https://github.com/yrashk/ycxx/issues/484)
 - For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
   linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
+- A duplicate-symbol report identifies both defining objects or archive members, including
+  freestanding ELF links with `-nostdlib`. Check for a repeated link input or for a non-inline
+  function defined in both translation units.
+  [C++ one-definition rule](https://eel.is/c++draft/basic.def.odr)
 - Namespace-scope objects with destructors, and block-scope statics, work in freestanding
   (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
   hidden `__dso_handle` and single-threaded `__cxa_guard_*` functions when the objects reference
@@ -226,8 +230,16 @@ and calls through pointers. Supported records have:
 These records pass in GPRs and XMM registers. Trivially copyable records over 16 bytes pass on
 the stack and return through memory.
 
-- Fixed direct calls also support naturally laid out one-byte empty classes as parameters and
-  results, including captureless closure results.
+- Calls also support empty classes as parameters and results, including captureless closure
+  results, through function pointers and in variadic functions too. That covers classes whose
+  bases and members are all empty classes, such as the `overloaded` idiom `struct X : F, G { using F::operator(), G::operator(); }`. Like
+  GCC and Clang, ycxx passes them in no register or stack slot up to 16 bytes, and empty bases
+  beside data members add nothing. A larger one, such as `struct { E e[17]; }`, passes on the
+  stack and returns through memory as with Clang; GCC passes nothing, and so does
+  `-fcompat=gcc`: build objects that exchange such classes with GCC in that mode. A variadic
+  function takes such a class, fixed or through `...`, only up to 16 bytes, and `va_arg` cannot
+  read a class yet ([#196](https://github.com/yrashk/ycxx/issues/196)).
+  [#641](https://github.com/yrashk/ycxx/issues/641)
 - Supported classes that are not trivial for calls pass through memory, as on macOS. That
   includes classes made so by a member class, an array of them or a base class, for example
   through the member's user-provided copy constructor or destructor.
@@ -375,8 +387,11 @@ instantiations and lambdas. A `noexcept` function stops it and calls `std::termi
 
 ### Throwing and catching
 
-On x86-64 and AArch64 Linux, an eligible ycxx function can also throw an `int` to a hosted
-peer's handler. A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
+On x86-64 and AArch64 Linux, an eligible ycxx function can throw an `int` or a pointer to
+optionally const-qualified `char`, `int`, or `void` to a hosted peer's handler.
+[#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
 ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
 works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
 
@@ -385,15 +400,22 @@ exception its body throws, after destroying the objects created there. The handl
 with `throw;`, return, break or continue, or throw an exception of its own. Try blocks can nest,
 including inside handlers, lambdas and `noexcept` functions. [#2184](https://github.com/yrashk/ycxx/issues/2184)
 
-A `try` block can also have any number of handlers that catch a class by reference, such as
-`catch (const std::exception& e)` or `catch (Error&)`, optionally followed by `catch (...)`. The
+A `try` block can also have any number of handlers that catch a class by reference or value,
+such as `catch (const std::exception& e)` or `catch (Error value)`, optionally followed by `catch (...)`. The
 first handler whose class is the exception's class or one of its public bases takes it, and an
 exception no handler takes goes on to the enclosing `try` block or the caller. This works with
 exceptions thrown by GCC- or Clang-compiled code and by libycxx, such as the `std::out_of_range`
 from `vector::at`. In a `noexcept` function, such an exception calls `std::terminate` with the
-exception still current. Handlers that catch a class by value, a pointer or a scalar, and
-function `try` blocks, are not supported yet. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
-[#89](https://github.com/yrashk/ycxx/issues/89)
+exception still current. A by-value parameter is copied from the matched exception object or its
+base subobject. An exception from the copy calls `std::terminate` before the handler's body starts.
+[#2454](https://github.com/yrashk/ycxx/issues/2454) · [#2555](https://github.com/yrashk/ycxx/issues/2555)
+
+A handler can also catch these integer and pointer types by value. The matching integer or
+converted pointer initializes a separate parameter. Reassigning that parameter leaves the
+original exception intact when `throw;` rethrows it. [#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+Further handler support and function `try` blocks are tracked in
+[#89](https://github.com/yrashk/ycxx/issues/89).
 
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one
@@ -429,8 +451,9 @@ builds the object in the runtime's exception memory and frees that memory if the
 throws. A peer's handler catches it by the class or a public base, and the runtime calls its
 destructor after the handler, by a virtual base too when ycxx constructs the class (see
 [Virtual base classes](classes.md#virtual-base-classes)). Other classes with a virtual base, and
-classes aligned above 16 bytes, are refused at the `throw`. ycxx's own handlers do not catch class objects yet
-([#2184](https://github.com/yrashk/ycxx/issues/2184)).
+classes aligned above 16 bytes, are refused at the `throw`. ycxx handlers catch supported class
+objects by reference and by value. [#2454](https://github.com/yrashk/ycxx/issues/2454) ·
+[#2555](https://github.com/yrashk/ycxx/issues/2555)
 [#2050](https://github.com/yrashk/ycxx/issues/2050)
 
 A function with nothing to destroy lets an exception through, and a `noexcept` function

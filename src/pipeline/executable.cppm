@@ -11,11 +11,13 @@
 // arm64 macOS links (#842). The SDK is read outside the engine, once per process,
 // as configuration the daemon's file table will provide (#97).
 module;
+#include <errno.h>
 #include <stdio.h>
 export module ycxx.pipeline:executable;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj.elf;
@@ -25,6 +27,7 @@ export import ycxx.link.elf;
 export import ycxx.link.elf.hosted;
 export import ycxx.link.wasm;
 import :back;
+import :front;
 import :policies;
 import :policy_objects;
 
@@ -50,9 +53,9 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     std::span<const DarwinDylibInput> darwin_dylibs = {}, const link::wasm::options* wasm_options = nullptr);
 
 // Writes bytes to `path`, replacing a regular file or a symbolic link, and makes a new file
-// executable when `executable` is set; an error message on failure.
+// executable when `executable` is set. A staging file can report the intended destination instead.
 std::optional<std::string> write_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes,
-                                      bool executable);
+                                      bool executable, std::string_view destination = {});
 
 // A program, numbered by the driver.
 struct ProgramId {
@@ -112,16 +115,8 @@ struct ProgramInputs {
   std::optional<link::wasm::options> wasm_options = std::nullopt;
 };
 
-EffectVerification effect_link_verification(const ProgramInputs& in) {
-  if (in.dynamic || in.shared_soname || in.dylib_install_name || !in.darwin_dylibs.empty() || in.hosted_linux ||
-      in.wasm_options)
-    return EffectVerification::unavailable;
-  if (const auto& archive = in.archive_link;
-      archive && (archive->target != obj::target::aarch64_macos ||
-                  std::ranges::contains(archive->operands, LinkOperand::Kind::archive, &LinkOperand::kind)))
-    return EffectVerification::unavailable;
-  return in.objects.empty() ? EffectVerification::complete_sources : EffectVerification::deferred_objects;
-}
+EffectVerification effect_link_verification(const ProgramInputs& in);
+Message unsupported_policy_link_diagnostic(const ProgramInputs& in);
 struct [[=engine::input{engine::Durability::low}]] ProgramIn {
   using Key = ProgramId;
   using Value = ProgramInputs;
@@ -130,6 +125,7 @@ struct [[=engine::input{engine::Durability::low}]] ProgramIn {
 struct Linked {
   std::vector<std::uint8_t> image;  // empty when there are errors
   std::vector<std::string> errors;
+  std::vector<Message> diagnostics{};
 };
 struct Link {
   using Key = ProgramId;
@@ -137,7 +133,9 @@ struct Link {
   static engine::query_task<Value> run(engine::Ctx& cx, ProgramId p);
   static std::string errors(const Value& v) {  // for traces (#245)
     std::string out;
-    for (const std::string& e : v.errors) out += e + "\n";
+    for (const std::string& e : v.errors)
+      Message{.offset = std::nullopt, .text = e, .where = {}}.append_trace_error(out, nullptr);
+    for (const Message& m : v.diagnostics) m.append_trace_error(out, nullptr);
     return out;
   }
 };
@@ -145,6 +143,35 @@ struct Link {
 }  // namespace ycxx::pipeline
 
 namespace ycxx::pipeline {
+
+namespace {
+
+std::string_view unsupported_policy_link_mode(const ProgramInputs& in) {
+  if (in.hosted_linux) return "hosted Linux links";
+  if (in.wasm_options) return "WebAssembly links";
+  if (in.shared_soname || in.dylib_install_name) return "shared-library output";
+  if (in.dynamic || !in.darwin_dylibs.empty()) return "links with dynamic library inputs";
+  if (const auto& archive = in.archive_link) {
+    if (std::ranges::contains(archive->operands, LinkOperand::Kind::archive, &LinkOperand::kind))
+      return "explicit archive inputs";
+    if (archive->target != obj::target::aarch64_macos) return "archive links on this target";
+  }
+  return {};
+}
+
+}  // namespace
+
+EffectVerification effect_link_verification(const ProgramInputs& in) {
+  if (!unsupported_policy_link_mode(in).empty()) return EffectVerification::unavailable;
+  return in.objects.empty() ? EffectVerification::complete_sources : EffectVerification::deferred_objects;
+}
+
+Message unsupported_policy_link_diagnostic(const ProgramInputs& in) {
+  return {.offset = std::nullopt,
+          .text = std::format("checked policy verification is unavailable for {}", unsupported_policy_link_mode(in)),
+          .where = "ycxx", .notes = {{"checked links accept source files or ordinary objects in a supported link mode"}},
+          .code = "policy.link.unsupported_mode"};
+}
 
 // The first line a command prints, if it succeeds.
 std::optional<std::string> first_line_of(const char* command) {
@@ -501,8 +528,8 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_linux_ex
     std::span<const obj::object> objects, const link::elf::dynamic_options* dynamic) {
   const bool aarch64 = !objects.empty() && objects.front().arch == obj::target::aarch64_linux;
   const auto link_elf = [&](std::string_view entry, std::optional<obj::object> startup = std::nullopt) {
-    return link::elf::link(objects, entry, dynamic, std::move(startup)).transform_error([](std::string message) {
-      return std::vector<link::error>{{std::move(message)}};
+    return link::elf::link_with_details(objects, entry, dynamic, std::move(startup)).transform_error([](link::error error) {
+      return std::vector<link::error>{std::move(error)};
     });
   };
   const obj::symbol* main = nullptr;
@@ -638,33 +665,73 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
 }
 
 std::optional<std::string> write_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes,
-                                      bool executable) {
+                                      bool executable, std::string_view destination) {
   // A new file, not the old one rewritten: the kernel caches a signed executable's pages by
   // vnode, and rewriting one in place makes the next run of it fail its signature check. Only a
   // regular file or a symbolic link is replaced; a directory is an error, and anything else (a
   // device such as /dev/null, a pipe) is written to as it is.
   std::error_code ec;
+  const auto shown = destination.empty() ? std::string_view(path.native()) : destination;
+  const auto with_reason = [](std::string text, int reason) {
+    if (reason != 0) text += ": " + std::generic_category().message(reason);
+    return text;
+  };
   auto st = std::filesystem::symlink_status(path, ec);
   if (st.type() == std::filesystem::file_type::directory)
-    return std::format("cannot write '{}': it is a directory", path.native());
+    return std::format("cannot write '{}': it is a directory", shown);
   bool regular = st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink ||
                  st.type() == std::filesystem::file_type::not_found;
-  if (st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink)
+  if (st.type() == std::filesystem::file_type::regular || st.type() == std::filesystem::file_type::symlink) {
     std::filesystem::remove(path, ec);
+    if (ec) return std::format("cannot replace '{}': {}", shown, ec.message());
+  }
   {
+    errno = 0;
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) return std::format("cannot open '{}' for writing", path.native());
+    if (!f) {
+      const int reason = errno;
+      return with_reason(std::format("cannot open '{}' for writing", shown), reason);
+    }
+    errno = 0;
     f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    const int write_reason = f ? 0 : errno;
+    errno = 0;
     f.close();
-    if (!f) return std::format("cannot write '{}'", path.native());
+    if (!f) {
+      const int reason = write_reason != 0 ? write_reason : errno;
+      return with_reason(std::format("cannot write '{}'", shown), reason);
+    }
   }
   if (executable && regular) {
     using enum std::filesystem::perms;
     std::filesystem::permissions(path, owner_exec | group_exec | others_exec, std::filesystem::perm_options::add, ec);
-    if (ec) return std::format("cannot make '{}' executable: {}", path.native(), ec.message());
+    if (ec) return std::format("cannot make '{}' executable: {}", shown, ec.message());
   }
   return std::nullopt;
 }
+
+namespace {
+
+Message describe_link_error(link::error error, std::string_view output) {
+  if (!error.missing_definition)
+    return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
+  const auto& symbol = *error.missing_definition;
+  const auto format = obj::is_elf(symbol.architecture) ? diagnostics::CxxSymbolFormat::elf
+                                                       : diagnostics::CxxSymbolFormat::macho;
+  const auto input = symbol.object.empty() ? "an unnamed object"
+                                          : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
+  const auto output_name = diagnostics::display_diagnostic_text(output);
+  return {.offset = std::nullopt,
+          .text = std::format("undefined symbol {}: no linked input provides a matching definition",
+                              diagnostics::linker_symbol_text(symbol.name, format)),
+          .where = {},
+          .notes = {{std::format("{} references this symbol while linking '{}'", input, output_name)}},
+          .code = "link.undefined_symbol",
+          .help = "Add the source or object file that defines this symbol. If you already linked its definition, "
+                  "check that its signature and language linkage match the declaration."};
+}
+
+}  // namespace
 
 engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   const ProgramInputs& in = cx.fetch<ProgramIn>(p);
@@ -679,7 +746,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   const auto effects = effect_link_verification(in);
   if (in.check_policies && effects == EffectVerification::unavailable) {
-    out.errors.push_back("checked ownership links require explicit objects and source inputs");
+    out.diagnostics.push_back(unsupported_policy_link_diagnostic(in));
     co_return out;
   }
   const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
@@ -703,15 +770,16 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     for (std::size_t i = 0; i < policies.size(); ++i) {
       const auto& policy = policies[i].get();
       if (!policy.messages.empty()) {
-        for (const auto& message : policy.messages) out.errors.push_back(message.text);
+        out.diagnostics.append_range(policy.messages);
         continue;
       }
       // Tag each source object before the archive operands put it in command-line order.
       auto& object = checked_sources.emplace_back(*tus[i].get().object);
       if (auto error = embed_policy_contracts(object, tus[i].get(), policy.contracts))
-        out.errors.push_back(std::format("{}: {}", object.name, *error));
+        out.diagnostics.push_back({.offset = std::nullopt, .text = std::format("{}: {}", object.name, *error),
+                                   .where = "ycxx", .code = "policy.link.object_contract"});
     }
-    if (!out.errors.empty()) co_return out;
+    if (!out.diagnostics.empty()) co_return out;
   }
   if (const auto& hosted = in.hosted_linux) {
     // ycxx's own objects enter the hosted linker as relocatable ELF, like every other operand.
@@ -782,8 +850,8 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   if (in.check_policies) {
     // The Darwin selector retains the ordinary inputs as a prefix before runtime members.
-    out.errors = check_object_policies(objects, in.tus.size() + in.objects.size());
-    if (!out.errors.empty()) co_return out;
+    out.diagnostics = check_object_policies(objects, in.tus.size() + in.objects.size());
+    if (!out.diagnostics.empty()) co_return out;
   }
   if (in.shared_soname) {
     auto image = link::elf::link_shared(objects, *in.shared_soname);
@@ -794,7 +862,8 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   if (in.dylib_install_name) {
     auto image = link::link(objects, {.identifier = in.identifier, .dylibs = {}, .install_name = in.dylib_install_name});
     if (image) out.image = std::move(*image);
-    else for (const link::error& error : image.error()) out.errors.push_back(error.message);
+    else for (link::error& error : image.error())
+      out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
   }
   if (!objects.empty() && obj::is_elf(objects.front().arch)) {
@@ -813,7 +882,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   auto image = link_executable(objects, in.identifier, in.dynamic ? &*in.dynamic : nullptr, in.darwin_dylibs,
                                wasm_opts_ptr);
   if (!image) {
-    for (const link::error& e : image.error()) out.errors.push_back(e.message);
+    for (link::error& error : image.error()) out.diagnostics.push_back(describe_link_error(std::move(error), in.identifier));
     co_return out;
   }
   if (!objects.empty() && obj::is_elf(objects.front().arch) &&

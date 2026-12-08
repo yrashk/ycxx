@@ -1,7 +1,7 @@
+// STDOUT-CHECKS: positive-zero negative-zero normal-double subnormal-double infinity nan normal-float subnormal-float
 // [c.math.fpclass], [cmath.syn]: <math.h>'s classification macros isinf, isnan, isfinite,
 // isnormal and signbit on zero, negative zero, a normal value, a subnormal, an infinity and a NaN,
 // for double and float arguments. Each row prints inf nan finite normal sign.
-// XFAIL: ycxx@darwin-arm64 the SDK's <math.h> under libycxx's <cmath> does not compile yet (#349)
 // PARITY: #349 x86-64 Linux compiles glibc's <math.h> since #1625, #1722 and #2117
 // STDOUT: 0.0: 0 0 1 0 0
 // STDOUT: -0.0: 0 0 1 0 1

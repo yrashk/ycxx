@@ -101,38 +101,40 @@ def main():
         run(peer, '-pie', '-fno-lto', 'hosted.o', 'authored.o', 'bridge.o', '-o', 'hosted')
         run('./hosted')
 
-        rejected = {
-            'active-cleanup': LOWER_THROW,
-            'enum': LOWER_THROW,
-            'pointer': LOWER_THROW,
-            'retained-handler': 'with a retained try block',
-            'rethrow': 'lower: `throw;` is not supported yet',
-            'unsigned': LOWER_THROW,
+        # Linux and arm64 Darwin lower the same throws, rethrows and handlers (#1930).
+        # Landing pads destroy the pending object and resume (#2162).
+        lowered = {
+            'active-cleanup': ('__cxa_throw',),
+            'pointer': ('__cxa_throw', '_ZTIPi'),
+            'retained-handler': ('__cxa_throw', '__cxa_begin_catch', '__cxa_end_catch', '_ZTIi'),
+            'rethrow': ('__cxa_rethrow',),
         }
+        rejected = {'enum': LOWER_THROW, 'unsigned': LOWER_THROW}
+        assert {source.stem for source in (fixtures / 'scope').glob('*.cpp')} == {*lowered, *rejected, 'normal-only'}
+        exception_table = {LINUX: '.gcc_except_table', DARWIN: '__gcc_except_tab'}
+        prefix = {LINUX: '', DARWIN: '_'}  # Mach-O symbols carry a leading underscore
+
+        def metadata_of(target, path):
+            if target == LINUX:
+                return run(readelf, '--wide', '--sections', '--relocs', '--symbols', path).stdout
+            return path.read_bytes().decode('latin-1')  # its section and symbol names
+
         for target in (LINUX, DARWIN):
+            for name in [*lowered, *rejected]:
+                compile('-fsyntax-only', fixtures / 'scope' / f'{name}.cpp', target=target)
+            for name, names in lowered.items():
+                compile_object(fixtures / 'scope' / f'{name}.cpp', 'scope.o', target=target)
+                metadata = metadata_of(target, scope / 'scope.o')
+                for symbol in names:
+                    assert prefix[target] + symbol in metadata, (target, name, symbol)
+                if name == 'active-cleanup':
+                    assert exception_table[target] in metadata, (target, name)
             for name, reason in rejected.items():
-                source = fixtures / 'scope' / f'{name}.cpp'
-                compile('-fsyntax-only', source, target=target)
-                if name == 'active-cleanup' and target == LINUX:
-                    # Linux landing pads destroy the pending object and resume (#2162);
-                    # unit.linux_local_unwind runs such throws. PARITY: #1930 for arm64 Darwin.
-                    compile_object(source, 'scope.o', target=target)
-                    metadata = run(readelf, '--wide', '--sections', '--relocs', scope / 'scope.o').stdout
-                    assert '.gcc_except_table' in metadata and '__cxa_throw' in metadata, metadata
-                    continue
-                if name == 'rethrow' and target == LINUX:
-                    # Linux lowers `throw;` to `__cxa_rethrow` (#2184). PARITY: #1930 for arm64 Darwin.
-                    compile_object(source, 'scope.o', target=target)
-                    metadata = run(readelf, '--wide', '--relocs', scope / 'scope.o').stdout
-                    assert '__cxa_rethrow' in metadata, metadata
-                    continue
-                if name == 'retained-handler' and target == LINUX:
-                    # Linux lowers a try block with one catch (...) (#2184); typed handlers are #89.
-                    reason = 'of a type other than a class reference or catch (...)'
-                compile_object(source, 'scope.o', target=target, rejection=reason)
+                compile_object(fixtures / 'scope' / f'{name}.cpp', 'scope.o', target=target, rejection=reason)
             compile_object(fixtures / 'scope/normal-only.cpp', 'normal.o', target=target)
         compile('-fsyntax-only', fixtures / 'native/authored.cpp', target=DARWIN)
-        compile_object(fixtures / 'native/authored.cpp', 'darwin.o', target=DARWIN, rejection=LOWER_THROW)
+        compile_object(fixtures / 'native/authored.cpp', 'darwin.o', target=DARWIN)
+        assert '___cxa_throw' in metadata_of(DARWIN, scope / 'darwin.o')
         compile_object(fixtures / 'native/bridge.cpp', 'darwin-bridge.o', target=DARWIN)
 
         previous_pid, previous_requests = None, 0

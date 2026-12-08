@@ -1,3 +1,5 @@
+// CHECKS: left-field right-field left-array right-array
+#include "../coverage-checks.h"
 // #740 [expr.cond], [expr.comma], [dcl.init.aggr], [class.temporary].
 // EXIT: 0
 int events;
@@ -49,9 +51,23 @@ int check_array(bool first) {
   return events != (first ? 12673899 : 14725899);
 }
 
+using Coverage = ycxx_test::Checks<4>;
+
+int exercise(Coverage& checks) {
+  if (checks.fail_if("left-field", check_field(true)))
+    return 1;
+  if (checks.fail_if("right-field", check_field(false)))
+    return 2;
+  if (checks.fail_if("left-array", check_array(true)))
+    return 3;
+  const int final_status = check_array(false) ? 4 : 0;
+  checks.check("right-array", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (check_field(true)) return 1;
-  if (check_field(false)) return 2;
-  if (check_array(true)) return 3;
-  return check_array(false) ? 4 : 0;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

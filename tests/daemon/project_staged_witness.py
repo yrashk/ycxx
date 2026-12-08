@@ -9,7 +9,7 @@ import stat
 import sys
 import tempfile
 
-from project_build import action_keys, check_program, env_for, run_client, traced_build, tu_outcomes
+from project_build import action_keys, check_program, check_wire_output_terminal, env_for, run_client, traced_build, tu_outcomes
 from project_build_watch import Watch, replace_source
 from project_inspection import (
     check_dependency_graph, check_dependency_html, check_location, check_target_dependencies_html,
@@ -216,6 +216,57 @@ def check_builds(ycxx, scope, env, journal):
     check_watch(ycxx, scope, env, journal, initial, stable_key)
 
 
+def check_rejected_witness_definition(ycxx, scope, env, journal):
+    rule = scope / RULE
+    original = rule.read_text(encoding='utf-8')
+    previous = (scope / NATIVE).read_bytes()
+    recorded = journal_bytes(journal)
+    binding = '    export = "score"\n'
+    assert original.count(binding) == 1, original
+    rule.write_text(original.replace(binding, 2 * binding), encoding='utf-8')
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'reject malformed witness definition', succeeds=False)
+        [event] = [entry for entry in events if entry.get('kind') == 'ProjectPlan']
+        assert event['outcome'] == 'failed' and event['span'] == {
+            'file': 'build.ycxx', 'line': 5, 'column': 1, 'end_line': 5, 'end_column': 25,
+        }, event
+        [report] = summary['diagnostics']
+        assert report == event['errors'] and "invalid expansion for 'observed': duplicate field 'export'" in report, report
+        assert "rule package 'rules/package'" in report and '<generated rule output>:5:5:' in report, report
+        assert 'observed' in action_keys(events, 'RuleWorker') and not action_keys(events, 'RuleWitness'), events
+        assert (scope / NATIVE).read_bytes() == previous and journal_bytes(journal) == recorded
+    finally:
+        rule.write_text(original, encoding='utf-8')
+
+
+def check_missing_witness_producer_output(ycxx, scope, env, journal):
+    rule = scope / RULE
+    original = rule.read_text(encoding='utf-8')
+    executable = scope / NATIVE
+    installed = publication(executable)
+    recorded = journal_bytes(journal)
+    copy = '    tool = "/bin/cp"\n    args = ["-p", input("script"), output("runner")]'
+    skip = '    tool = "/bin/sh"\n    args = ["-c", ":", "runner", input("script"), output("runner")]'
+    assert original.count(copy) == 1, original
+    replace_source(scope, RULE, original.replace(copy, skip))
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'generator omits executable required by witness', succeeds=False)
+        [origin] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
+        [report] = summary['diagnostics']
+        assert origin['key'] == 'runner' and origin['errors'] == report and 'span' not in origin, (summary, origin)
+        assert report.startswith('ycxx: error: generator \'runner\' did not produce required output \'runner\' ("analyzer.sh")'), report
+        assert 'note: tool "/bin/sh" for build target "app"' in report, report
+        assert 'help: make the tool write to "outputs/analyzer.sh" before returning successfully' in report, report
+        assert not any(event.get('kind') in {'RuleWitness', 'RuleClassifier'} for event in events), events
+        check_wire_output_terminal(ycxx, scope, env, report, has_source=False, generator='runner')
+        assert publication(executable) == installed and journal_bytes(journal) == recorded
+    finally:
+        replace_source(scope, RULE, original)
+    _, events = traced_build(ycxx, scope, env, 'repair staged witness producer')
+    assert not action_keys(events, 'ExternalAction') and journal_bytes(journal) == recorded, events
+    check_program(executable, 8)
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -228,6 +279,8 @@ def main():
         prepare(scope, journal)
         try:
             check_builds(ycxx, scope, env, journal)
+            check_rejected_witness_definition(ycxx, scope, env, journal)
+            check_missing_witness_producer_output(ycxx, scope, env, journal)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 

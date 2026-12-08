@@ -1,3 +1,5 @@
+// CHECKS: a-marks c-marks
+#include "../coverage-checks.h"
 // [special]/6, [class.copy.assign]/9, [temp.constr.atomic], [temp.inst]/3, #2156: a constrained
 // special member whose requires-clause names a static data member of its own class template,
 // as libycxx's std::tuple does (`requires __trivial_copy_assign`, core/tuple.hpp). Eligibility
@@ -36,7 +38,9 @@ struct Counted {
 
 static_assert(Tuple<int, long>::trivial && !Tuple<Counted>::trivial);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Tuple<int, long> a, b;
   b.marks = 5;
   a = b;
@@ -49,5 +53,14 @@ int main() {
   Sized<char> h = g;
   (void)f;
   (void)h;
-  return a.marks == 5 && c.marks == 6 ? 0 : 1;
+  checks.check("a-marks", bool(a.marks == 5));
+  checks.check("c-marks", bool(c.marks == 6));
+  return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

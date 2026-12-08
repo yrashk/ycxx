@@ -1,3 +1,5 @@
+// CHECKS: s-bytes b-buf-15 plan
+#include "../coverage-checks.h"
 // #1191: a class template's member array bound may be any value-dependent constant expression
 // ([dcl.array]/1, [temp.dep.constexpr]): a static member constant, `sizeof...`, a conditional and
 // arithmetic. Each specialization evaluates it with its arguments bound ([temp.inst]/3), in a
@@ -74,12 +76,21 @@ template <class... A> struct Plan {
   }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
   Initialized<short> s;
-  if (s.bytes != 8 || s.buf[0] != 1 || s.buf[3] != 0) return 1;
+  checks.fail_if("s-bytes", (s.bytes != 8 || s.buf[0] != 1 || s.buf[3] != 0) ? true : false);
   Buffer<char> b{};
   for (size_t i = 0; i < b.capacity(); ++i) b.buf[i] = char('a' + i);
-  if (b.buf[15] != 'p') return 2;
-  if (Plan<>::size() != sizeof(int) || Plan<int, int, int>::size() != 3 * sizeof(int)) return 3;
+  checks.fail_if("b-buf-15", (b.buf[15] != 'p') ? true : false);
+  checks.fail_if("plan", (Plan<>::size() != sizeof(int) || Plan<int, int, int>::size() != 3 * sizeof(int)) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

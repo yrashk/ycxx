@@ -154,20 +154,23 @@ struct Call {
 // is given. Any other allocation function with a non-throwing exception specification may return
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
-// there is none: the usual sized function without a new-placement; a placement form's is not
-// called yet (#1135).
+// there is none: without a new-placement, the usual function, which takes the size after the
+// storage when `deallocation_sized`; with one, the matching placement function (#1135). Both can
+// be the class's own ([class.free]).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
+  bool deallocation_sized = true;
   EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
 // the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
-// object, and the usual sized deallocation function releases its storage.
+// object, and the usual deallocation function `function`, global or the class's own
+// ([class.free]), releases its storage: with `size` after it, none when the function takes none.
 struct DeleteObject {
   ExprInfo info;
   EntityId function;
@@ -217,6 +220,18 @@ enum class BuiltinOp : u8 {
   wasm_memory_size, wasm_memory_grow, wasm_memory_copy, wasm_memory_fill,
   wasm_fp_sqrt, wasm_fp_ceil, wasm_fp_floor, wasm_fp_trunc, wasm_fp_nearest, wasm_fp_copysign,
   complex,
+  // `__builtin_return_address(n)` and `__builtin_frame_address(n)`: the one operand is the level
+  // `n`, an `unsigned int` literal.
+  return_address, frame_address,
+  // `__builtin_coro_*` on a coroutine frame's header (`CoroutineFrameHeader`, #318). Each takes the
+  // frame (or, for `coro_promise`, the frame or the promise) as a `void*`, then a `ptrdiff_t`
+  // literal: the byte offset of the word it reads (`coro_done`: the resume function, which is null
+  // once the coroutine is suspended at its final suspend point; `coro_resume`, `coro_destroy`: the
+  // function they call with the frame), or for `coro_promise` the signed offset from its operand to
+  // the result.
+  coro_done, coro_resume, coro_destroy, coro_promise,
+  // GNU `__builtin_sub_overflow`, as `add_overflow` and `mul_overflow`.
+  sub_overflow,
 };
 struct BuiltinCall {
   ExprInfo info;
@@ -224,8 +239,8 @@ struct BuiltinCall {
   [[=indeterminately_sequenced]] ChildList args;
 };
 
-// GNU atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
-enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence };
+// Native atomic operations. Orders and the update operation use ir::MemOrder and ir::Rmw values.
+enum class AtomicOp : u8 { load, store, rmw, compare_exchange, fence, floating_update, integer_conditional_update };
 struct AtomicCall {
   ExprInfo info;
   AtomicOp op;
@@ -233,6 +248,8 @@ struct AtomicCall {
   u8 failure_order;
   u8 update;
   bool returns_new;
+  bool rhs_before_address;
+  bool reverse_operands;
   [[=indeterminately_sequenced]] ChildList args;
 };
 
@@ -525,6 +542,250 @@ struct For {
   Child body;
 };
 
+enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty };
+
+struct OpenMpLoopBounds {
+  Child initial;
+  Child bound;
+  u32 step = 1;
+};
+
+struct OpenMpCollapsedLoop {
+  Child outer;
+  Child inner;
+};
+
+// The checked loop bounds, private local indices, and optional static chunk.
+struct OpenMpLoop {
+  static constexpr u32 no_reduction = ~0u;
+  Child bounds;
+  u32 induction;
+  u32 reduction;
+  u32 chunk;  // Zero selects the contiguous static partition.
+  std::int32_t reduction_identity;
+  bool inclusive;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
+  u16 unroll_factor = 1;
+  bool has_reduction() const { return reduction != no_reduction; }
+};
+
+struct OpenMpFor {
+  Child loop;
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  EntityId worker;
+  u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpWorkshare {
+  Child loop;
+  Child body;
+  SeqId<u32> private_locals;
+  EntityId rank;     // Absent for thread binding, which uses rank zero.
+  EntityId threads;  // Absent for thread binding, which uses one participant.
+  EntityId completion = EntityId::none;
+};
+
+struct OpenMpUnroll {
+  Child loop;
+  Child body;
+  bool full;
+  u32 full_count;
+};
+
+struct OpenMpLoopSizes {
+  u32 rows;
+  u32 columns;
+  constexpr bool operator==(const OpenMpLoopSizes&) const = default;
+};
+
+struct OpenMpTile {
+  Child loops;
+  Child body;
+  SeqId<OpenMpLoopSizes> sizes;
+};
+
+struct OpenMpStripe {
+  Child loops;
+  Child body;
+  OpenMpLoopSizes sizes;
+};
+
+struct OpenMpFlatten {
+  Child loops;
+  Child body;
+  u16 unroll_factor;
+};
+
+struct OpenMpFuseLoop {
+  Child control;
+  Child body;
+};
+
+struct OpenMpFuse {
+  ChildList before;
+  ChildList loops;
+  ChildList after;
+};
+
+struct OpenMpSimd {
+  static constexpr u32 no_induction = ~0u;
+  Child loop;
+  Child condition;
+  Child data;
+  u32 induction;
+  OpenMpLastprivateIndex index;
+};
+
+struct OpenMpSimdData {
+  SeqId<u32> private_locals;
+  SeqId<u32> lastprivate_locals;
+  u32 reduction;
+};
+
+struct OpenMpSingle {
+  Child body;
+  EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpSections {
+  ChildList sequences;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId rank;
+  EntityId threads;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpMasked {
+  Child body;
+  EntityId rank;
+  int filter;
+};
+
+struct OpenMpCritical {
+  Child body;
+  Child argument;
+  NameId name;
+  EntityId enter;
+  EntityId leave;
+};
+
+struct OpenMpParallel {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId worker;
+  u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpParallelConditionBody {
+  Child body;
+  Child condition;
+  EntityId runtime;
+};
+
+struct OpenMpTeams {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  EntityId worker;
+  EntityId runtime;
+  u32 teams;
+  u32 thread_limit;
+};
+
+struct OpenMpBarrier {
+  EntityId runtime;
+};
+
+enum class OpenMpDependenceKind : u8 { read, write, mutex };
+
+struct OpenMpDependence {
+  u32 local;
+  OpenMpDependenceKind kind;
+  constexpr bool operator==(const OpenMpDependence&) const = default;
+};
+
+struct OpenMpTask {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  SeqId<OpenMpDependence> dependences;
+  EntityId worker;
+  EntityId submit;
+};
+
+struct OpenMpTaskReductionItem {
+  u32 local = OpenMpLoop::no_reduction;
+  EntityId global = EntityId::none;
+};
+
+struct OpenMpTaskReductionBody {
+  Child body;
+  OpenMpTaskReductionItem item;
+  EntityId find;
+  EntityId bind;
+};
+
+struct OpenMpTaskFinalBody {
+  Child body;
+  Child condition;
+  bool immediate;
+};
+
+struct OpenMpTaskwait {
+  EntityId runtime;
+  SeqId<OpenMpDependence> dependences;
+};
+
+struct OpenMpTaskyield {
+  EntityId runtime;
+};
+
+struct OpenMpTaskloopControl {
+  Child loop;
+  Child immediate;
+  Child final;
+  EntityId threads;
+  u32 requested_tasks;
+};
+
+struct OpenMpTaskloopBody {
+  Child control;
+  Child body;
+  SeqId<u32> lastprivate_locals;
+  u32 grainsize;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+};
+
+struct OpenMpTaskgroup {
+  Child body;
+  EntityId enter;
+  EntityId leave;
+  OpenMpTaskReductionItem reduction;
+};
+
+// The outlined definition reuses the enclosing part's local indices and source offsets.
+struct OpenMpWorker {
+  Child region;
+};
+
+// [stmt.expand]: a dependent body has one pattern. A concrete body has one
+// compound statement per element, preceded by any hidden range declaration.
+struct ExpansionStmt {
+  Child init;
+  Child range;
+  ChildList body;
+  bool dependent;
+};
+
 // [stmt.break], [stmt.cont].
 struct Break {};
 struct Continue {};
@@ -643,6 +904,9 @@ struct MemberInit {
   // A variant member of the anonymous union `field` holds ([class.union.anon]): its index in
   // that union, which this initializes, with `type` its type; ~0u for `field` itself.
   u32 variant = ~0u;
+  // With `field` ~0u: 1 for the virtual base of class `type`, 0 for the direct nonvirtual base.
+  // A class can have both (#2511).
+  u32 virtual_ = 0;
 };
 
 // A delegating constructor initializes the same complete object before its body ([class.base.init]).
@@ -651,15 +915,21 @@ struct DelegatingInit {
 };
 
 // A destructor's body ([class.dtor]): `body`, then on every way out of it the destruction of the
-// members (`DestroyMember`s, in reverse declaration order).
+// members (`DestroyMember`s, in reverse declaration order). A virtual destructor's class's own
+// usual deallocation function, selected as for `delete this` ([class.dtor]/16), is `deallocation`,
+// which takes the size after the storage when `deallocation_sized`; none for the global one. The
+// deleting destructor calls it.
 struct Destructor {
   Child body;
   ChildList members;
+  EntityId deallocation = EntityId::none;
+  bool deallocation_sized = true;
 };
 struct DestroyMember {
   u32 field;
   QualType type;  // the member's declared type; an array's elements are destroyed last first
   EntityId destructor;
+  u32 virtual_ = 0;  // with `field` ~0u, as for `MemberInit`
 };
 
 // The dynamic initialization of a namespace-scope variable ([basic.start.dynamic]), a statement
@@ -714,6 +984,7 @@ struct Throw {
 struct TryBlock {
   Child body;
   ChildList handlers;
+  bool constructor_or_destructor = false;
 };
 
 enum class HandlerKind : u8 { typed, catch_all, invalid };
@@ -721,11 +992,77 @@ enum class HandlerKind : u8 { typed, catch_all, invalid };
 struct Handler {
   HandlerKind kind;
   QualType type;  // builtin void for a catch-all or invalid declaration
-  u32 local;  // no local for an abstract declaration or catch (...)
+  u32 local;  // no local for catch (...) or an unnamed reference or scalar
+  u32 exception_object;  // the adjusted exception object for a by-value class parameter, or ~0u
+  Child parameter;  // a class parameter's initialization, including for an unnamed parameter
   Child body;
 };
 
-using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
+// Coroutines ([dcl.fct.def.coroutine], [expr.await], [expr.yield], [stmt.return.coroutine];
+// docs/design/coroutines.md). An await-expression once its operand is an awaiter: `co_await`
+// as written, the operand of a `co_yield` (`promise.yield_value(e)`), or the initial or final
+// await of the replacement body.
+enum class AwaitKind : u8 { plain, yield, initial, final_ };
+// What `await_suspend` returns ([expr.await]/3): for `handle`, `parts[2]` already calls
+// `.address()` on the returned `coroutine_handle<Z>`, so it is a `void*`.
+enum class SuspendKind : u8 { void_, bool_, handle };
+enum class AwaitPart : u8 { operand, ready, suspend, resume };
+struct CoAwait {
+  ExprInfo info;  // the await-resume expression's type and value category ([expr.await]/4)
+  u32 awaiter;  // the hidden reference local bound to `e`, the awaiter ([expr.await]/3)
+  AwaitKind kind;
+  SuspendKind suspend;
+  // By `AwaitPart`: `o` materialized as `e`; `e.await_ready()` contextually converted to bool;
+  // `e.await_suspend(h)`; `e.await_resume()`.
+  [[=sequenced]] ChildList parts;
+};
+
+// `co_return` ([stmt.return.coroutine]): `call` is `promise.return_value(e)` or
+// `promise.return_void()`; `operand` is an operand of type void, evaluated first, or none.
+struct CoReturn {
+  Child operand;
+  Child call;
+};
+
+// The parts of a coroutine's replacement body ([dcl.fct.def.coroutine]/5), by index.
+enum class CoroutinePart : u8 {
+  allocation,         // the allocation function's call (/9)
+  deallocation,       // the deallocation function's call (/12)
+  promise,            // the promise's LocalVar (/5)
+  get_return_object,  // `promise.get_return_object()` (/7)
+  conversion,         // the result object from the stored `get_return_object()`, or none (/7)
+  initial,            // the initial await expression
+  body,               // the function-body as written
+  unhandled,          // `promise.unhandled_exception()`
+  final_,             // the final await expression
+  return_void,        // `promise.return_void()` for flowing off the end, or none ([stmt.return.coroutine]/3)
+  // The result when the allocation returns null: T::get_return_object_on_allocation_failure(),
+  // converted to the return type, or none when the promise does not declare it (/10).
+  allocation_failure,
+  count
+};
+// The function's body root when it is a coroutine: `copies` are the parameter copies' LocalVars
+// in parameter order (/13); a LocalRef to a non-reference parameter in `parts` means its copy.
+struct CoroutineBody {
+  u32 promise;  // the promise's local
+  ChildList copies;
+  ChildList parts;  // by `CoroutinePart`; a missing part is none
+};
+// In a CoroutineBody's prologue: an lvalue naming the original parameter `local` (/9, /13).
+struct CoroParam {
+  ExprInfo info;
+  u32 local;
+};
+// In a CoroutineBody's allocation and deallocation calls: the frame's size, a `std::size_t`
+// prvalue, and its address, a `void*` prvalue. Lowering supplies both (/9, /12).
+struct CoroFrameSize {
+  ExprInfo info;
+};
+struct CoroFramePtr {
+  ExprInfo info;
+};
+
+using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary, Assign, Subscript, Call,
                           ImplicitConversion, ExprStmt, Return, Compound, If, LocalVar, Attribute, LocalRef,
                           Conditional, While, Do, For, Break, Continue, DeclStmt, Declarator, DeclGroup,
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
@@ -735,8 +1072,16 @@ using Nodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBinary,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
-                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal>;
+                          ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
+                          CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskReductionBody, OpenMpTaskwait, OpenMpTaskgroup,
+                          OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
+                          OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
 
+using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

@@ -111,13 +111,10 @@ jobs:
 
       # The feature map's probes built and run for x86-64 Linux too (#646): a status a probe
       # contradicts here fails the run, as on macOS. The map itself is drawn from macOS's run.
-      - name: Feature map probes and coverage cases
+      - name: Feature map probes
         run: |
           tools/feature-map/feature-map probe -j 4
-          tools/feature-map/feature-map measure -j 4
-          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
           tools/feature-map/feature-map check --probes
-          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       # The driver's fail-fast state (DECISIONS §9.6), keyed as tools/test (#5) expects.
       - name: Restore test state
@@ -146,6 +143,12 @@ jobs:
           path: build/test-state
           key: test-state-${{ github.head_ref || github.ref_name }}-linux-x86_64-${{ github.run_id }}
 
+      - name: Measure feature coverage from the suite results
+        run: |
+          tools/feature-map/feature-map measure --test-report build/test-logs/report.json
+          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
+          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
+
       - name: Test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -166,6 +169,8 @@ jobs:
     name: macos-arm64 (build & ctest)
     runs-on: macos-15
     timeout-minutes: 45
+    outputs:
+      shard_compiler_ready: ${{ steps.shard_compiler.outcome == 'success' }}
     env:
       TIER: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
     steps:
@@ -205,15 +210,28 @@ jobs:
       - name: α slice (tools/test --cxx ycxx --no-unsupported core own/slice)
         run: tools/test --cxx ycxx --no-unsupported core own/slice -j 3
 
+      # Publish the checked compiler before feature measurement can fail independently.
+      - name: Upload built ycxx binary and runtime for test shards
+        id: shard_compiler
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ycxx-macos-arm64
+          path: |
+            build/bin/ycxx
+            build/deps/libycxx/libycxx.a
+            build/deps/libycxx/libycxx-abi.a
+            build/deps/libycxx/generated/include
+            build/src/pipeline/libemutls_w.a
+            build/src/pipeline/libgcc-int128.a
+          if-no-files-found: error
+          retention-days: 1
+
       # The feature map (DECISIONS §6.9, #366): every feature's probe built and run by ycxx, then
       # a status its probe contradicts fails the run.
-      - name: Feature map probes and coverage cases
+      - name: Feature map probes
         run: |
           tools/feature-map/feature-map probe -j 3
-          tools/feature-map/feature-map measure -j 3
-          tools/feature-map/feature-map render --measurements build/feature-map/measurements.json
           tools/feature-map/feature-map check --probes
-          tools/feature-map/feature-map audit --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       # ycxx.org's pipeline page (#1989): the example traced, run, edited and traced again, on
       # main only. The Pages workflow downloads the artifact; a failure here never fails the run.
@@ -231,26 +249,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Upload built ycxx binary and runtime for test shards
+      - name: Feature map probes
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ycxx-macos-arm64
-          path: |
-            build/bin/ycxx
-            build/deps/libycxx/libycxx.a
-            build/deps/libycxx/libycxx-abi.a
-            build/deps/libycxx/generated/include
-            build/src/pipeline/libemutls_w.a
-            build/src/pipeline/libgcc-int128.a
-          retention-days: 1
+          name: feature-probes-darwin-arm64
+          path: build/feature-map/probes.tsv
+          if-no-files-found: ignore
+
+  macos-feature-coverage:
+    name: Measure macOS feature coverage
+    needs: [macos-arm64, macos-arm64-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download macOS test reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-logs-macos-arm64-shard-*
+          path: build/feature-reports
+
+      - name: Download feature map probes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: feature-probes-darwin-arm64
+          path: build/feature-map
+
+      - name: Measure feature coverage from the suite results
+        run: |
+          reports=()
+          for report in build/feature-reports/*/report.json; do
+            reports+=(--test-report "$report")
+          done
+          tools/feature-map/feature-map measure --host darwin-arm64 "${reports[@]}"
+          tools/feature-map/feature-map render --host darwin-arm64 --measurements build/feature-map/measurements.json
+          tools/feature-map/feature-map audit --host darwin-arm64 --measurements build/feature-map/measurements.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Feature map files
-        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: feature-map
           path: build/feature-map/
-          if-no-files-found: ignore
+          if-no-files-found: error
 
       - name: macOS feature coverage results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -262,11 +304,11 @@ jobs:
   # The feature map's picture and tracking issue (#282, #1920), on main only. A job of its own, so
   # that a failure here (a 502 from GitHub) cannot skip a test (#1356), and the only job that
   # writes: it appends the map to the feature-map-assets branch and rewrites the issue's body.
-  # It renders from the macOS job's measurements for the same checkout.
+  # It renders from the macOS test shards' measurements for the same checkout.
   feature-map:
     name: feature map (#282, main only)
     if: github.event_name == 'push'
-    needs: macos-arm64
+    needs: macos-feature-coverage
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -288,6 +330,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/ci/feature-map-publish build/feature-map/measurements.json
+
+      - name: Refresh the measured feature map on Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$main_sha" = "$GITHUB_SHA" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=feature-coverage-published
+          fi
 
   draft-results:
     name: Publish the measured draft inventory
@@ -317,10 +368,48 @@ jobs:
           path: build/feature-map/draft-results.json
           if-no-files-found: error
 
+  macos-arm64-shard-state:
+    name: Prepare macOS shard test state
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # A fallback cache can change while shards wait for runners. Resolve it once per run
+      # so every shard balances the same test durations and failed-test set (#2870).
+      - name: Restore test state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/test-state
+          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
+          restore-keys: |
+            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
+            test-state-main-macos-arm64-
+
+      - name: Initialize empty test state on a cache miss
+        run: |
+          mkdir -p build/test-state
+          if [ ! -f build/test-state/durations.json ]; then
+            printf '{}\n' > build/test-state/durations.json
+          fi
+
+      - name: Upload the shared test state
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-arm64-shard-seed
+          path: build/test-state
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   # Duration-balanced sharding for macos-arm64 language tests (DECISIONS §9.4).
   macos-arm64-tests:
     name: macos-arm64 (shard ${{ matrix.shard }}/2)
-    needs: [macos-arm64]
+    needs: [macos-arm64, macos-arm64-shard-state]
+    if: >-
+      ${{ !cancelled() &&
+          needs.macos-arm64-shard-state.result == 'success' &&
+          (needs.macos-arm64.result == 'success' ||
+           (github.event_name == 'push' && needs.macos-arm64.result == 'failure' &&
+            needs.macos-arm64.outputs.shard_compiler_ready == 'true')) }}
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
@@ -346,14 +435,11 @@ jobs:
           name: ycxx-macos-arm64
           path: build
 
-      - name: Restore test state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Download the shared test state
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: macos-arm64-shard-seed
           path: build/test-state
-          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
-          restore-keys: |
-            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
-            test-state-main-macos-arm64-
 
       - name: Tests (tools/test, ${{ env.TIER }} tier, shard ${{ matrix.shard }}/2)
         run: |
@@ -373,6 +459,7 @@ jobs:
           path: build/test-state/last-run.json
           retention-days: 1
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Test reports
         if: always()
@@ -381,11 +468,12 @@ jobs:
           name: test-logs-macos-arm64-shard-${{ matrix.shard }}
           path: build/test-logs/
           if-no-files-found: ignore
+          overwrite: true
 
   macos-arm64-merge-state:
     name: macos-arm64 (merge test state)
-    needs: [macos-arm64-tests]
-    if: always()
+    needs: [macos-arm64-shard-state, macos-arm64-tests]
+    if: ${{ always() && needs.macos-arm64-shard-state.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -396,14 +484,11 @@ jobs:
             tests/driver
             tests/daemon/runtime_dir.py
 
-      - name: Restore base test state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Download the shared test state
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          name: macos-arm64-shard-seed
           path: build/test-state
-          key: test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-${{ github.run_id }}
-          restore-keys: |
-            test-state-${{ github.head_ref || github.ref_name }}-macos-arm64-
-            test-state-main-macos-arm64-
 
       - name: Download shard states
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""List named diagnostics and candidate reporting sites in a tracked source snapshot."""
+
+import argparse
+from collections import Counter
+import csv
+import io
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CATALOGS = {"src/lex/diag.cppm": "LexDiag", "src/sema/diag.cppm": "Diag"}
+ANNOTATION = re.compile(r"\b(\w+)\s*\[\[\s*=\s*message\s*\{\s*Severity::(error|warning)\b")
+REFERENCE = re.compile(r"\b(LexDiag|Diag)\s*::\s*(\w+)\b")
+SOURCE = re.compile(r"\.(?:cppm?|cxx|cc|hpp|h)(?:\.in)?$")
+LITERAL_OR_COMMENT = re.compile(
+    r"(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)"
+    r'|R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=delimiter)"'
+    r'|"(?:\\[\s\S]|[^"\\\n])*"'
+    r"|(?<![\w'])'(?:\\[\s\S]|[^'\\\n])*'"
+)
+SITES = {
+    "placed-message": r"\bMessage(?:\s+\w+)?\s*\{|\bmessages\.(?:push_back|emplace_back)\s*\(|\breturn\s*\{\s*\.offset\s*=",
+    "error-value": r"\b(?:BackError|CodegenError|LowerError|LegalizeError|ManifestError|PlanningError)\s*\{",
+    "error-result": r"\bstd::unexpected\s*[({]|\b(?:errors|warnings)\.(?:push_back|emplace_back)\s*\(",
+    "link-error-helper": (
+        r"\breturn\s+(?:object_error|section_error)\s*\(|(?<!void )\bfail\s*\(|\bmissing\.push_back\s*\("
+    ),
+    "direct-stderr": r"\b(?:std::)?(?:println|print)\s*\(\s*std::cerr\b|\bstd::cerr\s*<<|\b(?:std::)?fprintf\s*\(\s*stderr\b",
+    "diagnostic-stream": r"\b(?:std::)?(?:println|print)\s*\(\s*err\b",
+    "direct-error-buffer": (
+        r"\bstd::format_to\s*\(\s*std::back_inserter\s*\(\s*(?:\w+\.)+(?:err|error_details)\s*\)"
+        r"|\b(?:\w+\.)+(?:err|error_details)\b\s*(?:\+=|=(?!=)|\.(?:append|push_back|insert)\s*\()"
+        r"|(?<![\w.])\.(?:err|error_details)\s*=(?!=)"
+    ),
+    "trace-error-callback": r"\bstatic\s+std::string\s+errors\s*\(\s*const\s+Value\s*&",
+    "trace-json-encoder": r"\bstd::string\s+json_string\s*\(",
+    "trace-event-error": r"\b(?:\w+\.)*(?:event|ev)\.errors\s*(?:\+=|=(?!=))",
+    "queued-client-note": r"\bshared\.notes\.(?:push_back|emplace_back)\s*\(",
+    "worker-startup": (
+        r"\bexec::start_worker\s*\("
+        r"|\bstd::(?:jthread|thread)\s*(?:\w+\s*)?[({]\s*(?=\[)"
+        r"|\bengine::Pool\s+\w+\s*[({]"
+        r"|\bstd::make_unique\s*<\s*engine::Pool\s*>\s*\("
+    ),
+    "policy-finding": r"\b(?:OwnershipFinding|EffectFinding)\s*\{",
+    "policy-declaration": r"\breport\s*\(",
+    "policy-analysis-event": r"\bunsupported\s*\(|\.problem\s*=|\bco_return\s+Value\s*\{\s*\{\s*\{",
+    "policy-runtime": r"\bownership_violation\s*\(",
+    "policy-package-constraint": r"\brequires\b|\bconcept\s+\w+\s*=|\bstatic_assert\s*\(|=\s*delete\b",
+    "policy-object-metadata": r"\breturn\s+(?:std::format\s*\(|;)|\berrors\.push_back\s*\(",
+    "build-manifest": r"\bfail\s*\(",
+    "build-rule": r"\b(?:fail|diagnose)\s*\(",
+    "proposal-report": r"\b(?:fail|error)\s*\(|\bdiags_\.push_back\s*\(",
+    "proposal-support-assertion": r"\bstatic_assert\s*\(",
+    "proposal-support-finding": r"\br\.ok\s*=\s*false\b",
+}
+SITE_PATTERNS = {name: re.compile(pattern) for name, pattern in SITES.items()}
+GENERATED_DIAGNOSTIC = re.compile(r"#error\s|static_assert\s*\(")
+SITE_SCOPES = {
+    "link-error-helper": ("src/link/",),
+    "trace-json-encoder": ("src/trace/model.cppm",),
+    "queued-client-note": ("src/client/client.cppm",),
+    "worker-startup": (
+        "src/client/client.cppm", "src/daemon/connect.cppm", "src/daemon/server.cppm", "src/daemon/watch_linux.cppm",
+        "src/engine/pool.cppm", "src/project_build/project.cppm",
+    ),
+    "policy-declaration": ("src/pipeline/policy_registry.cppm",),
+    "policy-analysis-event": ("src/pipeline/policies.cppm",),
+    "policy-object-metadata": ("src/pipeline/policy_objects.cppm",),
+    "policy-runtime": ("packages/ycxx-policies/include/",),
+    "policy-package-constraint": ("packages/ycxx-policies/include/",),
+    "build-manifest": ("src/project_build/manifest.cppm", "src/project_build/plan.cppm"),
+    "build-rule": ("resources/rules/",),
+    "proposal-report": ("src/proposals/",),
+    "proposal-support-assertion": ("resources/common/include/ycxx/proposals/",),
+    "proposal-support-finding": ("resources/common/include/ycxx/proposals/",),
+}
+
+
+def blank(match):
+    """Keep source coordinates while removing literals and comments."""
+    return re.sub(r"[^\n]", " ", match[0])
+
+
+def read_sources(revision):
+    archive = subprocess.check_output(
+        ["git", "archive", revision, "src", "packages/ycxx-policies/include", "resources"], cwd=ROOT
+    )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        return {
+            item.name: tar.extractfile(item).read().decode("utf-8")
+            for item in tar
+            if item.isfile() and SOURCE.search(item.name)
+        }
+
+
+def in_scope(kind, path):
+    scope = SITE_SCOPES.get(kind)
+    return scope is None or any(path == entry or (entry.endswith("/") and path.startswith(entry)) for entry in scope)
+
+
+def inventory(sources):
+    masked = {path: LITERAL_OR_COMMENT.sub(blank, source) for path, source in sources.items()}
+    catalog = {
+        group: {match[1] for match in ANNOTATION.finditer(masked[path])}
+        for path, group in CATALOGS.items()
+    }
+    for path, code in sorted(masked.items()):
+        matches = []
+        if group := CATALOGS.get(path):
+            matches.extend((match.start(), f"{group}-{match[2]}", match[1])
+                           for match in ANNOTATION.finditer(code))
+        matches.extend((match.start(), "catalog-use", f"{match[1]}::{match[2]}")
+                       for match in REFERENCE.finditer(code) if match[2] in catalog[match[1]])
+        for kind, pattern in SITE_PATTERNS.items():
+            if in_scope(kind, path):
+                start = max(0, code.find("embed_policy_contracts(")) if kind == "policy-object-metadata" else 0
+                matches.extend((match.start(), kind, "") for match in pattern.finditer(code, start))
+        if path.startswith("src/proposals/"):
+            for literal in LITERAL_OR_COMMENT.finditer(sources[path]):
+                if literal["comment"] is None:
+                    matches.extend((literal.start() + match.start(), "proposal-generated", "")
+                                   for match in GENERATED_DIAGNOSTIC.finditer(literal[0]))
+
+        lines = sources[path].split("\n")
+        for pos, kind, symbol in sorted(matches):
+            line = code.count("\n", 0, pos) + 1
+            column = pos - code.rfind("\n", 0, pos)
+            yield (path, line, column, kind, symbol, lines[line - 1].strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("revision", help="git revision to scan")
+    parser.add_argument("--summary", action="store_true", help="print counts by kind instead of TSV rows")
+    args = parser.parse_args()
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{args.revision}^{{commit}}"],
+        cwd=ROOT, text=True,
+    ).strip()
+    rows = inventory(read_sources(revision))
+    if args.summary:
+        print(revision)
+        for kind, count in sorted(Counter(row[3] for row in rows).items()):
+            print(f"{kind}\t{count}")
+    else:
+        table = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
+        table.writerow(("path", "line", "column", "kind", "symbol", "source"))
+        table.writerows(rows)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

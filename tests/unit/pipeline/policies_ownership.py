@@ -135,7 +135,12 @@ with tempfile.TemporaryDirectory() as directory:
     run(double, "-fsyntax-only")
     spent = "affine resource 'p' may already have been consumed"
     stderr = run(double, "-fcheck-policies", "-fsyntax-only", error=spent)
-    assert ":6:" in stderr and f"previous consumption at {double}:5:" in stderr, stderr
+    call = "redeem(static_cast<Permit&&>(p))"
+    assert f"{double}:6:3: error:" in stderr and f"^{'~' * (len(call) - 1)}\n" in stderr, stderr
+    assert f"{double}:5:14: note: the resource may have been consumed here" in stderr, stderr
+    assert "help: make the later operation reachable only while the resource is still live" in stderr, stderr
+    lowered = run(double, "-fproposal=p2688r6", "-fcheck-policies", "-fsyntax-only", error=spent)
+    assert f"note: the resource may have been consumed here ({double}:5:14)" in lowered, lowered
     rejected = root / "rejected.o"
     run(double, "-fcheck-policies", "-c", "-o", str(rejected), error=spent)
     assert not rejected.exists()
@@ -174,7 +179,7 @@ with tempfile.TemporaryDirectory() as directory:
     """)
     borrowed = "affine resource 'p' may still have a live shared borrow 'view'"
     stderr = run(during_borrow, "-fcheck-policies", "-fsyntax-only", error=borrowed)
-    assert f"{during_borrow}:6:" in stderr and f"previous borrow at {during_borrow}:5:" in stderr, stderr
+    assert f"{during_borrow}:6:" in stderr and f"{during_borrow}:5:" in stderr and "note: the borrow begins here" in stderr, stderr
 
     during_reborrow = source("during_reborrow", """\
         void consume() {
@@ -187,7 +192,7 @@ with tempfile.TemporaryDirectory() as directory:
     """)
     alias_borrowed = "affine resource 'p' may still have a live shared borrow 'alias'"
     stderr = run(during_reborrow, "-fcheck-policies", "-fsyntax-only", error=alias_borrowed)
-    assert f"{during_reborrow}:7:" in stderr and f"previous borrow at {during_reborrow}:6:" in stderr, stderr
+    assert f"{during_reborrow}:7:" in stderr and f"{during_reborrow}:6:" in stderr and "note: the borrow begins here" in stderr, stderr
 
     late_reborrow = source("late_reborrow", """\
         void bind_without_observing() {
@@ -198,7 +203,7 @@ with tempfile.TemporaryDirectory() as directory:
         }
     """)
     stderr = run(late_reborrow, "-fcheck-policies", "-fsyntax-only", error=borrowed)
-    assert f"{late_reborrow}:6:" in stderr and f"previous borrow at {late_reborrow}:5:" in stderr, stderr
+    assert f"{late_reborrow}:6:" in stderr and f"{late_reborrow}:5:" in stderr and "note: the borrow begins here" in stderr, stderr
 
     loop_source = """\
         void consume_with_backedge(bool repeat) {
@@ -307,7 +312,9 @@ with tempfile.TemporaryDirectory() as directory:
           commit(static_cast<Transaction&&>(group.first));
         }
     """, header="transaction.hpp")
-    run(unwind_fields, "-fcheck-policies", "-fsyntax-only", error="may unwind while linear resource 'group.first' is live")
+    stderr = run(unwind_fields, "-fcheck-policies", "-fsyntax-only",
+                 error="this operation can throw while linear resource 'group.first' is still live")
+    assert "note: linear resource 'group.first' is initialized here" in stderr, stderr
 
     nested_parameter = source("nested_owner_parameter", """\
         struct Inner { Transaction owned; };
@@ -452,13 +459,13 @@ with tempfile.TemporaryDirectory() as directory:
               safe(unrelated());
               commit(static_cast<Transaction&&>(tx));
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "this operation can throw while linear resource 'tx' is still live"),
         ("explicit_throw", """\
             void explicit_throw() {
               auto tx = begin();
               throw 1;
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "throwing here can leave linear resource 'tx' live"),
         ("transferred_from", """\
             void transferred_from() {
               auto tx = begin();
@@ -478,3 +485,8 @@ with tempfile.TemporaryDirectory() as directory:
         case = source(name, body, "transaction.hpp")
         run(case, "-fsyntax-only")
         run(case, "-fcheck-policies", "-fsyntax-only", error=diagnostic)
+
+    parameter = source("parameter_exit", "void unfinished(Transaction tx) { return; }\n", "transaction.hpp")
+    stderr = run(parameter, "-fcheck-policies", "-fsyntax-only", error=unclosed.format("tx"))
+    assert "parameter_exit.cpp:3:1: note: linear resource 'tx' enters this function as a live parameter\n" in stderr, stderr
+    assert "| void unfinished(Transaction tx) { return; }\n" in stderr, stderr

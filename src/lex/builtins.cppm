@@ -162,7 +162,12 @@ constexpr const TypeTraitInfo* type_trait(std::string_view name) {
 // A `library` builtin `__builtin_f` is the C library's function `f`, and calls it; its signature is
 // sema's (`sema::library_functions`). `__builtin_operator_new(args)` and
 // `__builtin_operator_delete(args)` call the replaceable global `operator new` or `operator delete`
-// that overload resolution selects for `args` ([new.delete]).
+// that overload resolution selects for `args` ([new.delete]). `__builtin_return_address(n)` and
+// `__builtin_frame_address(n)` read the frame records of the calling function and the `n` frames
+// above it; `n` is a constant expression.
+// `__builtin_coro_done`, `__builtin_coro_resume`, `__builtin_coro_destroy` and
+// `__builtin_coro_promise` (`coro_*`) read a coroutine frame's header, which ycxx shares with GCC
+// and Clang (sema's `builtin_coro_call`).
 enum class BuiltinFunction : std::uint8_t {
   fabs, inf, huge_val, nan, addressof, strlen, library, trap, unreachable, constant_p, add_overflow, mul_overflow,
   source_line, source_location, ctzg, nansl, ctz, atomic, clzll, operator_new, operator_delete, ctzll, clz,
@@ -170,6 +175,8 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
   popcount, popcountl, popcountll, clzl, ctzl, bswap16, bswap32, bswap64, wasm_memory_size, wasm_memory_grow, complex,
+  return_address, frame_address,
+  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -207,6 +214,10 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_clzg", BuiltinFunction::clzg},
     BuiltinFunctionInfo{"__builtin_popcountg", BuiltinFunction::popcountg},
     BuiltinFunctionInfo{"__builtin_clear_padding", BuiltinFunction::clear_padding},
+    BuiltinFunctionInfo{"__builtin_coro_done", BuiltinFunction::coro_done},
+    BuiltinFunctionInfo{"__builtin_coro_resume", BuiltinFunction::coro_resume},
+    BuiltinFunctionInfo{"__builtin_coro_destroy", BuiltinFunction::coro_destroy},
+    BuiltinFunctionInfo{"__builtin_coro_promise", BuiltinFunction::coro_promise},
     BuiltinFunctionInfo{"__builtin_parityg", BuiltinFunction::parityg},
     BuiltinFunctionInfo{"__builtin_ffsg", BuiltinFunction::ffsg},
     BuiltinFunctionInfo{"__builtin_clrsbg", BuiltinFunction::clrsbg},
@@ -414,12 +425,15 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_trunc", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_truncl", BuiltinFunction::library},
     BuiltinFunctionInfo{"__builtin_trap", BuiltinFunction::trap},
+    BuiltinFunctionInfo{"__builtin_return_address", BuiltinFunction::return_address},
+    BuiltinFunctionInfo{"__builtin_frame_address", BuiltinFunction::frame_address},
     BuiltinFunctionInfo{"__builtin_unreachable", BuiltinFunction::unreachable},
     BuiltinFunctionInfo{"__builtin_operator_new", BuiltinFunction::operator_new},
     BuiltinFunctionInfo{"__builtin_operator_delete", BuiltinFunction::operator_delete},
     BuiltinFunctionInfo{.name = "__builtin_constant_p", .function = BuiltinFunction::constant_p, .advertised = false},
     BuiltinFunctionInfo{.name = "__builtin_add_overflow", .function = BuiltinFunction::add_overflow, .advertised = false},
     BuiltinFunctionInfo{.name = "__builtin_mul_overflow", .function = BuiltinFunction::mul_overflow, .advertised = false},
+    BuiltinFunctionInfo{.name = "__builtin_sub_overflow", .function = BuiltinFunction::sub_overflow, .advertised = false},
     BuiltinFunctionInfo{builtin_line_name, BuiltinFunction::source_line},
     BuiltinFunctionInfo{builtin_source_location_name, BuiltinFunction::source_location},
     BuiltinFunctionInfo{.name = "__atomic_load_n", .function = BuiltinFunction::atomic,
@@ -491,6 +505,8 @@ constexpr bool lacking_builtin(std::string_view name) { return std::ranges::cont
 // A built-in with a type operand and a member designator rather than a call argument list.
 inline constexpr std::string_view builtin_offsetof_name = "__builtin_offsetof";
 inline constexpr std::string_view builtin_bit_cast_name = "__builtin_bit_cast";
+// An expression and a type-id: GCC's and Clang's element-wise vector conversion (docs/EXTENSIONS.md).
+inline constexpr std::string_view builtin_convertvector_name = "__builtin_convertvector";
 
 // The built-in templates ycxx implements (docs/EXTENSIONS.md): Clang's
 // `__make_integer_seq<Seq, T, N>`, `Seq<T, 0, …, N-1>`, which libycxx's `make_integer_sequence`

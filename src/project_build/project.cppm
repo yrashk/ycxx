@@ -1,5 +1,8 @@
 // One resident workspace request. External tools run between query roots, and their successful
 // results reach the graph as inputs at quiescence (#1255).
+module;
+#include <signal.h>
+
 export module ycxx.build.project;
 
 import std;
@@ -7,6 +10,7 @@ import ycxx.execution;
 import ycxx.ast;
 import ycxx.build.action;
 import ycxx.build.inspection_model;
+import ycxx.build.manifest;
 import ycxx.build.module_providers;
 import ycxx.build.plan;
 import ycxx.build.publication;
@@ -16,8 +20,10 @@ import ycxx.build.rule_worker;
 import ycxx.build.toolchain_adapter;
 import ycxx.build.toolchain_inputs;
 import ycxx.build.toolchain_matrix;
+import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.hash;
+import ycxx.lex;
 import ycxx.lsp;
 import ycxx.obj.archive;
 import ycxx.pipeline;
@@ -25,17 +31,27 @@ import ycxx.pp;
 
 export namespace ycxx::build {
 
+enum class BuildPhase : std::uint8_t { checking, running_tools, compiling, publishing };
+
 struct ProjectReport {
   int status = 0;
   std::string output;
   std::vector<std::string> diagnostics;
   std::size_t actions_executed = 0;
   std::optional<Fp128> watch_stamp = std::nullopt;
+  std::optional<pipeline::Message> planning_diagnostic = std::nullopt;
+  std::optional<pipeline::Message> execution_diagnostic = std::nullopt;
+  bool queries_executed = false;
+  bool outputs_published = false;
+  std::string preview = {};
+  std::vector<std::size_t> tool_stderr_entries = {};
+  std::vector<pipeline::Message> link_diagnostics = {};
 };
 
 std::expected<PlanInspection, std::string> inspect_built_project(
     const std::filesystem::path& cwd, std::string_view target, const RuleToolchain& toolchain,
-    const ast::Target* selected_target = nullptr);
+    std::optional<ManifestParseEvidence>& syntax, std::optional<pipeline::Message>& planning_error,
+    const ast::Target* selected_target = nullptr, bool dependencies_only = false);
 
 class Coordinator {
  public:
@@ -50,7 +66,13 @@ class Coordinator {
                     const std::function<void(const std::function<void(engine::Db&)>&)>& apply,
                     const std::function<bool(engine::Revision, const std::function<void()>&)>& publish,
                     const std::function<void()>& tick, engine::Tracer* tracer = nullptr,
-                    const ast::Target* selected_target = nullptr);
+                    const ast::Target* selected_target = nullptr,
+                    const std::function<void(BuildPhase)>& progress = {});
+
+  ProjectReport preview(const std::filesystem::path& cwd, const std::string& target,
+                        const std::optional<std::string>& tool_path, const std::function<void()>& refresh,
+                        const std::function<bool(engine::Revision, const std::function<void()>&)>& read_current,
+                        const ast::Target* selected_target = nullptr);
 
  private:
   pipeline::Session& session_;
@@ -154,7 +176,14 @@ struct HostWitnessTool {
   Artifact executable;
   std::vector<HostFileObservation> files;
   std::string error;
+  std::vector<std::string> advisories = {};
 };
+
+void append_advisories(std::vector<std::string>& out, const pipeline::Built& build) {
+  for (const auto& unit : build.units)
+    for (const auto& advisory : unit.advisories)
+      pipeline::render_diagnostic(out.emplace_back(), advisory, "ycxx", false, false, false);
+}
 
 struct HostWitnessImage {
   using Key = pipeline::RequestId;
@@ -185,6 +214,7 @@ struct HostWitnessImage {
       }
     }
     Value result;
+    append_advisories(result.advisories, built);
     for (const auto& [path, contents] : observed) result.files.push_back({path, contents});
     if (built.linked && !built.linked->image.empty()) result.executable = {built.linked->image, true};
     else {
@@ -350,8 +380,10 @@ template<class Lookup>
 bool append_generator_inputs(const GeneratorPlan& generator, Lookup lookup, std::span<const Artifact> host_images,
                              std::vector<ActionInput>& inputs) {
   if (generator.host_inputs.empty() && generator.artifact_inputs.empty()) return true;
-  for (const auto& edge : generator.host_inputs)
+  for (const auto& edge : generator.host_inputs) {
+    if (edge.executable >= host_images.size()) return false;
     inputs.push_back({edge.name, edge.path, host_images[edge.executable]});
+  }
   return append_artifact_inputs(generator, lookup, inputs);
 }
 
@@ -427,7 +459,7 @@ Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<F
   }
   // Ordered archive bytes enter the link. A recipe edit with the same output
   // retains the existing native request, irrespective of the action receipt key.
-  return fingerprint(std::tie(plan.sources, generated, archives));
+  return fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
 }
 
 struct Demand {
@@ -437,6 +469,9 @@ struct Demand {
   bool prepare = false;
   std::vector<std::uint8_t> image;
   std::vector<std::string> errors;
+  std::vector<pipeline::Message> link_diagnostics;
+  std::string link_report;
+  std::vector<std::string> advisories = {};
 };
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -626,6 +661,8 @@ struct WorkspaceBuild {
   using Key = WorkspacePlan::Key;
   using Value = Demand;
 
+  static const std::string& errors(const Value& value) { return value.link_report; }
+
   static engine::query_task<Value> run(engine::Ctx& cx, const Key& key) {
     const auto& snapshot = cx.fetch<WorkspacePlan>(key);
     const auto& plan = snapshot.resolved;
@@ -633,6 +670,7 @@ struct WorkspaceBuild {
     const auto host_builds = co_await cx.par_map<pipeline::Build>(snapshot.host_requests);
     for (const auto& [index, built] : std::views::enumerate(host_builds)) {
       const auto& host = built.get();
+      append_advisories(demand.advisories, host);
       if (!host.linked || host.linked->image.empty()) {
         const auto errors = pipeline::Build::errors(host);
         demand.errors.push_back(std::format("host executable '{}': {}", plan.host_executables[index].name,
@@ -657,13 +695,19 @@ struct WorkspaceBuild {
     }
     (void)co_await cx.fetch<ModuleProviderReport>(prepared->request);
     const auto& native = co_await cx.fetch<pipeline::Build>(prepared->request);
+    append_advisories(demand.advisories, native);
     if (native.linked) {
       demand.image = native.linked->image;
-      demand.errors = native.linked->errors;
+      if (demand.image.empty()) {
+        for (const std::string& text : native.linked->errors)
+          demand.link_diagnostics.push_back({.offset = std::nullopt, .text = text, .where = {}});
+        demand.link_diagnostics.append_range(native.linked->diagnostics);
+        demand.link_report = pipeline::Link::errors(*native.linked);
+      }
     }
-    if (demand.image.empty()) {
+    if (demand.image.empty() && demand.link_diagnostics.empty()) {
       std::string errors = pipeline::Build::errors(native);
-      if (!errors.empty() && demand.errors.empty()) demand.errors.push_back(std::move(errors));
+      if (!errors.empty()) demand.errors.push_back(std::move(errors));
     }
     co_return demand;
   }
@@ -726,10 +770,18 @@ HostInputOverlay host_overlay_for(const std::vector<std::string>& directories, c
   return std::make_shared<const pp::HostOverlay>(std::move(files));
 }
 
+void register_checks(pipeline::BuildKey& build, std::span<const SourcePlan> sources, pipeline::CheckLevel policies) {
+  build.check_policies = policies == pipeline::CheckLevel::error;
+  build.warn_policies = policies == pipeline::CheckLevel::warning;
+  if (std::ranges::any_of(sources, [](const auto& source) { return !source.checks.empty(); }))
+    for (const auto& source : sources) build.source_checks.push_back(source.checks);
+}
+
 pipeline::RequestId register_host_executable(pipeline::Session& session, const std::string& cwd,
                                              const HostExecutablePlan& executable, const ast::Target* host_target,
                                              const HostInputs& inputs) {
   pipeline::BuildKey build;
+  register_checks(build, executable.sources, executable.policies);
   const auto& overlay = inputs.overlay;
   const auto generated_main_directory = [&](const SourcePlan& source) -> std::optional<std::string> {
     if (overlay && overlay->files().contains(source.path)) return native(fs::path(source.path).parent_path());
@@ -755,7 +807,7 @@ pipeline::RequestId register_host_executable(pipeline::Session& session, const s
     build.units.push_back(register_project_unit(session, cwd, source, host_target, pp::View::disk, std::move(visible)));
   }
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = executable.name,
-                                   .archive_link = inputs.archives});
+                                   .archive_link = inputs.archives, .check_policies = build.check_policies});
   return session.request(std::move(build));
 }
 
@@ -763,6 +815,7 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
                                     const ast::Target* native_target, const ProjectPlan& plan,
                                     LookupActionOutputs output_at, std::string_view native_triple) {
   pipeline::BuildKey build;
+  register_checks(build, plan.sources, plan.policies);
   const auto view = native_triple.empty() ? pp::View::build : pp::View::explicit_target_build;
   for (const auto& source : plan.sources)
     build.units.push_back(register_project_unit(session, cwd, source, native_target, view));
@@ -770,7 +823,7 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
     return link_artifact(plan, input, output_at, native_triple);
   });
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = target,
-                                   .archive_link = std::move(archives)});
+                                   .archive_link = std::move(archives), .check_policies = build.check_policies});
   return session.request(std::move(build));
 }
 
@@ -973,15 +1026,191 @@ Fp128 observation_key(const RuleInvocation& invocation, std::uint64_t worker_bui
   return fingerprint(std::tie(invocation.request, invocation.reads, worker_build));
 }
 
-std::optional<Fp128> manifest_stamp(const fs::path& cwd) {
+std::optional<std::string> workspace_manifest(const fs::path& cwd) {
   const auto path = cwd / "build.ycxx";
   std::error_code ec;
   if (!fs::is_regular_file(path, ec)) return std::nullopt;
   std::ifstream stream(path, std::ios::binary);
   if (!stream) return std::nullopt;
-  const std::string bytes{std::istreambuf_iterator<char>(stream), {}};
+  std::string bytes{std::istreambuf_iterator<char>(stream), {}};
   if (stream.bad()) return std::nullopt;
-  return fingerprint128(bytes);
+  return bytes;
+}
+
+std::optional<Fp128> manifest_stamp(const fs::path& cwd) {
+  if (const auto bytes = workspace_manifest(cwd)) return fingerprint128(*bytes);
+  return std::nullopt;
+}
+
+struct GeneratorSources {
+  std::optional<pipeline::DiagnosticSource> primary;
+  std::optional<pipeline::DiagnosticSource> alias;
+};
+
+// Only label a written generator if the file still has the bytes that the planner used.
+// Rule-generated names and output paths can lack authored locations.
+GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string_view name,
+                                   const std::optional<RequiredOutputFailure>& failure) {
+  const auto bytes = workspace_manifest(cwd);
+  if (!bytes || fingerprint128(*bytes) != stamp || !std::in_range<std::uint32_t>(bytes->size())) return {};
+  const auto manifest = parse_manifest(*bytes);
+  if (!manifest) return {};
+  const auto declaration = std::ranges::find_if(manifest->targets, [&](const auto& item) {
+    return item.kind == "generate" && item.name == name;
+  });
+  if (declaration == manifest->targets.end()) return {};
+  const pipeline::LineTable lines(*bytes);
+  const auto place = [&](std::size_t first, std::size_t end) -> std::optional<pipeline::DiagnosticSource> {
+    if (first >= end || end > bytes->size()) return std::nullopt;
+    const auto begin = lines.line_column(static_cast<std::uint32_t>(first));
+    const auto finish = lines.line_column(static_cast<std::uint32_t>(end));
+    const auto line = std::string_view(*bytes).substr(lines.start_of(begin.line));
+    return pipeline::DiagnosticSource{"build.ycxx", begin, finish,
+                                      std::string(line.substr(0, line.find_first_of("\r\n")))};
+  };
+  const auto offset = declaration->location.offset;
+  GeneratorSources sources{place(offset, offset + declaration->kind.size()), std::nullopt};
+  if (!failure) return sources;
+
+  const auto field = std::ranges::find_if(declaration->fields, [](const auto& entry) { return entry.first == "outputs"; });
+  if (field == declaration->fields.end()) return sources;
+  const auto* outputs = std::get_if<Record>(&field->second.data);
+  if (!outputs) return sources;
+  const auto output_source = [&](const ActionOutput& output) -> std::optional<pipeline::DiagnosticSource> {
+    const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
+    if (entry == outputs->end()) return std::nullopt;
+    const auto* filename = std::get_if<std::string>(&entry->second.data);
+    const auto& range = entry->second.written_string;
+    if (!filename || *filename != output.filename || !range) return std::nullopt;
+    return place(range->first, range->end);
+  };
+  if (auto written = output_source(failure->output)) sources.primary = std::move(written);
+  if (failure->aliases) sources.alias = output_source(*failure->aliases);
+  return sources;
+}
+
+std::string action_signal(int number) {
+  switch (number) {
+    case SIGABRT: return "SIGABRT";
+    case SIGBUS: return "SIGBUS";
+    case SIGFPE: return "SIGFPE";
+    case SIGILL: return "SIGILL";
+    case SIGINT: return "SIGINT";
+    case SIGKILL: return "SIGKILL";
+    case SIGSEGV: return "SIGSEGV";
+    case SIGTERM: return "SIGTERM";
+    default: return std::format("signal {}", number);
+  }
+}
+
+pipeline::Message action_failure(const fs::path& cwd, std::string_view target, std::string_view kind,
+                                 std::string_view name, const Action& action, const ActionResult& result,
+                                 std::optional<Fp128> manifest = std::nullopt, bool trace = false) {
+  std::string_view role = "action";
+  if (kind == "ExternalAction") role = "generator";
+  else if (kind == "RuleWitness") role = "witness";
+  else if (kind == "RuleWorker") role = "rule worker";
+  else if (kind.starts_with("ToolchainProbe")) role = "toolchain probe";
+  const auto subject = std::format("{} '{}'", role, diagnostics::display_diagnostic_text(name));
+  pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx", .code = "build.action_failure"};
+  GeneratorSources sources;
+  if (manifest && kind == "ExternalAction") {
+    sources = generator_sources(cwd, *manifest, name, result.required_output);
+    if (sources.primary) {
+      const auto& source = *sources.primary;
+      message.where = std::format("{}:{}:{}", source.file, source.first.line, source.first.column);
+      message.source = std::move(sources.primary);
+    }
+  }
+  std::string_view stderr_text;
+  if (const auto& output = result.required_output) {
+    using enum RequiredOutputFailure::Cause;
+    const auto verb = output->cause == missing ? "did not produce" : "could not collect";
+    message.text = diagnostics::display_diagnostic_text(
+        std::format("{} {} required output '{}' ({:?})", subject, verb, output->output.name, output->output.filename));
+    const std::string_view evidence = result.err;
+    const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", "outputs/" + output->output.filename));
+    switch (output->cause) {
+      case missing:
+        message.help = std::format("make the tool write to {} before returning successfully", path);
+        break;
+      case wrong_file_type:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("make the tool write a regular file at {}", path);
+        break;
+      case read_error:
+        message.notes.push_back({diagnostics::display_diagnostic_text(evidence.substr(output->explanation_offset))});
+        message.help = std::format("check that the tool leaves a readable regular file at {}", path);
+        break;
+      case alias:
+        const auto& prior = *output->aliases;
+        auto same_file = std::format("the same file also supplies output '{}' ({:?})", prior.name, prior.filename);
+        message.notes.push_back({diagnostics::display_diagnostic_text(same_file), std::move(sources.alias)});
+        message.help = "make the tool write each declared output to a separate regular file";
+        break;
+    }
+    stderr_text = evidence.substr(0, output->explanation_offset);
+  } else {
+    using enum ActionCompletion;
+    switch (result.completion) {
+      case exited:
+        message.text = std::format("{} exited with status {}", subject, result.exit_status);
+        stderr_text = result.err;
+        break;
+      case signalled:
+        message.text = std::format("{} was terminated by {}", subject, action_signal(result.exit_status - 128));
+        stderr_text = result.err;
+        break;
+      case timed_out: message.text = subject + " timed out"; break;
+      case cancelled: message.text = subject + " was cancelled"; break;
+      case setup_failed: message.text = std::format("{} could not run: {}", subject, result.err); break;
+      case output_failed: message.text = std::format("{} could not capture tool output: {}", subject, result.err); break;
+    }
+  }
+  message.notes.push_back({std::format("tool {:?} for build target {:?}", action.tool, target)});
+  const auto last = stderr_text.find_last_not_of("\r\n");
+  if (last != std::string_view::npos) {
+    stderr_text = stderr_text.substr(0, last + 1);
+    const bool clipped = trace && stderr_text.size() > 4096;
+    message.notes.push_back({std::format("tool stderr: {:?}{}", clipped ? stderr_text.substr(0, 4096) : stderr_text,
+                                         clipped ? " (truncated for the trace)" : "")});
+  }
+  return message;
+}
+
+constexpr std::string_view workspace_directory_code = "build.workspace_directory";
+
+pipeline::Message workspace_directory_failure(const BuildDirectoryFailure& failure, std::string_view target) {
+  const auto path = diagnostics::display_diagnostic_text(std::format("{:?}", failure.path.native()));
+  pipeline::Message message{.offset = std::nullopt, .text = {}, .where = "ycxx",
+                            .code = std::string(workspace_directory_code)};
+  if (failure.system_error) {
+    message.text = std::format("cannot prepare build directory {}: {}", path,
+                               diagnostics::display_diagnostic_text(failure.system_error.message()));
+    if (failure.system_error == std::errc::permission_denied)
+      message.help = "check the permissions on this path and its parent directory, then retry";
+    else if (failure.system_error == std::errc::read_only_file_system)
+      message.help = "move the project to a writable filesystem, then retry the build";
+    else if (failure.system_error == std::errc::no_space_on_device)
+      message.help = "free space on the filesystem that contains this path, then retry the build";
+    else
+      message.help = "resolve the filesystem error at this path, then retry the build";
+  } else {
+    std::string_view entry;
+    switch (failure.type) {
+      case fs::file_type::regular: entry = "a regular file"; break;
+      case fs::file_type::symlink: entry = "a symbolic link"; break;
+      case fs::file_type::block: entry = "a block device"; break;
+      case fs::file_type::character: entry = "a character device"; break;
+      case fs::file_type::fifo: entry = "a named pipe"; break;
+      case fs::file_type::socket: entry = "a socket"; break;
+      default: entry = "an entry of unknown type"; break;
+    }
+    message.text = std::format("build directory {} is occupied by {}", path, entry);
+    message.help = "move the existing entry aside so ycxx can create the directory, then retry the build";
+  }
+  message.notes.push_back({std::format("while preparing to run tools for build target {:?}", target)});
+  return message;
 }
 
 struct DeferredHostPlanning {
@@ -1014,10 +1243,11 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
                               const RuleSnapshot& snapshot, std::string_view native_triple,
                               const ProjectWatchState* observed = nullptr);
 
-using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, std::string>(
+using RuleActionFailure = std::variant<std::string, pipeline::Message>;
+using RunRuleAction = std::function<std::expected<std::vector<NamedArtifact>, RuleActionFailure>(
     std::string_view, std::string_view, const Action&, std::span<const ActionInput>, Fp128,
-    std::function_ref<bool()>)>;
-using RunRulePackage = std::function<std::expected<RulePackageBuild, std::string>(
+    std::function_ref<bool()>, std::optional<Fp128>)>;
+using RunRulePackage = std::function<std::expected<RulePackageBuild, RuleActionFailure>(
     const RulePackageRef&, const RulePackagePlan&, Fp128, std::function_ref<bool()>)>;
 using RunRuleWitness = std::function<std::expected<WitnessEvidence, std::string>(
     std::string_view, const GeneratorPlan&, Fp128, std::function_ref<bool()>)>;
@@ -1032,8 +1262,8 @@ using BuildHostTools = std::function<std::optional<BuiltHostTools>(
 using FindActionReceipt = std::function_ref<const ActionOutputs*(Fp128)>;
 using AdmitRuleValue = std::function<void(std::string_view, std::string_view, RuleValueRecord)>;
 using UseRuleCompiler = std::function<void(const RulePackageRef&, const RulePackagePlan&, const RulePackageAction&)>;
-using ResolveRuleArguments = std::function<std::expected<ProjectedRuleArguments, std::string>(
-    const RuleDemand&, RuleSnapshot&)>;
+using ResolveRuleArguments = std::function<std::expected<ProjectedRuleArguments, RuleActionFailure>(
+    const RuleDemand&, RuleSnapshot&, std::optional<UnknownManifestField>&, std::optional<ManifestParseEvidence>&)>;
 
 bool current_rules(const fs::path& cwd, const RuleToolchain& toolchain, const PreparedProject& prepared,
                    RuleCompilerFingerprints* compiler_fingerprints = nullptr);
@@ -1114,9 +1344,9 @@ ProducerClosure producer_closure(const ProjectPlan& plan, const Inputs& requeste
   return closure;
 }
 
-std::expected<StagedProducers, std::string> stage_producers(
+std::expected<StagedProducers, RuleActionFailure> stage_producers(
     const ProjectPlan& plan, std::span<const std::size_t> needed, std::span<const Artifact> host_images,
-    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current) {
+    const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current, std::optional<Fp128> manifest) {
   const auto count = plan.generators.size();
   StagedProducers staged{std::vector<ActionOutputs>(count), std::vector<Fp128>(count)};
   const auto output_at = [&](std::size_t i) { return staged.output_at(i); };
@@ -1125,7 +1355,8 @@ std::expected<StagedProducers, std::string> stage_producers(
     auto inputs = producer.inputs;
     (void)append_generator_inputs(producer, output_at, host_images, inputs);
     const auto key = action_key(producer, inputs);
-    auto result = run("ExternalAction", producer.name, producer.action, inputs, key, [&] { return current(i, key); });
+    auto result = run("ExternalAction", producer.name, producer.action, inputs, key,
+                      [&] { return current(i, key); }, manifest);
     if (!result) return std::unexpected(std::move(result.error()));
     staged.outputs[i] = std::move(*result);
     staged.keys[i] = key;
@@ -1175,16 +1406,17 @@ std::optional<HostInputs> resolve_host_inputs(const fs::path& cwd, const Project
   return HostInputs{std::move(overlay), std::move(archives)};
 }
 
-std::expected<std::vector<HostInputs>, std::string> stage_host_inputs(
+std::expected<std::vector<HostInputs>, RuleActionFailure> stage_host_inputs(
     const fs::path& cwd, const ProjectPlan& plan, std::span<const std::size_t> needed, const ast::Target* host_target,
     const RunRuleAction& run, std::function_ref<bool(std::size_t, Fp128)> current_action,
-    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed) {
+    std::function_ref<bool()> current_recipe, std::function_ref<std::unexpected<std::string>()> changed,
+    std::optional<Fp128> manifest) {
   std::vector<HostInputs> inputs(needed.size());
   const auto closure = host_input_closure(plan, needed);
   if (closure.generators.empty()) return inputs;
   if (!closure.hosts.empty()) return std::unexpected("generated host inputs require host-independent producers");
   if (!current_recipe()) return changed();
-  auto staged = stage_producers(plan, closure.generators, {}, run, current_action);
+  auto staged = stage_producers(plan, closure.generators, {}, run, current_action, manifest);
   if (!staged) return std::unexpected(std::move(staged.error()));
   if (!current_recipe()) return changed();
 
@@ -1235,6 +1467,7 @@ struct HostProducerStage {
   const RunRuleAction& run;
   const BuildHostTools& build;
   FindActionReceipt receipt;
+  std::optional<Fp128> manifest;
   std::shared_ptr<const BuiltHostTools> hosts = {};
   std::optional<std::vector<HostInputs>> inputs = std::nullopt;
 
@@ -1247,13 +1480,13 @@ struct HostProducerStage {
     return {};
   }
 
-  std::expected<StagedProducers, std::string> stage(
+  std::expected<StagedProducers, RuleActionFailure> stage(
       std::function_ref<bool()> current_recipe,
       std::function_ref<void(const std::vector<HostFileObservation>&)> observe,
       std::function_ref<std::unexpected<std::string>()> changed) {
     if (!inputs) {
       auto staged = stage_host_inputs(cwd, plan, closure.hosts, pp::native_target, run,
-          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed);
+          [&](std::size_t, Fp128) { return current_recipe(); }, current_recipe, changed, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       inputs = std::move(*staged);
     }
@@ -1279,7 +1512,7 @@ struct HostProducerStage {
         if (!plan.generators[index].host_dependent) return current_recipe();
         if (!refresh() || !hosts->error.empty()) return false;
         return same_images() || current_producer_key(plan, closure, index, images(), receipt) == key;
-      });
+      }, manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       if (!refresh()) return changed();
       if (same_images()) return staged;
@@ -1294,7 +1527,7 @@ bool agree_on_shared_host_files(const BuiltHostTools& first, const BuiltHostTool
   });
 }
 
-std::expected<std::string, std::string> invoke_rule_worker(
+std::expected<std::string, RuleActionFailure> invoke_rule_worker(
     const RunRuleAction& run, const RuleToolchain& toolchain, std::string_view kind, std::string_view label,
     const Artifact& library, RuleInvocation invocation, std::function_ref<bool()> current) {
   const auto request = lsp::dump(lsp::to_json(invocation.request));
@@ -1308,18 +1541,20 @@ std::expected<std::string, std::string> invoke_rule_worker(
   inputs.push_back({"library", "package/rules.so", library});
   inputs.push_back({"request", "request.json", text_artifact(request)});
   const auto key = fingerprint(std::tie(worker, inputs, toolchain.executable_build));
-  auto result = run(kind, label, worker, inputs, key, current);
+  auto result = run(kind, label, worker, inputs, key, current, std::nullopt);
   if (!result) return std::unexpected(std::move(result.error()));
   const auto& bytes = result->front().contents.bytes;
   return std::string(bytes.begin(), bytes.end());
 }
 
-std::expected<void, std::string> prepare_project(
+std::expected<void, RuleActionFailure> prepare_project(
     const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
     const RunRuleAction& run, const RunRulePackage& run_package, const RunRuleWitness& run_witness,
     const BuildHostTools& build_host_tools, FindActionReceipt receipt,
     const AdmitRuleValue& admit_value, const UseRuleCompiler& use_compiler,
-    const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded) {
+    const ResolveRuleArguments& resolve_arguments, PreparedProject& prepared, bool watch, bool& superseded,
+    std::optional<UnknownManifestField>& planning_diagnostic, std::optional<ManifestParseEvidence>& syntax,
+    std::optional<pipeline::Message>& planning_error) {
   const auto native_triple = prepared.native_triple;
   std::vector<RuleDemand> deferred;
   std::optional<RuleDemand> next;
@@ -1333,7 +1568,8 @@ std::expected<void, std::string> prepare_project(
       std::optional<Fp128> definition;
       ProjectWatchState observed;
       auto attempt = plan_with_rules(cwd, target, prepared.rules.expansions, &definition,
-                                     watch ? &observed : nullptr, native_triple);
+                                     watch ? &observed : nullptr, native_triple, &planning_diagnostic, &syntax,
+                                     &planning_error);
       // All expansions in one attempt must belong to a single workspace definition.
       if (definition != prepared.manifest) {
         superseded = true;
@@ -1355,7 +1591,8 @@ std::expected<void, std::string> prepare_project(
     if (toolchain.executable.empty()) return std::unexpected("cannot locate the rule worker executable");
     if (watch) prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
 
-    auto package = plan_rule_package(cwd, demand.package, rule_sdk_header(), toolchain);
+    auto package = plan_rule_package(cwd, demand.package, rule_sdk_header(), toolchain, nullptr, nullptr,
+                                     &planning_diagnostic, &syntax, demand.target);
     if (!package) return std::unexpected(package.error());
     const auto library_key = package_key(*package);
     const auto current_package = [&](RuleCompilerFingerprints& fingerprints) {
@@ -1366,7 +1603,7 @@ std::expected<void, std::string> prepare_project(
       RuleCompilerFingerprints fingerprints;
       return current_package(fingerprints) && current_rules(cwd, toolchain, prepared, &fingerprints);
     });
-    if (!built) return std::unexpected(built.error());
+    if (!built) return std::unexpected(std::move(built.error()));
     use_compiler(demand.package, *package, package->candidates[built->compiler]);
 
     const auto changed_rule_inputs = [&] {
@@ -1375,8 +1612,8 @@ std::expected<void, std::string> prepare_project(
     };
     if (std::ranges::any_of(demand.capabilities, [](const auto& binding) { return !binding.value; }) &&
         !current_rules(cwd, toolchain, prepared)) return changed_rule_inputs();
-    auto arguments = resolve_arguments(demand, prepared.rules);
-    if (!arguments) return std::unexpected(arguments.error());
+    auto arguments = resolve_arguments(demand, prepared.rules, planning_diagnostic, syntax);
+    if (!arguments) return std::unexpected(std::move(arguments.error()));
     if (watch && !arguments->profiles.empty()) {
       prepared.rules.pending_projections.insert_or_assign(demand.target, arguments->profiles);
       prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
@@ -1388,7 +1625,8 @@ std::expected<void, std::string> prepare_project(
     std::optional<RuleInputPlan> planning_plan;
     std::optional<Fp128> planning_stamp;
     if (!demand.plan_inputs.empty()) {
-      auto captured = plan_rule_inputs(cwd, demand, prepared.rules.expansions, native_triple);
+      auto captured = plan_rule_inputs(cwd, demand, prepared.rules.expansions, native_triple, nullptr,
+                                       &planning_diagnostic, &planning_error);
       if (!captured) return std::unexpected(std::move(captured.error()));
       planning_stamp = fingerprint(*captured);
       planning_plan = std::move(*captured);
@@ -1415,8 +1653,8 @@ std::expected<void, std::string> prepare_project(
       pending.insert_or_assign(demand.target, files);
       prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
     };
-    std::optional<std::string> staging_error;
-    const auto staging_failure = [&](std::string diagnostic) {
+    std::optional<RuleActionFailure> staging_error;
+    const auto staging_failure = [&](RuleActionFailure diagnostic) {
       auto error = std::exchange(staging_error, std::nullopt);
       if (!error) return std::unexpected(std::move(diagnostic));
       // A guard rejected admission because a producer actually failed. Do not
@@ -1434,10 +1672,11 @@ std::expected<void, std::string> prepare_project(
     if (planning_plan) {
       auto closure = producer_closure(planning_plan->producers, planning_plan->inputs);
       if (!closure.hosts.empty())
-        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt);
+        planning_producers.emplace(cwd, planning_plan->producers, std::move(closure), run, build_host_tools, receipt,
+                                   prepared.manifest);
       auto staged = planning_producers ? stage_planning()
           : stage_producers(planning_plan->producers, closure.generators, {}, run,
-                            [&](std::size_t, Fp128) { return current_invocation(); });
+                            [&](std::size_t, Fp128) { return current_invocation(); }, prepared.manifest);
       if (!staged) return std::unexpected(std::move(staged.error()));
       for (const auto& input : planning_plan->inputs) {
         const auto& selected = staged->outputs[input.producer][input.output].contents;
@@ -1483,9 +1722,14 @@ std::expected<void, std::string> prepare_project(
           pending.push_back(expansion);
         prepared.attempt_watch = watch_rules(cwd, target, toolchain, prepared.rules, native_triple).stamp;
       }
-      auto witness_plan = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple);
+      std::optional<UnknownManifestField> witness_field;
+      std::optional<pipeline::Message> witness_error;
+      auto witness_plan = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple, nullptr,
+                                            &witness_field, &witness_error);
       if (!witness_plan) {
         if (planning_plan && !current_planning()) return staging_failure(changed_rule_inputs().error());
+        planning_diagnostic = std::move(witness_field);
+        planning_error = std::move(witness_error);
         return std::unexpected(std::move(witness_plan.error()));
       }
       if (auto* upstream = std::get_if<RuleDemand>(&*witness_plan)) {
@@ -1504,7 +1748,7 @@ std::expected<void, std::string> prepare_project(
       witness_key = witness_stamp(plan);
       HostProducerStage witness_producers{cwd, plan.producers,
           producer_closure(plan.producers, plan.witness.artifact_inputs, plan.witness.host_inputs),
-          run, build_host_tools, receipt};
+          run, build_host_tools, receipt, prepared.manifest};
       const auto current_witness_recipe = [&] {
         if (!current_invocation()) return false;
         const auto current = plan_rule_witness(cwd, expansion, prepared.rules.expansions, native_triple);
@@ -1519,7 +1763,7 @@ std::expected<void, std::string> prepare_project(
         return !planning_producers || !witness_producers.hosts ||
                agree_on_shared_host_files(*planning_producers->hosts, *witness_producers.hosts);
       };
-      const auto stage_witness = [&]() -> std::expected<StagedProducers, std::string> {
+      const auto stage_witness = [&]() -> std::expected<StagedProducers, RuleActionFailure> {
         if (planning_producers && !current_planning()) return staging_failure(changed_witness().error());
         const auto current_staging_recipe = [&] {
           // The producer guard can invalidate an obsolete expansion while the
@@ -1707,9 +1951,18 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
     auto package = packages.find(key);
     if (package == packages.end()) {
       std::vector<std::string> failed_paths;
-      const auto plan = plan_rule_package(cwd, reference, rule_sdk_header(), toolchain, &failed_paths, &fingerprints);
+      std::optional<UnknownManifestField> diagnostic;
+      std::optional<ManifestParseEvidence> syntax;
+      const auto plan = plan_rule_package(cwd, reference, rule_sdk_header(), toolchain, &failed_paths, &fingerprints,
+                                          &diagnostic, &syntax);
       paths.append_range(plan ? plan->observed_paths : failed_paths);
-      const auto stamp = plan ? package_key(*plan) : fingerprint128(plan.error());
+      // An edit can change the excerpt or suggestion while preserving the same planning error.
+      const auto stamp = [&] {
+        if (plan) return package_key(*plan);
+        if (syntax) return fingerprint(std::tie(plan.error(), syntax->definition));
+        if (diagnostic) return fingerprint(std::tie(plan.error(), diagnostic->snapshot));
+        return fingerprint128(plan.error());
+      }();
       const auto config = plan ? fingerprint(std::tuple{
           plan->probe_flags, plan->probe_inputs, fingerprint_toolchain_probe_inputs({plan->probe_inputs, {}})})
           : Fp128{};
@@ -1824,14 +2077,10 @@ ProjectWatchState watch_rules(const fs::path& cwd, std::string_view target, cons
   return watch;
 }
 
-}  // namespace
-
-std::expected<PlanInspection, std::string> inspect_built_project(
-    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain, const ast::Target* selected_target) {
-  const auto native_triple = explicit_triple(selected_target);
-  auto snapshot = read_rule_snapshot(cwd, target, native_triple);
+std::vector<RuleExpansion> current_expansions(
+    const fs::path& cwd, const RuleToolchain& toolchain, std::optional<RuleSnapshot>& snapshot,
+    RuleCompilerFingerprints& fingerprints, std::string_view native_triple) {
   std::vector<RuleExpansion> current;
-  RuleCompilerFingerprints fingerprints;
   if (snapshot) {
     ObservedPackageStamps packages;
     ObservedHostFiles files;
@@ -1841,8 +2090,53 @@ std::expected<PlanInspection, std::string> inspect_built_project(
         current.push_back(std::move(snapshot->expansions[i]));
     }
   }
+  return current;
+}
+
+std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestField>& field,
+                                                 std::optional<ManifestParseEvidence>& syntax,
+                                                 std::optional<pipeline::Message>& planning_error) {
+  if (syntax) {
+    auto message = manifest_syntax_diagnostic(syntax->error, syntax->definition, syntax->path);
+    if (!syntax->context.empty()) message.notes.push_back({std::move(syntax->context)});
+    return message;
+  }
+  if (planning_error) return std::move(planning_error);
+  if (!field) return std::nullopt;
+
+  pipeline::Message message{
+      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  if (field->snapshot) {
+    const pipeline::LineTable lines(*field->snapshot);
+    const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);
+    const auto first = lines.line_column(offset);
+    const auto end = field->range ? lines.line_column(static_cast<std::uint32_t>(field->range->end)) : first;
+    const auto line_begin = lines.start_of(first.line);
+    const auto line_end = field->snapshot->find_first_of("\r\n", line_begin);
+    message.offset = offset;
+    message.where = std::format("{}:{}:{}", field->path, first.line, first.column);
+    message.source = pipeline::DiagnosticSource{
+        field->path, first, end, field->snapshot->substr(line_begin, line_end - line_begin)};
+    message.help = std::move(field->help);
+    if (!field->range) message.notes.push_back({"this field was emitted by the rule invoked here"});
+  }
+  if (!field->context.empty()) message.notes.push_back({std::move(field->context)});
+  return message;
+}
+
+}  // namespace
+
+std::expected<PlanInspection, std::string> inspect_built_project(
+    const fs::path& cwd, std::string_view target, const RuleToolchain& toolchain,
+    std::optional<ManifestParseEvidence>& syntax, std::optional<pipeline::Message>& planning_error,
+    const ast::Target* selected_target, bool dependencies_only) {
+  const auto native_triple = explicit_triple(selected_target);
+  auto snapshot = read_rule_snapshot(cwd, target, native_triple);
+  RuleCompilerFingerprints fingerprints;
+  const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan);
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax, planning_error);
+  if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
     inspection->facts.push_back({"native-target", std::string(target), "triple", std::string(native_target->triple),
@@ -1907,13 +2201,106 @@ ProjectWatchState Coordinator::watch_state(const fs::path& cwd, const std::strin
   return watch_rules(cwd, target, {executable_, worker_build_, tool_path}, snapshot ? *snapshot : empty, native_triple);
 }
 
+ProjectReport Coordinator::preview(
+    const fs::path& cwd, const std::string& target, const std::optional<std::string>& tool_path,
+    const std::function<void()>& refresh,
+    const std::function<bool(engine::Revision, const std::function<void()>&)>& read_current,
+    const ast::Target* selected_target) {
+  std::lock_guard lock(mutex_);
+  ProjectReport report;
+  const auto fail = [&](std::string reason) {
+    report.status = 1;
+    report.diagnostics.push_back(std::move(reason));
+    return report;
+  };
+  const auto* native_target = selected_target ? selected_target : pp::native_target;
+  if (!native_target || !native_target->code_generation)
+    return fail("project building is unavailable for the selected target");
+
+  refresh();
+  const auto revision = session_.db().revision();
+  const auto native_triple = explicit_triple(selected_target);
+  auto snapshot = read_rule_snapshot(cwd, target, native_triple);
+  RuleCompilerFingerprints fingerprints;
+  const auto expansions = current_expansions(cwd, {executable_, worker_build_, tool_path}, snapshot,
+                                              fingerprints, native_triple);
+  std::optional<UnknownManifestField> field;
+  std::optional<ManifestParseEvidence> syntax;
+  std::optional<pipeline::Message> planning_error;
+  auto planned = plan_with_rules(cwd, target, expansions, nullptr, nullptr, native_triple,
+                                 &field, &syntax, &planning_error);
+  if (!planned) {
+    report.planning_diagnostic = planning_message(field, syntax, planning_error);
+    if (!report.planning_diagnostic) return fail(std::move(planned.error()));
+    report.status = 1;
+    return report;
+  }
+
+  const auto name = [](const std::string& value) { return lsp::dump(lsp::to_json(value)); };
+  std::string preview = std::format("Build preview for {} ({})\n", name(target), native_target->triple);
+  if (const auto* pending = std::get_if<RuleDemand>(&*planned)) {
+    std::format_to(std::back_inserter(preview), "  Resolve rule for {} · needs a current rule result\n",
+                   name(pending->target));
+    preview += "  Remaining work depends on that result.\n";
+  } else {
+    const auto& plan = std::get<ProjectPlan>(*planned);
+    const auto output = project_state_path(cwd, native_triple) / "out" / target;
+    const auto key = fingerprint128(native(output));
+    const auto plan_id = fingerprint(plan);
+    bool linked = false;
+    // Read verified cells on the daemon's strand. Requesting the queries here could compile.
+    const auto stable = read_current(revision, [&] {
+      const auto& db = session_.db();
+      const auto* prior = db.peek<WorkspacePlan>(key);
+      const auto* demand = prior && fingerprint(prior->resolved) == plan_id ? db.peek<WorkspaceBuild>(key) : nullptr;
+      std::span<const Artifact> host_images;
+      if (demand && demand->host_images.size() == plan.host_executables.size()) host_images = demand->host_images;
+      const auto receipt = [&](Fp128 id) -> const ActionOutputs* {
+        const auto* stored = db.peek<ActionReceipt>(id);
+        return stored && *stored ? &**stored : nullptr;
+      };
+      const auto actions = resolve_actions(plan, receipt, host_images);
+      for (const auto& tool : plan.host_executables)
+        std::format_to(std::back_inserter(preview), "  {} host tool {}\n",
+                       host_images.empty() ? "Check or build" : "Reuse", name(tool.name));
+      bool native_inputs_pending = false;
+      for (const auto& [index, generator] : std::views::enumerate(plan.generators)) {
+        const auto& id = actions.keys[index];
+        const bool cached = id && receipt(*id);
+        const auto label = !id ? "Wait for inputs to" : cached ? "Reuse results from" : "Run";
+        std::format_to(std::back_inserter(preview), "  {} generator {}\n", label, name(generator.name));
+        native_inputs_pending |= generator.native_outputs && !cached;
+      }
+      linked = demand && !demand->image.empty();
+      if (linked) {
+        preview += "  Reuse linked executable\n";
+      } else if (native_inputs_pending || std::ranges::any_of(plan.link_inputs, [&](const auto& input) {
+                   const auto& id = actions.keys[input.producer];
+                   return !id || !receipt(*id);
+                 })) {
+        preview += "  Compile and link as needed after generated inputs are available\n";
+      } else {
+        preview += "  Check sources and compile or link as needed\n";
+      }
+    });
+    if (!stable) return fail("inputs changed during the preview; run --dry-run again");
+    std::error_code ec;
+    const bool missing = linked && fs::symlink_status(output, ec).type() == fs::file_type::not_found;
+    preview += missing ? "  Restore missing executable and check other outputs\n"
+                       : "  Check installed outputs\n";
+  }
+  report.preview = std::move(preview);
+  return report;
+}
+
 ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
                                const std::optional<std::string>& tool_path, bool watch, bool probe_toolchain,
                                const std::function<void()>& refresh, const std::function<bool()>& cancelled,
                                const Apply& apply,
                                const std::function<bool(engine::Revision, const std::function<void()>&)>& publish,
                                const std::function<void()>& tick, engine::Tracer* tracer,
-                               const ast::Target* selected_target) {
+                               const ast::Target* selected_target,
+                               const std::function<void(BuildPhase)>& progress) {
   std::lock_guard lock(mutex_);
   ProjectReport report;
   const auto native_triple = explicit_triple(selected_target);
@@ -1925,11 +2312,21 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   const auto native_workspace_path = native(state_path);
   const auto native_workspace = fingerprint128(native_workspace_path);
   const RuleToolchain toolchain{executable_, worker_build_, tool_path};
+  std::set<std::string> reported_advisories;
+  std::vector<std::string> pending_advisories;
+  const auto report_advisories = [&](const std::vector<std::string>& advisories) {
+    for (const auto& advisory : advisories)
+      if (reported_advisories.insert(advisory).second) pending_advisories.push_back(advisory);
+  };
+  const auto finish = [&]() {
+    if (!cancelled()) report.diagnostics.append_range(std::move(pending_advisories));
+    return std::move(report);
+  };
   bool superseded = false;
   const auto fail = [&](std::string diagnostic) {
     report.status = 1;
     report.diagnostics.push_back(std::move(diagnostic));
-    return report;
+    return finish();
   };
   const auto* host_target = pp::native_target;
   if (!host_target) return fail("project building is unavailable on this host");
@@ -1953,16 +2350,62 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     tracer->event(std::move(event));
   }
 
+  const auto phase = [&](BuildPhase value) { if (progress) progress(value); };
   const auto poll = [&] {
     tick();
     return cancelled();
   };
+  const auto build_query = [&]<engine::MemoQuery Query>(const typename Query::Key& key) {
+    phase(BuildPhase::compiling);
+    pipeline::RunStats stats;
+    auto result = session_.run<Query>(key, poll, &stats, tracer);
+    report.queries_executed |= stats.engine.executed != 0 || stats.engine.recomputed != 0;
+    return result;
+  };
   const auto run_action = [&](std::string_view kind, std::string_view label, const Action& action,
                               std::span<const ActionInput> inputs,
+                              std::optional<Fp128> manifest = std::nullopt,
                               std::chrono::milliseconds timeout = {},
-                              std::optional<std::size_t> log_limit = std::nullopt) -> ActionResult {
-    const auto scratch = build_directory(cwd, "jobs");
-    if (!scratch) return {1, {}, scratch.error(), {}, ActionCompletion::setup_failed};
+                              std::optional<std::size_t> log_limit = std::nullopt,
+                              std::optional<fs::path> prepared_directory = std::nullopt) -> ActionResult {
+    engine::TraceEvent event;
+    if (tracer) {
+      event.id = session_.db().reserve_trace_id();
+      event.kind = kind;
+      event.key = label;
+      event.start = event.end = std::chrono::steady_clock::now();
+      if (tracer->starts()) tracer->started(event);
+    }
+    const auto trace_result = [&](const ActionResult& result) {
+      if (!tracer) return;
+      const bool witness_exit = kind == "RuleWitness" && result.completion == ActionCompletion::exited;
+      event.outcome = result.exit_status == 0 || witness_exit ? engine::Outcome::executed : engine::Outcome::failed;
+      event.end = std::chrono::steady_clock::now();
+      if (tracer->values()) {
+        if (witness_exit) event.value = std::format("exit status {}", result.exit_status);
+        for (const auto& [index, arg] : std::views::enumerate(action.args)) {
+          const auto selector = triple_arg_selector(arg.kind);
+          if (selector.empty()) continue;
+          if (!event.value.empty()) event.value += '\n';
+          event.value += std::format("args[{}]: {} = {}", index, selector, arg.value);
+        }
+      }
+      if (event.outcome == engine::Outcome::failed) {
+        const auto message = action_failure(cwd, target, kind, label, action, result, manifest, true);
+        message.append_trace_error(event.errors, tracer);
+        if (const auto& source = message.source)
+          event.span = {source->file, source->first.line, source->first.column, source->end.line, source->end.column};
+      }
+      tracer->event(std::move(event));
+    };
+    const auto scratch = prepared_directory
+        ? std::expected<fs::path, std::string>{std::move(*prepared_directory)} : build_directory(cwd, "jobs");
+    if (!scratch) {
+      ActionResult result{1, {}, scratch.error(), {}, ActionCompletion::setup_failed};
+      trace_result(result);
+      tick();
+      return result;
+    }
     ycxx::exec::inplace_stop_source stop;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     bool timed_out = false;
@@ -1977,14 +2420,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       }
     });
     ++report.actions_executed;
-    engine::TraceEvent event;
-    if (tracer) {
-      event.id = session_.db().reserve_trace_id();
-      event.kind = kind;
-      event.key = label;
-      event.start = event.end = std::chrono::steady_clock::now();
-      if (tracer->starts()) tracer->started(event);
-    }
+    phase(BuildPhase::running_tools);
     tick();
     auto result = execute(action, inputs, *scratch, stop.get_token(), log_limit);
     monitor.request_stop();
@@ -1993,30 +2429,14 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       result.completion = ActionCompletion::timed_out;
       result.err = kind == "RuleWitness" ? "witness timed out" : "compiler capability probe timed out";
     }
-    if (tracer) {
-      const bool witness_exit = kind == "RuleWitness" && result.completion == ActionCompletion::exited;
-      event.outcome = result.exit_status == 0 || witness_exit ? engine::Outcome::executed : engine::Outcome::failed;
-      event.end = std::chrono::steady_clock::now();
-      if (tracer->values()) {
-        if (witness_exit) event.value = std::format("exit status {}", result.exit_status);
-        for (const auto& [index, arg] : std::views::enumerate(action.args)) {
-          const auto selector = triple_arg_selector(arg.kind);
-          if (selector.empty()) continue;
-          if (!event.value.empty()) event.value += '\n';
-          event.value += std::format("args[{}]: {} = {}", index, selector, arg.value);
-        }
-      }
-      if (event.outcome == engine::Outcome::failed)
-        event.errors = timeout.count() == 0 ? result.err : result.err.substr(0, 4096);
-      tracer->event(std::move(event));
-    }
+    trace_result(result);
     tick();
     return result;
   };
   const RunRuleAction run_rule = [&](std::string_view kind, std::string_view label, const Action& action,
                                    std::span<const ActionInput> inputs, Fp128 id,
-                                   std::function_ref<bool()> still_current)
-      -> std::expected<std::vector<NamedArtifact>, std::string> {
+                                   std::function_ref<bool()> still_current, std::optional<Fp128> manifest)
+      -> std::expected<std::vector<NamedArtifact>, RuleActionFailure> {
     auto known = session_.run<RuleActionResult>(id, poll, nullptr, tracer);
     if (!known || cancelled()) return std::unexpected("build cancelled");
     if (*known) return std::move(**known);
@@ -2024,15 +2444,27 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed before execution", kind, label));
     }
-    auto result = run_action(kind, label, action, inputs);
+    std::optional<fs::path> scratch;
+    if (kind == "RulePackage") {
+      auto directory = prepare_build_directory(cwd, "jobs");
+      if (!directory) return std::unexpected(workspace_directory_failure(directory.error(), target));
+      scratch = std::move(*directory);
+    }
+    auto result = run_action(kind, label, action, inputs, manifest, {}, std::nullopt, std::move(scratch));
     if (!still_current()) {
       superseded = true;
       return std::unexpected(std::format("{} '{}' changed during execution", kind, label));
     }
-    if (result.exit_status != 0)
+    if (result.exit_status != 0) {
+      if (kind == "ExternalAction" && result.required_output)
+        return std::unexpected(action_failure(cwd, target, kind, label, action, result, manifest));
       return std::unexpected(std::format("{} '{}': {}", kind, label,
           result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
-    if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+    }
+    if (!result.err.empty()) {
+      report.tool_stderr_entries.push_back(report.diagnostics.size());
+      report.diagnostics.push_back(std::move(result.err));
+    }
     apply([&](engine::Db& db) { db.set<ActionReceipt>(id, result.outputs); });
     return std::move(result.outputs);
   };
@@ -2042,7 +2474,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     const auto known = session_.run<RuleWitnessResult>(id, poll, nullptr, tracer);
     if (!known || cancelled()) return std::unexpected("build cancelled");
     if (*known) return **known;
-    auto result = run_action("RuleWitness", label, plan.action, plan.inputs, std::chrono::seconds(10),
+    auto result = run_action("RuleWitness", label, plan.action, plan.inputs, std::nullopt, std::chrono::seconds(10),
                              rule_witness_stream_limit);
     if (cancelled()) return std::unexpected("build cancelled");
     if (!still_current()) {
@@ -2075,7 +2507,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       for (const auto& [i, request] : std::views::zip(needed, requests)) {
         auto [tool, first] = built.try_emplace(request.n);
         if (first) {
-          auto image = session_.run<HostWitnessImage>(request, poll, nullptr, tracer);
+          auto image = build_query.template operator()<HostWitnessImage>(request);
           if (!image) return std::nullopt;
           tool->second = std::move(*image);
           for (const auto& file : tool->second.files) {
@@ -2088,7 +2520,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
           batch.error = std::format("host executable '{}': {}", plan.host_executables[i].name, tool->second.error);
       }
       for (const auto& [path, contents] : observed) batch.files.push_back({path, contents});
-      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) return batch;
+      if (consistent && publish(before, check_revision) && current_host_files(batch.files)) {
+        for (const auto& entry : built) report_advisories(entry.second.advisories);
+        return batch;
+      }
     }
     return std::nullopt;
   };
@@ -2101,31 +2536,52 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   };
   const RunRulePackage run_package = [&](const RulePackageRef& package, const RulePackagePlan& plan, Fp128 id,
                                          std::function_ref<bool()> still_current)
-      -> std::expected<RulePackageBuild, std::string> {
+      -> std::expected<RulePackageBuild, RuleActionFailure> {
     auto known = session_.run<RulePackageResult>(id, poll, nullptr, tracer);
     if (!known || cancelled()) return std::unexpected("build cancelled");
     if (*known) return std::move(**known);
     if (plan.candidates.empty())
       return std::unexpected(std::format("rule package '{}': no configured C++ compiler is available", package.target));
 
+    const auto changed_package = [&] {
+      superseded = true;
+      return std::unexpected(std::format("rule package '{}' changed during resolution", package.target));
+    };
     std::string errors;
+    std::optional<pipeline::Message> blocked_directory;
     for (std::size_t index = 0; index < plan.candidates.size(); ++index) {
       const auto& candidate = plan.candidates[index];
       const auto label = std::format("{} via {}", package.target, candidate.action.tool);
       const auto attempt = fingerprint(std::tie(candidate, plan.inputs));
-      auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current);
-      if (compiled) {
-        if (!still_current()) {
-          superseded = true;
-          return std::unexpected(std::format("rule package '{}' changed during resolution", package.target));
+      std::vector<NamedArtifact> outputs;
+      if (blocked_directory) {
+        // A later candidate can reuse a receipt even while workspace setup is blocked.
+        auto cached = session_.run<RuleActionResult>(attempt, poll, nullptr, tracer);
+        if (!cached || cancelled()) return std::unexpected("build cancelled");
+        if (!*cached) continue;
+        outputs = std::move(**cached);
+      } else {
+        auto compiled = run_rule("RulePackage", label, candidate.action, plan.inputs, attempt, still_current, std::nullopt);
+        if (!compiled) {
+          if (cancelled() || superseded) return std::unexpected(std::move(compiled.error()));
+          if (auto* setup = std::get_if<pipeline::Message>(&compiled.error())) {
+            blocked_directory = std::move(*setup);
+          } else {
+            if (!errors.empty()) errors += '\n';
+            errors += std::get<std::string>(compiled.error());
+          }
+          continue;
         }
-        RulePackageBuild selected{std::move(*compiled), index};
-        apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
-        return selected;
+        outputs = std::move(*compiled);
       }
-      if (cancelled() || superseded) return std::unexpected(compiled.error());
-      if (!errors.empty()) errors += '\n';
-      errors += compiled.error();
+      if (!still_current()) return changed_package();
+      RulePackageBuild selected{std::move(outputs), index};
+      apply([&](engine::Db& db) { db.set<RulePackageReceipt>(id, selected); });
+      return selected;
+    }
+    if (blocked_directory) {
+      if (!still_current()) return changed_package();
+      return std::unexpected(std::move(*blocked_directory));
     }
     return std::unexpected(std::move(errors));
   };
@@ -2155,7 +2611,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         })) profile.environment.emplace_back("YCXX_THREADS", "2");
     const auto run_probe = [&](std::string_view kind, std::string_view label, const Action& action,
                                std::span<const ActionInput> inputs) {
-      return run_action(kind, label, action, inputs, std::chrono::seconds(selected.native ? 3 : 10));
+      return run_action(kind, label, action, inputs, std::nullopt, std::chrono::seconds(selected.native ? 3 : 10));
     };
     auto matrix = measure_toolchain_matrix(cwd, package.target, std::move(profile),
         probe_identity(plan, selected, worker_build_), plan.probe_inputs, executable_, run_probe, measure,
@@ -2181,8 +2637,10 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   };
 
   const auto saved = read_rule_snapshot(cwd, target, native_triple);
-  const ResolveRuleArguments resolve_arguments = [&](const RuleDemand& demand, RuleSnapshot& snapshot)
-      -> std::expected<ProjectedRuleArguments, std::string> {
+  const ResolveRuleArguments resolve_arguments = [&](const RuleDemand& demand, RuleSnapshot& snapshot,
+                                                     std::optional<UnknownManifestField>& planning_diagnostic,
+                                                     std::optional<ManifestParseEvidence>& syntax)
+      -> std::expected<ProjectedRuleArguments, RuleActionFailure> {
     auto& profiles = snapshot.probes;
     std::map<std::string, std::vector<std::string>, std::less<>> requests;
     std::vector<RuleValueBinding> values;
@@ -2235,16 +2693,17 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
     for (const auto& [spelling, names] : requests) {
       const auto package = capability_package(spelling);
       if (!package) return std::unexpected(package.error());
-      const auto plan = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain);
+      const auto plan = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain, nullptr, nullptr,
+                                          &planning_diagnostic, &syntax, demand.target);
       if (!plan) return std::unexpected(plan.error());
       if (std::ranges::none_of(plan->candidates, [](const auto& candidate) { return candidate.cxx; }))
         return std::unexpected(std::format("package '{}' needs an available cxx() tool for compiler probes", spelling));
       const auto key = package_key(*plan);
-      const auto winner = run_package(*package, *plan, key, [&] {
+      auto winner = run_package(*package, *plan, key, [&] {
         const auto current = plan_rule_package(cwd, *package, rule_sdk_header(), toolchain);
         return current && package_key(*current) == key;
       });
-      if (!winner) return std::unexpected(winner.error());
+      if (!winner) return std::unexpected(std::move(winner.error()));
       const auto& selected = plan->candidates[winner->compiler];
       const bool recorded = std::ranges::any_of(profiles, [&](const auto& profile) {
         return profile.package == *package;
@@ -2311,6 +2770,8 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
   while (!cancelled()) {
     refresh();
     superseded = false;
+    reported_advisories.clear();
+    pending_advisories.clear();
     PreparedProject planned;
     planned.native_triple = native_triple;
     planned.manifest = manifest_stamp(cwd);
@@ -2338,9 +2799,13 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       if (measured) planned.rules.probes.push_back(std::move(measured->snapshot));
       else if (!cancelled() && !superseded) report.diagnostics.push_back(std::move(measured.error()));
     };
+    std::optional<UnknownManifestField> planning_diagnostic;
+    std::optional<ManifestParseEvidence> syntax;
+    std::optional<pipeline::Message> planning_error;
     auto prepared = prepare_project(cwd, target, toolchain, run_rule, run_package, run_witness, build_host_tools,
                                     receipt, admit_value,
-                                    use_compiler, resolve_arguments, planned, watch, superseded);
+                                    use_compiler, resolve_arguments, planned, watch, superseded, planning_diagnostic,
+                                    syntax, planning_error);
     if (cancelled()) return fail("build cancelled");
     if (superseded || !current_rules(cwd, toolchain, planned)) continue;
     write_rule_snapshot(cwd, target, planned.rules, native_triple);
@@ -2351,7 +2816,44 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       std::lock_guard lock(watch_mutex_);
       watch_snapshots_.insert_or_assign(WatchKey{cwd, target, tool_path, native_triple}, std::move(snapshot));
     }
-    if (!prepared) return fail(prepared.error());
+    if (!prepared) {
+      if (auto* action = std::get_if<pipeline::Message>(&prepared.error())) {
+        if (tracer && action->code == workspace_directory_code) {
+          engine::TraceEvent event;
+          event.id = session_.db().reserve_trace_id();
+          event.kind = "BuildDirectory";
+          event.key = diagnostics::display_diagnostic_text(target);
+          event.start = event.end = std::chrono::steady_clock::now();
+          event.outcome = engine::Outcome::failed;
+          action->append_trace_error(event.errors, tracer);
+          tracer->event(std::move(event));
+        }
+        report.status = 1;
+        report.execution_diagnostic = std::move(*action);
+        return finish();
+      }
+      const bool plan_rejected = syntax || planning_error;
+      auto message = planning_message(planning_diagnostic, syntax, planning_error);
+      if (!message) return fail(std::move(std::get<std::string>(prepared.error())));
+      if (tracer) {
+        engine::TraceEvent event;
+        event.id = session_.db().reserve_trace_id();
+        event.kind = "ProjectPlan";
+        event.key = lex::unicode::valid_utf8(target) ? target : diagnostics::display_diagnostic_text(target);
+        event.start = event.end = std::chrono::steady_clock::now();
+        event.outcome = plan_rejected ? engine::Outcome::failed : engine::Outcome::executed;
+        if (const auto& source = message->source) {
+          const auto& first = source->first;
+          const auto& end = source->end;
+          event.span = {source->file, first.line, first.column, end.line, end.column};
+        }
+        message->append_trace_error(event.errors, tracer);
+        tracer->event(std::move(event));
+      }
+      report.status = 1;
+      report.planning_diagnostic = std::move(message);
+      return finish();
+    }
     const ProjectPlan& plan = planned.plan;
     const Fp128 plan_id = fingerprint(plan);
     const bool has_generated_host_inputs = std::ranges::any_of(plan.host_executables, [](const auto& executable) {
@@ -2381,10 +2883,15 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
       auto inputs = stage_host_inputs(cwd, plan, needed, host_target, run_rule, current_host_input_action, current_recipe, [&] {
         superseded = true;
         return std::unexpected(std::string("generated host inputs changed during preparation"));
-      });
+      }, planned.manifest);
       if (!inputs) {
         if (superseded) continue;
-        return fail(std::move(inputs.error()));
+        if (auto* action = std::get_if<pipeline::Message>(&inputs.error())) {
+          report.status = 1;
+          report.execution_diagnostic = std::move(*action);
+          return finish();
+        }
+        return fail(std::move(std::get<std::string>(inputs.error())));
       }
       std::vector<pipeline::RequestId> host_requests;
       for (const auto& [executable, staged] : std::views::zip(plan.host_executables, *inputs)) {
@@ -2400,7 +2907,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
 
     for (;;) {
       const auto before = session_.db().revision();
-      auto demand = session_.run<WorkspaceBuild>(key, poll, nullptr, tracer);
+      auto demand = build_query.template operator()<WorkspaceBuild>(key);
       tick();
       if (!demand) return fail("build cancelled");
 
@@ -2442,7 +2949,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
             // The plan only describes host source paths. Re-demand the images so an
             // unrelated edit, or one that leaves the staged bytes equal, keeps the receipt.
             revision = session_.db().revision();
-            rechecked = session_.run<WorkspaceBuild>(key, poll, nullptr, tracer);
+            rechecked = build_query.template operator()<WorkspaceBuild>(key);
             if (!rechecked || rechecked->host_images.size() != plan.host_executables.size()) return false;
             images = rechecked->host_images;
           }
@@ -2465,7 +2972,7 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
               (has_generated_host_inputs ? !current_action(generator, id) : !publish(before, [] {}))) break;
           const bool completed = completed_host_action && completed_host_action->key == id;
           auto result = completed ? std::move(completed_host_action->result)
-                                  : run_action("ExternalAction", generator.name, generator.action, inputs);
+                                  : run_action("ExternalAction", generator.name, generator.action, inputs, planned.manifest);
           if (completed) completed_host_action.reset();
           if (!current_action(generator, id)) {
             // The new host input recipe may need to run first. Retain this
@@ -2476,11 +2983,15 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
           }
           if (result.exit_status != 0) {
             report.status = result.exit_status;
-            report.diagnostics.push_back(std::format("generator '{}': {}", generator.name,
-                result.err.empty() ? std::format("exit status {}", result.exit_status) : result.err));
-            return report;
+            report.execution_diagnostic = action_failure(cwd, target, "ExternalAction", generator.name, generator.action,
+                                                      result, planned.manifest);
+            report_advisories(demand->advisories);
+            return finish();
           }
-          if (!result.err.empty()) report.diagnostics.push_back(std::move(result.err));
+          if (!result.err.empty()) {
+            report.tool_stderr_entries.push_back(report.diagnostics.size());
+            report.diagnostics.push_back(std::move(result.err));
+          }
           apply([&](engine::Db& db) { db.set<ActionReceipt>(id, std::move(result.outputs)); });
         }
         break;  // Reobserve disk inputs before admitting a native build.
@@ -2513,11 +3024,16 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
         if (!publish(before, [] {})) break;
         report.status = 1;
         report.diagnostics.append_range(std::move(demand->errors));
-        if (report.diagnostics.empty()) report.diagnostics.push_back("build produced no executable");
-        return report;
+        report.link_diagnostics = std::move(demand->link_diagnostics);
+        if (report.diagnostics.empty() && report.link_diagnostics.empty())
+          report.diagnostics.push_back("build produced no executable");
+        report_advisories(demand->advisories);
+        return finish();
       }
+      phase(BuildPhase::publishing);
       const auto started = std::chrono::steady_clock::now();
-      std::expected<bool, std::string> publication = false;
+      std::expected<bool, PublicationError> publication = false;
+      bool executable_published = false;
       if (!publish(before, [&] {
             std::vector<RuntimeAssetOutput> assets;
             for (const auto& asset : plan.runtime_assets) {
@@ -2525,23 +3041,42 @@ ProjectReport Coordinator::run(const fs::path& cwd, const std::string& target,
               assets.push_back({name, (*output_at(asset.producer))[asset.output].contents});
             }
             auto staged = PreparedPublication::stage(cwd, target, assets, demand->image, native_triple);
-            publication = staged ? std::move(*staged).commit() : std::unexpected(std::move(staged.error()));
+            if (staged) {
+              executable_published = staged->replaces_executable();
+              publication = std::move(*staged).commit();
+            } else {
+              publication = std::unexpected(std::move(staged.error()));
+            }
           })) break;
+      if (!publication) {
+        auto& failure = publication.error();
+        pipeline::Message message{
+            .offset = std::nullopt,
+            .text = std::format("cannot publish target '{}': {}", diagnostics::display_diagnostic_text(target),
+                                diagnostics::display_diagnostic_text(failure.cause)),
+            .where = "ycxx build", .code = "build.publication", .help = std::move(failure.help)};
+        for (const auto& note : failure.notes)
+          message.notes.push_back({diagnostics::display_diagnostic_text(note)});
+        report.execution_diagnostic = std::move(message);
+        report.status = 1;
+      }
       if (tracer && (!publication || *publication)) {
         engine::TraceEvent event;
         event.id = session_.db().reserve_trace_id();
         event.kind = "ProjectPublication";
-        event.key = target;
+        event.key = diagnostics::display_diagnostic_text(target);
         event.start = started;
         event.end = std::chrono::steady_clock::now();
         event.outcome = publication ? engine::Outcome::executed : engine::Outcome::failed;
-        if (!publication) event.errors = publication.error();
+        if (report.execution_diagnostic) report.execution_diagnostic->append_trace_error(event.errors, tracer);
         else if (tracer->values()) event.value = std::format("published {} runtime assets", plan.runtime_assets.size());
         tracer->event(std::move(event));
       }
-      if (!publication) return fail(std::move(publication.error()));
+      report_advisories(demand->advisories);
+      if (!publication) return finish();
+      report.outputs_published = executable_published || *publication;
       report.output = native(output);
-      return report;
+      return finish();
     }
   }
   return fail("build cancelled");

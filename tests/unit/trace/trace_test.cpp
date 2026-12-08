@@ -348,11 +348,29 @@ void tree() {
   trace::Tree g;
   const std::uint64_t r1 = (std::uint64_t{1} << 63) | 1;
   g.open_group(r1, "#1 cxx a.cpp", 0);
-  g.add(std::vector<Event>{ev(10, 0, "Tu", "a.cpp", Outcome::reused)}, r1);
+  Event cached = ev(10, 0, "Tu", "a.cpp", Outcome::reused);
+  cached.errors = "a.cpp:2:2: error: a cached failure\n";
+  g.add(std::vector<Event>{cached}, r1);
   g.close_group(r1, 50);
   check(g.roots().size() == 1 && g.node(0).group && g.node(0).children.size() == 1, "a request holds its events");
-  check(g.node(0).ev.outcome == Outcome::reused && g.node(0).ev.end_ns == 50, "a request that ran nothing is reused");
+  check(g.node(0).ev.outcome == Outcome::reused && g.node(0).ev.end_ns == 50 && !g.node(0).ev.errors.empty(),
+        "a request that reused a cached failure keeps that outcome");
   check(g.summary().events == 1, "requests are not counted as events");
+  // The project report and watch list can arrive after the engine events have ended.
+  const auto ended = g.version();
+  g.annotate(r1, "Built app");
+  check(g.version() != ended && g.node(0).ev.value == "Built app", "a completed request redraws for its report");
+  const auto reported = g.version();
+  g.annotate(r1, "\nwatching source.cpp", true);
+  check(g.version() != reported && g.node(0).ev.value == "Built app\nwatching source.cpp",
+        "a completed request redraws for its watch list");
+  const auto watching = g.version();
+  g.annotate_diagnostics(r1, "error: missing source");
+  check(g.version() != watching && g.request_diagnostics(r1) == "error: missing source",
+        "a completed request redraws for its diagnostics");
+  const auto diagnosed = g.version();
+  g.annotate_diagnostics(r1, "error: missing source");
+  check(g.version() == diagnosed, "repeating a request diagnostic leaves its version unchanged");
   const std::uint64_t r2 = (std::uint64_t{1} << 63) | 2;
   g.open_group(r2, "#2 cxx a.cpp", 60);
   g.add(std::vector<Event>{ev(20, 0, "Tu", "a.cpp", Outcome::executed)}, r2);
@@ -366,6 +384,16 @@ void tree() {
   check(g.rows().size() == 3, "its reused cells are hidden");
   g.set_hide_reused(false);
   check(g.rows().size() == 4, "and shown again");
+
+  const std::uint64_t r3 = (std::uint64_t{1} << 63) | 3;
+  g.open_group(r3, "#3 cxx -E bad.cpp", 90);
+  Event failed = ev(30, 0, "Preprocess", "bad.cpp", Outcome::failed);
+  failed.errors = "bad.cpp:2:2: error: first failure\n";
+  g.add(std::vector<Event>{failed}, r3);
+  g.close_group(r3, 130);
+  const auto& rejected = g.node(g.rows().front().node);
+  check(rejected.executions == 0 && rejected.ev.outcome == Outcome::failed && !rejected.ev.errors.empty(),
+        "a standalone driver failure with no query execution fails its request group");
 }
 
 void lines() {
@@ -1067,6 +1095,8 @@ void spans() {
   e.span = SourceSpan{"a.cpp", 1, 2, 3, 4};
   check(trace::json_line(e).ends_with(R"(,"span":{"file":"a.cpp","line":1,"column":2,"end_line":3,"end_column":4}})"), "the JSON line's span");
   check(!trace::json_line(ev(1, 0, "Link", "0", Outcome::executed)).contains("span"), "none without one");
+  check(trace::json_string("λ:\xff\x80\n\\\"") == R"json("λ:\\xff\\x80\n\\\"")json",
+        "preserve UTF-8, show invalid bytes, and escape controls and quotes for JSON");
 }
 
 // Histograms (#637): what groups of cells cost, the browser's view of them, and the JSON's.

@@ -40,7 +40,46 @@ int main() {
   return 0;
 }
 '''
-xfail = 'lower: `throw` is not in the α subset'
+
+["except.ctor-1"]
+fingerprint = "4c01ec75ad9c69fa"
+reason = "Observe the returned object's destruction relative to both locals and verify that the handler constructs a second result."
+kind = 'run'
+prepend = '''
+int constructed;
+int trace;
+'''
+replace = [
+  {from='struct A { };', to='''struct A {
+  int digit;
+  A(int digit = 3) : digit(digit) { ++constructed; }
+  ~A() { trace = trace * 10 + digit; }
+};'''},
+  {from='throw 0;', to='trace = trace * 10 + 2; throw 0;'},
+  {from='A a;', to='A a{1};'},
+  {from='A b;', to='A b{4};'},
+  {from='} catch (...) {', to="} catch (...) {\n    trace = trace * 10 + 5;"},
+]
+append = '''
+
+#if defined(__ycxx__)
+constexpr int caught = 42315;
+#elif defined(__clang__)
+// Pinned Clang omits the abandoned result's destructor.
+constexpr int caught = 4215;
+#else
+// Pinned GCC destroys the older local before the abandoned result.
+constexpr int caught = 42135;
+#endif
+
+int main() {
+  {
+    A result = f();
+    if (constructed != 4 || trace != caught) return 1;
+  }
+  return trace == caught * 10 + 3 ? 0 : 2;
+}
+'''
 
 ["except.throw-1"]
 fingerprint = "90100b4c1ec3ac99"
@@ -77,7 +116,6 @@ int main() {
   return catch_string() == 0 && catch_class() == 0 ? 0 : 1;
 }
 '''
-xfail = "constructing a class exception object of type 'Overflow' is not supported yet"
 
 ["except.handle-1"]
 fingerprint = "c831939134a5089b"
@@ -114,4 +152,3 @@ int main() {
   return 0;
 }
 '''
-xfail = "'catch' is not supported yet"

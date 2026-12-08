@@ -1,8 +1,10 @@
+// CHECKS: thrown-4 thrown-5 thrown-6 thrown-7 expect-13 expect-110
+#include "../coverage-checks.h"
 // #1780 [except.ctor]/3, /4: when an initializer or a delegating constructor's body throws, the
 // constructed base subobjects with virtual bases are destroyed by their base-object destructors,
 // which leave the virtual bases to the most derived class's cleanup (Itanium C++ ABI §2.6.1).
 // REQUIRES: linux
-// PARITY: #1930
+// PARITY: #72
 // EXIT: 0
 int trace[64];
 int n;
@@ -58,36 +60,45 @@ template <class... T> int expect(T... want) {
   return 0;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<6>;
+
+static int exercise(Coverage& checks) {
   int r = 0;
   try {
     D d(4, 0);
     r |= 1;
   } catch (...) {
-    if (thrown != 4 || expect(11, 30, 40, 21)) r |= 2;
+    if (checks.fail_if("thrown-4", bool(thrown != 4 || expect(11, 30, 40, 21)))) r |= 2;
   }
   try {
     D d(0, 5);
     r |= 4;
   } catch (...) {
-    if (thrown != 5 || expect(11, 30, 50, 60, 40, 21)) r |= 8;
+    if (checks.fail_if("thrown-5", bool(thrown != 5 || expect(11, 30, 50, 60, 40, 21)))) r |= 8;
   }
   try {
     G g(6);
     r |= 16;
   } catch (...) {
-    if (thrown != 6 || expect(13, 100, 110, 23)) r |= 32;
+    if (checks.fail_if("thrown-6", bool(thrown != 6 || expect(13, 100, 110, 23)))) r |= 32;
   }
   try {
     F f(7);
     r |= 64;
   } catch (...) {
-    if (thrown != 7 || expect(11, 100, 110, 21)) r |= 128;
+    if (checks.fail_if("thrown-7", bool(thrown != 7 || expect(11, 100, 110, 21)))) r |= 128;
   }
   {
     G g(0);
-    if (expect(13, 100, 120)) r |= 256;
+    if (checks.fail_if("expect-13", bool(expect(13, 100, 120)))) r |= 256;
   }
-  if (expect(110, 23)) r |= 512;
+  if (checks.fail_if("expect-110", bool(expect(110, 23)))) r |= 512;
   return r;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

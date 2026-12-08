@@ -39,6 +39,17 @@ inline const LinuxRuntime& linux_runtime() {
   return runtime;
 }
 
+inline std::string openmp_runtime_archive(std::string_view executable) {
+  namespace fs = std::filesystem;
+  const fs::path installed_name("@YCXXC_OPENMP_INSTALL_ARCHIVE@");
+  if (!installed_name.empty() && (installed_name.is_absolute() || !executable.empty())) {
+    const fs::path path = fs::path(executable).parent_path() / installed_name;
+    std::error_code ec;
+    if (fs::is_regular_file(path, ec)) return path.native();
+  }
+  return "@YCXXC_OPENMP_BUILD_ARCHIVE@";
+}
+
 // What a hosted AArch64 Linux executable links by default (#1991), in the same order as on
 // x86-64. ycxx's part is the directory lib/ycxx/aarch64-unknown-linux-gnu/ beside the directory of
 // `executable`, as an arm64 Linux build fills it and a staged prefix carries it: libycxx's

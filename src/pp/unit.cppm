@@ -81,6 +81,8 @@ public:
   std::string builtin_text() const {
     std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
                                     config.exceptions_enabled);
+    if (config.openmp && config.compatibility == ast::Compatibility::clang)
+      s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
@@ -665,7 +667,7 @@ private:
   // token is not `(` (it is read again), or if the invocation is ill-formed (reported; `drop`
   // when the name goes too, as it does when the invocation is unterminated). A directive ends
   // the search for `(`, as it ends a text line.
-  std::optional<std::vector<Arg>> invocation(Frame& f, const PTok& name, const MacroDef& def, PTok& close, bool& drop) {
+  std::optional<std::vector<Arg>> invocation(Frame& f, PTok& name, const MacroDef& def, PTok& close, bool& drop) {
     if (directive_next(f)) return std::nullopt;
     PTok n = read(f);
     if (n.tok.kind != Tk::l_paren) {
@@ -713,9 +715,9 @@ private:
       // A reused region names the entry-state definition through a binding.
       const TokLoc definition{binding.outer ? u16(bound_file | binding.binding) : binding.file, 0,
                               binding.outer ? 0 : binding.offset};
-      const auto written_call = name.loc.expansion == 0 ? std::optional(name.loc) : std::nullopt;
       report(f, at, kind, named, args.size());
-      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, written_call, def.variadic};
+      f.out.diags.back().macro_arity = Diag::MacroArity{def.name, definition, def.variadic};
+      name.rejected_macro_call = true;
     };
     if (k < named) {
       report_arity(name, lex::LexDiag::too_few_arguments);
@@ -1245,6 +1247,7 @@ private:
       else mark_once(f.file);
       return;
     }
+    expand_openmp_pragma(f, toks);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(PTok{Tok{Tk::hash, tok_flag::line_start, 0}, op.loc, false});
     p.tokens.push_back(PTok{Tok{Tk::identifier, 0, s_->spellings.name("pragma")}, op.loc, false});
@@ -1494,7 +1497,8 @@ private:
       report(f, d, lex::LexDiag::cond_empty);
       return false;
     }
-    Condition c(toks, s_->spellings, s_->config.target->char_signed, [&](const PTok& at, lex::LexDiag k) { report(f, at, k); });
+    Condition c(toks, s_->spellings, s_->config.target->char_signed,
+                [&](const PTok& at, lex::LexDiag k, u64 a, u64 b) { report(f, at, k, a, b); });
     return c.run().value_or(false);
   }
 
@@ -1781,7 +1785,7 @@ private:
           argument = with_operators;
         }
         Condition expression(argument, s_->spellings, s_->config.target->char_signed,
-                             [&](const PTok& token, lex::LexDiag k) { report(f, token, k); });
+                             [&](const PTok& token, lex::LexDiag k, u64 a, u64 b) { report(f, token, k, a, b); });
         auto value = expression.value();
         if (!value) return std::nullopt;
         if (!value->uns && static_cast<std::int64_t>(value->bits) < 0) {
@@ -2101,12 +2105,51 @@ private:
       extra_tokens(f, line, 1);
       return;
     }
+    expand_openmp_pragma(f, line);
     Passthrough p{static_cast<u32>(f.out.tokens.size()), {}};
     p.tokens.push_back(hash);
     p.tokens.push_back(word);
     p.tokens.back().tok.flags &= u8(~tok_flag::space_before);  // `#pragma`, as Clang prints it
     p.tokens.insert(p.tokens.end(), line.begin(), line.end());
     f.out.passthrough.push_back(std::move(p));
+  }
+
+  // OpenMP 6.1 §5.1 expands the directive specification while preserving the `omp` introducer.
+  void expand_openmp_pragma(Frame& f, std::vector<PTok>& line) {
+    if (!s_->config.openmp || line.empty() || !is_name(line.front(), "omp")) return;
+    auto expanded = expand_line(f, std::vector<PTok>(line.begin() + 1, line.end()));
+    line.resize(1);
+    line.insert(line.end(), expanded.begin(), expanded.end());
+  }
+
+  static std::optional<std::pair<u32, u32>> written_include_range(const Frame& f, std::span<const PTok> operand) {
+    const TokLoc first = operand.front().loc;
+    const TokLoc last = operand.back().loc;
+    bool directly_written = first.expansion == 0;
+    if (first.expansion != 0) {
+      const Expansion& argument = f.out.expansions[first.expansion];
+      const Expansion& call = f.out.expansions[argument.parent];
+      directly_written = argument.kind == ExpansionKind::argument && call.kind == ExpansionKind::function &&
+                         call.site_file == 0 && call.parent == 0 && first.offset > call.site_offset &&
+                         last.offset < call.operand_a;
+    }
+    if (operand.front().tok.kind == Tk::string_lit && first.file == 0 && directly_written) return std::nullopt;
+    if (operand.front().tok.kind == Tk::less && first.file == 0 && first.offset < last.offset && directly_written &&
+        std::ranges::all_of(operand, [&](const PTok& token) {
+          return token.loc.file == first.file && token.loc.expansion == first.expansion;
+        }) && std::ranges::is_sorted(operand, {}, [](const PTok& token) { return token.loc.offset; }))
+      return std::pair{first.offset, last.offset};
+
+    // Nested substitutions can assemble a header out of a different order of written tokens.
+    // In that case, point to the complete outer invocation that produced the header.
+    for (TokLoc at = first; at.expansion != 0;) {
+      const Expansion& expansion = f.out.expansions[at.expansion];
+      if (expansion.kind == ExpansionKind::function && expansion.site_file == 0 && expansion.parent == 0 &&
+          expansion.operand_a != 0)
+        return std::pair{expansion.site_offset, expansion.operand_a - 1};
+      at = {expansion.site_file, expansion.parent, expansion.site_offset};
+    }
+    return std::nullopt;
   }
 
   // [cpp.include]
@@ -2119,6 +2162,7 @@ private:
     PTok h = lex_next(f, true);
     std::string spelled;
     std::vector<PTok> line;
+    std::size_t used = 0;
     if (h.tok.kind == Tk::header_name && same_line(h)) {
       spelled = s_->spellings.name(h.tok.payload);
       line = rest_of_line(f);
@@ -2127,7 +2171,6 @@ private:
       // [cpp.include]/4: the line is macro-replaced and must form a header name.
       f.pending.push_front(h);
       line = expand_line(f, rest_of_line(f));
-      std::size_t used = 0;
       spelled = header_spelling(line, used);
       if (spelled.size() < 3) {
         report(f, line.empty() ? d : line[0], lex::LexDiag::include_expected);
@@ -2141,9 +2184,19 @@ private:
     auto r = resolve(s_->files, s_->config, header, form, f.here, f.found_dir);
     ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled) | u32(form.next) << 1,
                  std::to_underlying(f.file), f.found_dir, include_answer(r)});
-    if (!r) {
-      report(f, h, lex::LexDiag::include_not_found);
+    auto unavailable = lex::LexDiag::include_not_found;
+    if (header.starts_with('/')) unavailable = lex::LexDiag::include_absolute_not_readable;
+    else if (form.next) unavailable = lex::LexDiag::include_next_not_found;
+    const auto report_unavailable = [&] {
+      const auto range = used == 0 ? std::nullopt : written_include_range(f, std::span(line).first(used));
+      report(f, range ? range->first : written(f, h), unavailable);
+      Diag& diagnostic = f.out.diags.back();
+      diagnostic.header_spelling = spelled;
+      if (range) diagnostic.last_token_offset = range->second;
       fatal_ = true;
+    };
+    if (!r) {
+      report_unavailable();
       return;
     }
     bool once = once_.contains(r->file);
@@ -2157,8 +2210,7 @@ private:
     const Files::Content* c = s_->files.content(r->file);
     ask(Question{Ask::content, std::to_underlying(r->file), 0, 0, 0, c ? c->fp : Fp128{}});
     if (!c) {
-      report(f, h, lex::LexDiag::include_not_found);
-      fatal_ = true;
+      report_unavailable();
       return;
     }
     // The presumed name: as spelled, in the includer's presumed directory or the search directory.

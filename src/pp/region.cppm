@@ -62,6 +62,7 @@ struct PTok {
   Tok tok;
   TokLoc loc;
   bool painted = false;
+  bool rejected_macro_call = false;  // the name left behind after an arity error
 };
 
 // A macro definition ([cpp.replace]).
@@ -170,11 +171,13 @@ struct Diag {
   struct MacroArity {
     u32 name;
     TokLoc definition;
-    std::optional<TokLoc> written_call;
     bool variadic;
     bool operator==(const MacroArity&) const = default;
   };
   std::optional<MacroArity> macro_arity = std::nullopt;
+  std::optional<u32> last_token_offset = std::nullopt;
+  // Keep the operand of an unresolved include independent of the session's interned name IDs.
+  std::string header_spelling = {};
   bool operator==(const Diag&) const = default;
 };
 
@@ -236,6 +239,35 @@ struct RootBinding {
 
 // A translation unit's tree flattened, after phases 5 and 6: what the item splitter and the
 // parser read.
+struct OpenMpToken {
+  Tk kind;
+  std::string spelling;
+  bool operator==(const OpenMpToken&) const = default;
+};
+
+enum class OpenMpMemoryOrder : u8 { none, relaxed, acquire, release, acq_rel, seq_cst };
+
+inline OpenMpMemoryOrder openmp_memory_order(std::string_view word) {
+  using enum OpenMpMemoryOrder;
+  if (word == "relaxed") return relaxed;
+  if (word == "acquire") return acquire;
+  if (word == "release") return release;
+  if (word == "acq_rel") return acq_rel;
+  if (word == "seq_cst") return seq_cst;
+  return none;
+}
+
+enum class OpenMpRequirementIssue : u8 { none, clause, order, repeated, conflict, late };
+
+struct OpenMpDirective {
+  std::vector<OpenMpToken> tokens;
+  OpenMpMemoryOrder atomic_default = OpenMpMemoryOrder::none;
+  OpenMpRequirementIssue requirement_issue = OpenMpRequirementIssue::none;
+
+  std::string_view name() const { return tokens.empty() ? std::string_view{} : tokens.front().spelling; }
+  bool operator==(const OpenMpDirective&) const = default;
+};
+
 struct Region {
   // The tokens, then one `Tk::eof`. Kinds are never pp-only. A string literal flagged
   // `tok_flag::continued` belongs to the run that starts at the nearest earlier unflagged one,
@@ -258,6 +290,11 @@ struct Region {
   std::vector<std::string> names;
   // A literal's payload indexes them.
   std::vector<Literal> literals;
+  bool openmp = false;
+  // `Tk::omp_directive` indexes the expanded directive (without `#pragma omp`). Source sites
+  // are a separate projection so that moving a pragma does not change its semantic input.
+  std::vector<OpenMpDirective> openmp_directives;
+  std::vector<std::vector<TokLoc>> openmp_locs;
   // The file table `TokLoc::file` indexes: each file's path (as the session found it) and
   // presumed name; [0] is the main file. Paths, not `FileId`s: a value never depends on how a
   // session numbered its files.
@@ -267,8 +304,8 @@ struct Region {
   std::vector<Expansion> expansions{Expansion{}};
   // Spelled diagnostics keyed by text fingerprint, independent of session spelling numbers.
   std::vector<std::pair<Fp128, std::string>> diagnostic_texts;
-  // Function-like macro names still in the token stream after a failed arity check.
-  std::vector<TokLoc> unexpanded_macro_calls;
+  // Token indices of function-like macro names left behind after failed arity checks.
+  std::vector<u32> unexpanded_macro_calls;
   // Engine trace details, rendered while the source files of this preprocessing run are open.
   std::string error_details;
   // Token ranges where a pack pragma can change a record's layout. Layout still uses its

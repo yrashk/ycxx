@@ -1,3 +1,5 @@
+// CHECKS: a-v c-v e-v g-k
+#include "../coverage-checks.h"
 // [temp.deduct.guide], [over.match.class.deduct], [temp.arg.nontype], [expr.cond]: a deduction
 // guide whose result has a value-dependent conditional template argument (#1781): integral and
 // enumeration alternatives, a concept-id or a disjunction of concept-ids over dependent `decltype`
@@ -56,7 +58,9 @@ struct Unsized {
   Sized::It end() { return b; }
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
   int x = 0;
   S a(1);
   S b('c');
@@ -70,9 +74,16 @@ int main() {
   sub g(p);
   sub h(s);
   sub i(u);
-  if (a.v != 1 || b.v != 2) return 1;
-  if (c.v != kind::sized || d.v != kind::unsized) return 2;
-  if (e.v != large || f.v != small) return 3;
-  if (g.k != kind::sized || h.k != kind::sized || i.k != kind::unsized) return 4;
+  checks.fail_if("a-v", (a.v != 1 || b.v != 2) ? true : false);
+  checks.fail_if("c-v", (c.v != kind::sized || d.v != kind::unsized) ? true : false);
+  checks.fail_if("e-v", (e.v != large || f.v != small) ? true : false);
+  checks.fail_if("g-k", (g.k != kind::sized || h.k != kind::sized || i.k != kind::unsized) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

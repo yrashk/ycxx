@@ -61,12 +61,21 @@ struct NamedArtifact {
 
 enum class ActionCompletion { exited, signalled, cancelled, timed_out, setup_failed, output_failed };
 
+struct RequiredOutputFailure {
+  enum class Cause { missing, wrong_file_type, read_error, alias };
+  ActionOutput output;
+  Cause cause;
+  std::size_t explanation_offset;  // where the filesystem explanation starts in ActionResult::err
+  std::optional<ActionOutput> aliases = std::nullopt;
+};
+
 struct ActionResult {
   int exit_status = 0;
   std::string out;
   std::string err;
   std::vector<NamedArtifact> outputs;
   ActionCompletion completion = ActionCompletion::exited;
+  std::optional<RequiredOutputFailure> required_output = std::nullopt;
 };
 
 // Runs a tool in a private working directory within the caller's existing scratch root. The
@@ -276,13 +285,27 @@ struct File {
   FileIdentity identity;
 };
 
-std::expected<File, std::string> read_file(int dir, const std::string& name,
-                                          std::optional<std::size_t> limit = std::nullopt) {
+struct FileReadError {
+  std::string message;
+  RequiredOutputFailure::Cause cause = RequiredOutputFailure::Cause::read_error;
+};
+
+std::expected<File, FileReadError> read_file(int dir, const std::string& name,
+                                            std::optional<std::size_t> limit = std::nullopt) {
   const Fd fd{::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
-  if (fd.value < 0) return std::unexpected(os_error("cannot read action output " + name, errno));
+  using enum RequiredOutputFailure::Cause;
+  if (fd.value < 0) {
+    const int reason = errno;
+    auto cause = read_error;
+    if (reason == ENOENT) cause = missing;
+    if (reason == ELOOP) cause = wrong_file_type;
+    return std::unexpected(FileReadError{os_error("cannot read action output " + name, reason), cause});
+  }
   struct stat entry{};
-  if (::fstat(fd.value, &entry) < 0) return std::unexpected(os_error("cannot stat action output " + name, errno));
-  if (!S_ISREG(entry.st_mode)) return std::unexpected("action output is not a regular file: " + name);
+  if (::fstat(fd.value, &entry) < 0)
+    return std::unexpected(FileReadError{os_error("cannot stat action output " + name, errno)});
+  if (!S_ISREG(entry.st_mode))
+    return std::unexpected(FileReadError{"action output is not a regular file: " + name, wrong_file_type});
   File result{{{}, (entry.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0}, {entry.st_dev, entry.st_ino}};
   std::array<std::uint8_t, 16384> buffer;
   for (;;) {
@@ -290,10 +313,10 @@ std::expected<File, std::string> read_file(int dir, const std::string& name,
     if (n == 0) return result;
     if (n < 0) {
       if (errno == EINTR) continue;
-      return std::unexpected(os_error("cannot read action output " + name, errno));
+      return std::unexpected(FileReadError{os_error("cannot read action output " + name, errno)});
     }
     if (limit && static_cast<std::size_t>(n) > *limit - result.contents.bytes.size())
-      return std::unexpected(std::format("action log {} exceeds {} bytes", name, *limit));
+      return std::unexpected(FileReadError{std::format("action log {} exceeds {} bytes", name, *limit)});
     result.contents.bytes.insert(result.contents.bytes.end(), buffer.begin(), buffer.begin() + n);
   }
 }
@@ -301,7 +324,7 @@ std::expected<File, std::string> read_file(int dir, const std::string& name,
 std::expected<std::string, std::string> read_log(int dir, const std::string& file,
                                                std::optional<std::size_t> limit) {
   auto captured = read_file(dir, file, limit);
-  if (!captured) return std::unexpected(std::move(captured.error()));
+  if (!captured) return std::unexpected(std::move(captured.error().message));
   const auto& bytes = captured->contents.bytes;
   return std::string(bytes.begin(), bytes.end());
 }
@@ -345,16 +368,25 @@ ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
   if (code != 0) return result;
 
   std::vector<NamedArtifact> artifacts;
-  std::set<FileIdentity> seen;
+  std::map<FileIdentity, const ActionOutput*> seen;
   for (const auto& output : action.outputs) {
     auto file = read_file(outputs.value, output.filename);
-    if (file && !seen.insert(file->identity).second)
-      file = std::unexpected("action output aliases another declared output: " + output.filename);
+    const ActionOutput* aliases = nullptr;
+    if (file) {
+      const auto [previous, inserted] = seen.emplace(file->identity, &output);
+      if (!inserted) {
+        aliases = previous->second;
+        file = std::unexpected(FileReadError{"action output aliases another declared output: " + output.filename,
+                                             RequiredOutputFailure::Cause::alias});
+      }
+    }
     if (!file) {
       result.exit_status = 1;
       result.completion = ActionCompletion::output_failed;
       if (!result.err.empty() && result.err.back() != '\n') result.err.push_back('\n');
-      result.err += file.error();
+      result.required_output = RequiredOutputFailure{output, file.error().cause, result.err.size()};
+      if (aliases) result.required_output->aliases = *aliases;
+      result.err += file.error().message;
       return result;
     }
     artifacts.push_back({output.name, std::move(file->contents)});

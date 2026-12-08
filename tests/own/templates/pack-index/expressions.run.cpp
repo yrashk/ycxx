@@ -1,3 +1,7 @@
+// CHECKS: value-pack function-parameter-pack reference-index lambda-parameters
+// CHECKS: declaration-context adjacent-expansion specialized-indices multiple-value-packs
+// CHECKS: statement-lvalues
+#include "../../coverage-checks.h"
 // #297: pack-index-expressions `p...[I]` ([expr.prim.pack.index]) in bodies: of function
 // parameter packs (also through a reference pack, as an lvalue, in lambdas capturing by copy and
 // by reference, beside an expansion of the same pack) and of non-type template parameter packs
@@ -38,21 +42,30 @@ template <class... Ts> int statements(Ts&... ts) {
   return local;
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+int exercise(Coverage& checks) {
   static_assert(get<1>(seq<int, 4, 5, 6>{}) == 5);
-  if (get<2>(seq<char, 'a', 'b', 'c'>{}) != 'c') return 1;
-  if (at<1>(1, 2.5, 'c') != 2.5) return 2;
+  checks.check("value-pack", !(get<2>(seq<char, 'a', 'b', 'c'>{}) != 'c'));
+  checks.check("function-parameter-pack", !(at<1>(1, 2.5, 'c') != 2.5));
   int a = 1, b = 2;
   first(a, b) = 7;
-  if (a != 7) return 3;
+  checks.check("reference-index", !(a != 7));
   static_assert(X<3, 4>::first == 3);
   static_assert(last<1, 'c', 7L> == 7L);
-  if (lam(1, 2, 3) != 2 || lam_ref(1, 5, 3) != 5) return 4;
-  if (decl(4, 5) != 4 || local(1, 2) != 3 || targ<5, 6>() != 6 || en(8, 9) != 9) return 5;
-  if (beside(1, 2) != 212) return 6;
-  if (S<2, 0>::f(1, 10, 100) != 101 || S<1, 2>::h(1, 10, 100) != 210) return 7;
-  if (values(seq<int, 3, 4, 5>{}, seq<int, 2, 2>{}) != 100) return 8;
+  checks.check("lambda-parameters", !(lam(1, 2, 3) != 2 || lam_ref(1, 5, 3) != 5));
+  checks.check("declaration-context", !(decl(4, 5) != 4 || local(1, 2) != 3 || targ<5, 6>() != 6 || en(8, 9) != 9));
+  checks.check("adjacent-expansion", !(beside(1, 2) != 212));
+  checks.check("specialized-indices", !(S<2, 0>::f(1, 10, 100) != 101 || S<1, 2>::h(1, 10, 100) != 210));
+  checks.check("multiple-value-packs", !(values(seq<int, 3, 4, 5>{}, seq<int, 2, 2>{}) != 100));
   int c = 0, d = 1;
-  if (statements(c, d) != 7 || c != 7 || d != 2) return 9;
+  checks.check("statement-lvalues", !(statements(c, d) != 7 || c != 7 || d != 2));
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

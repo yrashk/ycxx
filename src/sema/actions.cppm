@@ -76,6 +76,7 @@ struct GenericClosure {
   std::vector<std::size_t> alias_depths;
   std::vector<u8> alias_is_tag;
   std::vector<CapturedUsing> usings;
+  std::vector<ast::UsingEnumRec> using_enums;
   bool erroneous = false;  // its definition was diagnosed: its specializations say nothing more
   // Set for a lambda outside every function body: the part it is in, which its specializations
   // are analysed in, and the class it is in, if any. `body_begin` is an offset in that part.
@@ -86,6 +87,10 @@ struct GenericClosure {
   };
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
+  std::vector<ast::PackExtentRec> pack_extents{};
+  // The closure's fields that capture constants, with the constants' values
+  // (`LambdaFrame::const_fields`): its specializations read them as those values.
+  std::vector<std::pair<u32, ConstId>> const_fields{};
 };
 
 // The enclosing function's template arguments and entity where a generic lambda is defined, for
@@ -147,6 +152,7 @@ struct OuterBlock {
     bool type_template = false;
     bool is_tag = false;
     EntityId referent = EntityId::none;
+    std::optional<engine::Loc> unused_local = std::nullopt;
   };
   EntityId function = EntityId::none;  // the enclosing function, or lambda's function call operator
   EntityId cls = EntityId::none;       // the class the function is a member of, if any
@@ -166,6 +172,7 @@ struct DeductionGuide {
   // BOOTSTRAP: std::vector<bool>: GCC 16.2 may fail to read an exported struct holding one from a
   // module (#1705); a precaution here, not a confirmed failure. Intended: `std::vector<bool> defaulted;`
   std::vector<std::uint8_t> defaulted;
+  std::optional<engine::DiagnosticRange> source = std::nullopt;
 };
 
 class Questions {
@@ -180,10 +187,12 @@ public:
   virtual std::vector<DeclId> visible_decls(NameId name, std::span<const EntityId> directives = {},
                                             bool immediate_call = false) = 0;
   virtual std::vector<ast::DeclSema> qualifier_decls(NameId, std::optional<EntityId>,
-                                                     std::span<const EntityId>) { return {}; }
+                                                     std::span<const EntityId>, bool = false) { return {}; }
   virtual ast::DeclSema decl_sema(DeclId d) = 0;
   // The written in-class declaration of a member from this unit's class record.
   virtual std::optional<ast::DeclSema> written_member(EntityId) { return std::nullopt; }
+  // An out-of-class definition visible at the expression's source point.
+  virtual std::optional<ast::DeclSema> visible_member_definition(EntityId) { return std::nullopt; }
   // The declaration a class template specialization made of a friend function it defines (#259).
   virtual std::optional<ast::DeclSema> class_friend(EntityId) { return std::nullopt; }
   virtual bool peer_pure_dispatch(EntityId) { return false; }
@@ -193,6 +202,7 @@ public:
   virtual bool in_default_member_initializer() const { return false; }
   // The block around the local class whose member is analysed here ([class.local]), if any.
   virtual std::shared_ptr<const OuterBlock> local_outer_block() { return nullptr; }
+  virtual void use_outer_local(engine::Loc) {}
   // A use of a global allocation function that may lack a written declaration in the unit.
   // An aligned signature also brings its parameter's enum shape into the unit.
   virtual void use_allocation_function(EntityId, bool = false) {}
@@ -220,6 +230,8 @@ public:
   // fact of its tokens, so a check that skips classes without it does not depend on which classes
   // were analysed first (#947).
   virtual bool may_have_virtual_layouts() { return true; }
+  // A default member initializer is checked before it is selected for an object.
+  virtual bool checking_default_member_initializer() const { return false; }
   // An omitted field's initializer, analysed at its declaration into the requesting builder.
   // `NodeId::none` records a diagnosed error. No answer means this context cannot replay it.
   // A required base selects the call-free parenthesized aggregate form. The fallback returns
@@ -233,6 +245,14 @@ public:
   // Whether the default argument of parameter `parameter` of function `f` still waits for its
   // class to be complete ([class.mem.general]), so a call before then cannot take it.
   virtual bool defaults_pending(EntityId, std::size_t) { return false; }
+  // The constructor of class `cls` that inherits base constructor `base_ctor` (a specialization's
+  // for a template), of function type `type` ([class.inhctor.init]): declared on first use, its
+  // definition initializing the base from the parameters. None when it cannot be declared.
+  virtual EntityId inheriting_constructor(EntityId /*cls*/, EntityId /*base*/, EntityId /*base_ctor*/, QualType /*type*/) {
+    return EntityId::none;
+  }
+  // Whether that constructor's definition is ill-formed, so that using it is an error.
+  virtual bool inheriting_constructor_deleted(EntityId /*ctor*/) { return false; }
   // Whether calling function `f` omitting parameter `parameter` is allowed at the current
   // complete-class default-argument site (diagnosing forward non-template defaults).
   virtual bool check_member_default_order(Sema&, EntityId, std::size_t, u32) { return true; }
@@ -319,12 +339,16 @@ public:
   // Whether class `c` is an explicit specialization, which has no template-head of its own
   // ([temp.expl.spec]).
   virtual bool explicit_specialization(EntityId) { return false; }
+  // Whether class `c` is the current instantiation of a class template's primary definition
+  // ([temp.dep.type]/1).
+  virtual bool primary_current_instantiation(EntityId) { return false; }
   // Namespaces ([basic.namespace]), the global one being `EntityId::none`: the namespace (or
   // alias) unqualified lookup finds for `name`, and qualified lookup of `name` in namespace `ns`
   // ([namespace.qual]).
   virtual std::optional<EntityId> namespace_named(NameId name, std::span<const EntityId> directives = {}) = 0;
   virtual std::vector<ast::DeclSema> namespace_members(EntityId ns, NameId name, bool type_only = false,
-                                                      bool direct_only = false, bool immediate_call = false) = 0;
+                                                      bool direct_only = false, bool immediate_call = false,
+                                                      bool expression_lookup = false) = 0;
   // [basic.lookup.argdep]: functions in one associated namespace's inline namespace set, and
   // a class's record if complete there. Ask at the lexical point, and for a dependent call
   // also at the point of instantiation ([temp.dep.candidate]).
@@ -332,8 +356,11 @@ public:
   virtual const ClassRec* adl_class(EntityId c, bool at_instantiation) = 0;
   // Earlier friend declarations in a class whose member list is still being read.
   virtual std::vector<DeclId> earlier_adl_friends(EntityId, NameId) { return {}; }
-  // The declaration of a class's friend `f`: a class template specialization's own (#259).
-  virtual ast::DeclSema friend_decl(const ast::MemberRec& f) { return decl_sema(f.decl); }
+  // A class template specialization's declaration of its friend, or the nominated namespace's
+  // reachable redeclarations of a qualified friend template.
+  virtual ast::DeclSema friend_decl(Sema&, const ast::MemberRec& f, bool /*at_instantiation*/) {
+    return decl_sema(f.decl);
+  }
   // In an instantiation, whether the call at `offset` was dependent in the template definition.
   virtual bool dependent_call(u32 /*offset*/) { return false; }
   // Whether instantiation has given up at its nesting limit, which was diagnosed ([temp.inst]/16):
@@ -415,6 +442,7 @@ struct Ex {
 
 enum class Construction { direct, direct_paren_aggregate, copy, direct_list, copy_list, default_init };
 enum class ConstructorDestination { object, delegation, polymorphic_base, lambda_result };
+enum class ReferenceInit { copy, direct, conversion_result };
 
 // A braced-init-list as written ([dcl.init.general]): each initializer-clause is an analysed
 // expression or a nested list, with its designator and written form if it has one ([dcl.init.aggr]).
@@ -454,6 +482,8 @@ namespace local_flag {
 inline constexpr u16 parameter = 1;
 inline constexpr u16 default_argument_parameter = 8;
 inline constexpr u16 value_dependent = 16;
+inline constexpr u16 name_independent = 64;
+inline constexpr u16 ambiguous_binding = 128;
 }
 namespace param_flag {
 inline constexpr u16 pack_element = 1;  // an element of a function parameter pack ([temp.variadic]/8)
@@ -637,6 +667,11 @@ struct Demand {
   std::optional<engine::DiagnosticRange> call = std::nullopt;
 };
 
+struct WrittenTemplateArgument {
+  u32 begin;
+  u32 end;
+};
+
 class Sema {
 public:
   Sema(World& w, ast::Builder& b, Questions& q, std::vector<engine::Diagnostic>& diags, ast::ItemId item,
@@ -756,20 +791,23 @@ public:
   // the name is not declared, or a variable or function hides it ([basic.scope.hiding]). With
   // `elaborated`, non-type declarations are ignored ([basic.lookup.elab]).
   // A typedef-name too, unless `aliases` is false (after a class-key, [dcl.type.elab]/2).
+  // [basic.lookup.qual]: a destructor name uses checked, type-only lookups and can name a type parameter.
   std::optional<QualType> class_name(NameId name, bool elaborated = false, bool aliases = true,
                                     std::optional<u32> type_at = std::nullopt, bool search_locals = true,
-                                    std::optional<EntityId>* qualifier_namespace = nullptr);
+                                    std::optional<EntityId>* qualifier_namespace = nullptr,
+                                    bool destructor_name = false);
   // Operand lookup for an unqualified `using enum E;` ([enum.udecl]/1, CWG 2877): type-only in
   // spec/clang modes, and ordinary lookup (non-types hide types) in gcc mode.
   std::optional<QualType> using_enum_type(NameId name);
   static bool is_type(ast::DeclKind k) {
     return k == ast::DeclKind::class_ || k == ast::DeclKind::enum_ || k == ast::DeclKind::type_alias;
   }
-  // The class that class `c` is a member of ([class.nest]), none at namespace scope.
+  // The class that class `c` is a member of ([class.nest]), none at namespace scope. A
+  // specialization of a member class template is a member of its template's class ([temp.mem]).
   EntityId enclosing_class(EntityId c) const {
     if (c == EntityId::none) return EntityId::none;
     const EntityRec& r = w_->entities.rec(c);
-    if (r.kind != EntityKind::class_ || r.templ != EntityId::none || r.scope == EntityId::none) return EntityId::none;
+    if (r.kind != EntityKind::class_ || r.scope == EntityId::none) return EntityId::none;
     const EntityRec& s = w_->entities.rec(r.scope);
     return s.kind == EntityKind::class_ ? r.scope : EntityId::none;
   }
@@ -827,12 +865,15 @@ public:
   }
   // A typedef-name the implementation declares where nothing else does (docs/EXTENSIONS.md):
   // `__builtin_va_list`, the type used by the target's C headers and libycxx's `va_list`, and
-  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses.
+  // `__int128_t` and `__uint128_t`, which the macOS SDK's `mach/arm/_structs.h` uses, and
+  // `_Float16`, the binary16 type ([basic.extended.fp]) the macOS SDK's `math.h` declares
+  // functions of, where the target has one.
   std::optional<QualType> builtin_type_name(NameId name) {
     const std::string_view spelling = ins().names.spelling(name);
     if (spelling == "__builtin_va_list") return w_->builtin_va_list();
     if (spelling == "__int128_t") return builtin(Builtin::int128);
     if (spelling == "__uint128_t") return builtin(Builtin::unsigned_int128);
+    if (spelling == "_Float16" && w_->target.has(Builtin::float16)) return builtin(Builtin::float16);
     return std::nullopt;
   }
   bool conflicts_with_imported_alias(std::span<const ast::DeclSema> imported, QualType type) {
@@ -848,8 +889,10 @@ public:
     // [basic.scope.block]/2: nor a parameter's, a for-init-statement's or a condition's name in
     // the outermost block of the guarded substatement.
     bool guarded = scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2 &&
-                   std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; });
+                   (std::ranges::any_of(scopes_[guarded_.back()], [&](const auto& p) { return p.first == name; }) ||
+                    block_enumerator(name, guarded_.back(), /*declared_here=*/true));
     if (guarded || std::ranges::any_of(scopes_.back(), [&](const auto& p) { return p.first == name; }) ||
+        block_enumerator(name, depth, /*declared_here=*/true) ||
         std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
         std::ranges::any_of(block_types_, [&](const BlockType& t) {
           return t.depth == depth && t.name == name && types().canonical(t.type) != types().canonical(type);
@@ -1076,8 +1119,10 @@ public:
   // alias template specialization stands for: its type with the arguments substituted
   // ([temp.alias]/2).
   std::optional<QualType> class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
-                                           bool directly_named = true, bool* alias_constraint_failed = nullptr,
-                                           bool replay_partial_alias = false, bool record_spelling = true);
+                                           std::optional<u32> written_end = std::nullopt, bool directly_named = true,
+                                           bool* alias_constraint_failed = nullptr, bool replay_partial_alias = false,
+                                           bool record_spelling = true,
+                                           std::span<const WrittenTemplateArgument> written = {});
 
   std::optional<QualType> substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
                                            const Bindings& bindings, u32 at, AliasSubstitution use,
@@ -1126,10 +1171,12 @@ public:
   // `v<args>` naming a variable template specialization ([temp.pre], [temp.inst]/7): an lvalue of
   // the specialization, of the template's type with the arguments substituted. Its entity is the
   // template and the canonical arguments (§B1.5), as a function template specialization's is.
-  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end);
+  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+                          std::span<const WrittenTemplateArgument> written = {});
   Ex dependent_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
-                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {}) {
-    auto full = template_arguments(tmpl, args, begin);
+                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {},
+                                    std::span<const WrittenTemplateArgument> written = {}) {
+    auto full = template_arguments(tmpl, args, begin, end, written);
     if (!full) return {NodeId::none, begin, end};
     const auto converted = ins().intern_seq(std::span<const TemplateArg>(*full));
     const bool gcc = compatibility() == ast::Compatibility::gcc;
@@ -1141,16 +1188,27 @@ public:
   // The initializer is replayed with bound arguments. Check the written arguments here without
   // forming a specialization while an argument's integral expression still needs evaluation.
   Ex replayed_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
-                                   std::span<const Ex> deferred, u32 begin, u32 end) {
+                                   std::span<const Ex> deferred, u32 begin, u32 end,
+                                   std::span<const WrittenTemplateArgument> written = {}) {
     const NameId name = w_->entities.rec(tmpl.entity).name;
     const auto params = ins().seqs.elements(tmpl.template_params);
     Templates t = templates();
     if (!check_template_expansions(t, params, args, begin)) return {NodeId::none, begin, end};
     std::vector<std::optional<TemplateArg>> out(params.size());
-    const auto omitted = std::span(params).subspan(std::min(args.size(), params.size()));
-    if (!t.explicit_into(params, args, out, /*defer_values=*/true) ||
-        std::ranges::any_of(omitted, [](const auto& p) { return !p.pack && !p.has_default; })) {
-      diag(begin, Diag::template_args_mismatch, name);
+    const auto first_omitted = std::min(args.size(), params.size());
+    const auto omitted = std::span(params).subspan(first_omitted);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/true, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
+      return {NodeId::none, begin, end};
+    }
+    const auto missing = std::ranges::find_if(omitted, [](const auto& p) { return !p.pack && !p.has_default; });
+    if (missing != omitted.end()) {
+      failure = TemplateArgumentFailure{TemplateArgumentFailure::Reason::missing, 0,
+                                        first_omitted + std::size_t(missing - omitted.begin())};
+      report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
       return {NodeId::none, begin, end};
     }
     return dependent_node(deferred, begin, end, std::nullopt, ValueCategory::lvalue, expr_flag::type_dependent);
@@ -1162,25 +1220,35 @@ public:
 
   // The arguments of a template-id for `tmpl` ([temp.arg]): each of its parameter's kind, values
   // converted to the parameter's type, defaults for the rest; none, diagnosed, if they do not fit.
-  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at) {
+  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
+                                                            u32 at, u32 end = 0,
+                                                            std::span<const WrittenTemplateArgument> written = {}) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
     NameId name = w_->entities.rec(tmpl.entity).name;
     bool type_template = tmpl.kind == ast::DeclKind::type_alias || tmpl.kind == ast::DeclKind::class_;
     Templates t = type_template ? templates_for_use(at) : templates();
     if (!check_template_expansions(t, params, args, at)) return std::nullopt;
     std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!t.explicit_into(params, args, out)) {
-      diag(at, Diag::template_args_mismatch, name);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/false, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
       return std::nullopt;
     }
     t.immediate_default_constant = [this, at](EntityId function, std::span<const TemplateArg> operands, QualType target) {
       return evaluate_immediate_template_default(function, operands, target, at);
     };
-    const auto before = diag_count();
-    auto full = t.complete(tmpl, params, out);
-    if (!full && !has_error_since(before)) diag(at, Diag::template_args_mismatch, name);
+    auto full = t.complete(tmpl, params, out, &failure);
+    if (!full && !has_error_since(before))
+      report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
     return full;
   }
+
+  void report_template_argument_failure(NameId name, EntityId entity, std::span<const ast::TemplateParamSema> params,
+                                        std::span<const TemplateArg> args, u32 at, u32 end,
+                                        std::span<const WrittenTemplateArgument> written,
+                                        const std::optional<TemplateArgumentFailure>& failure);
 
   bool check_template_expansions(Templates& t, std::span<const ast::TemplateParamSema> params,
                                  std::span<const TemplateArg> args, u32 at) {
@@ -1211,10 +1279,22 @@ public:
   }
   // `using enum E;` in a block ([enum.udecl]): E's enumerators are found in this scope.
   void using_enum(QualType t, u32 at_, std::optional<NameId> name = std::nullopt) {
-    if (const auto enumeration = using_enum_target(t, at_, name)) using_enums_.push_back({scopes_.size() - 1, *enumeration});
+    if (const auto enumeration = using_enum_target(t, at_, name)) {
+      const std::size_t depth = scopes_.size() - 1;
+      if (const EnumRec* record = enum_rec(*enumeration))
+        for (const EnumeratorRec& enumerator : record->enumerators)
+          if (block_enumerator(enumerator.name, depth, /*declared_here=*/true, *enumeration)) {
+            diag(at_, Diag::conflicting_declaration, enumerator.name);
+            return;
+          }
+      using_enums_.push_back({depth, *enumeration});
+    }
   }
   void replay_block_using(NameId name, std::vector<ast::DeclSema> decls, std::optional<std::size_t> type_index) {
     block_usings_.push_back({scopes_.size() - 1, name, std::move(decls), type_index});
+  }
+  void replay_block_using_enum(EntityId enumeration) {
+    if (q_->require_enum_definition(enumeration)) using_enums_.push_back({scopes_.size() - 1, enumeration});
   }
 
   // ------------------------------------------------------------ concepts ([temp.concept], [temp.constr])
@@ -1326,13 +1406,14 @@ public:
   // ([temp.constr.atomic]/3). A member template's type-constraint is formed again in each
   // specialization of its class that is instantiated (#1653). What diagnosed something is not kept,
   // so each use says it again.
-  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at) {
+  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at,
+                                            u32 end = 0, std::span<const WrittenTemplateArgument> written = {}) {
     auto* memo = q_->concept_normal_forms();
     const auto key = memo ? std::pair(std::to_underlying(c.entity), ins().intern_seq(args).index) : std::pair(0u, 0u);
     if (memo)
       if (auto it = memo->find(key); it != memo->end()) return it->second;
     const std::size_t before = diag_count();
-    auto full = template_arguments(c, args, at);
+    auto full = template_arguments(c, args, at, end, written);
     if (!full) return std::nullopt;
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(c.template_params);
     auto normal = templates().substitute_constraint(c.constraints, Bindings::of(params.empty() ? 0 : params[0].depth, *full));
@@ -1366,18 +1447,21 @@ public:
 
   // A concept-id as an expression ([temp.names]/8): whether it is satisfied, a `bool` prvalue;
   // value-dependent while its arguments are.
+  // `non_structural`: keep the value even when substitution cannot rebuild an argument (a
+  // `decltype` type), as a variable template-id's is, for a declaration read again (#2653).
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
-                     bool preserve_value = false) {
+                     bool preserve_value = false, bool non_structural = false,
+                     std::span<const WrittenTemplateArgument> written = {}) {
     QualType b = builtin(Builtin::bool_);
     if (std::ranges::any_of(args, [&](const TemplateArg& a) { return dependent(a); })) {
-      if (!preserve_value || !std::ranges::all_of(args, [&](const TemplateArg& a) {
+      if (!preserve_value || (!non_structural && !std::ranges::all_of(args, [&](const TemplateArg& a) {
             return templates().structural_operand(a);
-          })) return dependent_node({}, begin, end, b);
-      if (!template_arguments(c, args, begin)) return {NodeId::none, begin, end};
+          }))) return dependent_node({}, begin, end, b);
+      if (!template_arguments(c, args, begin, end, written)) return {NodeId::none, begin, end};
       auto value = ins().intern_value(ast::VDepConcept{c.entity, ins().intern_seq(args)});
       return literal(b, value, ValueCategory::prvalue, begin, end);
     }
-    auto nf = concept_constraint(c, args, begin);
+    auto nf = concept_constraint(c, args, begin, end, written);
     if (!nf) return {NodeId::none, begin, end};
     auto sat = q_->satisfied(*nf);
     if (!sat) return dependent_node({}, begin, end, b);
@@ -1511,6 +1595,8 @@ public:
   // (`unique-object-representations-members` in docs/compatibility.toml).
   std::optional<bool> unique_representation(QualType type);
   Ex builtin_clear_padding(std::span<const Ex> args, u32 begin, u32 end);
+  Ex builtin_frame_query(const lex::BuiltinFunctionInfo& b, std::span<const Ex> args, u32 begin, u32 end);
+  Ex builtin_coro_call(lex::BuiltinFunction function, std::vector<Ex> args, u32 begin, u32 end);
   bool value_bits(QualType type, u64 offset, std::vector<u8>& value);
   // An unnamed bit-field, `: 0` included, which is not a member ([class.bit]); an anonymous
   // struct or union member also has no name, but has class type.
@@ -1814,7 +1900,7 @@ public:
   // non-modifiable or incompatible operand, or no member function for the object's cv-qualifiers. A type trait asking for that initialization
   // is false ([meta.rel], [meta.unary.prop]).
   static bool immediate_initialization_failure(engine::DiagId id) {
-    for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call,
+    for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call, Diag::class_deduction_ambiguous,
                    Diag::ambiguous_constructor, Diag::deleted_constructor, Diag::deleted_function,
                    Diag::private_member, Diag::protected_member, Diag::inaccessible_base, Diag::abstract_object,
                    Diag::no_conversion, Diag::bind_to_lvalue, Diag::bind_to_rvalue, Diag::bind_drops_qualifiers,
@@ -2159,13 +2245,17 @@ public:
     }
     if (c == current_class) {
       if (auto m = q_->earlier_member(n))  // any earlier member of the name hides the bases'
-        return m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_) ? std::optional(*m) : std::nullopt;
+        return is_member_type_template(*m) ? std::optional(*m) : std::nullopt;
       // [temp.dep.general]: a dependent base is not searched.
       for (const BaseRec& b : q_->defining_base_records(c))
         if (!b.dependent_in_pattern)
           if (auto r = member_alias_template(b.cls, n)) return r;
     }
     return std::nullopt;
+  }
+  // A member alias template or member class template: a template-name whose template-id is a type.
+  static bool is_member_type_template(const ast::DeclSema& d) {
+    return (d.kind == ast::DeclKind::type_alias || d.kind == ast::DeclKind::class_) && (d.flags & decl_flag::template_);
   }
   static bool is_variable_template(const ast::DeclSema& d) {
     return d.kind == ast::DeclKind::variable && (d.flags & decl_flag::template_);
@@ -2274,14 +2364,26 @@ public:
     } else {
       if (auto m = q_->earlier_member(n)) {
         found = true;
-        if (m->kind == ast::DeclKind::type_alias && (m->flags & decl_flag::template_)) return *m;
+        if (is_member_type_template(*m)) return *m;
         return std::nullopt;
       }
       member = find_base_member(q_->defining_base_records(current_class), n, /*unqualified=*/true);
     }
+    // Then the classes the class is nested in, innermost first ([class.nest], [basic.lookup.unqual]/2):
+    // a member class template's sibling, in the pattern and in each specialization (#340).
+    for (EntityId k = enclosing_class(current_class); !member && k != EntityId::none; k = enclosing_class(k)) {
+      if (class_rec(k)) {
+        member = find_member(k, n, /*unqualified=*/true);
+      } else if (auto m = q_->enclosing_earlier_member(k, n, /*type_only=*/false)) {
+        found = true;
+        if (is_member_type_template(*m)) return *m;
+        return std::nullopt;
+      }
+    }
     found = member.has_value();
     if (!member || member->ambiguous || member->nested_type == EntityId::none || member->enumerator != EntityId::none ||
-        w_->entities.rec(member->nested_type).kind != EntityKind::alias_template) return std::nullopt;
+        (w_->entities.rec(member->nested_type).kind != EntityKind::alias_template &&
+         w_->entities.rec(member->nested_type).kind != EntityKind::class_template)) return std::nullopt;
     return q_->template_decl(member->nested_type);
   }
   std::optional<QualType> member_type(EntityId c, NameId n) {
@@ -2369,6 +2471,13 @@ public:
   // a friend's declaration may name the class's private types ([class.access]/6–7). `declared`
   // is the function or variable declared, none when it is not known.
   bool defer_type_access = false;
+  // The parser is reading a declarator-id's nested-name-specifier ([dcl.meaning]).
+  bool declarator_qualifier = false;
+  struct DeclaratorQualifierScope {
+    Sema& s;
+    bool saved = std::exchange(s.declarator_qualifier, true);
+    ~DeclaratorQualifierScope() { s.declarator_qualifier = saved; }
+  };
   void settle_type_access(EntityId declared) {
     defer_type_access = false;
     EntityId saved = current_function;
@@ -2411,7 +2520,7 @@ public:
         if (member->flags & decl_flag::template_) return std::nullopt;
         return member->type;
       }
-      if (entity.name == name) return types().class_type(naming);
+      if (entity.has_class_tag(name)) return types().class_type(naming);
       const ClassRec incomplete;
       return class_body_type(naming, incomplete, name, at, ClassBodyLookup::qualified_class, /*type_only=*/true).type;
     }
@@ -2589,13 +2698,15 @@ public:
       for (const OwnDecl& d : own)
         if (d.name == n && d.enum_initializer != ConstId::none)
           return literal(d.sema.type, d.enum_initializer, ValueCategory::prvalue, begin, end);
-    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false, immediate_call);
+    auto found = q_->namespace_members(*s.ns, n, /*type_only=*/false, /*direct_only=*/false,
+                                       immediate_call, /*expression_lookup=*/true);
     if (immediate_call && ambiguous_namespace_call(found, n, name_at)) return {NodeId::none, begin, end};
     if (found.empty()) {
       diag(name_at, Diag::no_namespace_member, n);
       return {NodeId::none, begin, end};
     }
-    return decls_expr(std::move(found), true, n, begin, end);
+    return decls_expr(std::move(found), true, n, begin, end, /*callee=*/false,
+                      ExprLookup::qualified_namespace, name_at);
   }
   // Block-scope `using namespace N;`, `using N::x;` and `namespace A = N;` ([namespace.udir],
   // [namespace.udecl], [namespace.alias]).
@@ -2609,7 +2720,11 @@ public:
     return r;
   }
   void using_declaration(const Scope& s, NameId n, u32 at_);
-  void namespace_alias(NameId n, EntityId ns) { block_aliases_.push_back({scopes_.size() - 1, n, ns}); }
+  void namespace_alias(NameId n, EntityId ns, u32 at) {
+    const std::size_t depth = scopes_.size() - 1;
+    if (block_enumerator(n, depth, /*declared_here=*/true)) diag(at, Diag::redeclared_local, n);
+    else block_aliases_.push_back({depth, n, ns});
+  }
 
   // A type nested in a class: `C::T` ([class.mem], [basic.lookup.qual]).
   std::optional<QualType> nested_type(NameId cls, NameId name) {
@@ -2740,8 +2855,16 @@ public:
     });
   }
 
-  // [class.dtor]: use the class selected by the receiver and its destructor name.
-  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at);
+  struct DestructorQualifier {
+    NameId name;
+    u32 at;
+  };
+  std::optional<QualType> qualified_destructor_type(QualType object, bool global,
+                                                    std::span<const DestructorQualifier> qualifiers,
+                                                    NameId name, u32 name_at);
+  // [class.dtor]: select the class destructor or the scalar pseudo-destructor.
+  Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
+                      bool global, std::span<const DestructorQualifier> qualifiers);
 
   // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
   // `operator->` for as long as the object has class type. `object` unchanged otherwise.
@@ -2759,12 +2882,14 @@ public:
     }
     if (!types().is_class(t)) return false;
     const ClassRec* c = class_rec(types().class_of(t));
+    // A closure stores the call operator's template-head separately from item templates.
+    const auto is_template = [](const MemberDeclRec& m) { return m.is_template || !m.head.empty(); };
     if (c && std::ranges::any_of(std::array{std::span(c->members), std::span(c->introduced)} | std::views::join,
-                                 [&](const MemberDeclRec& m) { return m.name == name && m.is_template; }))
+                                 [&](const MemberDeclRec& m) { return m.name == name && is_template(m); }))
       return true;
     // Or one of a base ([class.member.lookup]).
     auto found = c ? find_member(types().class_of(t), name) : std::nullopt;
-    return found && !found->ambiguous && found->member && found->member->is_template;
+    return found && !found->ambiguous && found->member && is_template(*found->member);
   }
   // Explicit template arguments for the function templates `e` names, a member, an overload set,
   // or a name only argument-dependent lookup can find ([temp.arg.explicit], [basic.lookup.argdep]).
@@ -2842,10 +2967,13 @@ public:
     return c.polymorphic || c.vbase_layout || c.dynamic || std::ranges::any_of(c.bases, &BaseRec::virtual_);
   }
   static bool is_aggregate_class(const ClassRec& c) {
-    // [dcl.init.aggr]/1: no user-declared constructors, virtual functions or virtual base
-    // classes; a closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a
-    // virtual base of a base counts too.
-    return !c.user_ctors && !c.closure && !dynamic_layout(c);
+    // [dcl.init.aggr]/1: no user-declared constructors, private or protected direct non-static
+    // data members, virtual functions, or virtual, private or protected direct base classes; a
+    // closure type is none ([expr.prim.lambda.closure]/1). As in GCC and Clang, a virtual base of
+    // a base counts too.
+    return !c.user_ctors && c.inheriting_bases.empty() && !c.closure && !dynamic_layout(c) &&
+           std::ranges::all_of(c.fields, [&](const FieldRec& f) { return c.access_of(f.entity) == ast::Access::public_; }) &&
+           std::ranges::all_of(c.bases, [](const BaseRec& b) { return b.access == ast::Access::public_; });
   }
 
   // An aggregate ([dcl.init.aggr]): an array or a class with the required properties.
@@ -2857,7 +2985,7 @@ public:
   }
   bool has_user_ctors(QualType t) {
     const ClassRec* c = types().is_class(t) ? class_rec(types().class_of(t)) : nullptr;
-    return c && (c->user_ctors || c->closure || c->dynamic);
+    return c && (c->user_ctors || !c->inheriting_bases.empty() || c->closure || c->dynamic);
   }
   // A class whose implicit default constructor is a function of its own: a dynamic class, or one
   // with a dynamic subobject (#309).
@@ -2976,7 +3104,7 @@ public:
     }
     if (has_user_ctors(t) || has_implicit_constructor(t)) return construct(t, {}, begin, end);  // the default constructor
     if (has_member_inits(t)) return member_inits(t, true, begin, end);
-    ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
+    ExprInfo info = result_info(t);
     return node(ast::ValueInit{info}, begin, end, info);
   }
   // Default-initialization ([dcl.init.general]/7): the default member initializers, and no
@@ -3059,6 +3187,34 @@ public:
   // List-initialization of an object of type `t` from `b` ([dcl.init.list]/3).
   Ex list_init(QualType t, const Braced& b, Construction form = Construction::direct_list,
                bool extend_reference = false);
+
+  Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
+    // An elided constructor may already wrap another conversion. Keep every enclosing list's
+    // displacement to that original constructor.
+    if (result.begin > begin && result.end < end) {
+      Ex inner = result;
+      while (auto group = as<ast::Paren>(inner)) inner.id = group->operand.id;
+      if (as<ast::CtorCall>(inner))
+        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    }
+    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin && result.end == end) {
+      // A constructor of the entire list also includes the written type name. Only change the
+      // diagnostic range on its existing demand, keeping its semantic point of instantiation.
+      if (!demands.empty() && w_->entities.rec(ctor->ctor).templ != EntityId::none) {
+        const engine::DiagnosticRange braces{diagnostic_location(result.begin), result.width()};
+        const auto demand = std::ranges::find_if(demands | std::views::reverse, [&](const auto& d) {
+          return d.spec == ctor->ctor && d.call == braces;
+        });
+        if (demand != demands.rend()) demand->call = engine::DiagnosticRange{diagnostic_location(begin), end - begin};
+      }
+      const auto arguments = b_->children(ctor->args);
+      std::vector<Child> rebased(arguments.begin(), arguments.end());
+      for (auto& argument : rebased) argument.at += result.begin - begin;
+      ctor->args = b_->list(rebased);
+      return node(*ctor, begin, end, result.info);
+    }
+    return {result.id, begin, end, result.info};
+  }
 
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
@@ -3157,6 +3313,17 @@ public:
     // What the innermost scope's using-declarations, using-directives and aliases brought in ends
     // with it.
     std::size_t inner = scopes_.size() - 1;
+    if (!unused_locals_.empty()) {
+      const u32 context = context_of(inner);
+      for (const auto& [name, local] : scopes_.back()) {
+        auto pending = unused_locals_.find({context, local});
+        if (pending == unused_locals_.end()) continue;
+        if (local < locals_.size() && locals_[local].decl != NodeId::none &&
+            types().is_scalar(types().innermost_array_element(types().referee(locals_[local].type))))
+          unused_local_warnings_.try_emplace(pending->second, name);
+        unused_locals_.erase(pending);
+      }
+    }
     std::erase_if(using_enums_, [&](const auto& u) { return u.first >= inner; });
     std::erase_if(block_usings_, [&](const auto& u) { return u.depth >= inner; });
     std::erase_if(block_directives_, [&](const auto& u) { return u.first >= inner; });
@@ -3168,19 +3335,55 @@ public:
   }
   std::size_t scope_depth() const { return scopes_.size(); }
 
+  bool block_enumerator(NameId name, std::size_t depth, bool declared_here,
+                        EntityId except = EntityId::none) {
+    for (const auto& [scope, enumeration] : using_enums_) {
+      if (scope != depth || enumeration == except) continue;
+      // Local enum types carry their lexical discriminator; other enum bindings are imports.
+      if (declared_here && w_->entities.rec(enumeration).head == Fp128{}) continue;
+      if (const EnumRec* record = enum_rec(enumeration);
+          record && std::ranges::contains(record->enumerators, name, &EnumeratorRec::name))
+        return true;
+    }
+    return false;
+  }
+
+  void check_local_enumerator(NameId name, u32 at) {
+    const std::size_t depth = scopes_.size() - 1;
+    if (std::ranges::contains(scopes_.back(), name, [](const auto& local) { return local.first; }) ||
+        block_enumerator(name, depth, /*declared_here=*/false) ||
+        std::ranges::any_of(block_aliases_, [&](const BlockAlias& a) { return a.depth == depth && a.name == name; }) ||
+        std::ranges::any_of(block_types_, [&](const BlockType& t) { return t.depth == depth && t.name == name && !t.is_tag; }) ||
+        std::ranges::any_of(block_usings_, [&](const BlockUsing& u) {
+          return u.depth == depth && u.name == name && !std::ranges::all_of(u.decls, is_non_template_tag);
+        }) ||
+        (depth > 0 && !guarded_.empty() && guarded_.back() == depth - 1 &&
+         (std::ranges::contains(scopes_[depth - 1], name, [](const auto& local) { return local.first; }) ||
+          block_enumerator(name, depth - 1, /*declared_here=*/true))))
+      diag(at, Diag::conflicting_declaration, name);
+  }
+
+  void introduce_local_enum(EntityId enumeration) {
+    using_enums_.push_back({scopes_.size() - 1, enumeration});
+  }
+
   // Declares a block-scope variable or a parameter in the innermost scope ([basic.scope.block]).
-  // A name may not be redeclared in its scope, nor in the outermost block of a function body
-  // when it names a parameter ([basic.scope.param]).
   // A name may not be redeclared in its scope, nor in the outermost block of a substatement whose
   // enclosing scope is guarded: a function's parameters, a for-init-statement's or a condition's
-  // declarations ([basic.scope.block]/2). Parameters are checked by the parser (`check` false).
+  // declarations ([basic.scope.block]/2). A name-independent declaration may coexist with a
+  // local binding, which makes lookup in that scope ambiguous ([basic.scope.scope]).
+  // Parameters are checked by the parser (`check` false).
   u32 declare_local(NameId name, QualType type, u16 flags, u32 at, bool check = true) {
     // [temp.local]/6: a template parameter's name is not redeclared in its scope.
     // (Parameters are checked where the declarator is.)
     if (!(flags & local_flag::parameter) && name != no_name() && declared_template_param(name)) diag(at, Diag::redeclared_local, name);
     if (name != no_name() && check) {
       const std::size_t depth = scopes_.size() - 1;
-      bool clash = std::ranges::any_of(scopes_.back(), [&](auto& p) { return p.first == name; }) ||
+      const bool independent = (flags & local_flag::name_independent) != 0;
+      const bool same_scope = std::ranges::contains(scopes_.back(), name, [](const auto& p) { return p.first; });
+      if (independent && same_scope) flags |= local_flag::ambiguous_binding;
+      bool clash = (!independent && same_scope) ||
+                   block_enumerator(name, depth, /*declared_here=*/true) ||
                    std::ranges::any_of(block_types_, [&](auto& t) { return t.depth == depth && t.name == name; }) ||
                    std::ranges::any_of(block_usings_, [&](const BlockUsing& used) {
                      return used.depth == depth && used.name == name &&
@@ -3189,7 +3392,8 @@ public:
                             });
                    });
       if (scopes_.size() >= 2 && !guarded_.empty() && guarded_.back() == scopes_.size() - 2)
-        clash = clash || std::ranges::any_of(scopes_[guarded_.back()], [&](auto& p) { return p.first == name; });
+        clash = clash || std::ranges::any_of(scopes_[guarded_.back()], [&](auto& p) { return p.first == name; }) ||
+                block_enumerator(name, guarded_.back(), /*declared_here=*/true);
       if (clash) diag(at, Diag::redeclared_local, name);
     }
     u32 index = static_cast<u32>(locals_.size());
@@ -3199,6 +3403,32 @@ public:
     return index;
   }
   void set_local_decl(u32 local, NodeId decl) { locals_[local].decl = decl; }
+  void track_unused_local(u32 local, u32 at) {
+    unused_locals_.emplace(std::pair(u32(lambdas_.size()), local), at);
+  }
+
+  const ClassRec* anonymous_union_record(QualType type, u32 at_) {
+    if (!require_complete(type, at_)) return nullptr;
+    const auto* record = class_rec(types().class_of(type));
+    if (!record || !record->member_declarations_valid) return nullptr;
+    for (const FieldRec& f : record->fields) {
+      if (record->access_of(f.entity) == ast::Access::public_) continue;
+      diag(at_, Diag::anonymous_union_access, f.name);
+      return nullptr;
+    }
+    return record;
+  }
+  // [class.union.anon]/1: bind variant names in this block, with one local holding their storage.
+  u32 declare_anonymous_union(QualType type, std::span<const FieldRec> fields, bool static_, u32 at_) {
+    const u32 object = declare_local(no_name(), type, 0, at_);
+    for (const FieldRec& f : fields) {
+      if (f.name == no_name()) continue;
+      if (static_ && locals_[object].name == no_name()) locals_[object].name = f.name;
+      const u32 variant = declare_local(f.name, f.type, 0, at_);
+      locals_[variant].anonymous_union = object;
+    }
+    return object;
+  }
   // A static block-scope variable's entity ([stmt.dcl]/3): local to the function, or the lambda,
   // being defined, numbered among its statics of that name as Itanium discriminates them
   // (§5.1.6), with no linkage.
@@ -3241,6 +3471,10 @@ public:
     return local.type;
   }
   std::span<const ast::LocalRec> locals() const { return locals_; }
+  bool openmp_function() {
+    return current_function != EntityId::none && current_class == EntityId::none && lambdas_.empty() &&
+           !templated() && !q_->is_constexpr(current_function);
+  }
   // Names used only for declarator or requires-expression checking leave no runtime locals.
   void discard_local_declarations(std::size_t first) {
     locals_.resize(first);
@@ -3325,7 +3559,8 @@ public:
   }
   // `TT<args>` of template template parameter `p` ([temp.names]): bound, the specialization of its
   // argument; otherwise a dependent type.
-  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at);
+  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at,
+                                           u32 end = 0, std::span<const WrittenTemplateArgument> written = {});
   // The template template parameter `name` names here, if it does.
   const ast::TemplateParamSema* template_template_param(NameId name) {
     const ast::TemplateParamSema* p = template_param(name);
@@ -3368,7 +3603,10 @@ public:
     if (!s.type) return std::nullopt;
     const QualType q = *s.type;
     const bool dep = types().is_dependent(q);
-    if (types().is_class(q) && (!dep || types().class_of(q) == current_class))
+    // A qualified declarator-id names the members of the current instantiation it is qualified
+    // by: `template<int P> template<class E> int L<P>::mapping<E>::f()` ([temp.mem]/1).
+    if (types().is_class(q) && (!dep || types().class_of(q) == current_class ||
+                                (declarator_qualifier && q_->primary_current_instantiation(types().class_of(q)))))
       if (auto d = member_alias_template(types().class_of(q), name)) return d;
     // A dependent class whose pattern declares M, the current instantiation named outside its
     // class (`Y<T>::M<args>` in a member's definition, [temp.names]/3), needs no keyword.
@@ -3523,20 +3761,26 @@ public:
   bool in_expansion() const { return !frames_.empty(); }
   // A function parameter pack of the function being instantiated: its name, and its parameters'
   // locals, one per element ([temp.variadic]/8).
-  void declare_param_pack(NameId name) { param_packs_.push_back({name, {}, u32(lambdas_.size())}); }
+  void declare_param_pack(NameId name) {
+    param_packs_.push_back({name, {}, u32(lambdas_.size()), u32(scopes_.size() - 1)});
+  }
   u32 declare_pack_element(NameId name, QualType type, u16 flags = local_flag::parameter) {
     u32 l = declare_local(no_name(), type, flags, 0, false);
     locals_[l].name = name;
     auto it = find_param_pack(name);
     if (it == param_packs_.end()) {
-      param_packs_.push_back({name, {}, u32(lambdas_.size())});
+      declare_param_pack(name);
       it = param_packs_.end() - 1;
     }
     it->locals.push_back(l);
     return l;
   }
   void declare_init_capture_pack(NameId name, std::vector<u32> elements) {
-    param_packs_.push_back({name, std::move(elements), u32(lambdas_.size()), scopes_.size() - 1});
+    param_packs_.push_back({name, std::move(elements), u32(lambdas_.size()), u32(scopes_.size() - 1),
+                            scopes_.size() - 1});
+  }
+  void replay_pack_extent(NameId name, u32 count) {
+    replayed_pack_extents_.push_back({name, count, u32(scopes_.size() - 1)});
   }
   std::optional<std::size_t> init_capture_pack_scope(NameId name) {
     const auto pack = find_param_pack(name);
@@ -3562,8 +3806,8 @@ public:
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
     QualType size_t_ = builtin(Builtin::unsigned_long);
-    auto it = find_param_pack(name);
-    if (it != param_packs_.end()) return literal(size_t_, w_->values.integer(size_t_, it->locals.size()), ValueCategory::prvalue, begin, end);
+    if (auto extent = bound_pack_extent(name))
+      return literal(size_t_, w_->values.integer(size_t_, extent->count), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
     if (!p || !p->pack) {
       if (is_function_pack_pattern(name)) return dependent_node({}, begin, end, size_t_);
@@ -3585,11 +3829,29 @@ public:
   // expansion), in phase one. In a lambda's body the name can be an enclosing context's local, kept
   // in that context's table, or an init-capture ([expr.prim.lambda.capture]).
   bool is_function_pack_pattern(NameId name);
+  // A template parameter pack that the declared type of function parameter pack `name` of the
+  // definition being analysed expands (`T` for `T... s`, a generic lambda's invented parameter for
+  // `auto... s`); none for another name. A pattern that names `s` only where its type does not
+  // keep it, `decltype(s)...`, stands for its expansion by that pack (#2576).
+  std::optional<PackRef> function_pack_template_pack(NameId name);
   // The pack expansions this definition has (phase one), for its instantiations.
   std::vector<Expansion> expansions;
   // Whether a type or argument names a parameter pack, as a pack expansion's pattern must
   // ([temp.variadic]/5).
   bool names_pack(QualType t) { return names_pack(templates().type_arg(t)); }
+  // Whether `args` name a parameter pack, outside the expansions within them, that `t` does not.
+  bool drops_unexpanded_pack(std::span<const TemplateArg> args, QualType t) {
+    std::vector<std::pair<u16, u16>> named, kept;
+    for (const TemplateArg& a : args) templates().params_in(a, named, false);
+    if (named.empty()) return false;
+    templates().params_in(t, kept, false);
+    for (auto [d, i] : named)
+      if (!std::ranges::contains(kept, std::pair(d, i)))
+        for (const auto& scope : template_scopes)
+          for (const ast::TemplateParamSema& p : scope)
+            if (p.depth == d && p.index == i && p.pack) return true;
+    return false;
+  }
   bool names_pack(const TemplateArg& a) {
     std::vector<std::pair<u16, u16>> refs;
     templates().params_in(a, refs, false);
@@ -3600,8 +3862,10 @@ public:
     return false;
   }
   // `args` with the expansions whose packs are bound here expanded ([temp.variadic]/8); none when
-  // there is none such.
-  std::optional<std::vector<TemplateArg>> expand_bound(std::span<const TemplateArg> args, bool expand_empty = false) {
+  // there is none such. An element of an alias-id that drops the pack (#2575) whose arguments do
+  // not fit the alias is diagnosed at `at` and sets `failed`.
+  std::optional<std::vector<TemplateArg>> expand_bound(std::span<const TemplateArg> args, bool expand_empty = false,
+                                                       bool* failed = nullptr, u32 at = 0) {
     Templates t = templates();
     bool any = false;
     std::vector<TemplateArg> out;
@@ -3612,7 +3876,14 @@ public:
         continue;
       }
       auto xs = t.substitute_expansion(a, template_args);
-      if (!xs) return std::nullopt;
+      if (!xs) {
+        const TemplateArg pattern = t.pattern_of(a);
+        if (failed && pattern.kind == TemplateArgKind::type && types().kind(pattern.type) == TypeKind::deferred_alias) {
+          diag(at, Diag::template_args_mismatch, w_->entities.rec(types().rec(pattern.type).entity).name);
+          *failed = true;
+        }
+        return std::nullopt;
+      }
       out.insert(out.end(), xs->begin(), xs->end());
       any = true;
     }
@@ -3730,15 +4001,24 @@ public:
   // Whether unqualified lookup of `name` finds a function template here, so that a `<` after it
   // begins a template argument list ([temp.names]/3).
   bool is_template_name(NameId name);
+  // Whether unqualified lookup of `name` finds nothing or only functions here, so that a `<`
+  // after it begins a template argument list too, for argument-dependent lookup to find the
+  // function template ([temp.names]/3, P0846R0, [basic.lookup.argdep]).
+  bool adl_template_name(NameId name);
+  // The callee `name_expr` gave such a template-id, with its explicit template arguments: a
+  // `DepName`, or the functions found as an overload set, so that the call adds the function
+  // templates argument-dependent lookup finds and drops the non-templates ([temp.arg.explicit]).
+  Ex adl_template_id(Ex callee, NameId name, std::vector<TemplateArg> args);
 
   // A template-id naming a function template ([temp.names]): the overload set of `name`, with its
   // explicitly specified template arguments ([temp.arg.explicit]).
-  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end) {
+  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end,
+                 std::span<const WrittenTemplateArgument> written = {}) {
     if (auto v = variable_template(name)) {
       unqualified_variable_template_access(*v, name, begin);
-      return variable_template_id(*v, args, begin, end);
+      return variable_template_id(*v, args, begin, end, written);
     }
-    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end);
+    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end, false, false, written);
     Ex r = name_expr(name, begin, end);
     if (!r.ok()) return r;
     if (!types().is(r.type(), Builtin::overload_set) && !is_bound_member(r)) {
@@ -3838,6 +4118,33 @@ public:
     u32 key;
     u32 field;
   };
+  // The coroutine being defined, from its first keyword: its promise type and the promise's
+  // hidden local ([dcl.fct.def.coroutine]/3, /5).
+  struct CoroutineState {
+    QualType promise_type{};
+    u32 promise = 0;
+    u32 first = 0;
+    bool failed = false;
+    // In a template's definition, a promise type that depends on a template parameter: the
+    // await-expressions and co_return statements are analysed when it is instantiated
+    // (docs/design/coroutines.md, D1.10).
+    bool dependent = false;
+  };
+  // What a function body is, for its first `co_await`, `co_yield` or `co_return` to make it a
+  // coroutine: set by the body's analysis after it declares the parameters, and by a lambda's
+  // (docs/design/coroutines.md).
+  struct CoroutineFunction {
+    u32 flags = 0;  // the function's `decl_flag`s
+    bool main = false;
+    bool variadic = false;
+    bool packs = false;  // a function parameter pack's elements are parameters
+    std::vector<u32> params;  // the parameters' locals
+    std::vector<QualType> param_types;  // as the function type has them
+    // A lambda's function call operator: its object parameter is the closure, named in the body
+    // by `self`, the operator's `this` (none for a static operator), not by the enclosing `this`.
+    bool lambda = false;
+    std::optional<QualType> self = std::nullopt;
+  };
   struct LambdaFrame {
     EntityId closure = EntityId::none;
     EntityId call = EntityId::none;
@@ -3859,6 +4166,7 @@ public:
     std::vector<std::pair<NameId, u32>> init_captures;  // their names and fields
     std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
+    std::set<u32> dependent_fields;       // the fields of captured value-dependent constants
     std::optional<u32> this_field;
     bool star_this = false;
     std::vector<ast::TemplateParamSema> head;  // a generic lambda's
@@ -3873,6 +4181,12 @@ public:
     QualType declared_return{};
     bool return_deduced = false;
     bool return_seen = false;
+    std::optional<CoroutineState> coroutine;
+    std::optional<CoroutineFunction> coroutine_function;
+    std::optional<u32> first_return;
+    u32 handler_depth = 0;
+    u32 last_await_at = ~0u;  // the enclosing body's, restored when the lambda closes
+    lex::Tk last_await_keyword = lex::Tk::kw_co_await;
     NodeId pending_result = NodeId::none;  // the checked functional cast at the current return
     bool polymorphic_result = false;
     u32 no_return_deduction = 0;
@@ -3905,7 +4219,17 @@ public:
   // table, or an init-capture of the lambda whose body it is.
   Ex source_expr(u32 ctx, u32 key, u32 begin, u32 end) {
     if (key & capture_bit) return field_expr(ctx - 1, key & ~capture_bit, begin, end);
-    const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
+    unused_locals_.erase({ctx, key});
+    const auto& locals = ctx == lambdas_.size() ? locals_ : lambdas_[ctx].outer_locals;
+    const ast::LocalRec& l = locals[key];
+    if (l.anonymous_union != ~0u) {
+      const ast::LocalRec& storage = locals[l.anonymous_union];
+      const ExprInfo info{storage.type, ValueCategory::lvalue, 0};
+      const Ex object = storage.entity == EntityId::none
+          ? node(ast::LocalRef{info, l.anonymous_union}, begin, end, info)
+          : node(ast::DeclRef{info, storage.entity}, begin, end, info);
+      return member(object, false, l.name, end, begin, begin);
+    }
     u8 flags = l.flags & local_flag::value_dependent ? expr_flag::dependent : 0;
     ExprInfo info{types().referee(l.type), ValueCategory::lvalue, flags};
     return node(ast::LocalRef{info, key}, begin, end, info);
@@ -3925,7 +4249,9 @@ public:
     QualType t = ref ? types().referee(fd.type) : fr.mutable_ ? fd.type : types().add_cv(fd.type, Cv::const_);
     ExprInfo ti{fr.this_type, ValueCategory::prvalue, 0};
     Ex self = node(ast::This{ti}, begin, begin, ti);
-    ExprInfo info{t, ValueCategory::lvalue, 0};
+    // A value-dependent constant's capture is value-dependent too, as the constant is where it is
+    // declared (`source_expr`, [temp.dep.constexpr]/2).
+    ExprInfo info{t, ValueCategory::lvalue, fr.dependent_fields.contains(field) ? expr_flag::dependent : u8(0)};
     Ex m = node(ast::Member{info, fd.entity, field, 1, ref ? 1u : 0u, at(self, begin)}, begin, end, info);
     // A captured constant read as a value is its value ([expr.const]: not an odr-use, #355).
     if (auto c = fr.const_fields.find(field); c != fr.const_fields.end()) const_captures_[std::to_underlying(m.id)] = c->second;
@@ -4109,6 +4435,9 @@ public:
   // The satisfaction of an atomic constraint is checked ([temp.constr.atomic]): its parameter
   // mapping binds the parameters it names, perhaps none.
   bool satisfying_atom = false;
+  // Set while replaying an atom that can explain a rejected function template candidate.
+  // Record the bound values its expression actually names.
+  std::vector<engine::DiagnosticNote>* constraint_binding_notes = nullptr;
   // `t` with a generic lambda's template parameters (`head`, at its depth) at depth 0, as they
   // are mangled inside its closure type's name (Itanium C++ ABI §5.1.8).
   QualType rebased(QualType t, std::span<const ast::TemplateParamSema> head) {
@@ -4128,7 +4457,8 @@ public:
     QualType type;
   };
   std::optional<GenericCall> generic_call(const MemberDeclRec& m, std::span<const TemplateArg> args, u32 at_,
-                                          bool demand_definition = true);
+                                          bool demand_definition = true,
+                                          std::optional<engine::DiagnosticRange> call = std::nullopt);
 
   // Begins a specialization of a generic lambda's function call operator, `spec` of type
   // `spec_type` for `args`: the closure's frame rebuilt from its record (every capture is a field
@@ -4136,12 +4466,13 @@ public:
   // current context's locals.
   void open_generic(const GenericClosure& g, EntityId spec, QualType spec_type, std::span<const TemplateArg> args);
   // Ends it: the specialization's type with the return type deduced, and its locals; none after
-  // an error.
+  // an error. A coroutine's `body` becomes its `CoroutineBody`.
   struct GenericBody {
     QualType type;
     std::vector<ast::LocalRec> locals;
   };
-  std::optional<GenericBody> close_generic(const Ex& body, u32 end) {
+  std::optional<GenericBody> close_generic(Ex& body, u32 end) {
+    body = finish_coroutine(body, end);
     LambdaFrame& f = lambdas_.back();
     if (body.ok() && deduces_return() && !return_deduced_ && !return_seen_)
       if (!deduce_return(nullptr, end > 0 ? end - 1 : 0)) {}
@@ -4159,6 +4490,12 @@ public:
     declared_return_ = fr.declared_return;
     return_deduced_ = fr.return_deduced;
     return_seen_ = fr.return_seen;
+    coroutine_ = std::move(fr.coroutine);
+    coroutine_function = std::move(fr.coroutine_function);
+    first_return_ = fr.first_return;
+    handler_depth = fr.handler_depth;
+    last_await_at = fr.last_await_at;
+    last_await_keyword = fr.last_await_keyword;
     no_return_deduction = fr.no_return_deduction;
     loop_depth = fr.loop_depth;
     template_scopes = std::move(fr.outer_scopes);
@@ -4309,6 +4646,38 @@ public:
            w.ins.names.spelling(c->name).empty();
   }
 
+  // ------------------------------------------------------------ coroutines ([dcl.fct.def.coroutine])
+
+  std::optional<CoroutineFunction> coroutine_function;
+  std::optional<CoroutineState> coroutine_;
+  std::optional<u32> first_return_;  // the body's first `return` statement
+  u32 handler_depth = 0;             // the handlers enclosing the point being analysed ([expr.await]/2)
+  u32 last_await_at = ~0u;           // the last await-expression analysed
+  lex::Tk last_await_keyword = lex::Tk::kw_co_await;  // and its keyword
+  bool is_coroutine() const { return coroutine_.has_value(); }
+  // A lambda body's: its parameters' locals, its call operator's `this` unless static.
+  CoroutineFunction lambda_coroutine_function(std::vector<u32> params, std::span<const QualType> types_, bool variadic,
+                                              bool packs);
+  // The first `co_await` or `co_return` of a function body ([dcl.fct.def.coroutine]/1): checks
+  // that the function can be a coroutine and finds its promise type. False once it has failed.
+  bool begin_coroutine(u32 at, lex::Tk keyword);
+  // `co_await operand` ([expr.await]).
+  Ex co_await_expr(Ex operand, u32 begin, u32 end);
+  // `co_yield operand` ([expr.yield]): `co_await promise.yield_value(operand)`.
+  Ex co_yield_expr(Ex operand, u32 begin, u32 end);
+  // `co_return operand;` ([stmt.return.coroutine]); a braced-init-list operand is a braced argument.
+  Ex co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end);
+  // A `return` statement: ill-formed in a coroutine ([stmt.return]/1).
+  void note_return(u32 at);
+  // The replacement body ([dcl.fct.def.coroutine]/5) of the coroutine whose function-body is
+  // `body`: a `CoroutineBody`, or `body` itself when the function is not a coroutine.
+  Ex finish_coroutine(Ex body, u32 end);
+  // The await-expression for the awaiter `o` ([expr.await]/3).
+  // `parts_out` receives the operand and the three calls.
+  Ex build_await(Ex o, ast::AwaitKind kind, u32 begin, u32 end, std::array<Ex, 4>* parts_out = nullptr);
+  // `promise.name(args)`.
+  Ex promise_call(std::string_view name, std::vector<Ex> args, u32 begin, u32 end);
+
   // ------------------------------------------------------------ the function being defined
 
   void set_return_type(QualType t) {
@@ -4358,9 +4727,9 @@ public:
     return convert_node(e, ast::ConversionKind::qualification, e.type(), ValueCategory::xvalue);
   }
 
-  // [stmt.return], [expr.prim.id.unqual]: copy-initialize an explicit class result from an
-  // eligible local name as an xvalue.
-  Ex init_explicit_return(Ex e, QualType type) {
+  // [stmt.return], [expr.prim.id.unqual]: copy-initialize a class result from an eligible local
+  // name as an xvalue.
+  Ex init_return(Ex e, QualType type) {
     if (types().is_class(type) && implicitly_movable_local(e)) e = implicitly_moved(e);
     return convert(e, type, e.begin);
   }
@@ -4374,7 +4743,7 @@ public:
         return e;
       }
     }
-    return convert(e, type, e.begin);
+    return init_return(e, type);
   }
 
   // What `return e;` (`e` none for `return;` or the end of the body) deduces: the return type,
@@ -4457,17 +4826,30 @@ public:
 
   // Labels and `goto`s ([stmt.label], [stmt.goto]): a label has function scope, so uses are
   // checked when the body ends (`check_labels`).
-  void define_label(NameId name, u32 at_) {
-    if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.name == name; })) diag(at_, Diag::redefined_label, name);
-    else labels_.push_back({name, at_, initialized_in_scope()});
+  void define_label(NameId name, u32 at_, bool maybe_unused) {
+    const EntityId scope = local_scope();
+    if (std::ranges::any_of(labels_, [&](const LabelPoint& l) { return l.scope == scope && l.name == name; }))
+      diag(at_, Diag::redefined_label, name);
+    else labels_.push_back({name, at_, initialized_in_scope(), scope, maybe_unused});
   }
-  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope()}); }
+  void use_label(NameId name, u32 at_) { gotos_.push_back({name, at_, initialized_in_scope(), local_scope()}); }
   void check_labels() {
     for (const LabelPoint& g : gotos_) {
-      auto l = std::ranges::find(labels_, g.name, &LabelPoint::name);
-      if (l == labels_.end()) diag(g.at, Diag::undeclared_label, g.name);
-      else if (bypasses(g.initialized, l->initialized)) diag(g.at, Diag::jump_past_init);
+      auto l = std::ranges::find_if(labels_, [&](const LabelPoint& label) {
+        return label.scope == g.scope && label.name == g.name;
+      });
+      if (l == labels_.end()) {
+        diag(g.at, Diag::undeclared_label, g.name);
+      } else {
+        l->used = true;
+        if (bypasses(g.initialized, l->initialized)) diag(g.at, Diag::jump_past_init);
+      }
     }
+    for (const LabelPoint& label : labels_)
+      if (!label.used && !label.maybe_unused) diag(label.at, Diag::unused_label, label.name);
+    // Warnings from completed block scopes must not affect diagnostic counts during parsing.
+    for (const auto& [at, name] : unused_local_warnings_) diag(at, Diag::unused_local, name);
+    unused_local_warnings_.clear();
   }
 
   // A reference to block-scope variable `local` ([expr.prim.id.unqual]).
@@ -4643,7 +5025,7 @@ public:
   // named without an object there is ill-formed ([expr.prim.this]/3, [expr.prim.id.general]/2).
   bool implicit_object_forbidden = false;
 
-  // [basic.scope.enum]: earlier enumerators hide names in the enclosing class.
+  // [basic.scope.enum]: earlier enumerators hide names in the enclosing class or block.
   const OwnDecl* earlier_nested_enumerator(NameId name) const {
     if (!nested_enum_members_begin) return nullptr;
     const auto enumerators = std::span(own).subspan(*nested_enum_members_begin);
@@ -4705,7 +5087,7 @@ public:
   // the local classes, each followed by the classes of its function ([basic.lookup.unqual]).
   std::optional<Ex> outer_block_value(NameId name, u32 begin, u32 end, bool callee) {
     EntityId last = outermost_class(current_class);
-    for (const OuterBlock* b = outer(); b && is_local_class(last); b = b->outer.get()) {
+    for (const OuterBlock* b = outer(); b && (last == EntityId::none || is_local_class(last)); b = b->outer.get()) {
       if (auto r = outer_block_expr(*b, name, begin, end, callee)) return r;
       last = EntityId::none;
       for (EntityId k = b->cls; k != EntityId::none; k = enclosing_class(k)) {
@@ -4787,7 +5169,7 @@ public:
     return nullptr;
   }
   bool static_initializer_has_own_name(NameId name) {
-    return w_->entities.rec(current_class).name == name || name == static_initializer_name_ || own_initializer_static(name);
+    return w_->entities.rec(current_class).has_class_tag(name) || name == static_initializer_name_ || own_initializer_static(name);
   }
   struct NamespaceLambda {
     EntityId scope;
@@ -4973,6 +5355,17 @@ public:
     return nullptr;
   }
 
+  // `std::nothrow` ([new.syn]), an lvalue; a failure, undiagnosed, when <new> has not declared it.
+  Ex std_nothrow(u32 at_) {
+    const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
+    if (!std_scope || !std_scope->ns) return {NodeId::none, at_, at_};
+    const NameId name = ins().names.intern("nothrow");
+    auto found = q_->namespace_members(*std_scope->ns, name);
+    std::erase_if(found, [](const ast::DeclSema& d) { return d.kind != ast::DeclKind::variable; });
+    if (found.empty()) return {NodeId::none, at_, at_};
+    return decls_expr(std::move(found), true, name, at_, at_);
+  }
+
   EntityId source_location_class() {
     const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
     if (!std_scope || !std_scope->ns) return EntityId::none;
@@ -5106,8 +5499,10 @@ public:
     c = f->owner;
     const EntityId accessed = !f->field ? f->member->entity
                               : f->anonymous.empty() ? f->field->entity : f->anonymous.front().field->entity;
+    const bool unevaluated_field_address = f->field && address_at && unevaluated != 0;
     if (!(f->member && f->member->is_function) &&
-        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming, check_all_bases))
+        !check_access(f->via != EntityId::none ? f->via : c, accessed, name, name_at, naming,
+                      check_all_bases || unevaluated_field_address))
       return fail;
     if (f->field) {
       const FieldRec& field = *f->field;
@@ -5124,11 +5519,15 @@ public:
           diag(name_at, Diag::member_pointer_type, field.type);
           return fail;
         }
-        if (naming != c) {
+        const auto access = class_rec(c)->access_of(field.entity);
+        // An unevaluated address of a public inherited field uses the class that declares it
+        // ([expr.unary.op]). Evaluated inherited member pointers and protected qualification
+        // still need separate handling.
+        if (naming != c && (!unevaluated_field_address || access != ast::Access::public_)) {
           diag(name_at, Diag::member_pointer_values);
           return fail;
         }
-        if (class_rec(c)->access_of(field.entity) == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
+        if (access == ast::Access::protected_ && !accessible(c, ast::Access::private_)) {
           diag(name_at, Diag::member_pointer_protected, name);
           return fail;
         }
@@ -5324,7 +5723,8 @@ public:
   // A call of a member function ([expr.call], [over.match.funcs]): a static one is an ordinary
   // call; a non-static one passes its object, which must be at least as cv-qualified as the
   // function ([class.this]).
-  Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false);
+  Ex member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, bool assignment_notation = false,
+                 bool implicit_allocation_size = false);
   // A call of explicit object member functions ([dcl.fct]/6): the object expression is the first
   // argument ([over.match.funcs.general]/4, [expr.call]/7), an ordinary call otherwise.
   Ex explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at);
@@ -5355,6 +5755,10 @@ public:
     // What a candidate of class template argument deduction is generated from
     // ([over.match.class.deduct]), for [over.match.best.general]/2.10-2.12.
     GuideKind guide = GuideKind::none;
+    // A constructor a base declares, inherited ([namespace.udecl]/3), for [over.match.best.general]/2.7.
+    bool inherited = false;
+    EntityId guide_entity = EntityId::none;
+    std::optional<engine::DiagnosticRange> guide_source = std::nullopt;
     // How many arguments a call must give ([over.match.viable]/2.3).
     std::size_t required(std::size_t params) const {
       std::size_t k = params;
@@ -5393,9 +5797,11 @@ public:
     return candidate;
   }
 
+  std::vector<NodeId> member_call_defaults(const MemberDeclRec& member, std::size_t supplied);
+
   // Those of a function named by `callee` (a DeclRef, perhaps parenthesized): as its lookup found
-  // them, or, for a member, as its class records them.
-  std::vector<NodeId> defaults_of(Ex callee, EntityId f) {
+  // them at this call's source point.
+  std::vector<NodeId> defaults_of(Ex callee, EntityId f, std::size_t supplied) {
     NodeId n = callee.id;
     while (n != NodeId::none && ast::kind_of(n) == ast::Nodes::index_of<ast::Paren>()) n = b_->get<ast::Paren>(n).operand.id;
     if (auto it = defaults_.find(std::to_underlying(n)); it != defaults_.end()) return it->second;
@@ -5403,7 +5809,7 @@ public:
     if (scope != EntityId::none && w_->entities.rec(scope).kind != EntityKind::namespace_)
       if (const ClassRec* cr = class_rec(scope))
         for (const MemberDeclRec& m : cr->members)
-          if (m.entity == f) return m.defaults;
+          if (m.entity == f) return member_call_defaults(m, supplied);
     return {};
   }
 
@@ -5422,8 +5828,18 @@ public:
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
     int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
+    bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    EntityId conversion_function = EntityId::none;
+    ast::SeqId<TemplateArg> conversion_arguments{};
+    QualType conversion_result{};
     bool operator<(const Ics& o) const {
       if (rank != o.rank) return rank < o.rank;
+      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+      // the same conversion function or template specialization.
+      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
+      if (result_rank != o.result_rank) return result_rank < o.result_rank;
+      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
       if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
       if (ref && o.ref) {
         if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
@@ -5456,6 +5872,11 @@ public:
     if (r.kind == TypeKind::array && object_cv(r.inner) != Cv::none)
       return types().canonical(types().array_dependent(object_unqualified(r.inner), r.bound_value));
     return types().canonical(Types::unqualified(types().canonical(t)));
+  }
+
+  bool array_reference_compatible(QualType from, QualType to) {
+    return types().is_array(from) && types().is_array(to) &&
+           qualification_convertible(types().pointer(from), types().pointer(to));
   }
 
   // [dcl.init.ref]/5: a nonvolatile const lvalue reference can also bind directly to an object xvalue.
@@ -5494,6 +5915,9 @@ public:
     const EntityId entity = types().class_of(t);
     const ClassRec* record = class_rec(entity);
     if (!record || !record->user_ctors || w_->entities.rec(entity).templ != EntityId::none) return std::nullopt;
+    // Inherited constructors convert too ([over.match.copy]/1.1, [namespace.udecl]/3): a trial
+    // copy-initialization selects among them.
+    if (!record->inheriting_bases.empty()) return std::nullopt;
     for (const MemberDeclRec& member : record->members)
       if (member.is_ctor && member.is_template) return std::nullopt;
     for (const MemberDeclRec& member : record->members) {
@@ -5506,7 +5930,7 @@ public:
       if (member.ineligible || !trailing_constraints_satisfied(member.constraints)) continue;
       bool viable = true;
       for (std::size_t i = 0; i < std::min(args.size(), fn.params.size()) && viable; ++i)
-        viable = ics(args[i], fn.params[i]).viable;
+        viable = ics(args[i], fn.params[i], form != Construction::copy).viable;  // [over.best.ics]/4
       if (viable) return Ics{true, Ics::user_defined};
     }
     return Ics{};
@@ -5572,27 +5996,38 @@ public:
       Diag reason;
       std::vector<engine::DiagArg> args;
       ConstId constraint;
+      std::optional<engine::DiagnosticRange> source;
     };
     std::vector<Entry> entries;
     u32 omitted = 0;
     bool explicit_object = false;
+    bool implicit_allocation_size = false;
     static constexpr std::size_t limit = 6;
+
+    std::size_t written_arguments(std::size_t count) const {
+      return count - (count != 0 && (explicit_object || implicit_allocation_size) ? 1 : 0);
+    }
   };
 
   template <class... A>
   void rejected(CandidateRejections* report, EntityId entity, Diag reason, ConstId constraint, const A&... args) {
     if (!report || entity == EntityId::none) return;
-    if (report->entries.size() < CandidateRejections::limit)
-      report->entries.push_back({entity, reason, {arg(args)...}, constraint});
+    record_rejection(*report, {entity, reason, {arg(args)...}, constraint, {}});
+  }
+
+  static void record_rejection(CandidateRejections& report, CandidateRejections::Entry entry) {
+    if (report.entries.size() < CandidateRejections::limit)
+      report.entries.push_back(std::move(entry));
     else
-      ++report->omitted;
+      ++report.omitted;
   }
 
   void add_candidate_notes(engine::Diagnostic& diagnostic, const CandidateRejections& report) {
     bool requirement = false;
     for (const auto& candidate : report.entries) {
-      const auto location = q_->diagnostic_declaration(candidate.entity);
-      const auto range = location ? std::optional(engine::DiagnosticRange{*location, 1}) : std::nullopt;
+      auto range = candidate.source;
+      if (!range && candidate.entity != EntityId::none)
+        if (const auto loc = q_->diagnostic_declaration(candidate.entity)) range = engine::DiagnosticRange{*loc, 1};
       diagnostic.notes.push_back({range, diag_id(candidate.reason), candidate.args});
       if (candidate.constraint != ConstId::none) {
         const auto failure = q_->constraint_failure(candidate.constraint);
@@ -5607,6 +6042,10 @@ public:
     if (report.omitted)
       diagnostic.notes.push_back({{}, diag_id(Diag::candidate_omitted), {arg(u64(report.omitted))}});
   }
+
+  void record_deduction_rejection(CandidateRejections& report, EntityId entity,
+                                  std::optional<engine::DiagnosticRange> source, NameId name,
+                                  const CallDeductionFailure& failure, std::span<const ArgShape> shapes);
 
   bool overload_constraints_satisfied(Templates& t, const ast::DeclSema& pattern,
                                       std::span<const TemplateArg> args, CandidateRejections& evidence);
@@ -5633,26 +6072,64 @@ public:
     const auto arguments_of = [&](std::size_t i) {
       return operator_object && !cands[i].no_object ? all_args.subspan(1) : all_args;
     };
-    for (std::size_t i = 0; i < cands.size(); ++i) {
+    // [temp.inst]/9: a constructor candidate that could take the sole argument only by a
+    // user-defined conversion to a class not yet defined cannot be selected, or make the call
+    // ambiguous, once another candidate takes it by a standard conversion sequence, so that class
+    // is not instantiated for it. A class template specialization's defaulted copy constructor
+    // otherwise instantiates classes whose bases are that specialization, before it is complete
+    // (#2533, <valarray>: copying `valarray<size_t>` considers `valarray(const mask_array<size_t>&)`).
+    const bool sole_argument = ctor_of && all_args.size() == 1 && lists.empty() && !operator_object;
+    const auto undefined_class_target = [&](QualType param) {
+      const QualType target = Types::unqualified(types().referee(param));
+      if (!types().is_class(target) || types().is_dependent(target)) return false;
+      const QualType from = Types::unqualified(types().referee(all_args[0].type()));
+      if (types().is_class(from) && types().canonical(from) == types().canonical(target)) return false;
+      return q_->classes().find(types().class_of(target)) == nullptr;
+    };
+    std::vector<std::size_t> order(std::from_range, std::views::iota(std::size_t{0}, cands.size()));
+    std::vector<std::size_t> postponed;
+    bool standard_viable = false;
+    bool postponing = sole_argument;
+    for (std::size_t n = 0;; ++n) {
+      // The postponed candidates matter only when no candidate took the argument by a standard
+      // conversion sequence.
+      if (n == order.size()) {
+        if (!postponing || standard_viable || postponed.empty()) break;
+        postponing = false;
+        order.insert(order.end(), postponed.begin(), postponed.end());
+      }
+      const std::size_t i = order[n];
       const std::span<const Ex> args = arguments_of(i);
       TypeRec fr = types().rec(cands[i].type);
+      if (postponing && !fr.params.empty() && !types().is_dependent(fr.params[0]) && undefined_class_target(fr.params[0])) {
+        postponed.push_back(i);
+        continue;
+      }
       // A function template whose specialization deduction could not form for a list argument.
       const bool template_list = first_list && cands[i].pattern && types().is_dependent(cands[i].type);
       const bool pack = template_list && !fr.params.empty() && types().kind(fr.params.back()) == TypeKind::pack_expansion;
       const std::size_t fixed = fr.params.size() - (pack ? 1 : 0);
       const EntityId declared = cands[i].pattern ? cands[i].pattern->entity : cands[i].entity;
-      const NameId candidate = rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
-      // The explicit object parameter participates in ranking before the written arguments.
-      const std::size_t object_parameters = rejections && rejections->explicit_object ? 1 : 0;
+      const NameId candidate = cands[i].guide != GuideKind::none ? name
+          : rejections && declared != EntityId::none ? w_->entities.rec(declared).name : NameId{};
+      const auto record = [&](Diag reason, const auto&... details) {
+        if (!rejections) return;
+        if (cands[i].guide == GuideKind::none)
+          rejected(rejections, declared, reason, ConstId::none, candidate, details...);
+        else
+          record_rejection(*rejections, {cands[i].guide_entity, reason, {arg(candidate), arg(details)...},
+                                         ConstId::none, cands[i].guide_source});
+      };
+      const auto written_count = [&](std::size_t count) {
+        return u64(rejections ? rejections->written_arguments(count) : count);
+      };
       const std::size_t required = cands[i].required(fixed);
       if (args.size() < required) {
-        rejected(rejections, declared, Diag::candidate_too_few, ConstId::none, candidate,
-                 u64(required - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_few, written_count(required), written_count(args.size()));
         continue;
       }
       if (args.size() > fixed && !fr.variadic && !pack) {
-        rejected(rejections, declared, Diag::candidate_too_many, ConstId::none, candidate,
-                 u64(fixed - object_parameters), u64(args.size() - object_parameters));
+        record(Diag::candidate_too_many, written_count(fixed), written_count(args.size()));
         continue;
       }
       std::vector<Ics> seq;
@@ -5660,7 +6137,7 @@ public:
       if (!cands[i].no_object && object_cv) {
         Ics object = implicit_object_rank(fr, *object_cv, object_rvalue);
         if (!object.viable) {
-          rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+          record(Diag::candidate_object);
           continue;
         }
         if (operator_object && *operator_object) {
@@ -5681,11 +6158,13 @@ public:
         }
         ok = c.viable;
         if (!ok) {
-          if (k < object_parameters)
-            rejected(rejections, declared, Diag::candidate_object, ConstId::none, candidate);
+          const auto argument = written_count(k + 1);
+          if (argument)
+            record(Diag::candidate_conversion, argument, args[k].type(), fr.params[k]);
+          else if (rejections->explicit_object)
+            record(Diag::candidate_object);
           else
-            rejected(rejections, declared, Diag::candidate_conversion, ConstId::none, candidate,
-                     u64(k + 1 - object_parameters), args[k].type(), fr.params[k]);
+            record(Diag::candidate_allocation_size_conversion, args[k].type(), fr.params[k]);
         }
         seq.push_back(c);
       }
@@ -5699,8 +6178,7 @@ public:
           auto c = list_ics(*lists[k], fr.params[k]);
           if (c) {
             ok = c->viable;
-            if (!ok) rejected(rejections, declared, Diag::candidate_list_conversion, ConstId::none, candidate,
-                              u64(k + 1), fr.params[k]);
+            if (!ok) record(Diag::candidate_list_conversion, written_count(k + 1), fr.params[k]);
             seq[k + 1] = *c;
           } else if (!unknown) {
             unknown = lists[k];
@@ -5713,6 +6191,7 @@ public:
       if (unknown && !(cands.size() == 1 && !template_list)) {
         if (!unsupported || unknown->begin < unsupported->begin) unsupported = unknown;
       } else {
+        if (sole_argument && seq.size() == 2 && seq[1].viable && seq[1].rank < Ics::user_defined) standard_viable = true;
         viable.push_back({i, std::move(seq)});
       }
     }
@@ -5726,7 +6205,7 @@ public:
                                     {ctor_of ? arg(Types::unqualified(*ctor_of)) : arg(name)}};
       if (call_end > at) diagnostic.range = engine::DiagnosticRange{location, call_end - at};
       if (evidence) add_candidate_notes(diagnostic, *evidence);
-      if (fn == Diag::ambiguous_call && evidence)
+      if ((fn == Diag::ambiguous_call || fn == Diag::class_deduction_ambiguous) && evidence)
         diagnostic.notes.push_back({{}, diag_id(Diag::candidate_ambiguity), {}});
       emit_diagnostic(std::move(diagnostic));
     };
@@ -5758,12 +6237,25 @@ public:
         return a12 && !a21;
       }
       const std::size_t nargs = arguments_of(viable[a].first).size();
+      // [over.match.best.general]/2.7: a constructor of the class over one it inherits, when the
+      // parameters for the arguments have the same types.
+      const auto own_constructor = [&] {
+        if (f1.inherited || !f2.inherited) return false;
+        const TypeRec t1 = types().rec(f1.type), t2 = types().rec(f2.type);
+        for (std::size_t i = 0; i < nargs; ++i) {
+          if (i >= t1.params.size() || i >= t2.params.size()) return t1.params.size() <= i && t2.params.size() <= i;
+          if (types().canonical(t1.params[i]) != types().canonical(t2.params[i])) return false;
+        }
+        return true;
+      };
       // [over.match.best.general]/2.6: of non-template functions with the same parameter-type-lists,
       // the more constrained ([temp.constr.order]).
       if (!f1.pattern && !f2.pattern && (f1.constraints != ConstId::none || f2.constraints != ConstId::none) &&
           same_parameter_types(f1.type, f2.type)) {
         Templates t = templates();
-        return t.subsumes(f1.constraints, f2.constraints) && !t.subsumes(f2.constraints, f1.constraints);
+        const bool forward = t.subsumes(f1.constraints, f2.constraints);
+        const bool backward = t.subsumes(f2.constraints, f1.constraints);
+        if (forward != backward) return forward;
       }
       if (f1.pattern && f2.pattern) {
         Templates t = templates();
@@ -5775,11 +6267,14 @@ public:
           ConstId c1 = f1.pattern->constraints, c2 = f2.pattern->constraints;
           const bool forward = template_at_least_as_constrained(t, c1, c2);
           const bool backward = template_at_least_as_constrained(t, c2, c1);
-          if (forward != backward || f1.guide == GuideKind::none) return forward && !backward;
+          if (forward != backward) return forward && !backward;
+          if (f1.guide == GuideKind::none) return own_constructor();
         }
-        if (f1.guide == GuideKind::none) return false;
-      } else if (f1.pattern || f1.guide == GuideKind::none) {
+        if (f1.guide == GuideKind::none) return own_constructor();
+      } else if (f1.pattern) {
         return false;
+      } else if (f1.guide == GuideKind::none) {
+        return !f2.pattern && own_constructor();
       }
       // [over.match.best.general]/2.10-2.12: of the candidates of class template argument
       // deduction, one generated from a deduction-guide, then the copy deduction candidate, then one
@@ -5801,11 +6296,16 @@ public:
         for (const auto& [i, conversions] : viable) {
           const auto& c = cands[i];
           const auto declared = c.pattern ? c.pattern->entity : c.entity;
-          if (declared != EntityId::none)
+          if (c.guide != GuideKind::none)
+            record_rejection(evidence, {c.guide_entity, Diag::candidate_viable, {arg(name), arg(c.type)},
+                                        ConstId::none, c.guide_source});
+          else if (declared != EntityId::none)
             rejected(&evidence, declared, Diag::candidate_viable, ConstId::none, w_->entities.rec(declared).name, c.type);
         }
       }
-      report(Diag::ambiguous_call, Diag::ambiguous_constructor, rejections ? &evidence : nullptr);
+      const bool guides = cands[viable.front().first].guide != GuideKind::none;
+      report(guides ? Diag::class_deduction_ambiguous : Diag::ambiguous_call, Diag::ambiguous_constructor,
+             rejections ? &evidence : nullptr);
       return std::unexpected(OverloadFailure::diagnosed);
     }
     std::size_t c = viable[*best].first;
@@ -5843,7 +6343,7 @@ public:
   // before here, those its constructors imply, and the copy deduction candidate.
   // `Builtin::dependent` while an argument is type-dependent; none after a diagnosed failure at `at`.
   std::optional<QualType> deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
-                                            Construction form, u32 at);
+                                          Construction form, u32 at, u32 end);
 
   // ------------------------------------------------------------ constructors and references
 
@@ -5897,7 +6397,8 @@ public:
     // reference included ([expr.cast]); value-initializing a reference, a function or an array is
     // ill-formed or not supported yet.
     if (args.empty() && types().is_void(t)) return void_prvalue(begin, end);
-    if (args.size() == 1 && types().is_reference(t)) return bind_reference(args[0], t, begin);
+    if (args.size() == 1 && types().is_reference(t))
+      return bind_reference(args[0], t, begin, false, ReferenceInit::direct);
     if (types().is_reference(t) || types().is_function(t) || types().is_array(t)) {
       diag(begin, types().is_reference(t) ? Diag::reference_uninitialized : Diag::not_supported, lex::Tk::l_paren);
       return {NodeId::none, begin, end};
@@ -5962,7 +6463,15 @@ public:
   // rvalue reference, an xvalue) of its type, no less qualified; a const lvalue reference or an
   // rvalue reference also to a temporary initialized from `e`, which lives as long as the
   // reference when `extend` ([class.temporary]/6).
-  Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false);
+  Ex bind_reference(Ex e, QualType r, u32 at_, bool extend = false, ReferenceInit init = ReferenceInit::copy);
+  // [dcl.init.ref]/5.1.2, /5.3.2: a reference of type `r` to a type not reference-related to
+  // class object `e`'s binds to the result of the conversion function [over.match.ref] selects,
+  // when that is reference-compatible: no temporary for a glvalue result. None when no candidate
+  // is viable, and `e` converts to a temporary instead (/5.4.1).
+  std::optional<Ex> bind_through_conversion(Ex e, QualType r, u32 at_, bool extend, bool direct);
+  // That binding as an implicit conversion sequence: user-defined, then the binding to the
+  // result. None when [over.match.ref] has no candidate.
+  std::optional<Ics> reference_conversion_ics(const Ex& e, QualType r);
 
   // A temporary a reference is bound to through its subobject (`const int& m = A().x`) lives as
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
@@ -6015,6 +6524,9 @@ public:
     return b && !declared(name) ? b : nullptr;
   }
   bool builtin_bit_cast(NameId name) { return ins().names.spelling(name) == lex::builtin_bit_cast_name; }
+  bool builtin_convertvector(NameId name) {
+    return ins().names.spelling(name) == lex::builtin_convertvector_name && !declared(name);
+  }
   bool builtin_offsetof(NameId name) {
     return ins().names.spelling(name) == lex::builtin_offsetof_name && !declared(name);
   }
@@ -6273,7 +6785,12 @@ public:
     return false;
   }
 
-  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end);
+  Ex builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u32 begin, u32 end,
+                         bool rhs_before_address = false);
+  Ex openmp_flush(ir::MemOrder order, u32 begin, u32 end);
+  Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin);
+  Ex openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
   Ex builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args, u32 begin, u32 end, u32 paren_at);
@@ -6288,10 +6805,11 @@ public:
 
   // The expression naming what lookup found for `name` ([expr.prim.id]): one entity, or an
   // overload set.
-  // `unqualified`: an unqualified-id looked up at namespace scope or introduced by a block
-  // using-declaration. Calls may add ADL when every result is a namespace function.
+  // Unqualified namespace expressions may add ADL when every result is a namespace function.
+  // Qualified namespace lookup already applied tag hiding in each namespace it searched.
+  enum class ExprLookup { ordinary, unqualified_namespace, qualified_namespace };
   Ex decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end, bool callee = false,
-                bool unqualified = false);
+                ExprLookup lookup = ExprLookup::ordinary, std::optional<u32> name_at = std::nullopt);
 
   // ------------------------------------------------------------ literals ([lex.literal])
 
@@ -6303,7 +6821,7 @@ public:
   // [lex.icon]: the first type in the literal's list that can represent its value.
   Ex integer_literal(const lex::Literal& lit, u32 begin, u32 end);
 
-  enum class LiteralOperatorForm { invalid, integer, raw, other };
+  enum class LiteralOperatorForm { invalid, integer, floating, raw, other };
 
   // [over.literal]: check the adjusted parameter types, including types named by aliases.
   LiteralOperatorForm literal_operator_form(QualType t) {
@@ -6319,7 +6837,8 @@ public:
     };
     if (f.params.size() == 1) {
       if (types().is(first, unsigned_long_long)) return integer;
-      if (types().is(first, long_double) || character(first)) return other;
+      if (types().is(first, long_double)) return floating;
+      if (character(first)) return other;
     }
     if (!types().is_pointer(first)) return invalid;
     QualType elem = types().pointee(first);
@@ -6332,8 +6851,8 @@ public:
     return head.size() == 1 && head[0].kind == ast::TemplateArgKind::value && head[0].pack && types().is(head[0].type, Builtin::char_);
   }
 
-  // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
-  Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  // [lex.ext]: ordinary lookup selects the numeric call form before evaluating its argument.
+  Ex numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end);
   Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
@@ -6523,7 +7042,7 @@ public:
 
   // ------------------------------------------------------------ conversions ([conv])
 
-  Ex enclosing_local_operand(const Ex& parent, Child child) {
+  Ex conversion_operand(const Ex& parent, Child child) {
     u32 begin = parent.begin + child.at;
     const NodeId adopted = b_->adopted_node(child.id);
     u32 width = adopted == NodeId::none ? b_->width(child.id) : ins().ast.width(adopted);
@@ -6553,9 +7072,9 @@ public:
     if (auto local = as<ast::EnclosingLocal>(e)) {
       if (no_mutable_subobjects(e.type())) return local->value;
     } else if (auto p = as<ast::Paren>(e)) {
-      return enclosing_local_value(enclosing_local_operand(e, p->operand));
+      return enclosing_local_value(conversion_operand(e, p->operand));
     } else if (auto member = as<ast::Member>(e); member && !member->arrow && !member->reference) {
-      Ex object = enclosing_local_operand(e, member->object);
+      Ex object = conversion_operand(e, member->object);
       auto value = enclosing_local_value(object);
       if (!value) return std::nullopt;
       const ClassRec* record = class_rec(types().class_of(object.type()));
@@ -6568,21 +7087,23 @@ public:
     return std::nullopt;
   }
 
-  std::optional<Ex> enclosing_local_read(Ex e, QualType type) {
+  // A scalar value read can name a constant through the potential results of a parenthesized,
+  // comma, or conditional expression. Retain the surrounding evaluation and selected branch.
+  std::optional<Ex> non_odr_use_read(Ex e, QualType type, bool fold_static_members) {
     if (b_->adopted_node(e.id) != NodeId::none) return std::nullopt;
     if (auto p = as<ast::Paren>(e)) {
-      if (auto value = enclosing_local_read(enclosing_local_operand(e, p->operand), type)) {
+      if (auto value = non_odr_use_read(conversion_operand(e, p->operand), type, fold_static_members)) {
         return node(ast::Paren{value->info, at(*value, e.begin)}, e.begin, e.end, value->info);
       }
     } else if (auto comma = as<ast::OrderedBinary>(e); comma && comma->op == ast::OrderedOp::comma) {
-      if (auto rhs = enclosing_local_read(enclosing_local_operand(e, comma->rhs), type))
+      if (auto rhs = non_odr_use_read(conversion_operand(e, comma->rhs), type, fold_static_members))
         return node(ast::OrderedBinary{rhs->info, ast::OrderedOp::comma, comma->lhs, at(*rhs, e.begin)},
                     e.begin, e.end, rhs->info);
     } else if (auto conditional = as<ast::Conditional>(e)) {
-      Ex lhs = enclosing_local_operand(e, conditional->then_);
-      Ex rhs = enclosing_local_operand(e, conditional->else_);
-      auto l = enclosing_local_read(lhs, type);
-      auto r = enclosing_local_read(rhs, type);
+      Ex lhs = conversion_operand(e, conditional->then_);
+      Ex rhs = conversion_operand(e, conditional->else_);
+      auto l = non_odr_use_read(lhs, type, fold_static_members);
+      auto r = non_odr_use_read(rhs, type, fold_static_members);
       if (l || r) {
         if (l) lhs = *l;
         else if (lhs.glvalue()) lhs = convert_node(lhs, ast::ConversionKind::lvalue_to_rvalue, type);
@@ -6592,6 +7113,8 @@ public:
         ExprInfo info{type, ValueCategory::prvalue, flags};
         return node(ast::Conditional{info, conditional->condition, at(lhs, e.begin), at(rhs, e.begin)}, e.begin, e.end, info);
       }
+    } else if (fold_static_members) {
+      if (auto value = static_constant(e)) return literal(type, *value, ValueCategory::prvalue, e.begin, e.end);
     } else if (auto value = enclosing_local_value(e)) {
       if (*value == ConstId::none)
         return dependent_node({}, e.begin, e.end, type, ValueCategory::prvalue, ast::Dependent::enclosing_local_read);
@@ -6608,14 +7131,14 @@ public:
     const QualType void_type = builtin(Builtin::void_);
     const ExprInfo info{void_type, ValueCategory::prvalue, 0};
     if (auto p = as<ast::Paren>(e)) {
-      if (auto operand = discard_enclosing_local(enclosing_local_operand(e, p->operand)))
+      if (auto operand = discard_enclosing_local(conversion_operand(e, p->operand)))
         return node(ast::Paren{info, at(*operand, e.begin)}, e.begin, e.end, info);
     } else if (auto comma = as<ast::OrderedBinary>(e); comma && comma->op == ast::OrderedOp::comma) {
-      if (auto rhs = discard_enclosing_local(enclosing_local_operand(e, comma->rhs)))
+      if (auto rhs = discard_enclosing_local(conversion_operand(e, comma->rhs)))
         return node(ast::OrderedBinary{info, ast::OrderedOp::comma, comma->lhs, at(*rhs, e.begin)}, e.begin, e.end, info);
     } else if (auto conditional = as<ast::Conditional>(e)) {
-      Ex then_ = enclosing_local_operand(e, conditional->then_);
-      Ex else_ = enclosing_local_operand(e, conditional->else_);
+      Ex then_ = conversion_operand(e, conditional->then_);
+      Ex else_ = conversion_operand(e, conditional->else_);
       auto discarded_then = discard_enclosing_local(then_);
       auto discarded_else = discard_enclosing_local(else_);
       if (discarded_then || discarded_else) {
@@ -6639,7 +7162,7 @@ public:
       if (auto replacement = discard_enclosing_local(e)) return *replacement;
     if (has_enclosing_locals_ && k == ast::ConversionKind::lvalue_to_rvalue && e.ok() && e.glvalue() &&
         types().is_scalar(to) && !Types::is_volatile(types().canonical(e.type()))) {
-      if (auto value = enclosing_local_read(e, to)) return *value;
+      if (auto value = non_odr_use_read(e, to, /*fold_static_members=*/false)) return *value;
     }
     // The underlying value of an enum literal can be folded directly to an integer constant.
     if (auto lit = as<ast::Literal>(e); lit && types().is_enum(e.type()) && types().is_integral(to) &&
@@ -6741,7 +7264,8 @@ public:
   ConstId unsatisfiable_constraint() {
     return ins().intern_value(ast::VConstraint{1, ins().intern_seq(std::span<const ConstId>{})});
   }
-  bool constraints_satisfied(const ast::DeclSema& d, std::span<const TemplateArg> args = {}) {
+  bool constraints_satisfied(const ast::DeclSema& d, std::span<const TemplateArg> args = {},
+                             ConstId* checked_constraint = nullptr) {
     // A non-template function: its trailing requires-clause. A pattern with a template head (a
     // generic lambda's call operator, unflagged) substitutes `args` below.
     if (!(d.flags & decl_flag::template_) && args.empty() && ins().seqs.size(d.template_params) == 0)
@@ -6749,6 +7273,7 @@ public:
     if (d.constraints == ConstId::none) return true;
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(d.template_params);
     auto nf = templates().substitute_for_satisfaction(d.constraints, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
+    if (checked_constraint) *checked_constraint = nf.value_or(ConstId::none);
     return nf && q_->satisfied(*nf).value_or(true);
   }
 
@@ -6870,9 +7395,10 @@ public:
            b == Builtin::unsigned_short;
   }
 
-  // An implicit conversion sequence to `to` ([over.best.ics], [dcl.init.general]): copy-
-  // initialization of an object of type `to` from `e`. Standard conversions only.
-  Ex convert(Ex e, QualType to, u32 at_);
+  // Copy-initialize an object of type `to` from `e` ([dcl.init.general]). For reference binding
+  // under [dcl.init.ref]/5.4.1, retain a selected conversion function's result before the final
+  // standard conversion.
+  Ex convert(Ex e, QualType to, u32 at_, bool preserve_conversion_result = false);
 
   // [expr.static.cast]/3: a cast to an rvalue reference can name a reference-compatible
   // lvalue as an xvalue. Return no conversion when this rule does not apply.
@@ -6921,7 +7447,10 @@ public:
     EntityId owner = EntityId::none;
     // Lookup found the selected function's conversion-function-id in distinct base subobjects.
     bool ambiguous_lookup = false;
+    Ics second{};  // the standard conversion from the selected function's result to the target
+    QualType result{};  // the selected specialization's declared return type
   };
+  Ics conversion_function_ics(const ConversionChoice& choice);
   // The conversion functions class member lookup finds in `cls` ([class.conv.fct]/9: they are
   // inherited), one set per conversion-function-id ([class.member.lookup]): a class's own
   // conversion function hides a base's only when both convert to the same type. A conversion
@@ -6935,9 +7464,14 @@ public:
     bool ambiguous = false;
   };
   std::vector<ConversionSet> conversion_sets(EntityId cls);
-  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false);
+  // For a reference `target`, the candidates are [over.match.ref]'s: those that yield a
+  // reference-compatible lvalue (`Yield::lvalue`, [dcl.init.ref]/5.1.2) or rvalue
+  // (`Yield::rvalue`, /5.3.2).
+  enum class Yield : u8 { lvalue, rvalue };
+  std::optional<ConversionChoice> select_conversion(const Ex& e, QualType target, u32 at_, bool direct = false,
+                                                    Yield yield = Yield::lvalue);
   // The call of the conversion function `choice` selects on object `e`, converted to `to`.
-  Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_) {
+  Ex call_conversion(Ex e, const ConversionChoice& choice, QualType to, u32 at_, bool preserve_result = false) {
     if (choice.ambiguous_lookup) {
       diag(at_, Diag::ambiguous_conversion_member, to, Types::unqualified(e.type()));
       return {NodeId::none, e.begin, e.end};
@@ -6961,7 +7495,7 @@ public:
     // A template's specialization is named by the arguments deduction gave (#340).
     if (choice.member->is_template) explicit_args_[std::to_underlying(callee.id)] = choice.args;
     Ex call = member_call(callee, {}, e.end, at_);
-    if (!call.ok()) return call;
+    if (!call.ok() || preserve_result) return call;
     return convert(call, to, at_);
   }
 
@@ -6993,12 +7527,7 @@ public:
       QualType pointee = types().pointee(type);
       return types().is_void(pointee) || types().is_function(pointee) || require_complete(pointee, at_);
     }
-    if (!require_complete(object, at_)) return false;
-    // A reference handler binds to the exception object itself ([except.handle]/15–16); a class
-    // object handler copy-initializes its own object, which is not supported yet (#89).
-    if (!types().is_class(object) || types().is_reference(type)) return true;
-    diag(at_, Diag::not_supported, lex::Tk::kw_catch);
-    return false;
+    return require_complete(object, at_);
   }
 
   // [expr.const.cast]/3: the qualification decompositions have identical constructors
@@ -7035,6 +7564,9 @@ public:
   // glvalue conversions. Every one stays out of constant evaluation ([expr.const]).
   Ex reinterpret_cast_to(Ex e, QualType to, u32 at_);
 
+  // [expr.cast]: cast notation also supports selected object pointer reinterpretations.
+  Ex c_style_cast_to(Ex e, QualType to, u32 at_);
+
   std::vector<ast::DeclSema> written_allocation_declarations(NameId name) {
     auto written = q_->namespace_members(EntityId::none, name);
     // A preceding declarator in this item is visible before the item is published.
@@ -7045,9 +7577,12 @@ public:
     return written;
   }
 
-  // [basic.stc.dynamic] makes the ordinary declarations visible even without a header.
-  Ex allocation_name_expr(std::string_view spelling, u32 begin, u32 end) {
+  // [basic.stc.dynamic] makes the ordinary declarations visible even without a header. An
+  // `unqualified` name is found by ordinary unqualified lookup first ([basic.lookup.unqual]): a
+  // class's own allocation function hides the global ones in its member functions ([class.free]).
+  Ex allocation_name_expr(std::string_view spelling, u32 begin, u32 end, bool unqualified = false, bool callee = false) {
     const NameId name = ins().names.intern(spelling);
+    if (unqualified && class_scope_declares(name)) return name_expr(name, begin, end, callee);
     const bool array = spelling.ends_with("[]");
     std::vector<ast::DeclSema> found;
     for (AllocationFunction candidate : World::allocation_functions) {
@@ -7089,21 +7624,9 @@ public:
     return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(sizes)}, begin, begin, call_info);
   }
 
-  // Whether class `c` or one of its bases declares an allocation or deallocation function, which
-  // a new- or delete-expression would look up before the global ones ([expr.new], [expr.delete]).
-  bool class_allocation_functions(EntityId c) {
-    const ClassRec* r = class_rec(c);
-    if (!r) return false;
-    for (const MemberDeclRec& m : r->members)
-      if (m.is_function && is_allocation_name(ins().names.spelling(m.name))) return true;
-    return std::ranges::any_of(r->bases, [&](const BaseRec& b) { return class_allocation_functions(b.cls); });
-  }
-
-  // The class objects the usual `operator new(size_t)` and `operator delete(void*, size_t)` can
-  // allocate and release: no class-specific allocation functions (#293) and no new-extended
-  // alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
+  // The class objects a new- or delete-expression can allocate and release: none with
+  // new-extended alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
   bool supported_class_allocation(QualType t) {
-    if (class_allocation_functions(types().class_of(t))) return false;
     const auto alignment = layout_of(t, true);
     return alignment && *alignment <= w_->target.default_new_alignment;
   }
@@ -7174,20 +7697,36 @@ public:
   Ex new_class_initializer(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin,
                            u32 end);
 
-  // [expr.new]: initialize the object after the call to the global allocation function.
+  // [expr.new]: initialize the object after the call to the allocation function, the class's own
+  // unless the expression begins with `::` (`global`, [expr.new]/12).
   Ex new_object(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end,
-                std::span<const Ex> placement);
+                std::span<const Ex> placement, bool global = false);
+
+  // A deallocation function a delete-expression, or a new-expression's failed initialization,
+  // calls: whether it takes the size after the storage ([basic.stc.dynamic.deallocation]/3).
+  struct Deallocation {
+    EntityId function = EntityId::none;
+    bool sized = false;
+  };
+  // [expr.delete]/9-10: the usual deallocation function the scope of class `c` (or a base) declares,
+  // for an object of complete type `t`. Nothing when `c` declares no function of that name; a
+  // failure, diagnosed at `at`, when the one selected is inaccessible or not supported, or, if
+  // `required` (a delete-expression's), when none is usual. A new-expression then calls none
+  // ([expr.new]/28), and the failure is not one.
+  std::optional<std::optional<Deallocation>> class_deallocation(EntityId c, QualType t, u32 at, bool required = true);
 
   // [expr.new]: the call of the allocation function `name` selected by overload resolution for the
   // size and the new-placement's arguments, or a failure. Only a global function qualifies.
   Ex placement_allocation_call(std::string_view name, Ex size, std::span<const Ex> placement, u32 begin);
 
-  // [expr.new]/28: the placement deallocation function whose parameters after the first are those
-  // of `allocation`'s, when lookup finds exactly one; none otherwise.
-  EntityId matching_placement_deallocation(EntityId allocation, bool array);
+  // [expr.new]/30: the placement deallocation function selected for the global allocation
+  // function, including matching specializations of written function templates.
+  EntityId matching_placement_deallocation(EntityId allocation, bool array, u32 at);
+  // The same among the deallocation functions the scope of class `c` declares (/28).
+  EntityId matching_member_deallocation(EntityId c, EntityId allocation);
 
   // [expr.delete]: cv-qualifiers are ignored when passing the address to the global deallocator.
-  Ex delete_object(Ex e, u32 begin, u32 end);
+  Ex delete_object(Ex e, u32 begin, u32 end, bool global = false);
 
   u64 max_array_bytes() const { return ast::max_array_bytes(w_->target, compatibility()); }
   u64 max_record_bytes() const { return ast::max_record_bytes(w_->target, compatibility()); }
@@ -7297,6 +7836,9 @@ public:
   bool bit_cast_int_pair(QualType to, QualType from, u64 size);
 
   Ex bit_cast(QualType destination, Ex source, u32 begin, u32 end, u32 type_at);
+  // `__builtin_convertvector(source, destination)` (docs/EXTENSIONS.md): dependent while both are
+  // unknown; otherwise diagnosed, as ycxx has no GNU vector types to convert (#2800).
+  Ex convert_vector(Ex source, QualType destination, u32 begin, u32 end, u32 type_at);
 
   // The supported direct-member slice of [support.types.layout]. Its result uses the
   // same target record offsets as code generation and the target's size_t.
@@ -7449,7 +7991,8 @@ public:
 
   // Follow the glvalue designator through the operations in [class.temporary]. A temporary
   // reached through a conditional branch or array subscript needs additional lowering (#157).
-  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> reference_member_at = {});
+  bool check_binding_lifetime(Ex e, bool unsupported_path = false, std::optional<u32> forbidden_at = {},
+                              Diag forbidden = Diag::reference_member_temporary);
 
   // [dcl.struct.bind]/1, /4, /8: initialize one hidden object or reference, then bind a
   // tuple-like E's elements (`tuple`), or project its data members in declaration order
@@ -7459,7 +8002,7 @@ public:
     const ClassRec* record = nullptr;
     bool tuple = false;
   };
-  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, u64 names, u32 at_);
+  std::optional<ClassBinding> class_binding(QualType declared, const Ex& source, std::optional<u64> names, u32 at_);
 
   // [dcl.type.decltype]/1: an unparenthesized id-expression or member access names its entity's
   // declared type; any other expression has its type, as `T&&` for an xvalue and `T&` for an
@@ -7588,19 +8131,30 @@ public:
     return types().pointer(types().add_cv(builtin(Builtin::void_), cv));
   }
 
-  // [conv.qual]: pointers of equal depth to the same type, where each level of `to` holds the
-  // cv-qualifiers of `from`'s, and a level that adds some is preceded only by const levels.
+  // [conv.qual]: pointer and same-bound array levels to the same type, where each level of
+  // `to` holds `from`'s cv-qualifiers, and a level that adds some is preceded only by const levels.
   bool qualification_convertible(QualType from, QualType to) {
+    const Types& ts = types();
     QualType a = from, b = to;
     bool const_so_far = true;
-    while (types().is_pointer(a) && types().is_pointer(b)) {
-      a = types().pointee(a);
-      b = types().pointee(b);
+    for (;;) {
+      if (ts.is_pointer(a) && ts.is_pointer(b)) {
+        a = ts.pointee(a);
+        b = ts.pointee(b);
+      } else if (ts.is_array(a) && ts.is_array(b)) {
+        // The preceding level already compared the array's element cv-qualifiers.
+        if (same_unqualified(a, b)) return true;
+        const TypeRec source = ts.rec(a), target = ts.rec(b);
+        if (source.bound_value != target.bound_value) return false;
+        a = source.inner;
+        b = target.inner;
+      } else {
+        return same_unqualified(a, b);
+      }
       Cv ca = object_cv(a), cb = object_cv(b);
       if (!cv_within(ca, cb) || (ca != cb && !const_so_far)) return false;
       const_so_far = const_so_far && (std::to_underlying(cb) & 1);
     }
-    return !types().is_pointer(a) && !types().is_pointer(b) && same_unqualified(a, b);
   }
 
   bool function_indirection_convertible(QualType from, QualType to) {
@@ -7903,6 +8457,14 @@ public:
   // conversions ([over.match.ctor], [over.best.ics]/4), as `view v(s)` through `s.operator view()`.
   // The next `resolve` reads and clears it, so nested ones keep the copy-initialization rule.
   bool constructor_argument_conversions_ = false;
+  // Set for an inheriting constructor's body ([class.inhctor.init]/1): the base's constructor it
+  // calls, and the constructor a base declares that it is or inherits. The next `construct` reads
+  // and clears it, selects only that constructor, and leaves access to the use ([namespace.udecl]/19).
+  struct InheritedTarget {
+    EntityId ctor = EntityId::none;
+    EntityId origin = EntityId::none;
+  };
+  InheritedTarget inherited_target_{};
 
   enum class AsgOp : u8 { assign, mul, div, rem, add, sub, shl, shr, bit_and, bit_xor, bit_or };
 
@@ -7986,9 +8548,9 @@ public:
   // static member function of the current instantiation, has a value only its instantiation
   // knows ([temp.dep.constexpr]): its type stays, its value is dependent.
   Ex call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at = std::nullopt,
-          bool enum_operator = false) {
+          bool enum_operator = false, bool implicit_allocation_size = false) {
     const bool outer = std::exchange(dependent_default_, false);
-    Ex r = resolved_call(callee, std::move(args), end, paren_at, lookup_at, enum_operator);
+    Ex r = resolved_call(callee, std::move(args), end, paren_at, lookup_at, enum_operator, implicit_allocation_size);
     const bool used = std::exchange(dependent_default_, outer);
     if (r.ok() && !dependent(r) && (used || current_instantiation_static_call(r)))
       return dependent_node({r}, r.begin, r.end, r.type(), r.info.category);
@@ -8000,8 +8562,11 @@ public:
   // The bound member set `callee` names a member of the current instantiation declared with a
   // dependent type, in its template's definition ([temp.dep.expr]/3).
   bool dependent_member_set(const Ex& callee);
+  // The current instantiation whose static member functions `callee` names unqualified, in its
+  // template's definition: their call is value-dependent ([temp.dep.constexpr]/2).
+  std::optional<QualType> current_instantiation_static_callee(const Ex& callee);
   Ex resolved_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, std::optional<u32> lookup_at,
-                   bool enum_operator) {
+                   bool enum_operator, bool implicit_allocation_size) {
     u32 begin = callee.begin;
     std::vector<NodeId> defaults;  // the chosen function's default arguments
     DefaultArgumentOrigin default_origin = DefaultArgumentOrigin::interned;
@@ -8011,7 +8576,8 @@ public:
     bool dependent_args = any_dependent(args);
     // So is one whose member set has a dependent type ([temp.dep.expr]/3).
     if (is_bound_member(callee) && !dependent_args) {
-      if (!dependent_member_set(callee)) return member_call(callee, std::move(args), end, paren_at);
+      if (!dependent_member_set(callee))
+        return member_call(callee, std::move(args), end, paren_at, /*assignment_notation=*/false, implicit_allocation_size);
       dependent_args = true;
     }
     // [temp.dep.candidate]: an unqualified call with a type-dependent argument is resolved when the
@@ -8089,6 +8655,7 @@ public:
       std::vector<Candidate> cands;
       std::vector<const ast::DeclSema*> decls;
       CandidateRejections evidence;
+      evidence.implicit_allocation_size = implicit_allocation_size;
       for (const ast::DeclSema& d : set) {
         const auto candidate = w_->entities.rec(d.entity).name;
         bool deleted = (d.flags & decl_flag::deleted) != 0;
@@ -8114,9 +8681,10 @@ public:
         // A function template contributes the specialization deduction gives ([temp.over]/1),
         // or nothing when deduction fails ([temp.deduct.general]).
         Templates t = templates_for_use(callee.begin);
-        auto targs = t.deduce_call(d, shapes, explicit_args, found_defaults(d));
+        CallDeductionFailure deduction;
+        auto targs = t.deduce_call(d, shapes, explicit_args, found_defaults(d), &deduction);
         if (!targs) {
-          rejected(&evidence, d.entity, Diag::candidate_deduction, ConstId::none, candidate);
+          record_deduction_rejection(evidence, d.entity, std::nullopt, candidate, deduction, shapes);
           continue;
         }
         // Its associated constraints are satisfied, or it is not viable ([temp.deduct.general]/5,
@@ -8177,7 +8745,7 @@ public:
       // other candidate. Keep the lookup's defaults when rewriting the reference.
       auto dt = deduced_function(d->entity, callee.type(), callee.begin);
       if (!dt) return {NodeId::none, begin, end};
-      defaults = defaults_of(callee, d->entity);
+      defaults = defaults_of(callee, d->entity, args.size());
       ExprInfo ci{*dt, ValueCategory::lvalue, 0};
       callee = node(ast::DeclRef{ci, d->entity}, callee.begin, callee.end, ci);
     }
@@ -8219,7 +8787,7 @@ public:
     const auto declaration = types().is_function(ft) ? as<ast::DeclRef>(named) : std::nullopt;
     const EntityId default_source = declaration ? declaration->entity : EntityId::none;
     if (declaration && defaults.empty()) {
-      defaults = defaults_of(named, default_source);
+      defaults = defaults_of(named, default_source, args.size());
       default_origin = DefaultArgumentOrigin::interned;
     }
     if (declaration && (named.id == callee.id || is_consteval(default_source) ||
@@ -8300,7 +8868,7 @@ public:
     for (EntityId cls : associations.classes) {
       if (const ClassRec* rec = q_->adl_class(cls, at_instantiation)) {
         for (const ast::MemberRec& f : rec->adl_friends)
-          if (w_->entities.rec(f.entity).name == name) add_friend(q_->friend_decl(f));
+          if (w_->entities.rec(f.entity).name == name) add_friend(q_->friend_decl(*this, f, at_instantiation));
       } else if (!at_instantiation) {
         for (DeclId f : q_->earlier_adl_friends(cls, name)) add_friend(q_->decl_sema(f));
       }
@@ -8533,11 +9101,31 @@ public:
     return children;
   }
 
+  // Whether a class argument the ellipsis matches is copied into an argument object here: only a
+  // potentially-evaluated one of a trivially copyable class, which the targets can pass (#641).
+  // [expr.call]/12 makes passing a class with a nontrivial copy, move or destructor
+  // conditionally-supported, so its diagnostics stay with the targets (#196). An unevaluated
+  // operand, such as `sizeof(f(std::declval<T&>()))` over `char f(...)`, copies nothing: GCC and
+  // Clang accept it for a class whose copy is deleted, and trait detection relies on that.
+  bool copies_ellipsis_class(QualType t) {
+    if (unevaluated != 0) return false;
+    const ClassRec* record = classes().find(types().class_of(types().canonical(t)));
+    return record && record->trivially_copyable(compatibility()).value_or(false);
+  }
+
   // [expr.call]/12: an argument matched by the ellipsis gets the lvalue conversions, the integral
   // promotions and the floating-point promotion; std::nullptr_t becomes void*; void is no value.
   Ex variadic_argument(Ex e) {
     if (e.ok() && types().is_class(e.type()) && !require_concrete_object(e.type(), e.begin))
       return {NodeId::none, e.begin, e.end};
+    if (e.ok() && types().is_class(e.type()) && !dependent(e) && copies_ellipsis_class(e.type())) {
+      // The lvalue-to-rvalue conversion copy-initializes a class object ([conv.lval]/3.2): an
+      // argument object the caller passes as a parameter's (#641; the targets' support, #196).
+      const QualType object = Types::unqualified(types().canonical(e.type()));
+      Ex value = e.glvalue() ? convert(e, object, e.begin) : e;
+      if (!value.ok() || value.glvalue()) return value;
+      return materialize(value, object, false, true);
+    }
     e = promote(e);
     if (!e.ok()) return e;
     if (types().is(e.type(), Builtin::float_)) return convert_node(e, ast::ConversionKind::floating, builtin(Builtin::double_));
@@ -8616,9 +9204,14 @@ private:
     NameId name;
     std::vector<u32> locals;
     u32 ctx = 0;  // the context whose locals they are: the function's, or a lambda's
+    u32 depth = 0;  // its declaring scope
     std::optional<std::size_t> init_capture_scope{};  // installed at the lambda's capture scope
   };
   std::vector<ParamPack> param_packs_;
+  // Replay sees the length but has no slots for the enclosing function's individual parameters.
+  std::vector<ast::PackExtentRec> replayed_pack_extents_;
+  std::optional<ast::PackExtentRec> bound_pack_extent(NameId name);
+  std::vector<ast::PackExtentRec> visible_pack_extents();
   // The innermost function parameter pack named `name`: a requires-expression's can hide the
   // function's ([basic.scope.block]).
   std::vector<ParamPack>::iterator find_param_pack(NameId name) {
@@ -8632,6 +9225,8 @@ private:
     return param_packs_.end();
   }
   std::vector<std::optional<ConstId>> local_values_;  // by local
+  std::map<std::pair<u32, u32>, u32> unused_locals_;  // (function context, local) to declaration token
+  std::map<u32, NameId> unused_local_warnings_;       // declaration tokens in scopes that have ended
   std::map<u32, EntityId> local_referents_;           // constexpr references to complete static objects
   std::vector<bool> initialized_;                    // by local (`set_initialized`)
   std::vector<std::pair<std::size_t, u32>> barriers_; // (scope depth, id), `jump_barrier`
@@ -8640,6 +9235,9 @@ private:
     NameId name;
     u32 at;
     std::vector<u32> initialized;  // in scope at the label, or at the `goto`
+    EntityId scope;
+    bool maybe_unused = false;
+    bool used = false;
   };
   std::vector<LabelPoint> labels_, gotos_;
   bool has_immediate_addresses_ = false;
@@ -8671,7 +9269,7 @@ private:
   std::map<u32, Bound> bound_;                        // by draft bound-member Member
   std::set<u32> deleted_;                             // deleted functions named so far
   std::map<u32, std::vector<NodeId>> defaults_;       // by a function's DeclRef: the default arguments its lookup found
-  std::vector<std::pair<std::size_t, EntityId>> using_enums_;  // (scope depth, enumeration)
+  std::vector<std::pair<std::size_t, EntityId>> using_enums_;  // imported or declared here: (scope depth, enum)
   struct BlockUsing {
     std::size_t depth;
     NameId name;

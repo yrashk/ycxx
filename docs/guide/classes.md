@@ -66,7 +66,8 @@ friend operators are errors to select.
 
 On macOS:
 
-- A non-template class can default `operator==` and `operator<=>` as a member or a friend.
+- A class or a class template can default `operator==` and `operator<=>` as a member or a friend.
+  Each specialization of a class template has its own: deleted, or noexcept, as its members require.
 - A defaulted `auto operator<=>` returns the common comparison category.
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
@@ -78,6 +79,11 @@ are not done yet.
 [#339](https://github.com/yrashk/ycxx/issues/339)
 
 ## Unions
+
+In spec mode, default initialization of a named union with no variant default member
+initializer does not call a variant constructor. A variant with an unusable constructor
+can be left inactive. This also works when the named union is a class member.
+[#2285](https://github.com/yrashk/ycxx/issues/2285)
 
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
@@ -103,6 +109,11 @@ default constructor or destructor of the union and of a class that does not writ
 variant with a nontrivial copy constructor or assignment deletes those of the union and of such
 a class in the same way, so a class that needs copies writes them and copies the active member.
 [#2135](https://github.com/yrashk/ycxx/issues/2135) · [#2146](https://github.com/yrashk/ycxx/issues/2146)
+
+An anonymous union in a block introduces its member names in that block. A namespace-scope
+anonymous union likewise introduces its names in the namespace, where qualified lookup can find
+them. The names share the same storage. Write `static union` in namespaces with external linkage.
+GCC mode also requires `static` in unnamed namespaces. [#1755](https://github.com/yrashk/ycxx/issues/1755)
 
 ## Bit-fields and alignment
 
@@ -266,6 +277,11 @@ aggregate can use call-free default member initializers that read the initialize
 with no written default member initializer are value-initialized.
 [#301](https://github.com/yrashk/ycxx/issues/301)
 
+A class with a private or protected data member, or a private or protected base, is not an
+aggregate, as [dcl.init.aggr]/1 says, and `__is_aggregate` reports so. Without a user-declared
+constructor, `N n{}` value-initializes it, `N m{n}` copies it, and `N n{1}` is an error.
+[#2531](https://github.com/yrashk/ycxx/issues/2531)
+
 Constant aggregates with base classes, such as `inline constexpr` function objects deriving from
 their callable (libycxx's ranges algorithm objects), have their bases and members in static
 storage. [#1874](https://github.com/yrashk/ycxx/issues/1874)
@@ -286,6 +302,12 @@ The supported initializers keep temporaries alive through later initializer clau
 them in reverse order. A selected arm may call a potentially throwing function in a frame
 without unwind cleanups, where an exception would terminate
 ([#1879](https://github.com/yrashk/ycxx/issues/1879)).
+
+A temporary with a destructor can be created in an operand of `&&`, `||` or `?:` that runs only
+on some paths, as in `!tail && !ends(s).empty()`. It is destroyed at the end of the
+full-expression, or during unwinding, only if it was created. The source of a trivial copy
+assignment can be a selection, as in `out[g] = c ? Cap{…} : Cap{…}`.
+[#740](https://github.com/yrashk/ycxx/issues/740)
 
 A native by-value return can construct the result directly from a nonthrowing built-in
 conditional, including a checked copy from a same-class lvalue, `const` or not
@@ -313,7 +335,8 @@ Calling conversion functions:
 - Conversion functions inherited from a base class, virtual bases included, are candidates too,
   so a stream tests as bool through `basic_ios`'s `explicit operator bool` (`if (os << x)`,
   `!os`; input streams still need [#1892](https://github.com/yrashk/ycxx/issues/1892)).
-- Direct-initialization (`V v(s);`, `V(s)`) converts a constructor's argument through a
+- Direct-initialization (`V v(s);`, `V(s)`) and list-initialization (`V v{s, 1};`,
+  `V v = {s, 1};`) convert a constructor's argument through a converting constructor or a
   conversion function, so `std::string_view v(str)` and `std::string`'s `==` work. A class
   template specialization target, such as `view<char>`, converts by value, by reference or as a
   non-deduced operand, through its converting constructors or the source's conversion function.
@@ -322,7 +345,7 @@ References bound directly to a conversion function's result and explicit convers
 templates are not supported yet.
 [#339](https://github.com/yrashk/ycxx/issues/339) [#1468](https://github.com/yrashk/ycxx/issues/1468)
 [#1761](https://github.com/yrashk/ycxx/issues/1761) [#340](https://github.com/yrashk/ycxx/issues/340) [#1723](https://github.com/yrashk/ycxx/issues/1723)
-[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891)
+[#1724](https://github.com/yrashk/ycxx/issues/1724) [#1891](https://github.com/yrashk/ycxx/issues/1891) [#2474](https://github.com/yrashk/ycxx/issues/2474)
 
 A member access can name a non-template conversion function by its conversion-function-id,
 `x.operator T()` or `p->operator T()`, including in a requires-expression with a dependent object
@@ -366,6 +389,9 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
+- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+  enumerators. The completed enumerators are visible through the end of the declaring block.
+  [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -432,6 +458,15 @@ On macOS, a class, class template or partial specialization can bring a base's m
 into its own overload set with a using-declaration, including from a dependent base
 (`template<class Fn> struct D : Fn { using Fn::operator(); };`). Its own functions with the same
 parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
+A using-declarator can be a pack expansion, naming the member of every base in a pack
+(`template<class... Fs> struct O : Fs... { using Fs::operator()...; };`).
+[#2587](https://github.com/yrashk/ycxx/issues/2587)
+A using-declaration can inherit a non-virtual direct base's constructors (`using B::B;`), also
+through a member alias (`using base = B<T>; using base::base;`), and constructor templates are
+inherited too. A derived constructor with the same parameters hides an inherited one.
+Constructors of virtual bases and C-variadic constructors can't be inherited yet, and a by-value
+class argument is moved once more than it should be.
+[#308](https://github.com/yrashk/ycxx/issues/308) · [#2690](https://github.com/yrashk/ycxx/issues/2690)
 A using-declaration also names a base's member types (`using typename base::size_type;`), data
 members, static data members and enumerators, with the using-declaration's access.
 [#1425](https://github.com/yrashk/ycxx/issues/1425)
@@ -457,17 +492,31 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   calls reach the final overrider through the shared subobject, calls during construction and
   destruction use the base being built or torn down, and GCC and Clang classes can derive from
   them. A function with two final overriders is an error.
+- A class with virtual bases has GCC's and Clang's layout as a member or a base, with or without
+  [[no_unique_address]]: an empty subobject of one of its virtual bases never shares an address
+  with another of the same type ([#2542](https://github.com/yrashk/ycxx/issues/2542)).
 - Their implicit copy and move assignments assign each direct base, virtual ones included, then
   each member, as GCC and Clang do: a virtual base shared by two direct bases is assigned twice.
-- A class with a virtual base that is also its direct nonvirtual base is not constructed
-  natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
+- A class can have a direct nonvirtual base that is also one of its virtual bases, as in
+  `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
+  destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
+  the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
 - Not supported yet with virtual bases: a nearly empty virtual base as a primary base
   ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
   ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)). In `-fcompat=gcc` mode the
-  construction tables still have Clang's shape ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
+  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
+  otherwise, so each mode's objects match the oracle's
+  ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
 
 [#310](https://github.com/yrashk/ycxx/issues/310) · [#1780](https://github.com/yrashk/ycxx/issues/1780)
+
+## Dynamic casts to base classes
+
+`dynamic_cast` to an accessible, unambiguous nonvirtual base adjusts a pointer or
+reference to that subobject. A null pointer stays null. Reference casts preserve the
+requested qualifiers and lvalue or xvalue category.
+[#2296](https://github.com/yrashk/ycxx/issues/2296)
 
 ## Virtual functions
 
@@ -569,8 +618,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Block-scope enumerations and
-local classes with virtual functions are not supported yet.
+Each specialization of a templated function has its own local class. Named and scoped local enums,
+local enums in templated function bodies, and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

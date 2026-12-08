@@ -15,6 +15,11 @@ reasoning; do not leave decisions only in issue threads.
    availability and nullability annotations, the builtins libycxx probes for). An extension is
    added because a real header needs it, never for its own sake. Documented extensions are
    available in every compatibility mode so that the same system and libycxx headers can compile.
+   - **OpenMP for C++.** OpenMP 6.1 is an opt-in specification for CPU parallelism. CPU support
+     comes first, followed by `target` offload under #2720. The
+     [CPU design](docs/design/openmp-cpu.md) pins the first slice and the conditions for
+     advertising the language version. The OpenMP flag enables the language in every
+     `-fcompat` mode. Implemented compatibility cases can select behavior within OpenMP.
 3. **Targets, in order:** AArch64 Mach-O (macOS), x86-64 ELF (Linux), AArch64 ELF (Linux). Each
    target has to be fully supported, including its object format, linker, unwind tables and DWARF,
    before the next one starts.
@@ -179,7 +184,10 @@ reasoning; do not leave decisions only in issue threads.
 1. **Allowed sources:** the working draft and its LaTeX sources, the CWG and LWG issues lists,
    WG21 papers, cppreference.com, the Itanium C++ ABI, AAPCS64 and Apple's arm64 ABI notes, the
    System V psABI, the Arm ARM and Intel SDM, the ELF, Mach-O and DWARF specifications, POSIX,
-   and libycxx (our own).
+   and libycxx (our own). For OpenMP support, use the published
+   [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html) and OpenMP ARB
+   examples for interpretation and expected behavior. Write ycxx's lowering, runtime and
+   tests independently.
 2. **Forbidden sources:** the source code, headers and build-generated sources (such as
    generated tables) of other compilers,
    assemblers and linkers: Clang/LLVM, GCC and binutils, MSVC, EDG, lld, mold, ld64 and

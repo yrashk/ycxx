@@ -6,6 +6,8 @@ export module ycxx.link.elf;
 export import ycxx.obj;
 export import ycxx.link.elf.shared;
 import std;
+import ycxx.diagnostics;
+import ycxx.link;
 export import ycxx.obj.archive;
 import ycxx.obj.elf;
 
@@ -42,6 +44,11 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
                                                         std::string_view entry = "_start",
                                                         const dynamic_options* dynamic = nullptr,
                                                         std::optional<obj::object> startup = std::nullopt);
+
+// Like `link`, retaining the referring object and symbol when the linker cannot find a definition.
+std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_details(
+    std::span<const obj::object> objects, std::string_view entry, const dynamic_options* dynamic,
+    std::optional<obj::object> startup);
 
 // Emit a leaf x86-64 ET_DYN shared object without imports or loader-time relocations. AArch64
 // shared objects come from the hosted linker (`hosted::options::soname`).
@@ -194,7 +201,8 @@ std::unexpected<std::string> section_error(const obj::object& o, const obj::sect
   return object_error(o, std::format("{},{}: {}", s.segment, s.name, reason));
 }
 
-std::expected<void, std::string> register_symbols(const obj::object& o, std::size_t oi, definitions& globals) {
+std::expected<void, std::string> register_symbols(const auto& objects, std::size_t oi, definitions& globals) {
+  const auto& o = objects[oi];
   for (const obj::symbol& s : o.symbols) {
     const auto name = s.name_view();
     if (s.bind != binding::local && s.bind != binding::global && s.bind != binding::hidden) {
@@ -216,7 +224,23 @@ std::expected<void, std::string> register_symbols(const obj::object& o, std::siz
     if (s.bind == binding::local) continue;
     auto [existing, inserted] = globals.try_emplace(name, definition{oi, &s});
     if (inserted || s.weak) continue;
-    if (!existing->second.symbol->weak) return object_error(o, std::format("duplicate symbol '{}'", name));
+    if (!existing->second.symbol->weak) {
+      const auto symbol = diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf);
+      const auto first_index = existing->second.object;
+      if (first_index == oi)
+        return object_error(o, std::format("duplicate symbol {} is defined twice in this input", symbol));
+
+      const auto& first = objects[first_index];
+      auto first_label = first.name.empty() ? std::format("ELF input #{}", first_index + 1)
+                                           : diagnostics::display_diagnostic_text(first.name);
+      auto second_label = o.name.empty() ? std::format("ELF input #{}", oi + 1) : o.name;
+      // A trace can display a raw invalid byte the same way as a written hex escape.
+      if (first_label == diagnostics::display_diagnostic_text(second_label)) {
+        if (!first.name.empty()) first_label += std::format(" (input #{})", first_index + 1);
+        if (!o.name.empty()) second_label += std::format(" (input #{})", oi + 1);
+      }
+      return std::unexpected(std::format("duplicate symbol {} in {} and {}", symbol, first_label, second_label));
+    }
     existing->second = {oi, &s};
   }
   return {};
@@ -494,8 +518,10 @@ std::expected<std::vector<patch>, std::string> shared_patches(
         definition resolved{oi, &symbol};
         if (symbol.bind != binding::local) {
           const auto global = globals.find(symbol.name_view());
-          if (global == globals.end())
-            return section_error(object, section, std::format("undefined symbol '{}'", symbol.name_view()));
+          if (global == globals.end()) {
+            const auto name = diagnostics::linker_symbol_text(symbol.name_view(), diagnostics::CxxSymbolFormat::elf);
+            return section_error(object, section, std::format("undefined symbol {}", name));
+          }
           resolved = global->second;
           if (!hidden.contains(symbol.name_view()))
             return section_error(object, section,
@@ -719,7 +745,7 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(std:
     // definitions must neither count as duplicates nor satisfy references.
     if (auto omitted = omit_duplicate_groups(object, signatures, true); !omitted) return omitted;
     const auto& o = objects.emplace_back(std::move(object));
-    if (auto registered = register_symbols(o, objects.size() - 1, globals); !registered) return registered;
+    if (auto registered = register_symbols(objects, objects.size() - 1, globals); !registered) return registered;
     for (const auto& s : o.symbols) {
       if (s.bind == binding::local) continue;
       const auto name = s.name_view();
@@ -789,8 +815,9 @@ std::expected<void, std::string> select_comdat_groups(std::span<obj::object> obj
   return {};
 }
 
-std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
-                                     const dynamic_options* dynamic, std::optional<obj::object> startup) {
+std::expected<bytes, ycxx::link::error> link_with_details(
+    std::span<const obj::object> objects, std::string_view entry, const dynamic_options* dynamic,
+    std::optional<obj::object> startup) {
   if (dynamic) {
     if (!dynamic->interpreter.starts_with('/') || dynamic->interpreter.contains('\0'))
       return std::unexpected("ELF dynamic linking requires an absolute interpreter path");
@@ -876,10 +903,16 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       }
       sections[std::to_underlying(kind->output)].push_back({oi, si});
     }
-    if (auto registered = register_symbols(o, oi, globals); !registered)
+    if (auto registered = register_symbols(objects, oi, globals); !registered)
       return std::unexpected(registered.error());
   }
 
+  const auto missing_definition = [](const obj::object& object, std::string_view name) {
+    auto legacy = object_error(object, std::format("undefined symbol {}",
+                                                   diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf)));
+    return std::unexpected(ycxx::link::error{std::move(legacy).error(),
+                                            undefined_symbol{std::string(name), object.name, object.arch}});
+  };
   import_indices imports;
   for (const auto& o : objects) {
     for (const auto& s : o.symbols) {
@@ -892,11 +925,10 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
       if (!dynamic && name == "_Unwind_Resume")
         return object_error(o, "undefined symbol '_Unwind_Resume': exception landing pads need the C++ runtime's "
                                "unwinder; compile freestanding code with -fno-exceptions");
-      if (!dynamic || s.bind != binding::global)
-        return object_error(o, std::format("undefined symbol '{}'", name));
+      if (!dynamic || s.bind != binding::global) return missing_definition(o, name);
       if (imports.contains(name)) continue;
       const auto* provider = provided_symbol(*dynamic, name);
-      if (!provider) return object_error(o, std::format("undefined symbol '{}'", name));
+      if (!provider) return missing_definition(o, name);
       if (!provider->supported_function)
         return object_error(o, std::format("unsupported ELF import '{}': expected a default-visible global function", name));
       imports.try_emplace(name);
@@ -908,10 +940,11 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
     for (const auto& library : dynamic->libraries) {
       for (const auto& name : library.strong_imports) {
         if (provided_symbol(*dynamic, name)) continue;
+        const auto symbol = diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::elf);
         if (globals.contains(name))
-          return std::unexpected(std::format("{}: undefined symbol '{}' is defined by the executable, which an explicit "
-                                             "dynamic link does not export", library.name, name));
-        return std::unexpected(std::format("{}: undefined symbol '{}'", library.name, name));
+          return std::unexpected(std::format("{}: undefined symbol {} is defined by the executable, which an explicit "
+                                             "dynamic link does not export", library.name, symbol));
+        return std::unexpected(std::format("{}: undefined symbol {}", library.name, symbol));
       }
     }
   }
@@ -1239,6 +1272,13 @@ std::expected<bytes, std::string> link(std::span<const obj::object> objects, std
   return image;
 }
 
+std::expected<bytes, std::string> link(std::span<const obj::object> objects, std::string_view entry,
+                                     const dynamic_options* dynamic, std::optional<obj::object> startup) {
+  return link_with_details(objects, entry, dynamic, std::move(startup)).transform_error([](ycxx::link::error error) {
+    return std::move(error.message);
+  });
+}
+
 std::expected<bytes, std::string> link_shared(std::span<const obj::object> objects, std::string_view soname) {
   if (soname.empty() || soname.contains('/') || soname.contains('\0') ||
       soname.size() >= std::numeric_limits<std::uint32_t>::max() - 1)
@@ -1261,7 +1301,7 @@ std::expected<bytes, std::string> link_shared(std::span<const obj::object> objec
       if (!index) return std::unexpected(index.error());
       inputs[*index].push_back({oi, si});
     }
-    if (auto result = register_symbols(object, oi, globals); !result) return std::unexpected(result.error());
+    if (auto result = register_symbols(objects, oi, globals); !result) return std::unexpected(result.error());
     for (const auto& symbol : object.symbols)
       if (symbol.bind == binding::hidden) hidden.insert(symbol.name_view());
   }

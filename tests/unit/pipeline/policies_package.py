@@ -1,12 +1,19 @@
 """Build an ordinary C++ consumer of an independent YCXX Policies package."""
 
+import os
 import pathlib
+import pty
 import resource
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+
+from policies_capability_rights import check_capability_rights
+from policies_runtime_budget import check_runtime_budget_constraint
+from policies_variant_transfer import check_variant_transfer
 
 
 cmake, compiler, source = sys.argv[1:]
@@ -30,6 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
 #include <ycxx/effects/handler.hpp>
 #include <ycxx/effects/runtime.hpp>
 #include <cstdio>
+#include <cwchar>
 #include <type_traits>
 
 void inspect(const ycxx::ownership::linear_state& owner) noexcept { owner.observe(); }
@@ -84,16 +92,17 @@ struct ReadEffect;
 namespace fx = ycxx::effects;
 using ReadBudget = fx::budget<ReadEffect, 2>;
 using ReadOnce = fx::set<fx::at_most<ReadEffect, 1>>;
+void spend_again(ReadBudget& budget) noexcept;
 static_assert(!std::is_copy_constructible_v<ReadBudget>);
 static_assert(!std::is_move_constructible_v<ReadBudget>);
 static_assert(!std::is_copy_assignable_v<ReadBudget>);
 static_assert(!std::is_move_assignable_v<ReadBudget>);
 
-int read(const Reader& authority, ReadBudget& budget) noexcept {
+int read_resource(const Reader& authority, ReadBudget& budget) noexcept {
   budget.spend();
   return Store::get(authority, 1);
 }
-using ReadPolicy = fx::use_policy<Rule, fx::trusted<decltype(&read), &read, ReadOnce>>;
+using ReadPolicy = fx::use_policy<Rule, fx::trusted<decltype(&read_resource), &read_resource, ReadOnce>>;
 
 struct ReadHandler {
   int contents;
@@ -165,6 +174,16 @@ int main(int argc, char**) {
   auto moved = static_cast<ycxx::ownership::linear_state&&>(owner);
   inspect(moved);
   moved.consume();
+  if (argc == 11) moved.consume();
+  if (argc == 12) inspect(owner);  // borrow through the moved-from owner
+  if (argc == 13) {
+    ycxx::ownership::linear_state unconsumed;
+    return 0;
+  }
+  if (argc == 14) {
+    [[maybe_unused]] auto transferred = static_cast<ycxx::ownership::linear_state&&>(moved);
+    return 0;
+  }
 
   auto reader = Store::reader(1);
   if (argc == 2) return Store::get(reader, 2);  // wrong resource scope
@@ -175,8 +194,12 @@ int main(int argc, char**) {
     return Store::get(next, 1);
   }
   ReadBudget budget;
-  if (read(next, budget) != 17 || read(next, budget) != 17) return 1;
-  if (argc == 5) return read(next, budget);  // exhausted effect budget
+  if (read_resource(next, budget) != 17 || read_resource(next, budget) != 17) return 1;
+  if (argc == 5) {
+    if (std::fwide(stderr, 1) <= 0) return 2;  // the report must survive a wide stderr stream
+    spend_again(budget);  // exhausted effect budget in a separate translation unit
+    return Store::get(next, 1);
+  }
   ReadHandler primary{17}, fallback{22};
   ReadScope outer(primary);
   {
@@ -205,6 +228,27 @@ int main(int argc, char**) {
   return Store::get(editor, 2) != 28;
 }
 """)
+    (consumer / "budget.cpp").write_text("""\
+#include <ycxx/effects/runtime.hpp>
+
+struct ReadEffect;
+using ReadBudget = ycxx::effects::budget<ReadEffect, 2>;
+void spend_again(ReadBudget& budget) noexcept { budget.spend(); }
+""")
+    signal_macros = root / "signal-macros.cpp"
+    signal_macros.write_text("""\
+#include <signal.h>
+
+inline int empty_set(sigset_t* set) { return sigemptyset(set); }
+inline int add_signal(sigset_t* set, int signal) { return sigaddset(set, signal); }
+
+// Exercise POSIX implementations that expose these interfaces as macros.
+#undef sigemptyset
+#undef sigaddset
+#define sigemptyset(set) (empty_set(set))
+#define sigaddset(set, signal) (add_signal(set, signal))
+#include <ycxx/ownership/runtime.hpp>
+""")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     (consumer / "CMakeLists.txt").write_text("""\
 cmake_minimum_required(VERSION 3.20)
@@ -214,20 +258,60 @@ if(VENDORED)
 else()
   find_package(YCXXPolicies 0.1 CONFIG REQUIRED)
 endif()
-add_executable(consumer main.cpp)
+add_executable(consumer main.cpp budget.cpp)
 target_link_libraries(consumer PRIVATE YCXXPolicies::policies)
+add_executable(hosted_consumer main.cpp budget.cpp)
+target_link_libraries(hosted_consumer PRIVATE YCXXPolicies::hosted_diagnostics)
 """)
+    budget_args = ("read", "with", "used", "budget")
+    observed_spent = b"the resource was moved or consumed"
+    observe_help = b"observe the resource before consuming it, or use its new owner after a move"
+    consumed_spent = b"a previous move or consumption made this state unavailable"
+    consume_help = b"consume the resource only once and use its new owner after a move"
+    linear_obligation = b"a linear resource must be consumed exactly once"
+    linear_help = b"consume the resource or transfer it to another owner on every path out of the scope"
     cases = (
-        (("wrong-scope",), 22),
-        (("use", "moved"), 17),
-        (("use", "released", "token"), 17),
-        (("read", "with", "used", "budget"), 17),
-        (("drop", "a", "live", "linear", "owner"), 0),
-        (("read", "from", "the", "inactive", "variant", "arm"), None),
-        (("read", "a", "variant", "after", "taking", "its", "owner"), None),
-        (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0),
+        (("wrong-scope",), 22, b"capability scope does not match the requested resource",
+         b"the token was granted for scope 1 and the operation requested scope 2",
+         b"use a capability granted for the requested scope"),
+        (("use", "moved"), 17, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (("use", "released", "token"), 17, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (budget_args, 17, b"effect budget exhausted before the next use", b"this budget allows at most 2 uses",
+         b"reduce the number of calls that spend this budget, or raise the limit if the contract permits it"),
+        (("drop", "a", "live", "linear", "owner"), 0, b"a live linear resource reached the end of its scope",
+         linear_obligation, linear_help),
+        (("read", "from", "the", "inactive", "variant", "arm"), None, b"cannot access an inactive variant alternative",
+         b"the operation requested the first alternative and the second alternative is active",
+         b"check holds_first() or holds_second() before accessing or taking an alternative"),
+        (("read", "a", "variant", "after", "taking", "its", "owner"), None,
+         b"cannot access a variant after its active value was taken", None,
+         b"use the value returned by take_first() or take_second()"),
+        (("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,
+         b"a live linear resource reached the end of its scope", linear_obligation, linear_help),
+        (("again",) * 10, 0, b"cannot consume or transfer a resource that is no longer live", consumed_spent, consume_help),
+        (("borrow",) * 11, 0, b"cannot observe a resource that is no longer live", observed_spent, observe_help),
+        (("leave",) * 12, 0, b"a live linear resource reached the end of its scope", linear_obligation, linear_help),
+        (("transfer",) * 13, 0, b"cannot consume or transfer a resource that is no longer live", consumed_spent, consume_help),
     )
+
+    guard_traps = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP)
+
+    def terminal_guard(executable, args, env):
+        master, terminal = pty.openpty()
+        try:
+            result = subprocess.run([executable, *args], stderr=terminal, env=env, timeout=10)
+            assert result.returncode in guard_traps, result
+            output = b""
+            while select.select([master], [], [], 0)[0]:
+                output += os.read(master, 4096)
+            return output.replace(b"\r\n", b"\n")
+        finally:
+            os.close(master)
+            os.close(terminal)
+
     layout = None
+    terminal_env = dict(os.environ, TERM="xterm-256color")
+    terminal_env.pop("NO_COLOR", None)
     for checks in (True, False):
         mode = root / ("guarded" if checks else "unguarded")
         settings = () if checks else ("-DYCXX_POLICIES_RUNTIME_CHECKS=OFF",)
@@ -237,6 +321,15 @@ target_link_libraries(consumer PRIVATE YCXXPolicies::policies)
         subprocess.run([cmake, "--install", str(package_build)], check=True, timeout=30)
         relocated = mode / "relocated"
         prefix.rename(relocated)
+        check_variant_transfer([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
+                               relocated / "include", root)
+        check_capability_rights([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
+                                relocated / "include", root)
+        check_runtime_budget_constraint([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],
+                                        relocated / "include", root)
+        if checks:
+            subprocess.run([compiler, "-std=c++20", "-DYCXX_POLICIES_HOSTED_DIAGNOSTICS=1",
+                            "-I", relocated / "include", "-fsyntax-only", signal_macros], check=True, timeout=30)
 
         consumers = (
             ("installed", (f"-DCMAKE_PREFIX_PATH={relocated}",)),
@@ -246,15 +339,42 @@ target_link_libraries(consumer PRIVATE YCXXPolicies::policies)
             build = mode / name
             configure(consumer, build, *options)
             subprocess.run([cmake, "--build", str(build)], check=True, timeout=30)
-            executable = str(build / "consumer")
-            subprocess.run([executable], check=True, timeout=10)
-            current_layout = subprocess.check_output([executable, *(["abi"] * 9)], timeout=10)
-            if layout is None:
-                layout = current_layout
-            assert current_layout == layout, (name, mode, current_layout, layout)
-            for args, unguarded_result in cases:
-                if not checks and unguarded_result is None:
-                    continue  # The guarded variant tests would access inactive storage.
-                expected = (-signal.SIGABRT, -signal.SIGILL, -signal.SIGTRAP) if checks else (unguarded_result,)
-                result = subprocess.run([executable, *args], timeout=10)
-                assert result.returncode in expected, result
+            for hosted, target in ((False, "consumer"), (True, "hosted_consumer")):
+                executable = str(build / target)
+                success = subprocess.run([executable], check=True, capture_output=True, timeout=10)
+                assert not success.stderr, success
+                current_layout = subprocess.check_output([executable, *(["abi"] * 9)], timeout=10)
+                if layout is None:
+                    layout = current_layout
+                assert current_layout == layout, (name, mode, current_layout, layout)
+                for args, unguarded_result, headline, detail, help_text in cases:
+                    if not checks and unguarded_result is None:
+                        continue  # The guarded variant tests would access inactive storage.
+                    result = subprocess.run([executable, *args], capture_output=True, timeout=10)
+                    if checks and hosted:
+                        assert result.returncode in guard_traps and not result.stdout, result
+                        report = [b"ycxx policies: error: " + headline]
+                        if detail:
+                            report.append(b"note: " + detail)
+                        report.append(b"help: " + help_text)
+                        assert result.stderr == b"\n".join(report) + b"\n", (args, result)
+                        if name == "installed":
+                            colored = terminal_guard(executable, args, terminal_env)
+                            colored_report = (result.stderr
+                                              .replace(b"ycxx policies: error:", b"ycxx policies: \x1b[1;31merror\x1b[0m:")
+                                              .replace(b"\nnote:", b"\n\x1b[1;36mnote\x1b[0m:")
+                                              .replace(b"\nhelp:", b"\n\x1b[1;32mhelp\x1b[0m:"))
+                            assert colored == colored_report, (args, colored, colored_report)
+                    elif checks:
+                        assert result.returncode in guard_traps and not result.stderr and not result.stdout, (args, result)
+                    else:
+                        assert result.returncode == unguarded_result and not result.stderr and not result.stdout, (args, result)
+                if checks and hosted and name == "installed":
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    with os.fdopen(writer, "wb") as closed_pipe:
+                        broken = subprocess.run([executable, *budget_args], stderr=closed_pipe, timeout=10)
+                    assert broken.returncode in guard_traps, broken
+                    for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
+                        plain = terminal_guard(executable, budget_args, {**terminal_env, **setting})
+                        assert b"error: effect budget exhausted" in plain and b"\x1b" not in plain, plain

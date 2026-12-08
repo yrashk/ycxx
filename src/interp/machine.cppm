@@ -216,7 +216,7 @@ private:
   enum class Life : u8 { before, alive, after };
   // `constant`: a global's initial value, the ConstId in `v.bits`, decoded when first read.
   enum class Fill : u8 { indeterminate, erroneous, value, constant };
-  enum class Origin : u8 { automatic, global, literal };
+  enum class Origin : u8 { automatic, dynamic, global, literal };
   enum class Use : u8 { read, callee_read, write, callee_write, initialize, lifetime, gcc_member_receiver };
   enum class Kind : u8 { integer, pointer, array, function, floating, other };
 
@@ -781,6 +781,9 @@ std::optional<Machine::Place> Machine::resolve(const Value& p, std::span<const u
   for (u64 w : extra) path.push_back(ir::decode_step(w));
   for (std::size_t i = 0; i < path.size(); ++i) {
     if (past) return std::nullopt;  // a step below a past-the-end place
+    // No constant evaluation reaches a virtual base: its class has no constexpr constructor
+    // ([dcl.constexpr]/3).
+    if (path[i].step == ir::Step::vbase) return std::nullopt;
     if (i == 0 && path[i].step == ir::Step::base && ob.record && ob.record->primary_base) {
       const auto& base = *ob.record->primary_base;
       if (path[i].index != std::to_underlying(base.entity) || path.size() != 1) return std::nullopt;
@@ -1946,6 +1949,7 @@ i64 Machine::offset_of(const Value& p) {
   QualType cur = object.type;
   i64 off = 0;
   for (PathStep st : steps_of(u32(p.bits))) {
+    if (st.step == ir::Step::vbase) return 0;  // `resolve` rejects the path
     if (st.step == ir::Step::base && record && !record->bases.empty()) {
       const auto base = std::ranges::find(record->bases, st.index,
                                           [](const auto& b) { return std::to_underlying(b.layout.entity); });

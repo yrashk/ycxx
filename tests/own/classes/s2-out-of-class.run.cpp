@@ -1,3 +1,5 @@
+// CHECKS: a-withdraw-120 a-withdraw-31 a-get a-count p-get
+#include "../coverage-checks.h"
 // δ s2 (#86): member functions declared in the class and defined out of class with a qualified
 // name, implicit member access and calls in out-of-class definitions, a class with private
 // data and public functions ([class.mfct], [class.mfct.non.static], [class.access]).
@@ -34,16 +36,25 @@ bool Account::withdraw(long amount) {
 long Account::get() const { return balance; }
 int Account::count() const { return ops; }
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Account a;
   a.open(100);
   a.deposit(50);
-  if (!a.withdraw(120)) return 1;
-  if (a.withdraw(31)) return 2;
-  if (a.get() != 30) return 3;
-  if (a.count() != 2) return 4;
+  checks.fail_if("a-withdraw-120", (!a.withdraw(120)) ? true : false);
+  checks.fail_if("a-withdraw-31", (a.withdraw(31)) ? true : false);
+  checks.fail_if("a-get", (a.get() != 30) ? true : false);
+  checks.fail_if("a-count", (a.count() != 2) ? true : false);
   Account* p = &a;
   p->deposit(5);
-  if (p->get() != 35 || p->count() != 3) return 5;
+  checks.fail_if("p-get", (p->get() != 35 || p->count() != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

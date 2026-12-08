@@ -1,3 +1,5 @@
+// CHECKS: read-1 b-v read-20 a-v-10 l-v lp-v address a-v-3
+#include "../coverage-checks.h"
 // ζ c2 (#88): a template-id names a type wherever a type can appear: a variable, a parameter by
 // reference and by pointer, a pointer variable, a reference variable, and the return type (a
 // reference or a pointer) of ordinary functions ([temp.names], [temp.class], [dcl.ref],
@@ -14,25 +16,34 @@ void bump(Box<long>* p) { p->v += 1; }
 Box<int>& pick(Box<int>& a, Box<int>& b, bool first) { return first ? a : b; }
 Box<char>* address(Box<char>& c) { return &c; }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   Box<int> a{1};
   Box<int> b{2};
-  if (read(a) != 1) return 1;
+  checks.fail_if("read-1", (read(a) != 1) ? true : false);
   write(b, 20);
-  if (b.v != 20) return 2;
-  if (read(pick(a, b, false)) != 20) return 3;
+  checks.fail_if("b-v", (b.v != 20) ? true : false);
+  checks.fail_if("read-20", (read(pick(a, b, false)) != 20) ? true : false);
   pick(a, b, true).v = 10;
-  if (a.v != 10) return 4;
+  checks.fail_if("a-v-10", (a.v != 10) ? true : false);
   Box<long> l{100L};
   bump(&l);
-  if (l.v != 101L) return 5;
+  checks.fail_if("l-v", (l.v != 101L) ? true : false);
   Box<long>* lp = &l;
   bump(lp);
-  if (lp->v != 102L) return 6;
+  checks.fail_if("lp-v", (lp->v != 102L) ? true : false);
   Box<char> c{'m'};
-  if (address(c)->v != 'm') return 7;
+  checks.fail_if("address", (address(c)->v != 'm') ? true : false);
   Box<int>& r = a;
   r.v = 3;
-  if (a.v != 3) return 8;
+  checks.fail_if("a-v-3", (a.v != 3) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

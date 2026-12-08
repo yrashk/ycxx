@@ -1,3 +1,5 @@
+// CHECKS: capture later-make box-null
+#include "../../coverage-checks.h"
 // #157 [class.mem.general], [dcl.fct.def.default], [expr.const]: a member function body is a
 // complete-class context, so a constant evaluation after the class can call, from a body written
 // earlier in the class, a defaulted constructor or another member declared after that body. This is
@@ -51,8 +53,19 @@ static_assert(Box<int>::make().p == nullptr);
 
 Location capture() { return Location::current(); }
 
+using Coverage = ycxx_test::Checks<3>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("capture", (capture().line() != 0) ? true : false);
+  checks.fail_if("later-make", (Later::make().v != 4 || Later::twice() != 42) ? true : false);
+  const int final_status = Box<char>::make().p != nullptr ? 3 : 0;
+  checks.check("box-null", final_status == 0);
+  return final_status;
+}
+
 int main() {
-  if (capture().line() != 0) return 1;
-  if (Later::make().v != 4 || Later::twice() != 42) return 2;
-  return Box<char>::make().p != nullptr ? 3 : 0;
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

@@ -3,7 +3,9 @@ module ycxx.pipeline:policy_registry;
 
 import std;
 import ycxx.ast;
+import ycxx.diagnostics;
 import ycxx.sema;
+import :mangle;
 
 namespace ycxx::pipeline {
 
@@ -48,10 +50,17 @@ struct PolicyOrigin {
   ast::Loc at;
 };
 
+struct PolicyProblemNote {
+  std::string text;
+  std::optional<PolicyOrigin> origin{};
+};
+
 struct PolicyProblem {
   PolicyOrigin origin;
   std::string message;
-  std::optional<PolicyOrigin> previous{};
+  std::string code = "policy.invalid_declaration";
+  std::string help{};
+  std::vector<PolicyProblemNote> notes{};
 };
 
 // An internal-linkage declaration in a shared header can have the same entity handle in
@@ -69,6 +78,35 @@ struct EffectBound {
   std::vector<std::pair<QualType, ast::u64>> grades;
   bool operator==(const EffectBound&) const = default;
 };
+
+std::string effect_name(const sema::World& world, QualType tag) {
+  const auto entity = world.types.rec(tag).entity;
+  bool specialized = false;
+  std::string name;
+  for (auto scope = entity; scope != EntityId::none;) {
+    const auto* part = world.entities.find(scope);
+    if (!part) break;
+    const auto component = world.ins.names.spelling(part->name);
+    if (!component.empty()) {
+      const bool specialization = part->templ != EntityId::none;
+      specialized |= specialization;
+      const auto spelling = specialization ? std::format("{}<…>", component) : std::string(component);
+      name = name.empty() ? spelling : std::format("{}::{}", spelling, name);
+    }
+    scope = part->scope;
+  }
+  if (name.empty()) return world.types.spell(tag);
+  if (!specialized) return name;
+
+  const auto encoding = mangled_type(world.ins, tag, [&](EntityId id) {
+    const auto& part = world.entities.rec(id);
+    return ClassName{std::string(world.ins.names.spelling(part.name)), part.scope, part.templ, part.args,
+                     part.kind == sema::EntityKind::class_ || part.kind == sema::EntityKind::class_template};
+  }, ast::Compatibility::spec, world.target);
+  if (encoding)
+    if (auto decoded = diagnostics::demangle_cxx_type(*encoding)) return std::move(*decoded);
+  return name;
+}
 
 struct PolicyDeclarations {
   std::vector<std::tuple<QualType, Ownership, PolicyOrigin>> resources;
@@ -319,6 +357,80 @@ bool compatible(const sema::World& world, const OwnershipPolicy& policy, EntityI
            (world.types.is_void(result) || ownership_observation_value(world, result));
   if (!arg.rvalue_ref || ast::cv_of(resource) != ast::Cv::none) return false;
   return effect == OwnershipEffect::transfer ? result == resource : world.types.is_void(result);
+}
+
+std::string_view ownership_mode(Ownership mode) {
+  return mode == Ownership::linear ? "linear" : "affine";
+}
+
+std::string ownership_obligation(Ownership mode) {
+  return mode == Ownership::linear ? "a linear owner must be consumed or transfer its obligation before leaving scope"
+                                   : "an affine value may be dropped unused or consumed at most once";
+}
+
+std::string_view operation_contract(OwnershipEffect effect) {
+  switch (effect) {
+  case OwnershipEffect::issue: return "creates";
+  case OwnershipEffect::observe: return "observes";
+  case OwnershipEffect::verified_observe: return "verified_observes";
+  case OwnershipEffect::consume: return "consumes";
+  case OwnershipEffect::transfer: return "transfers";
+  case OwnershipEffect::unknown: return "unknown";
+  }
+  std::unreachable();
+}
+
+std::string_view operation_requirement(OwnershipEffect effect) {
+  switch (effect) {
+  case OwnershipEffect::issue: return "return an unqualified registered resource by value and take no arguments";
+  case OwnershipEffect::observe:
+  case OwnershipEffect::verified_observe:
+    return "take one registered resource by const, non-volatile lvalue reference and return void or a non-volatile arithmetic or enum value";
+  case OwnershipEffect::consume: return "take one unqualified registered resource by rvalue reference and return void";
+  case OwnershipEffect::transfer: return "take one unqualified registered resource by rvalue reference and return that resource type";
+  case OwnershipEffect::unknown: return "declare a recognized ownership operation";
+  }
+  std::unreachable();
+}
+
+std::string_view function_name(const sema::World& world, EntityId id) {
+  if (const auto* entity = world.entities.find(id)) return world.ins.names.spelling(entity->name);
+  return "<unknown declaration>";
+}
+
+std::string function_type(const sema::World& world, EntityId id) {
+  if (const auto* entity = world.entities.find(id)) return world.types.spell(entity->type);
+  return "<unknown type>";
+}
+
+std::string effect_allowance(const EffectBound& bound, QualType tag) {
+  if (!std::ranges::binary_search(bound.tags, tag)) return "allows no uses";
+  const auto grade = std::ranges::lower_bound(bound.grades, tag, {}, &std::pair<QualType, ast::u64>::first);
+  if (grade == bound.grades.end() || grade->first != tag) return "allows unlimited uses";
+  return std::format("allows at most {} {}", grade->second, grade->second == 1 ? "use" : "uses");
+}
+
+std::vector<PolicyProblemNote> effect_conflict_notes(const sema::World& world, const EffectBound& bound,
+                                                    const EffectBound& previous, PolicyOrigin earlier) {
+  std::string current_text = bound.trusted ? "this declaration trusts the bound" : "this declaration requires verification";
+  std::string earlier_text = previous.trusted ? "previous declaration trusts the bound" : "previous declaration requires verification";
+  std::vector<QualType> tags;
+  std::ranges::set_union(bound.tags, previous.tags, std::back_inserter(tags));
+  std::vector<std::tuple<std::string, std::string, std::string>> differences;
+  for (const auto tag : tags) {
+    auto here = effect_allowance(bound, tag);
+    auto there = effect_allowance(previous, tag);
+    if (here != there) differences.emplace_back(effect_name(world, tag), std::move(here), std::move(there));
+  }
+  if (!differences.empty()) {
+    std::ranges::sort(differences);
+    const auto& [tag, here, there] = differences.front();
+    current_text += std::format(" and {} for effect '{}'", here, tag);
+    earlier_text += std::format(" and {} for effect '{}'", there, tag);
+    if (const auto omitted = differences.size() - 1; omitted != 0)
+      current_text += std::format(" ({} other effect {} omitted)", omitted, omitted == 1 ? "difference" : "differences");
+  }
+  return {{std::move(current_text)}, {std::move(earlier_text), earlier}};
 }
 
 }  // namespace
@@ -611,15 +723,20 @@ PolicyRegistry compose_policy_registry(const sema::World& world,
   std::map<QualType, PolicyOrigin> move_transfers;
   std::map<PolicyOperation, std::pair<OwnershipEffect, PolicyOrigin>> operations;
   std::map<QualType, PolicyOrigin> variants;
-  auto report = [&](PolicyOrigin origin, std::string message, std::optional<PolicyOrigin> previous = {}) {
-    out.problems[origin.unit].push_back({origin, std::move(message), previous});
+  auto report = [&](PolicyProblem problem) {
+    out.problems[problem.origin.unit].push_back(std::move(problem));
   };
   for (const PolicyDeclarations& fragment : fragments) {
     for (const auto& problem : fragment.problems) out.problems[problem.origin.unit].push_back(problem);
     for (const auto& [type, mode, origin] : fragment.resources) {
       const auto [it, fresh] = resources.try_emplace(type, mode, origin);
-      if (!fresh && it->second.first != mode)
-        report(origin, std::format("conflicting ownership policies for '{}'", world.types.spell(type)), it->second.second);
+      if (!fresh && it->second.first != mode) {
+        const auto& [earlier, at] = it->second;
+        report({origin, std::format("conflicting ownership policies for '{}': declared {} and {}",
+                                    world.types.spell(type), ownership_mode(mode), ownership_mode(earlier)),
+                "policy.ownership_conflict", "activate only one ownership mode for this type across both declarations",
+                {{ownership_obligation(earlier), at}, {ownership_obligation(mode)}}});
+      }
     }
     for (const auto& [type, origin] : fragment.move_transfers) move_transfers.try_emplace(type, origin);
     for (const auto& [operation, effect, origin] : fragment.operations) {
@@ -627,7 +744,14 @@ PolicyRegistry compose_policy_registry(const sema::World& world,
       if (fresh || it->second.first == effect) continue;
       if (is_observation(it->second.first) && is_observation(effect)) {
         if (effect == OwnershipEffect::verified_observe) it->second = {effect, origin};
-      } else report(origin, "conflicting contracts for an ownership operation", it->second.second);
+      } else {
+        const auto& [earlier, at] = it->second;
+        report({origin, std::format("conflicting contracts for an ownership operation '{}': declared '{}' and '{}'",
+                                    function_name(world, operation.first), operation_contract(effect), operation_contract(earlier)),
+                "policy.operation_conflict", "choose the contract that describes this function and use it in both declarations",
+                {{std::format("'{}' requires the function to {}", operation_contract(earlier), operation_requirement(earlier)), at},
+                 {std::format("'{}' requires the function to {}", operation_contract(effect), operation_requirement(effect))}}});
+      }
     }
     for (const auto& [type, origin] : fragment.variants)
       variants.try_emplace(type, origin);
@@ -635,30 +759,55 @@ PolicyRegistry compose_policy_registry(const sema::World& world,
       const auto [it, fresh] = out.effects.try_emplace(operation, bound);
       if (fresh) out.effect_origins.emplace(operation, origin);
       else if (it->second != bound)
-        report(origin, "conflicting effect bounds for a function", out.effect_origins.at(operation));
+        report({origin, std::format("conflicting effect bounds for a function '{}'", function_name(world, operation.first)),
+                "policy.effect_bound_conflict", "make the allowed effects, use limits, and verification mode agree across declarations",
+                effect_conflict_notes(world, bound, it->second, out.effect_origins.at(operation))});
     }
   }
   for (const auto& [operation, origin] : out.effect_origins)
     if (!effect_signature(world, operation.first))
-      report(origin, "effect bound requires a non-variadic namespace function with scalar or reference parameters and result");
+      report({origin, std::format("effect bound requires a non-variadic namespace function with scalar or reference parameters "
+                                 "and a scalar, reference, or void result. '{}' has type '{}'",
+                                 function_name(world, operation.first), function_type(world, operation.first)),
+              "policy.effect_signature", "attach the effect bound to a function with this signature shape"});
   for (const auto& [type, spec] : resources) out.ownership.resources.emplace_back(type, spec.first);
   for (const auto& [type, origin] : move_transfers) {
     if (resources.contains(type)) out.ownership.move_transfers.push_back(type);
-    else report(origin, std::format("a move-transfer contract for '{}' requires an affine or linear resource declaration",
-                                    world.types.spell(type)));
+    else report({origin, std::format("a move-transfer contract for '{}' requires an affine or linear resource declaration",
+                                     world.types.spell(type)),
+                 "policy.move_resource", "activate an affine or linear declaration for this type alongside its move-transfer contract"});
   }
   for (const auto& [type, origin] : variants) {
     const auto [first, second] = *variant_alternatives(world, type);
     const auto first_mode = out.ownership.ownership(first);
     const auto second_mode = out.ownership.ownership(second);
-    if (const auto resource = resources.find(type); resource != resources.end())
-      report(origin, "a tracked variant cannot also have a direct ownership mode", resource->second.second);
-    else if (first_mode == Ownership::ordinary || second_mode == Ownership::ordinary ||
-             ast::cv_of(first) != ast::Cv::none || ast::cv_of(second) != ast::Cv::none)
-      report(origin, "a tracked variant requires two unqualified registered owners");
-    else if (!out.ownership.transfers_on_move(first) || !out.ownership.transfers_on_move(second))
-      report(origin, "a tracked variant requires move-transfer contracts for both alternatives");
-    else {
+    if (const auto resource = resources.find(type); resource != resources.end()) {
+      const auto& [mode, at] = resource->second;
+      report({origin, "a tracked variant cannot also have a direct ownership mode", "policy.variant_mode",
+              "keep ownership declarations on the alternatives when tracking the variant",
+              {{std::format("this declaration marks the whole variant as {}", ownership_mode(mode)), at},
+               {"a tracked variant follows the ownership obligation of its active alternative"}}});
+    } else if (first_mode == Ownership::ordinary || second_mode == Ownership::ordinary ||
+               ast::cv_of(first) != ast::Cv::none || ast::cv_of(second) != ast::Cv::none) {
+      std::vector<PolicyProblemNote> notes;
+      for (const auto& [alternative, mode] : {std::pair{first, first_mode}, std::pair{second, second_mode}}) {
+        if (ast::cv_of(alternative) != ast::Cv::none)
+          notes.push_back({std::format("alternative '{}' is cv-qualified", world.types.spell(alternative))});
+        else if (mode == Ownership::ordinary)
+          notes.push_back({std::format("alternative '{}' has no active ownership declaration", world.types.spell(alternative))});
+      }
+      report({origin, "a tracked variant requires two unqualified registered owners", "policy.variant_owners",
+              "use unqualified alternatives with active affine or linear declarations", std::move(notes)});
+    } else if (!out.ownership.transfers_on_move(first) || !out.ownership.transfers_on_move(second)) {
+      std::vector<PolicyProblemNote> notes;
+      for (const auto alternative : {first, second}) {
+        if (!out.ownership.transfers_on_move(alternative))
+          notes.push_back({std::format("alternative '{}' has no move-transfer contract", world.types.spell(alternative)),
+                           resources.at(alternative).second});
+      }
+      report({origin, "a tracked variant requires move-transfer contracts for both alternatives", "policy.variant_move",
+              "declare move transfer for each listed alternative if its move constructor transfers ownership", std::move(notes)});
+    } else {
       out.ownership.variants.push_back({type, first, second, first_mode, second_mode});
       out.ownership.variant_storage_types.emplace_back(first, second);
       out.ownership.variant_member_types.push_back(first);
@@ -671,7 +820,11 @@ PolicyRegistry compose_policy_registry(const sema::World& world,
   std::ranges::sort(out.ownership.variant_storage_types);
   for (const auto& [operation, spec] : operations) {
     if (!compatible(world, out.ownership, operation.first, spec.first))
-      report(spec.second, "ownership operation signature does not match its contract and registered resource");
+      report({spec.second, std::format("ownership operation signature does not match its contract and registered resource. '{}' has type '{}'",
+                                       function_name(world, operation.first), function_type(world, operation.first)),
+              "policy.operation_signature",
+              std::format("for '{}', declare a non-variadic noexcept namespace function that can {}",
+                          operation_contract(spec.first), operation_requirement(spec.first))});
     else out.ownership.operations.emplace_back(operation, spec.first);
   }
   return out;

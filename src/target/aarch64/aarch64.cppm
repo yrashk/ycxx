@@ -103,7 +103,9 @@ export std::expected<MachineCode, std::string> compile_function(const l2::Functi
 // then data, then undefined ones in order of first use (query-engine design §A5.3).
 //
 // A Mach-O object describes the frames of the functions marked `cleanup_free_unwind` and of those
-// with a single cleanup; any other landing pad is refused there (#1930). An AArch64 Linux object
+// with landing pads, cleanups' and handlers', one LSDA call-site row each; of the `FrameUnwind`
+// values it reads only `terminates`, which leaves the other calls without rows (#1930). An AArch64
+// Linux object
 // (`arch`) lists its initializers in `.init_array` and describes frames in `.eh_frame` by each
 // function's `FrameUnwind` (#1991), with its landing pads in an LSDA in `.gcc_except_table`.
 //
@@ -265,12 +267,18 @@ bool frame_record(const MachineCode& code) {
          code.frame_rows[1].state == FrameState::frame_pointer;
 }
 
+// Whether a Mach-O function has landing pads: the single hosted cleanup's, or local cleanups'
+// (#1930). Its FDE then points at an LSDA.
+bool macho_landing_pads(const MachineCode& code) {
+  return code.cleanup || std::ranges::any_of(code.calls, [](const CallSite& c) { return c.landing.has_value(); });
+}
+
 std::expected<EhFrameFields, std::string> append_eh_frame(obj::section& section, EhFrameCies& cies,
                                                           const MachineCode& code,
                                                           std::optional<std::uint32_t> personality) {
   if (!frame_record(code)) return std::unexpected("hosted unwind requires an Apple frame record");
 
-  const bool cleanup = code.cleanup.has_value();
+  const bool cleanup = macho_landing_pads(code);
   auto& cie = cleanup ? cies.cleanup : cies.ordinary;
   if (!cie) {
     auto appended = append_cie(section, cleanup, personality);
@@ -301,35 +309,134 @@ std::expected<EhFrameFields, std::string> append_eh_frame(obj::section& section,
   return fields;
 }
 
-std::expected<std::vector<std::uint8_t>, std::string> cleanup_lsda(const MachineCode& code) {
-  const auto [call, landing] = *code.cleanup;
+// DWARF pointer encodings (LSB §10.5.1.1).
+constexpr std::uint8_t pcrel_sdata4 = 0x1b, indirect_pcrel_sdata4 = 0x9b;
+
+// A Mach-O function's LSDA and where its type entries are, by offset in it: each names a class's
+// `type_info`, or `_ZTIi` (none) for a hosted catch (int).
+struct MachoLsda {
+  std::vector<std::uint8_t> bytes;
+  std::vector<std::pair<std::uint32_t, std::optional<ir::EntityId>>> types;
+};
+
+// A Mach-O function's LSDA (Itanium C++ ABI §2.5, the `__gcc_except_tab` format the personality
+// reads): LPStart omitted (the function's start) and ULEB128 call-site rows in order. Each call
+// with a landing pad, a BL or a BLR, has a row of its own (#1930): action zero for a cleanup, else
+// its handler chain's first action record, as in `chained_lsda`, or the hosted handler's one.
+// Unless the frame terminates an exception, the gaps between them have rows with no landing pad,
+// so an exception from any other call leaves the frame; in a terminating frame they have none, so
+// the personality calls std::terminate ([except.spec]/5). A type table follows the action records:
+// filter k's entry is the 4-byte word 4k bytes before the end, the GOT-relative address of its
+// `type_info` (DW_EH_PE_indirect | pcrel | sdata4, ARM64_RELOC_POINTER_TO_GOT), or zero for
+// catch (...). One cleanup encodes as the single hosted cleanup's table did (#663).
+std::expected<MachoLsda, std::string> macho_lsda(const CompiledFunction& f) {
+  const MachineCode& code = f.code;
   const auto size = code.bytes.size();
-  if (size < 4 || call > size - 4 || call % 4 || landing % 4 || landing == 0 || landing >= size || landing == call ||
-      (obj::macho::load32(code.bytes, call) & 0xfc000000) != 0x94000000 ||
-      !std::ranges::any_of(code.relocs, [&](const obj::reloc& r) {
-        return r.kind == obj::reloc_kind::branch26 && r.offset == call;
-      }))
-    return std::unexpected("a hosted cleanup needs a relocated direct call and a distinct landing pad");
+  std::vector<std::uint8_t> actions;
+  std::vector<std::size_t> chain_at;  // each chain's first record, in `actions`
+  for (const auto& chain : code.handler_chains) {
+    if (chain.empty()) return std::unexpected("an empty handler chain");
+    chain_at.push_back(actions.size());
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+      if (chain[i] < 0 || std::size_t(chain[i]) > code.type_table.size())
+        return std::unexpected("a handler filter names no type table entry");
+      for (std::int64_t value = chain[i];;) {  // SLEB128
+        const auto part = static_cast<std::uint8_t>(value & 0x7f);
+        value >>= 7;
+        const bool done = (value == 0 && !(part & 0x40)) || (value == -1 && (part & 0x40));
+        actions.push_back(part | (done ? 0 : 0x80));
+        if (done) break;
+      }
+      actions.push_back(i + 1 < chain.size() ? 1 : 0);  // the next record starts after this byte
+    }
+  }
+  struct Pad {
+    std::uint32_t call, landing, action;
+  };
+  std::vector<Pad> pads;
+  if (code.cleanup) {
+    const auto [call, landing] = *code.cleanup;
+    if (size < 4 || call > size - 4 || call % 4 || (obj::macho::load32(code.bytes, call) & 0xfc000000) != 0x94000000 ||
+        !std::ranges::any_of(code.relocs, [&](const obj::reloc& r) {
+          return r.kind == obj::reloc_kind::branch26 && r.offset == call;
+        }))
+      return std::unexpected("a hosted cleanup needs a relocated direct call and a distinct landing pad");
+    pads.push_back({call, landing, 0});
+  }
+  std::size_t hosted_handlers = 0;
+  for (const CallSite& c : code.calls) {
+    if (!c.landing || (code.cleanup && c.call == code.cleanup->call)) continue;
+    const auto word = c.call + 4 <= size ? obj::macho::load32(code.bytes, c.call) : 0;
+    if (c.call % 4 || c.call + 4 > size || ((word & 0xfc000000) != 0x94000000 && (word & 0xfffffc1f) != 0xd63f0000))
+      return std::unexpected("a call site is not a BL or BLR in the function");
+    if (c.chain > chain_at.size() || (c.handler && !c.chain && !chain_at.empty()))
+      return std::unexpected("a call site names no handler chain");
+    hosted_handlers += c.handler && !c.chain;
+    pads.push_back({c.call, *c.landing, c.chain ? static_cast<std::uint32_t>(chain_at[c.chain - 1] + 1) : c.handler ? 1u : 0u});
+  }
+  // A hosted int handler protects one call; the catch (...) clauses of try blocks share the one
+  // action and its null type entry (#2184).
+  if (f.catch_int && hosted_handlers != 1) return std::unexpected("a hosted int handler protects one call");
+  if (hosted_handlers) actions = {1, 0};  // filter 1, no next
+  std::ranges::sort(pads, {}, &Pad::call);
+  for (std::size_t i = 0; i < pads.size(); ++i) {
+    const auto [call, landing, action] = pads[i];
+    if (landing % 4 || landing == 0 || landing >= size || landing == call)
+      return std::unexpected("a landing pad is outside the function or on its own call");
+    if (i && pads[i - 1].call == call) return std::unexpected("a call has two landing pads");
+  }
 
   obj::macho::byte_writer sites;
-  auto row = [&](std::size_t begin, std::size_t end, std::uint32_t pad) {
+  auto row = [&](std::size_t begin, std::size_t end, std::uint32_t pad, std::uint32_t action) {
     if (begin == end) return;
     sites.uleb(begin);
     sites.uleb(end - begin);
     sites.uleb(pad);
-    sites.uleb(0);  // action zero with a landing pad is a cleanup
+    sites.uleb(action);  // action zero with a landing pad is a cleanup
   };
-  row(0, call, 0);
-  row(call, call + 4, landing);
-  row(call + 4, size, 0);
+  const bool through = f.unwind != FrameUnwind::terminates;
+  std::size_t covered = 0;
+  for (const auto [call, landing, action] : pads) {
+    if (through) row(covered, call, 0, 0);
+    row(call, call + 4, landing, action);
+    covered = call + 4;
+  }
+  if (through) row(covered, size, 0, 0);
 
+  MachoLsda out;
   obj::macho::byte_writer table;
   table.u8(0xff);  // omit LPStart, use the FDE's initial PC
-  table.u8(0xff);  // omit the type table
-  table.u8(0x01);  // call-site fields use ULEB128
-  table.uleb(sites.size());
-  table.raw(sites.bytes);
-  return std::move(table.bytes);
+  if (actions.empty()) {
+    table.u8(0xff);  // omit the type table
+    table.u8(0x01);  // call-site fields use ULEB128
+    table.uleb(sites.size());
+    table.raw(sites.bytes);
+    out.bytes = std::move(table.bytes);
+    return out;
+  }
+  const std::size_t entries = hosted_handlers ? 1 : code.type_table.size();
+  obj::macho::byte_writer tables;
+  tables.u8(0x01);
+  tables.uleb(sites.size());
+  tables.raw(sites.bytes);
+  tables.raw(actions);
+  for (std::size_t k = 0; k < entries; ++k) tables.u32(0);  // relocated by `assemble`
+  const bool cells = hosted_handlers ? f.catch_int
+                                     : std::ranges::any_of(code.type_table, [](ir::EntityId e) { return e != ir::EntityId::none; });
+  table.u8(cells ? indirect_pcrel_sdata4 : pcrel_sdata4);
+  table.uleb(tables.size());  // from after this field to the end of the type table
+  table.raw(tables.bytes);
+  out.bytes = std::move(table.bytes);
+  const auto end = static_cast<std::uint32_t>(out.bytes.size());
+  for (std::size_t k = 1; k <= entries; ++k) {
+    const auto at = end - static_cast<std::uint32_t>(4 * k);
+    if (hosted_handlers) {
+      if (f.catch_int) out.types.emplace_back(at, std::nullopt);
+    } else if (code.type_table[k - 1] != ir::EntityId::none) {
+      out.types.emplace_back(at, code.type_table[k - 1]);
+    }
+  }
+  return out;
 }
 
 // AArch64 ELF unwind tables (#1991), in the LSB's `.eh_frame` format with DWARF §6.4 CFI and the
@@ -338,8 +445,6 @@ std::expected<std::vector<std::uint8_t>, std::string> cleanup_lsda(const Machine
 // personality, which is indirect (DW_EH_PE_indirect) through an 8-byte cell in this object's
 // `.data.rel.ro` holding `__gxx_personality_v0`'s address (R_AARCH64_ABS64), as on x86-64 Linux.
 // A catch (int) type entry reaches `_ZTIi` through a cell of its own the same way.
-constexpr std::uint8_t pcrel_sdata4 = 0x1b, indirect_pcrel_sdata4 = 0x9b;
-
 struct ElfCies {
   std::optional<std::uint32_t> ordinary, handler;
 };
@@ -541,14 +646,6 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
                                                   std::span<const DataDef> data, std::span<const Symbol> symbols,
                                                   obj::target arch) {
   const bool elf = obj::is_elf(arch);
-  // Mach-O's tables describe one cleanup's call site; the selector also lowers handlers and the
-  // landing pads of local cleanups, which only the ELF tables describe yet (#648, #1930).
-  if (!elf)
-    for (const CompiledFunction& f : functions)
-      for (const CallSite& c : f.code.calls)
-        if (c.landing && (!f.code.cleanup || f.code.cleanup->call != c.call))
-          return std::unexpected(CodegenError{f.entity, "landing pads other than a single cleanup's are not supported "
-                                                        "on arm64 Darwin yet (#1930)"});
   std::vector<ir::EntityId> definitions;
   for (const CompiledFunction& f : functions) definitions.push_back(f.entity);
   for (const DataDef& d : data) definitions.push_back(d.entity);
@@ -583,7 +680,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
     sections[k] = o.add_section(s);
   }
   const bool has_cleanup = std::ranges::any_of(functions, [](const CompiledFunction& f) {
-    return f.code.cleanup.has_value();
+    return macho_landing_pads(f.code);
   });
   std::optional<std::uint32_t> frames, tables;
   if (!elf && (has_cleanup || std::ranges::any_of(functions, &CompiledFunction::cleanup_free_unwind))) {
@@ -748,7 +845,7 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
           }
         unwind.relocate(obj::reloc_kind::prel32, anchor, 0, *fields->lsda);
       }
-    } else if (!elf && frames && (f.cleanup_free_unwind || f.code.cleanup)) {
+    } else if (!elf && frames && (f.cleanup_free_unwind || macho_landing_pads(f.code))) {
       auto& unwind = o.sections[*frames];
       auto fields = append_eh_frame(unwind, cies, f.code, personality);
       if (!fields) return std::unexpected(CodegenError{f.entity, fields.error()});
@@ -758,15 +855,20 @@ std::expected<obj::object, CodegenError> assemble(std::string name, std::span<co
                                                   : fn_symbol;
       unwind.relocate(obj::reloc_kind::abs64, code, -static_cast<std::int64_t>(fields->pc), fields->pc, frame_base);
       if (fields->lsda && tables) {
-        auto table = cleanup_lsda(f.code);
+        auto table = macho_lsda(f);
         if (!table) return std::unexpected(CodegenError{f.entity, table.error()});
         auto& section = o.sections[*tables];
         section.align(2);
         const auto offset = section.size();
-        if (!std::in_range<std::int32_t>(offset + table->size()))
+        if (!std::in_range<std::int32_t>(offset + table->bytes.size()))
           return std::unexpected(CodegenError{f.entity, "the exception tables exceed the Mach-O object offset limit"});
         const auto anchor = o.define(std::format("ltmp_lsda_{}", offset), obj::binding::local, *tables);
-        section.emit(*table);
+        section.emit(table->bytes);
+        // Each type entry reaches its `type_info` through the GOT, as the CIE's personality does.
+        for (const auto& [at, type_info] : table->types) {
+          const auto target = type_info ? symbol(*type_info) : o.reference("__ZTIi");
+          o.sections[*tables].relocate(obj::reloc_kind::got_rel32, target, 0, static_cast<std::uint32_t>(offset + at));
+        }
         unwind.relocate(obj::reloc_kind::abs64, anchor, -static_cast<std::int64_t>(*fields->lsda), *fields->lsda, frame_base);
       }
     }

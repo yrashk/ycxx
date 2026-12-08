@@ -180,6 +180,18 @@ endfunction()
 _ycxxc_stage_wasi_runtime("wasm32-wasip1" "${YCXXC_WASM32_WASIP1_RUNTIME_DIR}")
 _ycxxc_stage_wasi_runtime("wasm64-wasip1" "${YCXXC_WASM64_WASIP1_RUNTIME_DIR}")
 
+set(YCXXC_OPENMP_BUILD_ARCHIVE "")
+set(YCXXC_OPENMP_INSTALL_ARCHIVE "")
+if(TARGET ycxx_openmp_runtime)
+  include(GNUInstallDirs)
+  get_target_property(_openmp_dir ycxx_openmp_runtime BINARY_DIR)
+  set(YCXXC_OPENMP_BUILD_ARCHIVE "${_openmp_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx-openmp${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  file(RELATIVE_PATH _openmp_data "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}")
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_DATADIR}" OR IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+    set(_openmp_data "${CMAKE_INSTALL_FULL_DATADIR}")
+  endif()
+  set(YCXXC_OPENMP_INSTALL_ARCHIVE "${_openmp_data}/ycxx/target/x86_64-unknown-linux-gnu/lib/libycxx-openmp.a")
+endif()
 configure_file(runtime.cppm.in ${CMAKE_CURRENT_BINARY_DIR}/runtime.cppm @ONLY)
 
 add_library(ycxxc_pipeline ${YCXXC_COMPONENT_TYPE})
@@ -188,6 +200,7 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   FILES
   ${CMAKE_CURRENT_BINARY_DIR}/runtime.cppm
   lines.cppm
+  diagnostic.cppm
   module_discovery.cppm
   mangle.cppm
   back.cppm

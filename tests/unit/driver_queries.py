@@ -1,4 +1,5 @@
 """Check target and resource queries outside any project (#970)."""
+import json
 import os
 from pathlib import Path
 import platform
@@ -65,6 +66,12 @@ def main():
         assert query('--target', 'wasm64-unknown-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
         assert directories['wasm32-wasip1'] == directories[LINUX], directories
         assert directories['wasm64-wasip1'] == directories[LINUX], directories
+        malformed = subprocess.run([ycxx, 'cxx', '--trace-engine=json', DUMP_MACHINE, '--target=invalid'],
+                                   cwd=scope, env=env, capture_output=True, text=True, timeout=30)
+        assert malformed.returncode == 1 and not malformed.stdout, malformed
+        report = json.loads(malformed.stderr)
+        assert report['exit_status'] == 1 and "unsupported target 'invalid'\nhelp:" in report['diagnostics'], report
+        assert DARWIN in report['diagnostics'] and LINUX in report['diagnostics'], report
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()

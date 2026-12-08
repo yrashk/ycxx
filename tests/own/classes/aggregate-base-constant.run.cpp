@@ -1,3 +1,5 @@
+// CHECKS: plain check-0 check-0-2 check-0-3
+#include "../coverage-checks.h"
 // [dcl.init.aggr]/2: a constant of an aggregate class with bases holds the direct bases in
 // declaration order, then the members. Static storage receives each at its own offset. The
 // empty-base form is a niebloid: an inline constexpr function object deriving from its callable.
@@ -42,10 +44,19 @@ int check(const Both& x, int first) {
   return 0;
 }
 
-int main() {
-  if (plain(1) != 2 || derived(2) != 3 || algo(3) != 4) return 1;
-  if (check(both, 1) != 0) return 2;
-  if (check(local_both, 7) != 0) return 3;
-  if (check(mutable_both, 13) != 0) return 4;
+using Coverage = ycxx_test::Checks<4>;
+
+static int exercise(Coverage& checks) {
+  checks.fail_if("plain", (plain(1) != 2 || derived(2) != 3 || algo(3) != 4) ? true : false);
+  checks.fail_if("check-0", (check(both, 1) != 0) ? true : false);
+  checks.fail_if("check-0-2", (check(local_both, 7) != 0) ? true : false);
+  checks.fail_if("check-0-3", (check(mutable_both, 13) != 0) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

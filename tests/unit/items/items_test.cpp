@@ -421,9 +421,8 @@ void query() {
 
 }  // namespace
 
-// Local classes (#117, docs/design/local-classes.md): a class-specifier in a block is an item of
-// its own, owned by the function or declaration whose tokens hold it; elaborated-type-specifiers
-// and other class-keys in a block are not.
+// Local classes (#117, docs/design/local-classes.md): each local class-specifier, including an
+// anonymous union definition, has an item owned by the function or declaration that contains it.
 void local_classes() {
   auto s = split("int f() {\n"
                  "  struct A { int x; ~A() { struct In { int y; }; } };\n"
@@ -437,7 +436,7 @@ void local_classes() {
                  "struct K { static constexpr auto v = [] { struct In { int q; } r{}; return r; }(); };\n");
   check(s.size() == 2, "two top-level items");
   const Item& f = s.top(0);
-  check(f.kind == ItemKind::function && f.members.size() == 3, "f owns its three local class-specifiers");
+  check(f.kind == ItemKind::function && f.members.size() == 4, "f owns its four local class-specifiers");
   const Item& a = s[f.members[0]];
   check(a.kind == ItemKind::class_def && a.local_owner == s.items.top[0] && a.parent == s.items.top[0] &&
             names(a) == v({"A"}) && tokens(s, a.begin, a.end) == "struct A { int x ; ~ A ( ) { struct In { int y ; } ; } }",
@@ -451,6 +450,13 @@ void local_classes() {
   const Item& unnamed = s[f.members[2]];
   check(unnamed.local_owner == s.items.top[0] && names(unnamed).empty() && tokens(s, unnamed.begin, unnamed.end) == "struct { int e ; }",
         "an unnamed local class");
+  if (f.members.size() == 4) {
+    const Item& local_union = s[f.members[3]];
+    check(local_union.kind == ItemKind::class_def && local_union.anonymous_union_variable &&
+              local_union.local_owner == s.items.top[0] && local_union.parent == s.items.top[0] &&
+              tokens(s, local_union.begin, local_union.end) == "union { int i ; float g ; }",
+          "a block-scope anonymous union has its own type item");
+  }
   const Item& k = s.top(1);
   check(k.kind == ItemKind::class_def && k.members.size() == 1, "K has its member");
   const Item& member = s[k.members[0]];

@@ -68,6 +68,9 @@ void includes() {
   auto miss = run(s, h, "dir/main.cpp");
   check(kinds(miss) == std::vector{lex::LexDiag::include_not_found}, "a missing header");
   check(miss.diags[0].offset == 16 && text(miss.region) == "int x ;", "is located at its name and stops phase 4");
+  check(pp::message(s, s.files.id("dir/main.cpp"), "dir/main.cpp", miss.diags[0]).text ==
+            "no readable header was found in the include search path: \"missing.h\"",
+        "a missing include reports its written name");
 
   // [cpp.include]/4: the macro-replaced forms.
   h.files["dir/main.cpp"] = "#define Q \"a.h\"\n#define A <b.h>\n#include Q\n#include A\n";

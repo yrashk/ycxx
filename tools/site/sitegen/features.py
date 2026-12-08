@@ -5,7 +5,9 @@ in the README and the tracking issue.
 """
 
 import json
+from collections import Counter
 from html import escape
+from urllib.parse import quote
 
 from .layout import Page, REPO_URL
 from .md import inline
@@ -49,13 +51,13 @@ def map_data(fm):
             for f in fm['features']}
 
 
-def map_figure(fm):
-    data = json.dumps(map_data(fm), separators=(',', ':')).replace('</', '<\\/')
+def map_figure(fm, *, data=None, label='C++26 feature map', destination='feature'):
+    data = json.dumps(map_data(fm) if data is None else data, separators=(',', ':')).replace('</', '<\\/')
     state = fm['inventory']['state']
     return ('<figure class="tm-fig"><figcaption class="tm-cap">'
-            '<span>Hover or focus a tile for details. Select it to open the feature.</span>'
+            f'<span>Hover or focus a tile for details. Select it to open the {escape(destination)}.</span>'
             '<span class="tm-scroll">Scroll sideways to see the whole map.</span></figcaption>'
-            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable C++26 feature map" data-state="{state}">'
+            f'<div class="tm" tabindex="0" role="region" aria-label="Scrollable {escape(label)}" data-state="{state}">'
             f'{fm["site_map"]}<script type="application/json">{data}</script></div></figure>')
 
 
@@ -96,6 +98,10 @@ def index(fm, root):
     std_chips = ''.join(f'<button type="button" class="chip" data-f="std" data-v="{s}" aria-pressed="false">{s[3:]}</button>' for s in STANDARDS)
     group_opts = ''.join(f'<option value="{k}">{escape(v)} ({gcount.get(k, 0)})</option>' for k, v in groups.items())
     n = len(fm['features'])
+    jobs = inventory.get('distinct_driver_tests', inventory['distinct_tests'])
+    job_count = f' from {jobs} driver tests' if jobs != inventory['distinct_tests'] else ''
+    named = inventory.get('unattributed_named_checks', 0)
+    attribution = f' · {named} named checks without feature attribution' if named else ''
     return f'''<div class="label">Features</div>
 <h1>Every C++ language feature, and how far ycxx has come</h1>
 <p class="lede">{n} features of the pinned C++26 draft at the grain a user names them, ranked older and more used
@@ -103,7 +109,8 @@ first, with their status on <code>main</code>: {counts["done"]} done, {counts["p
 The impact-weighted map score is {cov["weighted"]:.1%}, with a range of {cov["low"]:.1%} to
 {cov["high"]:.1%} depending on the unmeasured partial features.</p>
 <p class="note">{data_state} for <code>{escape(fm["host"])}</code> at <code>{escape(inventory["commit"][:12])}</code> ·
-{inventory["distinct_tests"]} distinct tests · {inventory["draft_skipped"]} draft examples skipped in extraction.</p>
+<a href="{root}features/cases/">{inventory["distinct_tests"]} distinct cases</a>{job_count}{attribution} ·
+{inventory["draft_skipped"]} draft examples skipped in extraction.</p>
 {map_figure(fm)}
 <div class="fb" id="fb">
   <aside class="fb-filters">
@@ -138,11 +145,75 @@ def index_md(fm):
              f'Every C++ language feature of the pinned C++26 draft ({fm["draft"][:12]}), ranked older and more used first, '
              'with its status on main. Status: done, partial (the common case works) or missing. '
              f'Impact-weighted coverage: {fm["coverage"]["weighted"]:.0%}. Raw data: https://ycxx.org/data/features.json', '',
+             '[Every coverage case](https://ycxx.org/features/cases/)', '',
              '| Rank | Feature | Status | Since | Uses | Clauses | Issues |', '|---:|---|---|---|---:|---|---|']
     for f in fm['features']:
         lines.append(f'| {f["rank"]} | [{f["name"].replace("|", "\\|")}](https://ycxx.org/features/{f["id"]}/index.md) | {f["status"]} | {f["std"]} | '
                      f'{fmt_uses(f)} | {", ".join(f["clauses"])} | {" ".join(f"#{n}" for n in f["issues"])} |')
     return '\n'.join(lines) + '\n'
+
+
+def cases_page(fm):
+    """Render every counted case, including those without a feature assignment."""
+    root = '../../'
+    inventory = fm['inventory']
+    revision = inventory['commit']
+    state = 'Verified results' if inventory['state'] == 'measured' else 'Checked-in expectations'
+    labels = {feature['id']: plain(feature['name']) for feature in fm['features']}
+    programs = {}
+    counts = Counter()
+    for row in fm['case_results']:
+        path, _, check = row['id'].partition('#')
+        verdict = row['outcome'] or row['expected']
+        counts[verdict] += 1
+        programs.setdefault(path, []).append((check, verdict, row))
+    groups = []
+    md = ['# Feature coverage cases', '', f'{state} for {fm["host"]} at `{revision}`.', '']
+    for path, program in programs.items():
+        url = f'{REPO_URL}/blob/{revision}/tests/{quote(path)}'
+        md.extend([f'## [{path}]({url})', ''])
+        items = []
+        for check, verdict, row in program:
+            name = check.replace('-', ' ') if check else 'Program result'
+            attribution = ', '.join(labels[key] for key in row['features'])
+            links = ', '.join(f'<a href="{root}features/{escape(key)}/">{escape(labels[key])}</a>'
+                              for key in row['features'])
+            md.append(f'- **{verdict}** {name}' + (f' · {attribution}' if attribution else ''))
+            checks = row.get('checks', {})
+            children = ''
+            if checks:
+                md.extend(f'  - {key} · {result or "Not measured"}' for key, result in checks.items())
+                names = ' '.join(checks)
+                children = ('<details class="case-extra"><summary>Checks within this result</summary><ul class="plain">'
+                            + ''.join(f'<li>{escape(key.replace("-", " "))} · {escape(result or "Not measured")}</li>'
+                                      for key, result in checks.items()) + '</ul></details>')
+            else:
+                names = ''
+            items.append(f'<li data-case-result="{escape(verdict)}" data-case-search="{escape(f"{check} {name} {attribution} {names}")}">'
+                         f'<span class="case-verdict case-{escape(verdict.lower())}">{escape(verdict)}</span>'
+                         f'<span>{escape(name)}{children}</span><span class="muted">{links}</span></li>')
+        md.append('')
+        groups.append(f'<details class="case-program" data-case-path="{escape(path)}">'
+                      f'<summary><a href="{escape(url)}">{escape(path)}</a> '
+                      f'<span class="muted">· {len(program)} {"case" if len(program) == 1 else "cases"}</span></summary>'
+                      f'<ul class="plain case-results">{"".join(items)}</ul></details>')
+    options = ''.join(f'<option value="{escape(verdict)}">{escape(verdict)} ({count:,})</option>'
+                      for verdict, count in sorted(counts.items()))
+    total = sum(counts.values())
+    body = f'''<div class="label"><a href="{root}features/">Features</a></div>
+<h1>Coverage cases</h1>
+<p class="lede">{total:,} cases from {inventory["distinct_driver_tests"]:,} driver tests.</p>
+<p class="note">{state} for <code>{escape(fm["host"])}</code> at <code>{escape(revision[:12])}</code> ·
+<a href="{root}data/features.json">JSON results</a> · <a href="{root}draft/">Draft examples and extraction skips</a></p>
+<div class="case-filters" hidden>
+  <label>Search cases<input type="search" id="case-query" placeholder="File, check or feature"></label>
+  <label>Result<select id="case-verdict"><option value="">All results</option>{options}</select></label>
+</div>
+<p class="note" id="case-match-count" aria-live="polite" hidden></p>
+<div id="coverage-case-list">{"".join(groups)}</div>'''
+    return Page(path='features/cases/', title='Coverage cases', description='Every counted C++26 coverage case and its result.',
+                nav='features', body=body, markdown='\n'.join(md), js=['coverage-cases.js'],
+                llms_section='Features', optional=True)
 
 
 def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
@@ -156,21 +227,43 @@ def feature_page(f, fm, groups, issues, root, toml_lines, prev_, next_):
     iss = ''.join(f'<li>{issue_link(n, issues)}</li>' for n in f['issues']) or '<li class="muted">none</li>'
     ok, total = f['examples']
     ex = f'{ok} of {total} pass' if total else 'none in the clauses only this feature cites'
-    if not measured:
+    if fm['inventory']['state'] != 'measured':
         ex = 'measurement unavailable'
     cases = f['coverage_tests']
-    case_summary = f'{sum(t["expected"] == "PASS" for t in cases)} of {len(cases)} pass'
-    case_links = [(f'{REPO_URL}/blob/main/tests/{t["id"]}', t['id'].rsplit('/', 1)[-1],
-                   'pass' if t['expected'] == 'PASS' else 'expected failure') for t in cases]
-    case_items = ''.join(f'<li><a href="{escape(url)}">{escape(name)}</a> · {result}</li>'
-                         for url, name, result in case_links)
+    observed = fm['inventory']['state'] == 'measured'
+    passing = sum(t.get('outcome', t['expected']) == 'PASS' for t in cases)
+    case_summary = f'{passing} of {len(cases)} ' + ('pass' if observed else 'expected to pass')
+    case_links, programs = [], {}
+    for case in cases:
+        path, _, check = case['id'].partition('#')
+        name = path.rsplit('/', 1)[-1]
+        if check:
+            name = f'{check.replace("-", " ")} ({name})'
+        verdict = case.get('outcome', case['expected'])
+        result = ('pass' if observed else 'expected pass') if verdict == 'PASS' else 'expected failure'
+        url = f'{REPO_URL}/blob/main/tests/{path}'
+        case_links.append((url, name, result))
+        programs.setdefault(path, []).append((url, check, result, verdict))
+    case_items = []
+    for path, checks in programs.items():
+        url = checks[0][0]
+        source = f'<a href="{escape(url)}">{escape(path.rsplit("/", 1)[-1])}</a>'
+        if not checks[0][1]:
+            case_items.append(f'<li>{source} · {checks[0][2]}</li>')
+            continue
+        passed = sum(verdict == 'PASS' for _, _, _, verdict in checks)
+        summary = f'{passed} of {len(checks)} ' + ('pass' if observed else 'expected to pass')
+        items = ''.join(f'<li>{escape(check.replace("-", " "))} · {result}</li>'
+                        for _, check, result, _ in checks)
+        case_items.append(f'<li><details><summary>{source} · {summary}</summary>'
+                          f'<ul class="plain">{items}</ul></details></li>')
     case_facts = (f'<div><dt>Conformance cases</dt><dd><details><summary>{case_summary}</summary>'
-                  f'<ul class="plain">{case_items}</ul></details></dd></div>') if cases else ''
+                  f'<ul class="plain">{"".join(case_items)}</ul></details></dd></div>') if cases else ''
     uses = (f'{f["uses"]:,} matches in {f["projects"]} of {len(fm["corpus"])} projects' if f['uses'] is not None
             else ('every program uses it' if f['core'] else 'not measured (no reliable detector)'))
     line = toml_lines.get(f['id'])
     edit = f'{REPO_URL}/blob/main/tools/feature-map/features.toml' + (f'#L{line}' if line else '')
-    probe = (f'<figure class="code"><figcaption>Probe: a whole program that returns 0 when the feature works. '
+    probe = (f'<figure class="code"><figcaption>Smoke probe for the feature. '
              f'CI compiles and runs it with ycxx on every push.</figcaption><pre><code>{cpp(f["probe"].strip())}</code></pre></figure>'
              if f['probe'] else '<p class="note">No probe program yet.</p>')
     pn = ''.join([
@@ -218,7 +311,8 @@ def pages(fm, issues, toml_text, root_index='../'):
         if line.startswith("id = '") or line.startswith('id = "'):
             toml_lines[line.split("'")[1] if "'" in line else line.split('"')[1]] = i
     out = [Page(path='features/', title='Features', description='Every C++26 language feature, ranked, with its status in ycxx.',
-                nav='features', body=index(fm, root_index), markdown=index_md(fm), js=['map.js', 'features.js'])]
+                nav='features', body=index(fm, root_index), markdown=index_md(fm), js=['map.js', 'features.js']),
+           cases_page(fm)]
     feats = fm['features']
     for i, f in enumerate(feats):
         out.append(feature_page(f, fm, groups, issues, '../../', toml_lines,

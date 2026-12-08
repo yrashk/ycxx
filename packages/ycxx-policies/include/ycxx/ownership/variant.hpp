@@ -36,17 +36,28 @@ class variant {
 
   void require_active([[maybe_unused]] active expected) const noexcept {
 #if YCXX_POLICIES_RUNTIME_CHECKS
-    if (active_ != expected) detail::ownership_violation();
+    if (active_ == active::empty) detail::ownership_violation(detail::guard_violation::empty_variant);
+    if (active_ != expected)
+      detail::ownership_violation(detail::guard_violation::inactive_variant,
+                                  expected == active::second_selected, active_ == active::second_selected);
 #endif
   }
 
  public:
   variant(first_t side, First&& value) noexcept : active_(active::first_selected), storage_(side, static_cast<First&&>(value)) {
-    static_assert(noexcept(First(static_cast<First&&>(value))));
+    constexpr bool nonthrowing_destruction = noexcept(value.~First());
+    static_assert(nonthrowing_destruction,
+                  "the first alternative of a YCXX Policies variant has a destructor that may throw");
+    static_assert(!nonthrowing_destruction || noexcept(First(static_cast<First&&>(value))),
+                  "constructing the first alternative of a YCXX Policies variant from an rvalue may throw");
   }
 
   variant(second_t side, Second&& value) noexcept : active_(active::second_selected), storage_(side, static_cast<Second&&>(value)) {
-    static_assert(noexcept(Second(static_cast<Second&&>(value))));
+    constexpr bool nonthrowing_destruction = noexcept(value.~Second());
+    static_assert(nonthrowing_destruction,
+                  "the second alternative of a YCXX Policies variant has a destructor that may throw");
+    static_assert(!nonthrowing_destruction || noexcept(Second(static_cast<Second&&>(value))),
+                  "constructing the second alternative of a YCXX Policies variant from an rvalue may throw");
   }
 
   variant(const variant&) = delete;

@@ -17,7 +17,7 @@
 site/ holds what is served as it is (styles, scripts, fonts) and the hand-written page sources
 (site/pages/); everything else is generated from the repository: the README's sections, the
 guides (tools/site/guides.toml), the feature map (tools/feature-map/feature-map json), the draft
-examples, docs/compatibility.toml. Every page is written twice, as index.html and as index.md for
+examples, OpenMP coverage, and docs/compatibility.toml. Every page is written twice, as index.html and as index.md for
 agents, and /llms.txt lists the Markdown pages and the raw data under /data/.
 .github/workflows/pages.yml runs it and deploys build/site to GitHub Pages.
 """
@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
-from sitegen import features, issues, layout, pages, playground, proposals  # noqa: E402
+from sitegen import features, issues, layout, openmp, pages, playground, proposals  # noqa: E402
 from sitegen.md import Linker, Renderer  # noqa: E402
 
 HOST = 'darwin-arm64'   # the target measured by main CI's feature-map job
@@ -61,11 +61,17 @@ def fetch_artifacts(repo, out, names, preferred_commit=None, require_commit=Fals
             print(f'site: no {name} artifact from main', file=sys.stderr)
             continue
         z = out / f'{name}.zip'
-        with z.open('wb') as f:
-            subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{art["id"]}/zip'], check=True, stdout=f)
-        with zipfile.ZipFile(z) as zf:
-            zf.extractall(out)
-        z.unlink()
+        try:
+            with z.open('wb') as f:
+                subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{art["id"]}/zip'],
+                               check=True, stdout=f, stderr=subprocess.DEVNULL)
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(out)
+        except subprocess.CalledProcessError as e:
+            print(f'site: cannot download {name} artifact {art["id"]} (gh exit {e.returncode})', file=sys.stderr)
+            continue
+        finally:
+            z.unlink(missing_ok=True)
         got.append(name)
     return got
 
@@ -147,6 +153,7 @@ def main():
                     help='target of a local draft measurement')
     ap.add_argument('--demo', help='the home page\'s recorded demo (tools/site/demo-record), an asciicast')
     ap.add_argument('--feature-measurements', help='feature map results for this checkout')
+    ap.add_argument('--openmp-measurements', type=Path, help='Linux x86-64 feature map results for OpenMP')
     ap.add_argument('--playground-image', help='the playground image CI built (a directory with ycxx.erofs and image.json); '
                     'without it, /try/ boots unkernel\'s Alpine as a preview')
     ap.add_argument('--repo', default='yrashk/ycxx')
@@ -194,6 +201,27 @@ def main():
         sys.exit(result.stderr.strip())
     fm = json.loads(result.stdout)
     fm['checkout'] = commit
+    openmp_measurements = args.openmp_measurements
+    if openmp_measurements is None and host == 'linux-x86_64' and measurements:
+        openmp_measurements = Path(measurements)
+    if args.fetch and openmp_measurements is None:
+        dest = cache / 'openmp-feature-coverage'
+        try:
+            if fetch_artifacts(args.repo, dest, ['feature-coverage-linux-x86_64'],
+                               preferred_commit=commit, require_commit=True):
+                openmp_measurements = dest / 'measurements.json'
+        except (OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+            print(f'site: cannot fetch OpenMP measurements: {e}', file=sys.stderr)
+    openmp_cmd = [sys.executable, str(REPO / 'tools/feature-map/feature-map'),
+                  'openmp-json', '--host', 'linux-x86_64', '--site-map']
+    command = openmp_cmd + (['--measurements', str(openmp_measurements)] if openmp_measurements else [])
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode and openmp_measurements and args.openmp_measurements is None:
+        print(f'site: {result.stderr.strip()}', file=sys.stderr)
+        result = subprocess.run(openmp_cmd, capture_output=True, text=True)
+    if result.returncode:
+        sys.exit(result.stderr.strip())
+    omp = json.loads(result.stdout)
     raw = None
     if args.fetch:
         # PR sizes persist between builds (pages.yml caches build/site-data/pr-sizes.json).
@@ -248,7 +276,8 @@ def main():
     site_pages += features.pages(fm, nodes, (REPO / 'tools/feature-map/features.toml').read_text())
     draft, draft_data = pages.draft_page(fm)
     compat, compat_data = pages.compat_page(REPO)
-    site_pages += [draft, compat, proposals.page(REPO, raw), pages.pipeline_page(pipes), pages.process_page(REPO, renderer, graph), pages.issues_page(graph),
+    site_pages += [openmp.page(omp), draft, compat, proposals.page(REPO, raw), pages.pipeline_page(pipes),
+                   pages.process_page(REPO, renderer, graph), pages.issues_page(graph),
                    pages.contribute_page(REPO, renderer, graph, fm)]
 
     for p in site_pages:
@@ -261,13 +290,16 @@ def main():
 
     # Raw data for agents and the pages' scripts
     fm.pop('site_map')
+    omp.pop('site_map')
     data = out / 'data'
     data.mkdir(exist_ok=True)
     data_files = [('features.json', 'the feature map: every feature with rank, status, usage, coverage, clauses, issues and probe program, '
-                   'and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
+                   'the complete coverage case inventory, and the draft\'s clauses with their examples (tools/feature-map/feature-map json)'),
+                  ('openmp-coverage.json', 'OpenMP feature families with weights, named checks, Linux test outcomes, and issue links'),
                   ('draft-coverage.json', 'every clause of the draft\'s core chapters with the examples ycxx passes, own and in its subtree'),
                   ('compatibility.json', 'docs/compatibility.toml as JSON: each divergence between the draft, GCC and Clang, and what each -fcompat mode does')]
     (data / 'features.json').write_text(json.dumps(fm, separators=(',', ':')))
+    (data / 'openmp-coverage.json').write_text(json.dumps(omp, separators=(',', ':')))
     (data / 'draft-coverage.json').write_text(json.dumps(draft_data, separators=(',', ':')))
     (data / 'compatibility.json').write_text(json.dumps(compat_data, separators=(',', ':')))
     if graph:

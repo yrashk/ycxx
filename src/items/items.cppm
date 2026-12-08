@@ -108,6 +108,7 @@ struct DeclName {
   u32 ordinal = 0;
   u8 flags = 0;
   bool member_elaborated_candidate = false;  // a possible namespace binding, confirmed by sema
+  bool anonymous_union_candidate = false;    // a possible variant binding, confirmed by sema
   bool operator==(const DeclName&) const = default;
 };
 
@@ -127,6 +128,7 @@ struct Item {
   // from `{` to after `}`. Empty when equal.
   u32 brace_begin = 0;
   u32 brace_end = 0;
+  u32 typedef_linkage_name = none;  // the token naming an unnamed class or enum ([dcl.typedef])
   u32 template_depth = 0;  // the number of template-heads
   bool specialization = false;  // `template<>`: an explicit specialization ([temp.expl.spec])
   // `extern template declaration` or `template declaration`, with no template-head: an explicit
@@ -142,10 +144,11 @@ struct Item {
   std::vector<DeclName> names;
   std::vector<u32> members;  // nested items, by index
   u32 parent = none;
-  // A local class ([class.local]): the item whose function body or declaration's initializer
-  // holds its class-specifier, which is also its parent. Its tokens stay inside that item's, and
+  // A local class or enumeration: the item whose body or initializer holds its definition,
+  // which is also its parent. Its tokens stay inside that item's, and
   // the declarators after its `}` belong to that item (docs/design/local-classes.md).
   u32 local_owner = none;
+  bool anonymous_union_variable = false;  // the unnamed union type and its unnamed object ([class.union.anon])
   std::string scope;  // the syntactic scope path: enclosing namespaces and classes, `::`-joined
   u32 unnamed_type_ordinal = none;  // the class scope's unnamed types in declaration order (Itanium §5.1.5.5)
   u32 ordinal = 0;    // earlier siblings with the same scope and declaration-part tokens
@@ -312,7 +315,45 @@ private:
 
   u32 item(u32 parent, const std::string& scope, u32& unnamed_types);
   void general(u32 k, u32& unnamed_types);
-  void local_classes(u32 k, u32 from, u32 to);
+  void local_types(u32 k, u32 from, u32 to);
+  // Only a declarator of the class or enum type itself can give it a name. A simple
+  // identifier can be parenthesized and attributed, but it has no ptr or noptr modifiers.
+  u32 typedef_linkage_name(u32 begin) const {
+    auto direct_name = [&](this auto&& direct, u32 at, u32 end) -> u32 {
+      u32 name = none;
+      if (kind(at) == Tk::identifier) {
+        name = at++;
+      } else if (kind(at) == Tk::l_paren) {
+        const u32 close = match(at, true);
+        if (close == none || close > end) return none;
+        name = direct(at + 1, close - 1);
+        at = close;
+      }
+      while (at < end) {
+        if (kind(at) == Tk::l_square && kind(at + 1) == Tk::l_square) at = match(at);
+        else if (is_name(at, "__attribute__") && kind(at + 1) == Tk::l_paren) at = match(at + 1);
+        else break;
+      }
+      return at == end ? name : none;
+    };
+    for (u32 at = begin;;) {
+      const Tk token = kind(at);
+      if (token == Tk::semi || token == Tk::comma) {
+        if (const u32 name = direct_name(begin, at); name != none) return name;
+        if (token == Tk::semi) return none;
+        begin = ++at;
+      } else if (token == Tk::eof || token == Tk::r_brace) {
+        return none;
+      } else if (token == Tk::l_paren || token == Tk::l_square || token == Tk::l_brace) {
+        at = match(at);
+      } else if (token == Tk::less && at > begin && kind(at - 1) == Tk::identifier) {
+        const u32 close = match_angle(at, true);
+        at = close == none ? at + 1 : close;
+      } else {
+        ++at;
+      }
+    }
+  }
   // The `{` of a class-specifier whose class-key is at `key`, before `to`, or `none`: attributes,
   // an unqualified name or none, `final`, then the braces or a base-clause ([class.pre]). An
   // elaborated-type-specifier (`struct S s{1};`, `struct S* p;`) is none.
@@ -353,6 +394,11 @@ private:
   u32 past_gnu_attributes(u32 n) const {
     while (is_name(n, "__attribute__") && kind(n + 1) == Tk::l_paren) n = match(n + 1);
     return n;
+  }
+  bool anonymous_union_ends(u32 after) const {
+    after = past_gnu_attributes(after);
+    if (kind(after) == Tk::kw_static) after = past_gnu_attributes(after + 1);
+    return kind(after) == Tk::semi;
   }
 
   // Whether the tokens between a class-key and `{` are a class-head ([class.pre]): attributes,
@@ -454,7 +500,8 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
   while (kind(j) == Tk::kw___extension__) ++j;
   at(k).gnu_extension_tokens = j - i_;
-  if (kind(j) == Tk::semi) {
+  if (kind(j) == Tk::semi || (kind(j) == Tk::omp_directive &&
+      r_.openmp_directives[r_.tokens[j].payload].name() == "requires")) {
     at(k).kind = ItemKind::empty;
     at(k).end = i_ = j + 1;
     return k;
@@ -511,7 +558,7 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     at(k).kind = ItemKind::consteval_block;
     at(k).body_begin = j + 1;
     at(k).body_end = at(k).end = i_ = match(j + 1);
-    local_classes(k, at(k).body_begin, at(k).body_end);
+    local_types(k, at(k).body_begin, at(k).body_end);
     return k;
   }
   if ((kind(j) == Tk::kw_public || kind(j) == Tk::kw_protected || kind(j) == Tk::kw_private) &&
@@ -535,20 +582,20 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   i_ = j;
   general(k, unnamed_types);
   if (at(k).kind == ItemKind::function) {
-    local_classes(k, at(k).body_begin, at(k).body_end);
+    local_types(k, at(k).body_begin, at(k).body_end);
   } else if (at(k).kind == ItemKind::declaration) {
-    local_classes(k, at(k).begin, at(k).end);  // in a lambda of an initializer or default argument
+    local_types(k, at(k).begin, at(k).end);  // in a lambda of an initializer or default argument
   }
   return k;
 }
 
-// The class-specifiers in tokens [from, to) of item `k`, in blocks ([class.local]): items of their
-// own, `k`'s members. A class's own members are split by `nested`, so a class in one of its member
-// functions is that function's.
-void Splitter::local_classes(u32 k, u32 from, u32 to) {
+// Block-scope type definitions are items of their own. A class's members are split by `nested`,
+// so a local type in one of its member functions belongs to that function.
+void Splitter::local_types(u32 k, u32 from, u32 to) {
   const u32 saved = i_;
   for (u32 j = from; j < to; ++j) {
-    if (!is_class_key(kind(j))) continue;
+    const bool enumeration = kind(j) == Tk::kw_enum && at(k).kind == ItemKind::function;
+    if (!enumeration && !is_class_key(kind(j))) continue;
     // `enum class E`, a trailing return type `-> struct S {…}`, `new struct S{…}`: no class-head.
     u32 before = j;  // past cv-qualifiers: `-> const struct S {`
     while (before > from && (kind(before - 1) == Tk::kw_const || kind(before - 1) == Tk::kw_volatile)) --before;
@@ -556,11 +603,27 @@ void Splitter::local_classes(u32 k, u32 from, u32 to) {
       continue;
     const u32 open = local_class_open(j, to);
     if (open == none) continue;
-    // An anonymous union or struct in a block declares its members in the block
-    // ([class.union.anon]): not a local class of its own (#117).
     const u32 name = class_name_token(j, open);
-    if (name == 0 && kind(match(open)) == Tk::semi) {
-      j = match(open) - 1;
+    if (enumeration) {
+      if (name != 0) continue;  // The ordinary unnamed form ([dcl.enum]).
+      const u32 end = match(open, /*require_close=*/true);
+      if (end == none || end > to || kind(end - 1) != Tk::r_brace) continue;
+      const std::string scope = at(k).scope + (at(k).scope.empty() ? "" : "::") + "(local)";
+      const u32 e = add(k, scope);
+      at(e).kind = ItemKind::enum_def;
+      at(e).begin = j;
+      at(e).brace_begin = open;
+      at(e).brace_end = at(e).end = end;
+      at(e).local_owner = k;
+      at(k).members.push_back(e);
+      j = end - 1;
+      continue;
+    }
+    const u32 after = match(open);
+    const bool without_declarator = name == 0 && (kind(j) == Tk::kw_union
+        ? anonymous_union_ends(after) : kind(after) == Tk::semi);
+    if (without_declarator && kind(j) != Tk::kw_union) {
+      j = after - 1;
       continue;
     }
     const std::string scope = at(k).scope + (at(k).scope.empty() ? "" : "::") + "(local)";
@@ -568,6 +631,10 @@ void Splitter::local_classes(u32 k, u32 from, u32 to) {
     at(c).kind = ItemKind::class_def;
     at(c).begin = j;
     at(c).local_owner = k;
+    const bool typedef_ = name == 0 && before == j && before > from && kind(before - 1) == Tk::kw_typedef;
+    if (typedef_)
+      at(c).typedef_linkage_name = typedef_linkage_name(past_gnu_attributes(after));
+    at(c).anonymous_union_variable = without_declarator && !typedef_;
     const std::string inner = scope + "::" + (name != 0 ? class_scope(name, open) : std::string("(unnamed)"));
     at(c).end = nested(c, open, inner);
     at(k).members.push_back(c);
@@ -608,7 +675,7 @@ bool simple_type_keyword(Tk t) {
   case Tk::kw_void: case Tk::kw_bool: case Tk::kw_char: case Tk::kw_char8_t: case Tk::kw_char16_t:
   case Tk::kw_char32_t: case Tk::kw_wchar_t: case Tk::kw_short: case Tk::kw_int: case Tk::kw_long:
   case Tk::kw_signed: case Tk::kw_unsigned: case Tk::kw_float: case Tk::kw_double: case Tk::kw_auto:
-  case Tk::kw___int128:
+  case Tk::kw___int128: case Tk::kw__Float32: case Tk::kw__Float64:
     return true;
   default: return false;
   }
@@ -830,11 +897,18 @@ void Splitter::general(u32 k, u32& unnamed_types) {
         // A class or enum body; declarators may follow it.
         bool is_enum = kind(class_key) == Tk::kw_enum;
         u32 name = class_name_token(class_key, j);
-        u32 alias = name == 0 && typedef_ ? past_gnu_attributes(match(j)) : 0;
-        bool named_by_typedef = alias != 0 && kind(alias) == Tk::identifier;
+        u32 alias = none;
+        if (name == 0 && typedef_) {
+          const u32 after = past_gnu_attributes(match(j));
+          if (!is_enum) alias = typedef_linkage_name(after);
+          else if (kind(after) == Tk::identifier) alias = after;
+        }
+        bool named_by_typedef = alias != none;
         u32 parent = at(k).parent;
-        if (name == 0 && !named_by_typedef && parent != none && at(parent).kind == ItemKind::class_def)
+        if (name == 0 && !named_by_typedef &&
+            ((!is_enum && typedef_) || (parent != none && at(parent).kind == ItemKind::class_def)))
           at(k).unnamed_type_ordinal = unnamed_types++;
+        at(k).typedef_linkage_name = alias;
         at(k).kind = is_enum ? ItemKind::enum_def : ItemKind::class_def;
         if (is_enum) {
           at(k).brace_begin = j;
@@ -847,6 +921,8 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           else if (at(k).unnamed_type_ordinal != none) inner += std::format("(unnamed type {})", at(k).unnamed_type_ordinal);
           else inner += "(anonymous)";
           j = nested(k, j, inner);
+          at(k).anonymous_union_variable = kind(class_key) == Tk::kw_union && name == 0 && !typedef_ &&
+              at(k).unnamed_type_ordinal == none && anonymous_union_ends(j);
         }
         // A `;` missing after the body ([class.pre], [dcl.enum]): what follows can only begin a
         // new declaration, so the item ends at the brace and its analysis reports the `;`.
@@ -896,9 +972,25 @@ public:
     default: break;
     }
     for (u32 m : out_.items[k].members) run(m);
+    if (it.anonymous_union_variable && it.local_owner == none) anonymous_union_names(k);
   }
 
 private:
+  void anonymous_union_names(u32 k) {
+    const Item& item = out_.items[k];
+    // The unnamed type is ordinal zero. The unnamed storage object defines no lookup name.
+    add(k, {}, item.brace_begin, name_flag::definition);
+    for (u32 m : item.members) {
+      const Item& member = out_.items[m];
+      for (const DeclName& name : member.names) {
+        constexpr auto other = name_flag::type | name_flag::namespace_ | name_flag::friend_ | name_flag::unknown;
+        if (name.name.empty() || (name.flags & other)) continue;
+        add(k, name.name, member.begin + name.offset, 0);
+        out_.items[k].names.back().anonymous_union_candidate = true;
+      }
+    }
+  }
+
   Tk kind(u32 j) const { return j < r_.tokens.size() ? r_.tokens[j].kind : Tk::eof; }
   std::string_view name(u32 j) const { return r_.name(r_.tokens[j]); }
   bool is_name(u32 j, std::string_view s) const { return kind(j) == Tk::identifier && name(j) == s; }
@@ -1020,11 +1112,12 @@ private:
         }
       }
     }
-    // `typedef struct { … } T;`: the class has T for its name ([dcl.typedef]/9), as sema names it.
     u32 after_attributes = it.brace_end;
     while (is_name(after_attributes, "__attribute__") && kind(after_attributes + 1) == Tk::l_paren)
       after_attributes = match(after_attributes + 1);
-    if (head == none && typedef_ && kind(after_attributes) == Tk::identifier) head = after_attributes;
+    // The first ordinal represents the unnamed class itself. Its typedef-name is visible
+    // only at its own declarator, even when it supplies the class's linkage name.
+    if (head == none && is_enum && it.typedef_linkage_name != none) head = it.typedef_linkage_name;
     if (head != none) {
       if (qual != none) {
         it.qualifier_begin = qual;
@@ -1032,7 +1125,8 @@ private:
       }
       add(k, std::string(name(head)), head,
           name_flag::type | name_flag::definition | (friend_ ? name_flag::friend_ : 0));
-    } else if (is_enum || it.unnamed_type_ordinal != none) {
+    } else if (is_enum || it.unnamed_type_ordinal != none || it.typedef_linkage_name != none ||
+               it.anonymous_union_variable) {
       // The type has the first declaration ordinal even when it binds no name.
       add(k, {}, key, name_flag::type | name_flag::definition);
     }
@@ -1055,7 +1149,7 @@ private:
       }
     }
     // Declarators after the body: `struct S { … } s, *p;`.
-    if (kind(after_attributes) != Tk::semi && after_attributes < it.end) {
+    if (!it.anonymous_union_variable && kind(after_attributes) != Tk::semi && after_attributes < it.end) {
       declarators(k, after_attributes, it.end, Flags{.type = typedef_, .definition = !typedef_});
     }
   }
@@ -1436,6 +1530,12 @@ void hash_token(Hasher& h, const pp::Region& r, Tok t) {
     std::string_view s = r.spelling(t);
     h.uint(static_cast<std::uint64_t>(s.size()));
     h.bytes(s);
+  } else if (t.kind == Tk::omp_directive) {
+    const auto& directive = r.openmp_directives[t.payload];
+    h.uint(std::to_underlying(directive.atomic_default)).uint(std::to_underlying(directive.requirement_issue));
+    h.uint(directive.tokens.size());
+    for (const pp::OpenMpToken& token : directive.tokens)
+      h.uint(std::to_underlying(token.kind)).uint(token.spelling.size()).bytes(token.spelling);
   }
 }
 

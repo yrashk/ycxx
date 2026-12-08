@@ -1,3 +1,6 @@
+// CHECKS: geo-manhattan geo-shapes-area geo-shapes-perimeter geo-value geo-global-value counter-n
+// CHECKS: geo-own-value value
+#include "../coverage-checks.h"
 // δ s4 (#86): namespaces holding functions, variables and structs, qualified names, nested
 // namespaces with `namespace a::b {}`, reopening a namespace, out-of-namespace definitions by a
 // qualified name, `::x` for the global one, and a namespace member hiding a global
@@ -32,20 +35,29 @@ namespace counter {
   void bump() { ++n; }
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<8>;
+
+static int exercise(Coverage& checks) {
   geo::Point a = {1, 5}, b = {4, 1};
-  if (geo::manhattan(a, b) != 7) return 1;
+  checks.fail_if("geo-manhattan", (geo::manhattan(a, b) != 7) ? true : false);
   geo::shapes::Square sq = {{0, 0}, 3};
-  if (geo::shapes::area(sq) != 9) return 2;
-  if (geo::shapes::perimeter(sq) != 12) return 3;
-  if (geo::value != 2 || ::value != 1 || value != 1) return 4;
-  if (geo::global_value() != 1 || geo::own_value() != 2) return 5;
+  checks.fail_if("geo-shapes-area", (geo::shapes::area(sq) != 9) ? true : false);
+  checks.fail_if("geo-shapes-perimeter", (geo::shapes::perimeter(sq) != 12) ? true : false);
+  checks.fail_if("geo-value", (geo::value != 2 || ::value != 1 || value != 1) ? true : false);
+  checks.fail_if("geo-global-value", (geo::global_value() != 1 || geo::own_value() != 2) ? true : false);
   counter::bump();
   counter::bump();
-  if (counter::n != 2) return 6;
+  checks.fail_if("counter-n", (counter::n != 2) ? true : false);
   geo::value = 20;
-  if (geo::own_value() != 20) return 7;
+  checks.fail_if("geo-own-value", (geo::own_value() != 20) ? true : false);
   int value = 3;  // hides ::value in this block
-  if (value != 3 || ::value != 1) return 8;
+  checks.fail_if("value", (value != 3 || ::value != 1) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

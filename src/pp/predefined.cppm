@@ -335,7 +335,7 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
     def(std::format("__{}_C_SUFFIX__", name), suffix(b));
     out += std::format("#define __{}_C(c) c{}{}\n", name, paste, suffix(b));
   }
-  // The standard floating types and the _Float16 extension.
+  // Limits for standard floating types and supported extended formats.
   def("__FLT_RADIX__", 2);
   // FLT_EVAL_METHOD ([cfloat.syn], C 5.2.4.2.2): every target evaluates in the operands' own type.
   def("__FLT_EVAL_METHOD__", 0);
@@ -344,6 +344,10 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   float_family(out, "LDBL", t[Builtin::long_double].format, "L");
   def("__DECIMAL_DIG__", "__LDBL_DECIMAL_DIG__");
   if (t.has(Builtin::float16)) float_family(out, "FLT16", t[Builtin::float16].format, "F16", true);
+  if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
+    float_family(out, "FLT32", t[Builtin::float32].format, "F32");
+  if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
+    float_family(out, "FLT64", t[Builtin::float64].format, "F64");
   return out;
 }
 
@@ -406,15 +410,11 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
   }
   def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", t.default_new_alignment));
   if (t.threads) def("__STDCPP_THREADS__", 1);
-  // [cpp.predefined]/2: the extended floating-point types the target has, once ycxx supports
-  // floating-point values (#201); until then a header must not take them for available
-  // (DECISIONS §1.5).
-  constexpr bool floating_values = false;
-  if (floating_values && t.has(Builtin::float16)) def("__STDCPP_FLOAT16_T__", 1);
-  if (floating_values && t.has(Builtin::float32)) def("__STDCPP_FLOAT32_T__", 1);
-  if (floating_values && t.has(Builtin::float64)) def("__STDCPP_FLOAT64_T__", 1);
-  if (floating_values && t.has(Builtin::float128)) def("__STDCPP_FLOAT128_T__", 1);
-  if (floating_values && t.has(Builtin::bfloat16)) def("__STDCPP_BFLOAT16_T__", 1);
+  // [cpp.predefined]/2: advertise the extended types the compiler and target support.
+  if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
+    def("__STDCPP_FLOAT32_T__", 1);
+  if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
+    def("__STDCPP_FLOAT64_T__", 1);
   for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
   if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
   return s + target_macros(t, compatibility);

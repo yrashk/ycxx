@@ -2,11 +2,15 @@
 // sub-expressions (||, &&, ?:) are destroyed in reverse order of construction at the end of the
 // full-expression, and only when the arm that constructs them is actually evaluated.
 int order_log = 0;
+int ctor_log = 0;
 int live_count = 0;
 
 struct Tracked {
   int id;
-  Tracked(int i) : id(i) { ++live_count; }
+  Tracked(int i) : id(i) {
+    ++live_count;
+    ctor_log = ctor_log * 10 + id;
+  }
   ~Tracked() {
     --live_count;
     order_log = order_log * 10 + id;
@@ -75,10 +79,11 @@ int main() {
   if (!(vf ? check_val(Tracked(5), 5) : check_val(Tracked(6), 6))) return 11;
   if (order_log != 56 || live_count != 0) return 12;
 
-  // Multiple temporaries in one conditional arm: reverse destruction order.
+  // Multiple temporaries in one conditional arm: reverse destruction order of construction.
+  ctor_log = 0;
   order_log = 0;
   if (!(vf || pair_check(Tracked(1), Tracked(2)))) return 13;
-  if (order_log != 21 || live_count != 0) return 14;
+  if (!((ctor_log == 12 && order_log == 21) || (ctor_log == 21 && order_log == 12)) || live_count != 0) return 14;
 
   // Nested conditionals across multiple arms in one full-expression.
   order_log = 0;

@@ -93,7 +93,6 @@ Ty sample_type(Arg a) {
   switch (a) {
     case Arg::state: return Ty::state();
     case Arg::exn: return Ty::exn();
-    case Arg::coro: return Ty::coro();
     default: return Ty::of(QualType(2));
   }
 }
@@ -103,14 +102,13 @@ void every_op() {
     Op op = Op(i);
     const OpSpec& s = spec_of(op);
     Builder b;
-    BlockId entry = b.add_block({Ty::state(), Ty::of(QualType(1)), Ty::exn(), Ty::coro()});
+    BlockId entry = b.add_block({Ty::state(), Ty::of(QualType(1)), Ty::exn()});
     std::vector<ValueId> operands;
     for (Arg a : s.in.view()) {
       switch (a) {
         case Arg::state: operands.push_back(b.param(entry, 0)); break;
         case Arg::value: operands.push_back(b.param(entry, 1)); break;
         case Arg::exn: operands.push_back(b.param(entry, 2)); break;
-        case Arg::coro: operands.push_back(b.param(entry, 3)); break;
         case Arg::values: operands.push_back(b.param(entry, 1)); break;
       }
     }
@@ -213,14 +211,25 @@ func @3 {
 constexpr std::string_view coroutine = R"(
 func @4 {
 ^0(%s: !state):
-  %s1: !state, %h: !coro = coro.begin %s
-  %p: T3 = coro.promise %h
-  %s2: !state = call %s1, %p [@20, 0, 0, 0]
-  coro.suspend %s2, %h [0] ^resumed, ^destroyed
-^resumed(%s3: !state):
-  coro.suspend %s3, %h [1] ^destroyed, ^destroyed
-^destroyed(%s4: !state):
-  coro.end %s4
+  %n: T3 = coro.size
+  %s1: !state, %m: T6 = call %s, %n [@21, 0, 0, 0]
+  %s2: !state, %p: T7 = alloc %s1 [T7, automatic, indeterminate]
+  %s3: !state = coro.begin %s2, %m, %p
+  coro.start %s3 ^body, ^ramp
+^ramp(%r: !state):
+  ret %r
+^body(%s4: !state):
+  %f: T6 = coro.frame
+  %s5: !state = coro.save %s4 [1, 0]
+  coro.transfer %s5, %f [1] ^resumed, ^destroyed
+^resumed(%s6: !state):
+  %s7: !state = coro.save %s6 [2, 1]
+  coro.suspend %s7 [2] ^unreachable, ^destroyed
+^unreachable(%u: !state):
+  unreachable
+^destroyed(%s8: !state):
+  %s9: !state = call %s8, %f [@22, 0, 0, 0]
+  coro.end %s9
 }
 )";
 

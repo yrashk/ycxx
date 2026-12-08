@@ -190,6 +190,7 @@ export enum class Op : std::uint16_t {
   // Memory: the result's or the stored value's type is the access width.
   load [[=state({S, V}, {V}).imms({alias}).accepts({volatile_})]],
   store [[=state({S, V, V}, {S}).imms({alias}).accepts({volatile_})]],
+  zero_region [[=state({S, V}, {S}).imms({i64, u32, alias})]],  // byte count, alignment, alias
   // Native atomics access naturally aligned i8, i16, i32 or i64 objects (the target says which widths).
   atomic_load [[=state({S, V}, {S, V}).imms({order}).accepts({volatile_})]],
   atomic_store [[=state({S, V, V}, {S}).imms({order}).accepts({volatile_})]],
@@ -210,6 +211,10 @@ export enum class Op : std::uint16_t {
   br [[=control({}, 1)]],
   cond_br [[=control({V}, 2)]],  // true, false
   ret [[=control({S, Vs}, 0)]],
+  // A guaranteed tail call of a `void(void*)` function: the callee's address, then its pointer
+  // argument. The frame is released and control jumps to the callee, which returns to this
+  // function's caller (coroutine symmetric transfer, [expr.await]/5; docs/design/coroutines.md).
+  tail_call_ind [[=control({S, V, V}, 0)]],
   unreachable [[=control({}, 0)]],
 
   // Variadic cursors. Start sets the cursor at its operand to the enclosing function's first
@@ -248,6 +253,11 @@ export enum class Op : std::uint16_t {
   wasm_memory_fill [[=state({S, V, V, V}, {S})]],
   wasm_fp_unary [[=pure({V}, {V}).imms({u32})]],
   wasm_fp_copysign [[=pure({V, V}, {V})]],
+  // The frame record the u32's count of frames above this function's (System V AMD64's RBP chain,
+  // AAPCS64 §6.4.6's x29 chain), or the return address saved in it, as a ptr. Each function keeps
+  // its frame record, so the chain is complete through ycxx's frames.
+  frame_address [[=state({S}, {V}).imms({u32})]],
+  return_address [[=state({S}, {V}).imms({u32})]],
 };
 
 export constexpr std::size_t op_count = std::meta::enumerators_of(^^Op).size();
@@ -611,11 +621,15 @@ std::expected<void, std::string> verify(const Function& f) {
           if (const Type pi = ptr_int(f); r != Type::ptr || t(0) != pi)
             return at(std::format("converts an {} to ptr", name_of(pi)));
           break;
-        case Op::symbol: case Op::alloca:
+        case Op::symbol: case Op::alloca: case Op::frame_address: case Op::return_address:
           if (r != Type::ptr) return at("yields a ptr");
           break;
         case Op::load: case Op::store:
           if (t(1) != Type::ptr) return at("the address must be a ptr");
+          break;
+        case Op::zero_region:
+          if (t(1) != Type::ptr || !std::has_single_bit(imms[1]) || imms[1] > 8)
+            return at("zero initialization takes a ptr and an alignment of 1, 2, 4, or 8 bytes");
           break;
         case Op::atomic_load:
           if (t(1) != Type::ptr || !atomic_word(f.type(res[1])))
@@ -664,6 +678,10 @@ std::expected<void, std::string> verify(const Function& f) {
           unwinding.push_back({*call, f.succs_of(n)[1].target});
           break;
         }
+        case Op::tail_call_ind:
+          if (t(1) != Type::ptr || t(2) != Type::ptr) return at("a tail call takes a callee and an argument, both ptr");
+          if (!f.results.empty() || f.indirect_result) return at("a tail call ends a function that returns nothing");
+          break;
         case Op::ret: {
           if (ops.size() - 1 != f.results.size()) return at("returns the wrong number of values");
           for (std::size_t i = 1; i < ops.size(); ++i)

@@ -1,3 +1,6 @@
+// CHECKS: overloaded-name overloaded-address matching-overload extra-argument explicit-argument
+// CHECKS: single-target explicit-int-target explicit-long-target inferred-target
+#include "../coverage-checks.h"
 // ι (#313): an argument that is an overload set takes part in overload resolution: a candidate
 // is viable when the set has a member of its parameter's type, and the function-to-pointer
 // conversion is an exact match, better than a boolean conversion ([over.match.viable],
@@ -17,22 +20,40 @@ int one(int (*fn)(const char*)) { return 20; }
 
 template <class T> int apply(int (*fn)(T), T v) { return fn(v); }
 
-int main() {
+using Coverage = ycxx_test::Checks<9>;
+
+int exercise(Coverage& checks) {
   // f has only f(int): the pointer overload is an exact match, the bool one a conversion.
-  if (use(f) != 101) return 1;
-  if (use(&f) != 101) return 2;
+  if (checks.fail_if("overloaded-name", use(f) != 101))
+    return 1;
+  if (checks.fail_if("overloaded-address", use(&f) != 101))
+    return 2;
   // k has k(int): use(int(*)(int)) is viable and wins.
-  if (use(k) != 103) return 3;
+  if (checks.fail_if("matching-overload", use(k) != 103))
+    return 3;
   // With two arguments only use(int(*)(long), int) has the right arity; it selects k(long).
-  if (use(k, 5) != 209) return 4;
+  if (checks.fail_if("extra-argument", use(k, 5) != 209))
+    return 4;
   // g(long) matches use(int(*)(long), int).
-  if (use(g, 1) != 203) return 5;
+  if (checks.fail_if("explicit-argument", use(g, 1) != 203))
+    return 5;
   // Only one(int(*)(long)) has a parameter type the set {k(int), k(long)} can produce.
-  if (one(k) != 14) return 6;
+  if (checks.fail_if("single-target", one(k) != 14))
+    return 6;
   // With T given explicitly, the parameter's type selects k(int) or k(long).
-  if (apply<int>(k, 0) != 3) return 7;
-  if (apply<long>(k, 0) != 4) return 8;
+  if (checks.fail_if("explicit-int-target", apply<int>(k, 0) != 3))
+    return 7;
+  if (checks.fail_if("explicit-long-target", apply<long>(k, 0) != 4))
+    return 8;
   // The set {f} has one member: T is deduced from it.
-  if (apply(f, 0) != 1) return 9;
+  if (checks.fail_if("inferred-target", apply(f, 0) != 1))
+    return 9;
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status;
 }

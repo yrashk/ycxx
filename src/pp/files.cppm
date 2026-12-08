@@ -115,6 +115,21 @@ private:
   std::map<FileId, std::optional<Content>> contents_;
 };
 
+// Under the session lock, keep reads from one host in their own generation.
+class HostScope {
+ public:
+  HostScope(Files& files, Host& host) : files_(files), previous_(files.swap_host(host)) { files_.new_generation(); }
+  ~HostScope() {
+    files_.swap_host(*previous_);
+    files_.new_generation();
+  }
+  HostScope(const HostScope&) = delete;
+
+ private:
+  Files& files_;
+  Host* previous_;
+};
+
 // The disk, the editor's open buffers over it (daemon design §6.1), or the disk with the
 // build's generated files under a reserved virtual directory for its output scope.
 enum class View : u8 { disk, editor, build, explicit_target_build };
@@ -176,6 +191,8 @@ struct Config {
   // `-fproposal=<list>`: proposals implemented ahead of adoption, lowered from each file's text
   // before preprocessing (docs/design/p2688-match.md).
   proposals::Set proposals;
+  // `-fopenmp=experimental`: recognize the supported OpenMP directives.
+  bool openmp = false;
   // The PIC level `-fpic` (1) and `-fPIC` (2) ask for, which `__PIC__` and `__pic__` name; `-fno-pic`
   // is 0. A target that is always PIC ignores it (`Target::always_pic`).
   u8 pic = 0;
@@ -222,7 +239,8 @@ struct Config {
     h.uint(u8(8)).uint(std::to_underlying(compatibility));
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
-    if (!threadsafe_statics && target->threads) h.uint(u8(11));
+    if (openmp) h.uint(u8(11));
+    if (!threadsafe_statics && target->threads) h.uint(u8(12));
     return h.finish();
   }
 };

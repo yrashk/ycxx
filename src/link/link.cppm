@@ -28,6 +28,7 @@ export module ycxx.link;
 
 export import ycxx.obj;
 export import ycxx.obj.archive;
+import ycxx.diagnostics;
 import ycxx.obj.macho;
 import ycxx.link.sha256;
 import ycxx.hash;
@@ -61,8 +62,20 @@ struct options {
   std::optional<std::string> install_name = std::nullopt;  // emit a leaf MH_DYLIB with this LC_ID_DYLIB
 };
 
+struct undefined_symbol {
+  std::string name;
+  std::string object;
+  obj::target architecture;
+  bool operator==(const undefined_symbol&) const = default;
+};
+
 struct error {
   std::string message;
+  std::optional<undefined_symbol> missing_definition;
+
+  error(std::string text, std::optional<undefined_symbol> missing = std::nullopt)
+      : message(std::move(text)), missing_definition(std::move(missing)) {}
+  error(const char* text) : error(std::string(text)) {}
   bool operator==(const error&) const = default;
 };
 
@@ -605,7 +618,10 @@ private:
         const auto& prev_obj = objs_[it->second.obj];
         const auto& prev = prev_obj.symbols[it->second.sym];
         if (prev.weak && !s.weak) it->second = {i, j};
-        else if (!prev.weak && !s.weak) fail(std::format("duplicate symbol {} in {} and {}", name, prev_obj.name, o.name));
+        else if (!prev.weak && !s.weak)
+          fail(std::format("duplicate symbol {} in {} and {}",
+                           diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::macho),
+                           prev_obj.name, o.name));
         else if (prev.weak && s.weak && is_common(o, s) && is_common(prev_obj, prev) &&
                  o.sections[*s.section].size() > prev_obj.sections[*prev.section].size()) {
           it->second = {i, j};  // tentative definitions merge to the largest
@@ -636,7 +652,13 @@ private:
       // loader binds a missing weak import to 0.
       if (!ordinal && weak && !opts_.dylibs.empty()) ordinal = 1;
       if (ordinal) wanted.emplace(name, std::pair{*ordinal, weak});
-      else fail(std::format("undefined symbol {}, referenced from {}", name, objs_[first].name));
+      else {
+        const auto& object = objs_[first];
+        errors_.emplace_back(std::format("undefined symbol {}, referenced from {}",
+                                       diagnostics::linker_symbol_text(name, diagnostics::CxxSymbolFormat::macho),
+                                       object.name),
+                             undefined_symbol{std::string(name), object.name, object.arch});
+      }
     }
     constexpr std::size_t max_name_bytes = 1u << 23;  // dyld_chained_import::name_offset
     std::size_t name_bytes = 1;  // the pool begins with a NUL

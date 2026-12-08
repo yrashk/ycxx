@@ -1,3 +1,5 @@
+// CHECKS: p-v p-g
+#include "../coverage-checks.h"
 // A default argument of a member function template of an ordinary class is a complete-class
 // context ([class.mem.general], [temp.mem], [dcl.fct.default]): it names members declared
 // later in the class.
@@ -11,9 +13,18 @@ struct Plain {
   static constexpr int later = 5;
 };
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   Plain p('c');
-  if (p.v != 31) return 1;
-  if (p.g(1) != 6 || p.g<long>(10) != 15L) return 2;
+  checks.fail_if("p-v", (p.v != 31) ? true : false);
+  checks.fail_if("p-g", (p.g(1) != 6 || p.g<long>(10) != 15L) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

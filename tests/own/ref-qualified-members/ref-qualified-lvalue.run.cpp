@@ -1,3 +1,5 @@
+// CHECKS: named-select box
+#include "../coverage-checks.h"
 // EXIT: 0
 namespace fixture {
 struct Box {
@@ -9,11 +11,20 @@ struct Box {
 };
 }
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
   fixture::Box box{4};
   box.select() = 7;
   fixture::Box&& named = static_cast<fixture::Box&&>(box);
-  if (named.select() != 7) return 1;
-  if ((&box)->read() != 7) return 2;
+  checks.fail_if("named-select", (named.select() != 7) ? true : false);
+  checks.fail_if("box", ((&box)->read() != 7) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

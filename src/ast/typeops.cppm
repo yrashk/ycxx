@@ -90,6 +90,7 @@ struct FunctionSpec {
   RefQual ref = RefQual::none;
   bool noexcept_ = false;
   LangLinkage linkage = LangLinkage::cxx;
+  ConstId noexcept_parameter = ConstId::none;
 };
 
 // A function type from its declarator's parts: parameters are adjusted (§5.4).
@@ -97,9 +98,9 @@ QualType function_type(Interners& in, QualType ret, std::span<const QualType> pa
   std::vector<QualType> adjusted;
   adjusted.reserve(params.size());
   for (QualType p : params) adjusted.push_back(adjust_parameter(in, p));
-  return in.intern_type(TFunction{ret, in.intern_seq(std::span<const QualType>(adjusted)),
-                                  bool_value(in, spec.noexcept_), u8(spec.variadic), spec.cv, spec.ref,
-                                  spec.linkage});
+  ConstId exception = spec.noexcept_parameter == ConstId::none ? bool_value(in, spec.noexcept_) : spec.noexcept_parameter;
+  return in.intern_type(TFunction{ret, in.intern_seq(std::span<const QualType>(adjusted)), exception,
+                                  u8(spec.variadic), spec.cv, spec.ref, spec.linkage});
 }
 
 // ---------------------------------------------------------------- fundamental types on a target
@@ -239,6 +240,11 @@ std::partial_ordering float_rank_compare(const Target& t, Builtin a, Builtin b)
   if (x.precision <= y.precision && x.exponent <= y.exponent) return std::partial_ordering::less;
   if (x.precision >= y.precision && x.exponent >= y.exponent) return std::partial_ordering::greater;
   return std::partial_ordering::unordered;
+}
+
+// [conv.double]: only standard floating types convert implicitly to a lower rank.
+bool implicit_float_conversion(const Target& t, Builtin from, Builtin to) {
+  return (is_standard_floating(from) && is_standard_floating(to)) || float_rank_compare(t, to, from) >= 0;
 }
 
 // Of two floating types of equal rank, the one of greater subrank: an extended type over a

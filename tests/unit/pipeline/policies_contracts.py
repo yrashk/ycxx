@@ -4,12 +4,16 @@ import json
 import os
 import pathlib
 import platform
+import re
 import resource
 import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "daemon"))
+from trace_tui import Tui, plain_lines
 
 
 compiler, host, include, examples = sys.argv[1:]
@@ -23,9 +27,9 @@ with tempfile.TemporaryDirectory() as directory:
         path.write_text(textwrap.dedent(source))
         return path
 
-    def syntax(*paths, error=None):
+    def syntax(*paths, error=None, options=()):
         args = [compiler, "cxx", "--no-daemon", "-fcheck-policies", "-fsyntax-only",
-                "-I", include, "-I", examples, *map(str, paths)]
+                "-I", include, "-I", examples, *options, *map(str, paths)]
         result = subprocess.run(args, text=True, capture_output=True, timeout=90)
         if error is None:
             assert result.returncode == 0, (args, result.stderr)
@@ -77,16 +81,32 @@ with tempfile.TemporaryDirectory() as directory:
         #include "resource.hpp"
         void inactive() { checkout::acquire(); }
     """))
-    conflict = syntax(write("conflict.cpp", """\
+    conflicting_mode = write("conflict.cpp", """\
         #include "operations.hpp"
         using CompetingPolicy = ycxx::ownership::use_policy<ycxx::ownership::affine<checkout::Ticket>>;
-    """), error="conflicting ownership policies")
-    assert "conflict.cpp:2:" in conflict and "previous declaration at" in conflict and "resource.hpp:" in conflict, conflict
+    """)
+    conflict = syntax(conflicting_mode, error="conflicting ownership policies")
+    assert "conflict.cpp:2:1: error:" in conflict and "declared affine and linear" in conflict, conflict
+    assert "resource.hpp:10:1: note: a linear owner must be consumed" in conflict, conflict
+    assert "an affine value may be dropped unused or consumed at most once" in conflict, conflict
+    assert "help: activate only one ownership mode" in conflict, conflict
+    lowered = syntax(conflicting_mode, error="conflicting ownership policies", options=("-fproposal=p2688r6",))
+    assert any(line.startswith("note: a linear owner must be consumed or transfer its obligation before leaving scope (")
+               and line.endswith("resource.hpp:10:1)") and " (at " not in line
+               for line in lowered.splitlines()), lowered
     syntax(write("bad_signature.cpp", """\
         #include "resource.hpp"
         using Invalid = checkout::own::use_policy<checkout::Resource,
             checkout::own::consumes<decltype(&checkout::acquire), &checkout::acquire>>;
     """), error="ownership operation signature does not match")
+    const_consumer = syntax(write("const_consumer.cpp", """\
+        #include "resource.hpp"
+        void close_const(const checkout::Ticket&&) noexcept;
+        using Invalid = checkout::own::use_policy<checkout::Resource,
+            checkout::own::consumes<decltype(&close_const), &close_const>>;
+    """), error="ownership operation signature does not match")
+    assert "'close_const' has type" in const_consumer, const_consumer
+    assert "take one unqualified registered resource by rvalue reference" in const_consumer, const_consumer
 
     mode = write("mode.cpp", """\
         #include "resource.hpp"
@@ -126,7 +146,7 @@ with tempfile.TemporaryDirectory() as directory:
         using CompetingMode = checkout::own::use_policy<checkout::own::affine<checkout::Ticket>>;
     """)
     diagnostic = syntax(mode, competing_mode, error="conflicting ownership policies")
-    assert "competing_mode.cpp:2:" in diagnostic and "previous declaration at" in diagnostic and "resource.hpp:" in diagnostic, diagnostic
+    assert "competing_mode.cpp:2:1: error:" in diagnostic and "resource.hpp:10:1: note:" in diagnostic, diagnostic
     competing_operation = write("competing_operation.cpp", """\
         #include "resource.hpp"
         namespace checkout {
@@ -134,7 +154,9 @@ with tempfile.TemporaryDirectory() as directory:
         }
     """)
     diagnostic = syntax(mode, operations, competing_operation, error="conflicting contracts for an ownership operation")
-    assert "competing_operation.cpp:3:" in diagnostic and "previous declaration at" in diagnostic and "operations.cpp:5:" in diagnostic, diagnostic
+    assert "competing_operation.cpp:3:" in diagnostic and "declared 'transfers' and 'consumes'" in diagnostic, diagnostic
+    assert "operations.cpp:5:1: note: 'consumes' requires" in diagnostic, diagnostic
+    assert "'transfers' requires the function to take one unqualified registered resource by rvalue reference" in diagnostic, diagnostic
     rejected = subprocess.run([compiler, "cxx", "--no-daemon", "-fcheck-policies", "-c",
                                "-I", include, *map(str, (mode, operations, competing_operation, caller))],
                               cwd=root, text=True, capture_output=True, timeout=30)
@@ -337,7 +359,8 @@ with tempfile.TemporaryDirectory() as directory:
     disagreement = syntax(write("disagree.cpp", annotated_source.replace("CLOSE_CALL", close) + """\
         using OtherMode = own::use_policy<own::affine<Receipt>>;
     """), error="conflicting ownership policies for 'Receipt'")
-    assert "disagree.cpp:10:" in disagreement and "previous declaration at" in disagreement, disagreement
+    assert "disagree.cpp:10:" in disagreement and "disagree.cpp:3:" in disagreement, disagreement
+    assert "note: a linear owner must be consumed" in disagreement, disagreement
     syntax(write("attribute_activation.cpp", """\
         #include <ycxx/ownership.hpp>
         namespace own = ycxx::ownership;
@@ -480,9 +503,20 @@ with tempfile.TemporaryDirectory() as directory:
             assert equivalent_mixed.count("PolicyDeclarationsFor") == 1, equivalent_mixed
             assert body_queries.isdisjoint(equivalent_mixed), equivalent_mixed
 
-            write(mixed_rules.name, reflected.replace("using Leaf = fx::set<fx::at_most<Audit, 1>>;",
-                                                       "using Leaf = fx::set<fx::at_most<Audit, 2>>;"))
-            mixed_rejection("exceeds its usage grade of 1")
+            over_budget = reflected.replace("using Leaf = fx::set<fx::at_most<Audit, 1>>;",
+                                            "using Leaf = fx::set<fx::at_most<Audit, 2>>;")
+
+            def budget_contract_line():
+                budget = mixed_rejection("contract allows at most 1 use of effect")
+                note = next((line for line in budget.splitlines() if line.startswith(f"{mixed_rules}:") and
+                             line.endswith("note: the limit comes from this effect contract")), None)
+                assert note is not None, budget
+                return int(note.removeprefix(f"{mixed_rules}:").split(":", 1)[0])
+
+            write(mixed_rules.name, over_budget)
+            before_move = budget_contract_line()
+            write(mixed_rules.name, "\n" + over_budget)
+            assert budget_contract_line() == before_move + 1
             write(mixed_rules.name, reflected.replace("own::affine<Handle>", "own::linear<Handle>"))
             mixed_rejection("linear resource 'pending' may leave its scope")
             write(mixed_rules.name, reflected)
@@ -502,15 +536,20 @@ with tempfile.TemporaryDirectory() as directory:
             effects_line = next(i for i, line in enumerate(textwrap.dedent(reflected).splitlines(), 1)
                                 if line.startswith("struct [[="))
             before_move = mixed_rejection(conflict)
-            assert f"previous declaration at {mixed_rules}:{effects_line}:" in before_move, before_move
+            assert f"{mixed_rules}:{effects_line}:" in before_move and "previous declaration requires verification" in before_move, before_move
+            assert "allows at most 1 use for effect 'mixed::Audit'" in before_move, before_move
+            assert "allows at most 2 uses for effect 'mixed::Audit'" in before_move, before_move
             write(mixed_rules.name, reflected.replace("struct [[=", "\n                struct [[="))
             moved_trace = resident("--trace-engine=json", sources=mixed_sources)
             assert moved_trace.returncode == 1, moved_trace.stderr
-            moved_records = (json.loads(line) for line in moved_trace.stderr.splitlines() if line.startswith("{"))
+            moved_records = [json.loads(line) for line in moved_trace.stderr.splitlines() if line.startswith("{")]
             reexecuted = {record["kind"] for record in moved_records if record.get("outcome") in ("executed", "cutoff")}
             assert {"TuSema", "PolicyDeclarationsFor"}.isdisjoint(reexecuted), reexecuted
             after_move = mixed_rejection(conflict)
-            assert f"previous declaration at {mixed_rules}:{effects_line + 1}:" in after_move, after_move
+            moved_origin = f"{mixed_rules}:{effects_line + 1}:"
+            assert moved_origin in after_move, after_move
+            assert any(moved_origin in record.get("errors", "") and "previous declaration requires verification" in record["errors"]
+                       for record in moved_records), moved_trace.stderr
 
             write(mixed_rules.name, reflected)
             write(mixed_provider.name, mixed_provider_code)
@@ -777,7 +816,7 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(nested_alias, error="resource aliases are outside the checked protocol")
     nested_unwind = write("nested_unwind.cpp", nested_source.replace("int main()", "int score();\nint main()")
                           .replace("example::start(), 11", "example::start(), score()"))
-    syntax(nested_unwind, error="operation may unwind while linear resource 'tree.left.work' is live")
+    syntax(nested_unwind, error="this operation can throw while linear resource 'tree.left.work' is still live")
     array_source = """\
         #include "runtime_transaction.hpp"
         using example::Work;
@@ -885,7 +924,7 @@ with tempfile.TemporaryDirectory() as directory:
         error="linear resource 'source' may already have been consumed")
     syntax(write("selected_unwind.cpp", "void potentially_throwing();\n" + selected_source.replace(
         "example::inspect(source)", "potentially_throwing()")),
-        error="operation may unwind while linear resource 'source' is live")
+        error="this operation can throw while linear resource 'source' is still live")
     subprocess.run([host, "-std=c++20", "-I", include, "-I", examples, str(selected), "-o", str(executable)],
                    check=True, timeout=30)
     for extra in ((), ("alternate",)):
@@ -1081,9 +1120,10 @@ with tempfile.TemporaryDirectory() as directory:
         unchecked_leaf_object = compile_object(write("unverified_leaf.cpp",
             leaf_source.replace("[[=own::operation::verified_observes]] ", "")))
 
-        def checked_link(inputs, output, daemon="--no-daemon", env=None):
+        def checked_link(inputs, output, daemon="--no-daemon", env=None, flags=()):
             command = [option for option in args if option != "--no-daemon"]
-            return subprocess.run([*command, daemon, "-fcheck-policies", *map(str, inputs), "-o", str(output)],
+            return subprocess.run([*command, daemon, "-fcheck-policies", *flags, *(obj.name for obj in inputs),
+                                   "-o", str(output)],
                                   cwd=root, env=env, text=True, capture_output=True, timeout=30)
 
         objects = (caller_object, observer_object, *other_objects)
@@ -1108,21 +1148,109 @@ with tempfile.TemporaryDirectory() as directory:
         assert b"__ycxx_policy.1.need." in contents
         incomplete.write_bytes(contents.replace(b"__ycxx_policy.1.need.", b"__ycxx_otherx.1.need.", 1))
 
+        weak_source = observer_source.replace("[[=own::operation::verified_observes]] ",
+            "[[gnu::weak]] [[=own::operation::verified_observes]] ")
+        weak_object = compile_object(write("checked_weak_observer.cpp", mode.read_text() + weak_source))
+        extra_providers = tuple(compile_object(write(f"extra_observer_{index}.cpp", checked_observer.read_text()))
+                                for index in range(1, 5))
+        competing_providers = (observer_object, stale_object, *extra_providers)
+
+        paired_source = checked_observer.read_text() + """\
+            namespace checkout {
+            [[=own::operation::verified_observes]] void another(const Ticket&) noexcept {}
+            }
+        """
+        paired_object = compile_object(write("paired_observers.cpp", paired_source))
+        intact = checked_link((caller_object, paired_object, *other_objects), native)
+        assert intact.returncode == 0 and not intact.stderr, intact
+        assert subprocess.run([native], timeout=10).returncode == 0
+
+        # Swap the equal-length names in two valid ELF records so each points at the other function.
+        symbols = (b"_ZN8checkout7inspectERKNS_6TicketE", b"_ZN8checkout7anotherERKNS_6TicketE")
+        assert len(symbols[0]) == len(symbols[1])
+        contents = paired_object.read_bytes()
+        detached = bytearray(contents)
+        for symbol, replacement in zip(symbols, reversed(symbols)):
+            [record] = re.finditer(rb"__ycxx_policy\.1\.have\.[0-9a-f]{32}\.(" + symbol + rb")\x00", contents)
+            begin, end = record.span(1)
+            detached[begin:end] = replacement
+        detached_object = root / "detached_observer.o"
+        detached_object.write_bytes(detached)
+
         forward_run = checked_link((caller_object, forwarding_object, leaf_object, *other_objects), native)
         assert forward_run.returncode == 0, forward_run.stderr
         assert subprocess.run([native], timeout=10).returncode == 0
-        for inputs, error in (
-            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), "no matching guarantee"),
-            ((caller_object, *other_objects), "requires one strong definition"),
-            ((caller_object, covered_without_proof, *other_objects), "no matching guarantee"),
-            ((caller_object, stale_object, *other_objects), "no matching guarantee"),
-            ((unmarked_caller, observer_object, *other_objects), "missing checked policy coverage"),
-            ((incomplete, observer_object, *other_objects), "incomplete checked policy metadata"),
-            ((caller_object, observer_object, stale_object, *other_objects), "requires one strong definition"),
+        terminal_env = dict(os.environ, TERM="xterm-256color", YCXX_THREADS="2")
+        terminal_env.pop("NO_COLOR", None)
+        rejected_output = root / "rejected-link"
+        for inputs, origin, cause, notes, help_text in (
+            ((unmarked_caller, observer_object, *other_objects), unmarked_caller.name, "missing checked policy coverage",
+             ("every explicit object in a checked link must carry a coverage record",),
+             "recompile this object from source with -fcheck-policies"),
+            ((incomplete, observer_object, *other_objects), incomplete.name, "incomplete checked policy metadata",
+             ("expected 1 contract record, found 0",), "recompile this object from source with -fcheck-policies"),
+            ((caller_object, *other_objects), caller_object.name, "requires one strong definition",
+             ("no supplied object provides an externally visible function definition",),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, observer_object, stale_object, *other_objects), caller_object.name,
+             "requires one strong definition", (f"'{observer_object.name}' defines the symbol as strong",
+                                                 f"'{stale_object.name}' defines the symbol as strong"),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, weak_object, *other_objects), caller_object.name, "requires one strong definition",
+             (f"'{weak_object.name}' defines the symbol as weak",),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, *competing_providers, *other_objects), caller_object.name, "requires one strong definition",
+             (*(f"'{obj.name}' defines the symbol as strong" for obj in competing_providers[:4]),
+              "2 further definitions were found"),
+             "link exactly one object that provides a strong definition with a matching checked contract"),
+            ((caller_object, covered_without_proof, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"'{covered_without_proof.name}' defines the symbol without a guarantee",),
+             "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
+            ((caller_object, forwarding_object, unchecked_leaf_object, *other_objects), forwarding_object.name,
+             "has no matching guarantee", (f"'{unchecked_leaf_object.name}' defines the symbol without a guarantee",),
+             "verify the definition against the required contract and rebuild its object with -fcheck-policies"),
+            ((caller_object, stale_object, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"the checked signature or contract in '{stale_object.name}' differs",),
+             "use the same declaration and policy contract in both inputs and rebuild them"),
+            ((caller_object, detached_object, *other_objects), caller_object.name, "has no matching guarantee",
+             (f"the guarantee in '{detached_object.name}' points at a different function location",),
+             f"recompile '{detached_object.name}' from source with -fcheck-policies"),
         ):
-            rejected_output = root / "rejected-link"
             rejected = checked_link(inputs, rejected_output)
-            assert rejected.returncode == 1 and error in rejected.stderr, (inputs, rejected.returncode, rejected.stderr)
+            assert rejected.returncode == 1 and not rejected.stdout and not rejected_output.exists(), rejected
+            headline = rejected.stderr.splitlines()[0]
+            assert headline.startswith(f"ycxx: error: {origin}: ") and cause in headline, rejected.stderr
+            actual_notes = [line.removeprefix("note: ") for line in rejected.stderr.splitlines() if line.startswith("note: ")]
+            assert len(actual_notes) == len(notes), rejected.stderr
+            assert all(actual.startswith(expected) for actual, expected in zip(actual_notes, notes)), rejected.stderr
+            assert f"help: {help_text}" in rejected.stderr, rejected.stderr
+            traced = checked_link(inputs, rejected_output, flags=("--trace-engine=json",))
+            assert traced.returncode == 1 and not traced.stdout and not rejected_output.exists(), traced
+            trace = [json.loads(line) for line in traced.stderr.splitlines()]
+            assert any(event.get("diagnostics") == rejected.stderr for event in trace), traced.stderr
+            [event] = [event for event in trace if event.get("kind") == "Link" and event.get("error_here")]
+            assert event["errors"] == rejected.stderr and not event.get("span"), event
+
+            command = [*args[1:], "-fcheck-policies", "--trace-engine=interactive",
+                       *(obj.name for obj in inputs), "-o", rejected_output.name]
+            terminal = Tui(compiler, root, terminal_env, size=(42, 320), command=command)
+
+            def colored_link_failure(output):
+                pane = [row.partition("│")[2] for row in Tui.frame_of(output)]
+                visible = " ".join(row.strip() for row in plain_lines(pane))
+                return (cause in visible and any("\x1b[1;31m" in row and origin in row and "error:" in row for row in pane)
+                        and all(any("\x1b[1;36m" in row and note in row for row in pane) for note in notes)
+                        and any("\x1b[1;32m" in row and help_text in row for row in pane))
+
+            try:
+                assert terminal.read_until(lambda output: b"the build has ended" in output, timeout=15)
+                terminal.send(b"x")
+                assert terminal.read_until(colored_link_failure, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b"q")
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
             assert not rejected_output.exists()
 
         # Replacing a provider at the same path must not reuse the daemon's previous link verdict.

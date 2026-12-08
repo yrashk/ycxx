@@ -2,7 +2,7 @@
 # links what it generates with ycxx's linker and runs it, and links a C harness compiled by the
 # bootstrap compiler as a black-box ABI oracle (DECISIONS §2.3).
 add_library(ycxxc_unit_codegen STATIC)
-target_sources(ycxxc_unit_codegen PUBLIC FILE_SET CXX_MODULES FILES layout.cppm)
+target_sources(ycxxc_unit_codegen PUBLIC FILE_SET CXX_MODULES FILES layout.cppm tail_chain.cppm)
 target_link_libraries(ycxxc_unit_codegen PUBLIC ycxxc_unit ycxxc_lower)
 
 ycxxc_unit_test(lower lower_test.cpp ycxxc_unit_codegen)
@@ -15,11 +15,17 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
 else()
   add_test(NAME unit.aarch64 COMMAND unit_aarch64)
 endif()
+# On AArch64 Linux, unit.aarch64 also calls the code it generates in its own process.
+# PARITY: by design: arm64 macOS refuses executable mappings without MAP_JIT; it links and runs programs instead
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+  target_sources(unit_aarch64 PRIVATE FILE_SET CXX_MODULES FILES native.cppm)
+  target_compile_definitions(unit_aarch64 PRIVATE YCXX_UNIT_NATIVE_AARCH64=1)
+endif()
 
 # PARITY: #639 for code-generation parity with unit.aarch64; it runs x86-64 code, which only Linux can
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-  ycxxc_unit_test(x86_64 x86_64_test.cpp ycxxc_x86_64 ycxxc_pipeline)
-  target_sources(unit_x86_64 PRIVATE FILE_SET CXX_MODULES FILES x86_64_native.cppm)
+  ycxxc_unit_test(x86_64 x86_64_test.cpp ycxxc_x86_64 ycxxc_pipeline ycxxc_unit_codegen)
+  target_sources(unit_x86_64 PRIVATE FILE_SET CXX_MODULES FILES native.cppm)
 endif()
 
 ycxxc_unit_test(wasm wasm_test.cpp ycxxc_wasm ycxxc_link)

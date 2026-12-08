@@ -48,6 +48,10 @@ constexpr bool is_char_type(Builtin b) { return b >= Builtin::char_ && b <= Buil
 constexpr bool is_integral(Builtin b) { return b >= Builtin::bool_ && b <= Builtin::unsigned_int128; }
 constexpr bool is_floating(Builtin b) { return b >= Builtin::float_ && b <= Builtin::bfloat16; }
 constexpr bool is_standard_floating(Builtin b) { return b >= Builtin::float_ && b <= Builtin::long_double; }
+// Floating types with language-level values. Keep the other extended formats reserved.
+constexpr bool is_value_floating(Builtin b) {
+  return is_standard_floating(b) || b == Builtin::float32 || b == Builtin::float64;
+}
 constexpr bool is_arithmetic(Builtin b) { return is_integral(b) || is_floating(b); }
 
 constexpr QualType without_cv(QualType q) { return QualType(std::to_underlying(q) & ~7u); }

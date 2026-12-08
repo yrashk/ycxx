@@ -154,6 +154,7 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
 
 ## Compiler diagnostics
 
+Follow the examples and reporting expectations in the [diagnostics guide](docs/guide/diagnostics.md).
 Use the existing diagnostic catalogs and shared path in
 [the diagnostics design](docs/design/diagnostics.md). Record a diagnostic where the compiler can
 name its actual cause, and attach notes and source edits to that diagnostic. A headline must
@@ -166,9 +167,12 @@ that path becomes the final error. Keep the report short in the default view and
 compiler's existing accept/reject behavior and warning controls.
 
 Offer a fix-it for an exact, verified edit and optional help for choices that depend on intent.
-Use a stable diagnostic code and cite the pinned draft by clause name when helpful. Check the
-location, cause and help on a reduced example. For data that is cached or shown by LSP, check
-that edits move all the ranges and that cold and resident compilation agree.
+Use a stable diagnostic code. Cite the pinned draft by clause name for a language rule or link
+to the relevant guide section for a YCXX rule when it helps the reader. Check the location,
+cause and help on a reduced example. For data that is cached or shown by LSP, check that edits
+move all the ranges and that cold and resident compilation agree. When a report reaches the
+interactive trace, check the selected error in a real ANSI terminal and verify that the JSON
+trace retains the complete diagnostic.
 
 ## File references in shared artifacts
 

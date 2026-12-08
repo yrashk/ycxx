@@ -7,6 +7,35 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
+  12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
+  by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
+  build, which stalled every other merge. With the lock held only briefly, the 4-core machine still
+  ran one 30-minute gate per PR, and nothing merged for 30 minutes with six PRs waiting.
+  - Do: workers queue a PR once its Linux CI is green. The operator merges the queued heads in
+    order onto `main` at M, gates the result once, then, holding the merge lock for seconds, merges
+    each PR with `sha=<head>` while `main` is still M and checks that `main`'s tree equals the gated
+    tree. If `main` moved, gate again.
+  - Do: never wait for the build lock, build, test or debug while holding the merge lock.
+  - Do: add a LESSONS entry at the end of the section it belongs to, not at the end of the file.
+    Entries appended at the end conflict with each other, and the first train dropped two PRs
+    for that.
+  - Learned on #2538 and #2488.
+
+- **`tools/test --fast` does not run the draft XFAILs.** It skips the slow `draft/` expectations,
+  so a change can turn a draft XFAIL into an XPASS or a failure that only `main`'s full run shows.
+  `tools/test build draft` builds and runs no tests.
+  - Do: a merge gate, the train's included, runs `tools/test build core draft` after
+    `tools/test --fast`.
+  - Learned on #2488.
+
+- **A red `main` can hide behind its newer runs.** `ci` on `main` keeps only the running run and
+  the newest pending one, so a merge burst drops the runs between them, and the macOS job, which
+  waits for a scarce runner, often reports late or is cancelled for a given `main` commit.
+  - Do: to see whether `main` is red on macOS, also read a recent PR's `macos-arm64` job, which
+    tests the PR merged with `main`: failures it shares with other PRs are `main`'s.
+  - Learned on #2488 and #2538.
+
 - **A workflow that never starts is a red build nobody sees.** From 2026-12-03T00:56Z every
   `pull_request_target` run of `trust.yml` ended in `startup_failure`: GitHub's new default
   Actions policy for public repositories blocks that trigger. A startup failure has no jobs and
@@ -74,6 +103,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     PR.
   - Learned on #2061 and #2068.
 
+- **A merge queued on the merge lock must check `main` again once it holds the lock.** On #2521,
+  `flock merge.lock gh api … /merge` waited 25 minutes behind other sessions' landings while
+  `main` moved twice. Had it run when the lock freed, it would have merged a head tested against
+  an old `main`. The first attempt was stopped by hand.
+  - Do: inside the lock, compare `main` with the head (`gh api repos/…/compare/<main>...<head>`
+    must be `ahead` or `identical`), and merge only then. Pass the tested head's SHA to the merge
+    call. Otherwise merge `main` in, rerun the gate and queue again.
+  - Learned on #1780 (#2521).
+
 - **Don't commit a generated file that every feature PR regenerates.** Under the first §6.9, each
   feature PR committed the feature map's `probes.tsv` and rendered table. With five slices
   running, every merge to `main` made the other open PRs conflict in both files, and #358, #352,
@@ -89,10 +127,38 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the cases and their host-specific expectations before using their pass rate on the map.
   - Learned on #2192.
 
+- **A runtime fixture can measure several behaviors in one execution.** Give independent
+  outcomes stable names and keep the fixture's compile, exit and stdout checks. Count the
+  named outcomes in the map while scheduling the program once. A program that fails before
+  it reports an outcome supplies no evidence for that check.
+  - Learned on #2712.
+
+- **Keep blocked probes visible when a host cannot build their fixture.** Compare the failure
+  with the same test on `main`, then record the tracked host-specific expected failure. The
+  coverage report retains the probe names and reports that they did not run. The conditional
+  temporary unwind fixture needs Darwin exception lowering and Mach-O handler linking
+  (#1930, #72). Learned on #2727.
+
+- **Check expansion patterns and their concrete instances.** Concrete element types determine
+  which `if constexpr` arm survives, while non-dependent errors belong to the pattern.
+  - Do: check a type-dependent discarded arm, a non-dependent error, and a nested expansion
+    in the discarded arm. Learned on #325.
+
 - **Call the closure when checking a draft example of pack capture.** A function template that
   only defines a closure does not exercise initializer replay or the expanded call arguments.
   Use the empty and nonempty specializations. For a move init-capture, make the move constructor
   observable so a simple copy capture fails the same test. Learned on #350.
+
+- **Verify each generic lambda form independently.** The pinned formation example groups
+  an abbreviated parameter, a written template head and an explicit object parameter.
+  Keep all three declarations together in the draft test. Use separate invocations
+  for the supported forms and the explicit-object form to identify which behavior fails.
+  - Learned on #2362.
+
+- **Replay enclosing pack extents with generic lambdas.** The lambda's call operator has no
+  slots for the enclosing function's parameter pack. Its `sizeof...` needs the bound count and
+  the pack's lexical depth. Keep the extent through nested replay so a nearer ordinary parameter
+  can still hide it. Learned on #1127.
 
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
@@ -102,6 +168,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
+
+- **Verify both sides of a conditional throw in a constant expression.** An escaping throw must
+  fail, and the same function must succeed when the throw is untaken. Test local and caller
+  handlers separately because the latter also requires unwinding an interpreter call.
+  - Learned on #2281.
+
+- **A lambda with a dependent parameter can read an enclosing constant member by value.**
+  An independent local value avoids GCC 16's internal error on the original combined
+  arithmetic expression and preserves the member's lvalue-to-rvalue conversion.
+  - Do: pair the value read with a reference binding to the same member. The binding
+    needs capture, so it checks the other side of the odr-use rule.
+  - Learned on #2060.
+
+- **Replay both evaluations of a closure passed through a deduced reference.** In #1620 the
+  constant assertion and syntax check succeeded while the native call failed. Keep the
+  `if consteval` assertion and call the same template with a volatile input in the run case.
+  The runtime arm's distinct result checks that its call reaches the captured value.
 
 - **Keep a namespace-scope default argument's closure with its declaration item.** The default
   is bound where it is declared and used at each call that omits the argument. Give its closure
@@ -123,6 +206,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
 
+- **Use the numeric prefix scan for raw literal calls.** The operator receives the original
+  spelling up to the suffix, including digit separators and exponent signs. Use the same
+  prefix boundary that classifies the token ([lex.ext], #3227).
+
 - **Supply the declarations a draft example assumes.** The literal concatenation example
   omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
   harness can provide the missing declarations and preserve the intended rejection. Learned on #2212.
@@ -130,6 +217,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Preserve the primary template's defaults in an alias deduction harness.** The illustrative
   allocator differs from the omitted primary's allocator. Keep that distinction, and check that
   the explicit alias and deduced primary calls both compile. Learned on #2242.
+
+- **Resolve ordinary deductions before applying an array bound's type fallback.** Binding the
+  bound's type while matching one argument makes the result depend on argument order. Keep the
+  bound with its deduction candidate, then convert it to the selected type before comparing
+  values. Check both argument orders and an independently deduced conflict. Learned on #1407.
+
+- **Give draft examples the scope their syntax requires.** The lambda return deduction example's
+  successful capture-default needs block scope. A reviewed harness can provide it, preserve the
+  braced-return diagnostic, and check the two intended return types. Learned on #2239.
 
 - **Give subagents the exact stage-named test command, and commit only after they stop.**
   - A brief to a spec-only test author said `tools/test --cxx clang <path>`. A bare path also
@@ -330,6 +426,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     template. Do: combine the new construct with each neighbouring one it can nest in or call
     (lambdas in templates and templates in lambdas) before the review.
   - Learned on #279; confirmed on #280 and #281.
+- **Generic lambda replay needs the block's enumerator imports and their depths.** A `using enum`
+  declaration is visible in the lambda's definition even when its call operator is instantiated
+  elsewhere. Save the enumeration and its scope depth in both the live closure metadata and
+  the AST record used to reconstruct it. Exercise a closure called after leaving its definition
+  scope and an inner import that shadows an outer enumerator.
+  - Learned on #1744.
 - **`tools/test <paths>` with no stage name runs every stage, `build` included.** Meant to
   check a few tests in a fresh worktree, it started a full build there.
   - Do: name the stages, as in `YCXX=<binary> tools/test core own/pp/x`, or `policy` alone.
@@ -415,6 +517,46 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: as above, search open PRs for the form before landing a second mechanism. When refreshing
     the older PR, run its tests on `main` first to see which part is still missing.
   - Learned on #1657.
+
+- **Refresh another branch with main without checking it out.** While the worktree built #1930,
+  #2557 had to take main before it could join the merge train. A checkout would have stopped the
+  build and touched every changed file's timestamp, forcing a rebuild of both branches.
+  - Do: `git merge-tree --write-tree <branch> origin/main` prints the merged tree, or the
+    conflicts. Then `git commit-tree <tree> -p <branch> -p origin/main -m ...`, `git branch -f
+    <branch> <commit>` and push. Check the new commit's author and committer as for any other.
+  - Learned on #1930.
+
+- **Search open XFAIL reasons for the bug before reducing a header failure.** On #2453,
+  `istringstream >> int` failed because operator expressions considered only the left operand's
+  own member operators, not a base's. The same bug was already filed as #1426 nine days earlier
+  and cited by an XFAIL in `tests/own/using-member`; the reduction rediscovered it from scratch.
+  The fix (qualified lookup of `operator@` in the class, [over.match.oper]/3.1) closed both.
+  - Do: before reducing, grep the XFAIL and `Not yet:` lines for the construct
+    (`grep -rn "XFAIL.*base" tests/own`, `grep -n "Not yet" STATUS.md`), and reuse the issue.
+  - Learned on #2453.
+
+- **Wait for CI jobs by their exact names.** The merge train waited for a PR's Linux CI with a
+  loop that matched job names by prefix. `linux-x86_64 oracles` finished first, the loop reported
+  the PR green while `linux-x86_64` and `linux-arm64` were still running, and only a second look
+  at the check runs kept the PR out of a train it had not earned.
+  - Do: select check runs with `.name == "linux-x86_64"` (one test per required job), and stop
+    waiting only when every selected job has a conclusion. Print each job's conclusion with the
+    result, so a wrong selection shows.
+  - Learned on #209 (#2601), while reducing `<mdspan>` for #340.
+
+- **Name independence does not discard a local variable.** Keep a distinct local slot for
+  each automatic `_` so every initializer runs. Record lookup ambiguity with the binding,
+  since replay of an enclosing block can preserve only the innermost declaration of a name.
+  - Learned on #2290.
+
+- **The train gate must run the CTests of every area the train touches.** #2502 asserted the
+  exact terminal stderr of a failed project build. #2658, already on `main`, appends a
+  `Build failed · <target>` summary to that stderr. Each PR was green on its own base. The train
+  gate ran `tools/test --fast` and core draft, which leave out the `daemon` CTests, and so it
+  merged a red `daemon.project_rule_package`. Four PRs that merged `main` then failed on it.
+  - Do: gate each train with `ctest -L daemon` as well as `--fast`. When a test compares a whole
+    output stream, compare the part it is about and let output added by other features follow.
+  - Learned on #2687.
 
 ## Working with Fable subagents
 
@@ -532,6 +674,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1.
 
 ## Toolchain
+
+- **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
+  an uninitialized result after inlining floating-literal type selection at `-O3`. The
+  Dev build suppresses this warning class and passed the runtime cases.
+  - Do: first compile the affected implementation unit with the failing release flags,
+    keeping its module inputs, then confirm that the fix removes the diagnostic there.
+  - Learned on #2302.
+
+- **Check the violation before the runtime terminates.** With enforce contracts, a replacement
+  handler can check the assertion kind and source location and exit with a test result. This
+  distinguishes a call to the handler from an early trap. GCC diagnoses a manifestly
+  constant-evaluated violation at the predicate, so give its diagnostic a separate line
+  expectation from a diagnostic at the constant initializer. Learned on #2308.
 
 - **`gdb` on the `Dev` build finds which entity a check reads.** On #2156, a constrained
   special member's `requires fast` failed with "not usable in constant expressions" while
@@ -684,6 +839,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     verbatim and reduce them. #283's trigger was an inline constructor in an *intermediate*
     module, and #46's was a template specialization instantiated in the imported interface.
   - Learned on #726.
+- **Use the associated function to check a module lookup witness.** Compile the provider first,
+  then check that the importing module can instantiate the call. Remove the associated function
+  once as a control and verify that both oracles diagnose the dependent call. This confirms
+  that the ordered harness exercises lookup across the module boundary.
+  - Learned on #2378.
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -779,6 +939,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: put per-resumption work where the suspension ends (the task that resumes the frame), not
     in the awaitable's `await_resume`.
   - Learned on #274.
+- **A missing feature can still have a measured runtime baseline.** Select positive, runnable
+  cases on the map and record their expected failures. For coroutines, check completion and
+  suspension with observable state. A header or syntax failure alone cannot verify frame behavior.
+  - Learned on #2278.
 - **macOS's `poll` does not support devices.** It flags `/dev/tty` `POLLNVAL` at once, so a TUI
   that polled the terminal and a socket fell into a blocking read and saw the socket only after
   a key.
@@ -856,9 +1020,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     workaround and list it in STATUS.
   - Do: print with `std::println(std::cerr, …)` inside the failing function. lldb on macOS showed
     only the `__pthread_kill` frame for a contract abort.
-    In `src/pipeline/groups.cpp` (#1934) `std::cerr` made GCC 16.2 crash in libycxx's
-    `ostream.hpp`, and `import std` exports no `stderr`. There, write through
-    `std::fopen("/dev/stderr", "a")` and `std::fputs`.
+    In `src/pipeline/groups.cpp` (#1934) and `src/parse/item_analysis_members.cpp` (#340)
+    `std::cerr` made GCC 16.2 crash in libycxx's `ostream.hpp`, and `import std` exports no
+    `stderr`, which cost a rebuild each time. In ycxx's own module units, write through
+    `std::fopen("/dev/stderr", "a")` and `std::fputs` from the start.
   - Do: print from inside the predicate itself, with a comma expression such as
     `contract_assert((std::println("{}", (void*)this), pred))`. That showed GCC takes `this` to be
     the closure, and the repro was then three lines. The two guessed repros had failed because
@@ -981,6 +1146,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   trivial operations with a written `noexcept(false)` still followed older structural shortcuts.
   An independent review found four P0s there, all where the two disagreed.
   - Learned on #157.
+- **A destroying deallocation test needs both a destructor and a competing delete.**
+  A count of deallocations alone can miss a call to an ordinary deallocator or an
+  early destructor call by the delete-expression.
+  - Do: observe the live object when destroying `operator delete` begins and count each
+    destructor and deallocator separately. An explicitly global `::delete` with a private
+    member deallocator checks where class lookup stops.
+  - Learned on #2325.
+
 - **A class record keeps two sets of special-member facts: settle a selection in both.**
   `ClassRec::trivial_copyability` feeds the traits, while `move_usable`, `move_nontrivial` and
   `copy_nontrivial()` feed `trivial_for_calls`, `construct` and `implicit_move_differs`. On #2079
@@ -990,6 +1163,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when one set learns a selection, set the other from it (`move_template_nontrivial`), and
     test the call ABI with a mixed-object run and the move with a run test, not only the trait.
   - Learned on #2079.
+- **Deducing a class return type still leaves a result object to initialize.**
+  The return path selected a move for an explicit class result and a copy for the same
+  result deduced from an eligible name.
+  - Do: share class result initialization across both paths. Use a by-value parameter
+    to verify move selection and moved-from destruction, since returning a local permits
+    eliding the move.
+  - Learned on #2359.
 - **unkernel's build overrides some of its own environment knobs, and says nothing.** The
   playground image's first build with our warm set (`KW_DISTRO_DIR`) came out with Debian's apt
   warm set and no error: `guest/build.sh distro NAME` sets `KW_DISTRO_DIR` to unkernel's directory
@@ -1037,7 +1217,202 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the functions it depends on (`gh pr list`, then its diff), and stack on that PR from the start.
   - Learned on #329.
 
+- **Reduce a header failure from its preprocessed text, with the syntax kept valid.** On #2533,
+  `<valarray>` failed with "'__valarray_indexed' is an incomplete type" at two base-specifiers.
+  Hand reductions of the class shapes did not reproduce it, and a line-level delta reduction
+  produced a broken file that still matched the message. Two cheap probes found the trigger: a
+  bisect of top-level prefixes of the preprocessed source, then replacing one statement. A gdb
+  backtrace at `Sema::require_complete` then showed the cycle, with `YCXX_NO_DAEMON=1`, because
+  the daemon otherwise runs the compile and the breakpoints never fire.
+  - Do: strip linemarkers (`grep -v '^# [0-9]'`), since ycxx rejects them in source. Bisect prefixes
+    cut at top-level `}` lines, balancing braces. Require the exact error set when delta-reducing.
+    Debug with `YCXX_NO_DAEMON=1`.
+  - Learned on #2533.
+
+- **Sweep a platform's compile on Linux before its only CI run.** Turning on landing pads for
+  arm64 Darwin (#1930) changed code generation for every Darwin function with a destructible
+  local. The macOS job waited over an hour for a runner, and a failure would cost another wait.
+  Compiling all 1443 own run tests with `--target=arm64-apple-darwin -c` on Linux took minutes.
+  It showed no new refusal: each failure was a missing header or a front-end gap.
+  - Do: before pushing a target-specific change that only CI can run, compile the whole own
+    suite for that target with `-c` and group the first error lines. Also run its object-level
+    unit tests (`ctest -R darwin`), which check Mach-O bytes on any host.
+  - Learned on #1930.
+
+- **`tools/test --cxx gcc` tests the test, not ycxx.** `--cxx` names the compiler under test. On
+  #1135 and #2542, oracle runs with `--cxx gcc` and `--cxx clang` passed, and read as ycxx
+  passing. ycxx had not compiled the new tests at all: one used a block-scope `alignas` and
+  `catch (int)`, which ycxx does not support yet. A `PEER:` file was also refused, since peers
+  build with `-fno-exceptions` and cannot throw; a thrower from another compiler belongs in
+  `unit.linux_local_unwind`'s scenarios.
+  - Do: before pushing, run each new test three ways: `tools/test <path>` (ycxx), then
+    `--cxx gcc --require-oracles` and `--cxx clang --require-oracles`. Check the report's row for
+    the new test in each run.
+  - Learned on #1135.
+
+- **A Darwin-only change still moves Linux CI's trace golden.** #2572 changed only arm64 Darwin's
+  lowering and frames, so I ran the Darwin and AArch64 tests and skipped `unit.trace`. Linux CI
+  failed it: the session's default target is arm64 Darwin, so the golden unit is a Darwin unit,
+  and its query tree gained `UnitNonthrowingFunctions` and the `FunctionIr` reads that decide its
+  FDEs. That cost a push and a restarted macOS run. In the next slice, a Mach-O object that
+  compiled and passed every object-level check still failed in ycxx's own link, which accepts
+  cleanup LSDAs only (#72). Linking one gated test locally showed it before CI did. Later, a test
+  with a handler that came in from main (#740) was ungated, and failed macOS shard 1 the same way.
+  - Do: for a change to a target's pipeline, also run `ctest -R unit.trace` and, when it
+    changed deliberately, regenerate `tests/unit/trace/stream.golden` with `--update`. Before
+    lifting a `REQUIRES:` gate, link the test for that target with ycxx on Linux, not just `-c`.
+    After each merge of main, link its new run tests that throw or catch the same way.
+  - Learned on #1930.
+
+- **A policy keyed on an operation that cannot be lowered breaks when it can.** `back.cppm` gave a
+  retained immediate template an unreachable native body only when its IR held `sadd_overflow`
+  or `smul_overflow`, the checked operations native code could not lower. On #2597 the checked
+  builtins moved to 128-bit arithmetic that lowers everywhere, and
+  `unit.linux_immediate_template_link` failed: the now-lowered body called a consteval function
+  with no native definition. The real rule was about immediate functions ([expr.const.imm]: their
+  bodies never run natively), so the fix keyed it on that.
+  - Do: when an operation becomes supported, grep for code that detects it by name
+    (`ir::Op::…` in `pipeline/` and `ir/lower.cppm`) and ask what each check stands for.
+  - Learned on #2597.
+
+- **A function that leaves by a jump needs its own unwind row and a run deep enough to fail.** A
+  tail call tears the frame down before it jumps, so from the epilogue on the unwind table must
+  describe the caller's frame. A unit test of the bytes alone passes when the jump keeps the
+  frame, and a short chain of calls passes too, since the stack holds it.
+  - Do: for any exit other than `ret`, check the frame row at the instruction after the epilogue,
+    and run the code natively a million deep with a large frame, so that a frame left behind
+    overflows the stack.
+  - Learned on #318.
+
+- **An L1 block's nodes are in dataflow order, not text order.** `ir::Builder::finish` sorts
+  each block's nodes topologically, so a `const` written after `coro.save` in an L1 test came
+  before it. #318's test of the save-window rule ("a value defined after `coro.save` is not used
+  after the suspension") then lowered without the expected error, and a lowering bug was hunted
+  that did not exist.
+  - Do: state a rule about where a node sits in terms of the state it takes. Test it with a node
+    that consumes the state, such as a call, not with a pure value.
+  - Learned on #318.
+
+- **A POSIX runtime archive can acquire a C++ exception dependency.** The bootstrap compiler
+  emitted `__gxx_personality_v0` for calls in the OpenMP team archive's `noexcept` C entry point.
+  A ycxx link with `-nostdlib++` exposed the dependency. Build this runtime with
+  `-fno-exceptions`. Verify the archive in a native link with `-nostdlib++`. Learned on #2722.
+
+- **OpenMP parallel depth and active depth answer different questions.** A size-one region
+  increases the parallel depth. The active-level limit compares against enclosing teams with
+  more than one participant. Test both an active team entered from a size-one region and
+  nested serialization from an active region. Check the caller's inquiries after each join.
+  Learned on #2739.
+
+- **An OpenMP worker inherits controls for its implicit task.** The thread that encounters a
+  region also executes a child task, so thread-local settings alone can leak changes back to
+  the encountering task. Test a setter on rank zero, a sibling inquiry, and the caller's
+  inquiry after the join. Use a list of thread counts to test both inheritance and the request
+  for the next nesting level. Learned on #2741.
+
+- **After merging main, grep for the names you added before you spend a build turn.** On #293,
+  the review fixes added a `Sema::class_scope_declares` helper. Main had meanwhile added a member
+  with the same name and meaning, the merge was clean, and the build failed on the redefinition.
+  An earlier turn had already failed on a diagnostic message over the 119-character limit. While
+  the build-turn queue and the merge trains were busy, each failed turn cost one to two hours of
+  waiting for a 5-minute build.
+  - Do: after merging main, run `git grep -n '<name>('` for each function you added, and check
+    new `diag.cppm` messages against the `message` length limit. Build with `-- -k 0` so one turn
+    reports every error.
+  - Learned on #293.
+
+- **A cyclic OpenMP chunk starts beyond the range on some workers.** Keep the candidate start
+  and stride wider than the induction variable. Test the start against the trip count before
+  narrowing it, and clamp the chunk end before the body. A short loop with an `INT_MAX` chunk
+  and several workers exercises the bound without a long-running test. Learned on #2746.
+
+- **A capability constraint can report which requested rights a token lacks.** Give the
+  missing-bit check a descriptive name, preserving the constrained overload and private issuance.
+  Check a partially authorized request and an empty request across portable compilers and YCXX.
+  - Learned on #2546.
+
+- **A watch request and its child can display the same report through different paths.** The
+  request pane combines build diagnostics, tool output, a status line, and watched files.
+  - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
+    Redraw for a diagnostic or watch list that arrives after the engine has finished.
+    Keep the owning child navigable and verify both presentations after a live edit.
+  - Learned on #2805.
+
+- **A worksharing `single` selects one thread and synchronizes the whole team.** Emit the
+  implicit barrier after the branch rejoins, where every participant reaches it. Use a helper
+  called from the team to test that both selection and synchronization use the current team.
+  Test bare `nowait` with an executor that exercises progress of a nonexecutor. Learned on #2767.
+
+- **An inclusive OpenMP endpoint needs a wide loop condition.** A valid `int` value at the
+  bound may have a one-past position outside `int`. Schedule and compare wide logical
+  positions, then add the lower bound and materialize the private index inside the body.
+  Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
+
 ## Data the front end needs
+
+- **Check type identity and transport separately for extended floating types.** Binary32 and
+  binary64 use the same numeric formats as `float` and `double`. A test of only the result value
+  can miss a type aliasing error that changes overloads and symbols. Check type identity and
+  arithmetic rank in a constant expression. Check native rounding with a runtime operand near
+  the loss-of-precision boundary, passed through an ordinary function. GCC can keep extra
+  precision in a binary16 literal comparison, so assign it to the named type first. Exercise a
+  libc include before `<stdfloat>` to cover glibc's fallback typedefs for the GNU compatibility
+  version. Learned on #2302.
+
+- **When a gate of many conditions refuses, find out which one before relaxing any.** The
+  constant evaluator's "does not evaluate 'alloc'" for a class with private members (#2530)
+  looked like the `!user_ctors` clause of `constant_record_layout`. Relaxing it changed nothing,
+  and a rebuild cycle was lost. A one-line debug print showed the refusal came from the field
+  loop: `Sema::is_aggregate` ignores access, so the class counted as an aggregate, and aggregates
+  with non-public fields were refused.
+  - Do: print the failing condition (`YCXX_NO_DAEMON=1` so the print reaches the terminal) before
+    editing a compound gate. (`is_aggregate` looks at access since #2531.)
+  - Learned on #2530.
+
+- **An AST node's payload is at most 32 bytes: say "absent" with a none child, not a flag.** On
+  #293, `DeleteObject` needed to know whether the class's `operator delete` takes the size. A
+  new `bool sized` pushed the node past the limit, and `nodes.cppm`'s static assertion stopped the
+  build after a full rebuild of everything that imports it. The size child set to `Child{}` when
+  no size is passed carries the same fact for free. In `NewObject`, the new flag fit only next to
+  the other flags, before the `EntityId`.
+  - Do: before adding a field to a node in `src/ast/nodes.cppm`, add up its payload (an
+    `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
+    child, and keep `bool` fields together.
+  - Learned on #293.
+
+- **A fact that bails out on a case may be computed before the data for that case exists.**
+  `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
+  copyability was "not supported yet". That blocked `<chrono>` and `<regex>` matching. The
+  eligibility it needed was already computed, by `eligible_special_members`. But the class
+  completion code called it after recording the facts. Swapping the two calls was half the fix.
+  Twelve oracle probes then found the one place where GCC 16 and Clang 23 differ: a kind none of
+  whose declarations is satisfied. That difference became a `-fcompat=clang` row before any
+  test depended on it.
+  - Do: when a computed fact refuses a case, grep for a pass that already computes what it needs,
+    and check the call order at each completion site. Before choosing the rule, probe both
+    oracles on the edge cases: all declarations unsatisfied, a deleted declaration that is more
+    constrained, and the declaration reached through a subobject.
+  - Learned on #2077.
+
+- **Reduce a header regression from a copy of the header, and require the one error alone.**
+  `<expected>`'s "IR is ill-formed" (#2564) did not reproduce in hand-written look-alikes of
+  `__swap_value_with_error` (union members, `construct_at`, try/catch, the lambda). A line delta
+  over a local copy of `core/expected.hpp` (`-fsyntax-only`, keep a removal only while the
+  ill-formed error is the only error) plus a few manual cuts got to seven lines: `if constexpr
+  (true)` in a member of a class template with a parameter `X& rhs`. That pointed straight at
+  #2140's import of every class reference parameter, which needed no build-by-build bisect.
+  - Do: delta-reduce from the real header in the scratchpad, with an oracle that rejects any other
+    error, before guessing at the shape.
+  - Learned on #2564.
+
+- **Look for an unused form before adding one.** #2511 needed IR paths to tell a class's direct
+  nonvirtual `A` from its virtual `A`. The issue suggested indexing bases by position through the
+  AST, the layout query and the interpreter. But `ir::Step::vbase` already existed, declared and
+  never produced. Giving it the meaning "the virtual base of this class" changed one lookup and
+  two irgen sites. Every other producer of `Step::base` kept its meaning.
+  - Do: before designing a new IR or AST form, grep the existing enums for a declared but unused
+    value that fits, and check that nothing consumes it yet.
+  - Learned on #2511.
 
 - **Test a pack feature with zero, one and several elements: one element can hide a nested
   pack.** `format_string<Args...>` (an alias over `type_identity_t<Args>...`) nested the function's
@@ -1047,6 +1422,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: probe `sizeof...` of the resulting class for 0, 1 and 3 elements before reading the
     failure as a special case.
   - Learned on #2518.
+
+- **A pack expansion's pattern can depend on its pack while no subexpression's value does.**
+  `<mdspan>`'s `extents<I, ((void)Ip, dynamic_extent)...>` names `Ip` only under a cast to `void`,
+  so neither the cast nor the comma was value-dependent, and the parser recorded no form for
+  either. A five-line probe that varied one operand at a time (`(Ip, 1)` passed, `((void)Ip, 1)`
+  and `(Ip, -1)` failed) separated the three causes before any code was read.
+  - Do: record an operator's dependent form whenever one of its operands has a form, not only
+    when its own value is dependent, and probe each operand shape of a failing argument alone.
+  - Learned on #209.
 
 - **An array's cv-qualifiers live on its elements, so reading them off the array finds none.**
   `rc<const T>` did not match `const char[2]` (#2513): deduction compared the cv of A's own type,
@@ -1059,6 +1443,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     out by hand and try its parts alone. The bare `typename ti<A>::type` deduced fine; only the
     form nested in a template-id did (#2509).
   - Learned on #2509 and #2513.
+
+- **A member that a specialization synthesizes has no pattern expression to mark its calls
+  dependent.** `Pair<Throwing>`'s defaulted `==` came out deleted when `Throwing` and its
+  `operator==` were declared after the template. The trial `Sema` that completes it had the
+  point of instantiation, but argument-dependent lookup used it only for calls that the pattern's
+  analysis recorded as dependent, and a synthesized comparison has none, so lookup ran at the
+  template's own position. A gdb breakpoint on `Sema::diag` (with `YCXX_NO_DAEMON=1`) named the
+  `invalid_operands` diagnostic in a few minutes.
+  - Do: when a specialization synthesizes a member (a defaulted comparison, an implicit special
+    member), treat every call in it as dependent (`AtItem::instantiation_calls_all`), and test an
+    operand type declared after the template, with a hidden friend and with a namespace function.
+  - Learned on #295.
 
 - **An expression can fail because the declarations it calls were never admitted.** On #293,
   `new (a, 'm') int` reported "no matching function for call to 'operator new'" after the
@@ -1376,6 +1772,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     handles defaulted ones.
   - Learned on #2146.
 
+- **Check union construction separately from variant construction.** For a default-initialized
+  named union without a variant initializer, spec mode can leave a variant with a deleted
+  constructor inactive. Test that an ordinary class still rejects its non-variant member and
+  that the older GCC and Clang rules survive in both cold and resident requests.
+  - Learned on #2285.
+
 - **"The interpreter does not evaluate 'alloc'" can mean the record has no constant layout.** On
   #2135, a constexpr function that only declared a local of a class holding an anonymous union
   failed with this message. Nothing allocated: `constant_record_layout` (`src/sema/eval.cppm`)
@@ -1387,6 +1789,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     sets the flag; there is no general derivation. Before you rely on `S s;` being rejected,
     probe a named union and a class holding one: on #2135 both were accepted.
   - Learned on #2135.
+
+- **Check a class-template name against its own parameters.** The forward declaration and
+  definition take class-specific paths past the function and variable template checks.
+  Use the declaration-scope lookup from [temp.local]/6 on the class-head before registering
+  the entity, so type, value and template template parameters get the same diagnostic.
+  - Learned on #2397.
 
 - **What an atomic constraint needs from the template arguments can wait.** On #2106, a
   one-element `std::tuple` lost a member because its requires-clause's `_Types...[1]` was
@@ -1425,6 +1833,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     stopped at its unit stage, and CI found both refusals on #2089.
   - Learned on #1928 and #2051.
 
+- **Check the deduced class type and the constructor separately.** In the draft's overload
+  example, the nested deduction guide selects `A<A<int>>`, and the selected constructor then
+  accepts an `A<int>`. Assert the type and give each constructor a distinct runtime result so
+  the test checks both choices.
+  - Learned on #2385.
+
+- **A constructor needs a valid class to test a constant expression.** A rejected specifier
+  on the class can erase the type and leave lookup errors at its constructor and initializer.
+  Use a valid class for the constructor checks and a standalone declaration for the specifier.
+  Verify the initialized members in a translation unit that compiles successfully.
+  - Learned on #2341.
+
 - **An error in a header that nothing instantiates comes from the pattern's own analysis.**
   `<vector>` alone failed at `if constexpr (__y_bitwise())` with "the called function's body
   cannot be evaluated yet". The `consteval` and `if !consteval` on that line were not the cause:
@@ -1436,6 +1856,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     without a dependent type. Check each lookup path into the current instantiation
     ([temp.dep.expr]/3, [temp.dep.constexpr]/2), not only the one in the report.
   - Learned on #468.
+
+- **Exercise each condition that can discard a generic lambda's branch.** For the draft's
+  `B && sizeof(a) > 4`, use a wide argument with `B` true to observe the captured value. Then
+  check a wide argument with `B` false and a narrow argument with `B` true, so each condition
+  independently discards the branch.
+  - Learned on #2375.
+
+- **Substitution does not change a dependent expression into a declaration.** When replay
+  resolves a type in `T::x * i;`, the written statement still parses as multiplication.
+  Put the statement in its own block when testing this rejection. A mistaken declaration
+  could otherwise fail by redeclaring the parameter and hide the parser bug.
+  - Learned on #2338.
 
 - **A target picked by a bool sends every new target to the other branch.** The policy body
   queries chose their semantic world with `linux_target ? x86_64_linux : aarch64_darwin`. On
@@ -1456,6 +1888,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   yet". A probe matrix with one wrapped form per case found it at once.
   - Do: when a rule holds for every use of a name ([expr.const] for unknown references), import
     the name, not the one position a fast path recognizes, and test the form inside an operator.
+  - On #2151, walk the expression to find named automatic receivers of ordinary member calls.
+    Verify calls under an operator and in an argument, including a value read that must fail.
 - **A parser mode that every template-id resets cannot describe what encloses the argument.**
   On #2133, `template_argument_list` resets `template_argument_replay_` to `none`, so a template
   argument could not tell that it sat in an initializer each specialization reads again, and a
@@ -1544,6 +1978,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     field of that type, not only with uses after the closing brace.
   - Learned on #306.
 
+- **A constant-evaluation thunk must preserve the identity of a block-scope static.** Name it
+  through its static entity, as the function body does. Check `constinit` initialization
+  from its address, a `constexpr` read through that address, and rejection of the address
+  of an automatic object.
+  - Learned on #374.
 - **A query that every lookup asks must not start analyses.** On #1150 a `Questions` hook that
   unqualified name lookup calls (`dependent_member_using`) ran `item_sema` on the class's using items
   to be sure they were recorded. On `<iostream>` it re-entered an item whose analysis was running
@@ -1630,6 +2069,34 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: test the ranking with an ambiguous pair as well as a winning one. A trial inherits the
     initialization's own gaps: #2474 turns an ambiguity into a choice.
   - Learned on #231.
+- **Rank the result after identifying its conversion function.** Comparing reference
+  qualifications alone picked a winner between different conversion functions. Dropping the
+  result's standard conversion made an exact reference binding tie with a base conversion,
+  and a promotion tie with a conversion.
+  - Do carry both the selected function and its deduced arguments into overload ranking.
+    Reuse the standard conversion sequence already computed for its result. Exercise the
+    chosen overload at runtime and check ambiguity between distinct specializations.
+  - Learned on #2714.
+- **A new kind of member template inherits every check written for the old one.** Member alias
+  templates were the only member templates whose template-id is a type, and six lookup sites
+  tested `kind == type_alias && template_` to mean "a member type template". A member class
+  template passed through each of them as a plain class: `M<int> x;` in the class parsed `M` as a
+  type and failed at the `<`, while `O::M<int>` and uses in member bodies already worked.
+  - Do: before routing a new entity kind through an existing path, grep the path's checks for the
+    old kind (`DeclKind::type_alias && … template_`) and name the shared idea in one predicate
+    (`Sema::is_member_type_template`). Probe the new kind in every place a name can appear: in the
+    class, in a member body, in a default member initializer, qualified and as a base.
+  - Learned on #340.
+- **A template-head before a class-head can belong to the enclosing class.** #2535 sent every
+  templated member class head (`member_class && template_`) to the new member class template path.
+  That also caught `template<class C, class T> class basic_ostream<C, T>::sentry { … }`, where the
+  head is the class template's, and every program that includes `<ostream>` failed. Only the new
+  tests had been run before the push. The 1,200 tests in `own/templates` and `own/classes` take 20
+  seconds and fail on it at once (`nested-record/`).
+  - Do: key a new declaration path on where the declaration is (`nested`), not on flags that other
+    forms share. Before pushing a parser change, run the whole test directories of the areas it
+    touches, not only the new tests.
+  - Learned on #340 (#2535).
 
 - **Never pass an out-parameter and its value in one call.** On #285,
   `check_base_path(object, owner, base_path(entity, owner, paths), paths, at_)` reported every
@@ -1639,7 +2106,280 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the out-parameter.
   - Learned on #285.
 
+- **Re-run an issue's "this form works" control before scoping the fix.** #2474 said
+  list-initialization dropped only a constructor *template* whose parameter needs a user-defined
+  conversion, and that an ordinary `Box(int, A)` worked. On `main` the ordinary form failed too:
+  list-initialization allowed no user-defined conversion for any constructor argument, a
+  restriction [over.best.ics]/4 imposes only on copy-initialization and a sole nested list. The
+  one-line fix also made the draft's [dcl.init.list] example 9 pass.
+  - Do: compile the issue's control case along with the failing one before reading the code, and
+    search for the narrowest flag that names the form (`constructor_argument_conversions_`).
+  - Learned on #2474.
+
+- **A predicate named after a standard term implements the whole definition, or callers patch
+  around it.** `Sema::is_aggregate` ignored access, so the evaluator, parenthesized aggregate
+  initialization and `implicit_lifetime` each added their own public-field check, and ycxx
+  accepted `N n{1}` for a class with a private member (#2531). The fix in the predicate was three
+  lines. Its one real cost was the path a non-aggregate without constructors takes in
+  `list_init`.
+  - Do: when a caller adds a condition to a standard-named predicate, fix the predicate instead
+    and check what its callers do with the corrected answer.
+  - Learned on #2531.
+
+- **An early return for a case that could not happen outlives the reason for it.** On #340,
+  `Sema::enclosing_class` returned none for every class specialization, because when it was
+  written no specialization was a member of a class. Member class templates of class templates
+  made that possible. The guard hid the enclosing class from their members, and the errors named
+  something else: `friend view;` "needs a type specifier", and `int g(O& o) { … }` was read as a
+  variable, so the call `x.g(*this)` reported "called object of type 'int'".
+  - Do: when a new form of entity appears (here, a specialization scoped in a class), grep the
+    predicates on its record (`templ != EntityId::none`) for early returns that assumed it could
+    not exist. When an error names a call or a type specifier, first check that the declaration
+    it rests on parsed as one: a parameter whose type did not resolve turns a function into a
+    variable.
+  - Learned on #340.
+
+- **A peer coroutine's promise can be initialized from the coroutine's arguments.** The
+  coroutine-handle peer test read garbage promise values (3, then 41) under Clang. GCC 16.2 and
+  Clang 23 both initialize an aggregate promise from the coroutine's arguments with parentheses,
+  where [dcl.fct.def.coroutine] looks for a viable constructor. A promise with no user-provided
+  constructor took the `limit` argument as its first member.
+  - Do: give promise types in peer files a user-provided default constructor unless the test is
+    about promise construction. Record the aggregate case in `docs/compatibility.toml` with the
+    front-end slice.
+  - Learned on #318.
+
+- **An oracle accepting a value does not show what it computes from it.** A probe showed GCC and
+  Clang both accept `__builtin_coro_promise(p, 3, false)`, and #318 first allowed any alignment
+  with offsets rounded up to a multiple of it. A run test of the offsets showed that both give 16
+  for 3, not 18, and that they disagree with each other from 20 upwards.
+  - Do: when relaxing a check because the oracles accept an input, print what each computes from
+    a range of such inputs before choosing the behaviour.
+  - Learned on #318.
+
+- **Delete a "not supported yet" gate and test before writing the feature behind it.** `<regex>`
+  failed only on `enum { … } kind = __chr;`. The issue was filed as a missing parser form. But
+  `enum_declarators` already parsed and declared the declarators of named enumerations, in a
+  namespace and in a class. A four-line gate rejected them only for unnamed ones, a guard left
+  from when unnamed enumerations were first added. Removing it was the whole fix.
+  - Do: when a diagnostic says "not supported yet", find the gate that emits it, remove it in a
+    scratch build, and run the form and its neighbours before designing anything.
+  - Learned on #2595.
+
+- **A disambiguation rule that lists tokens should list the whole grammar class.**
+  `Parser::params_ahead` reads `T(x)` inside `S s(T(x))` as an initializer when `x` begins with
+  a literal, `+` or `-`, which no declarator can start with. It did not know the other expression
+  keywords, so `const month_day __v(month(static_cast<unsigned>(r.m)), …);` in `<chrono>`
+  declared a function (#2598). Each such case was added only when a header met it.
+  - Do: when a rule says "no declarator begins with X", check [dcl.decl.general] and list every
+    token that cannot begin one, with a test for each.
+  - Learned on #2598.
+
+- **Draft the lowering's walk before the node it reads is fixed.** #318's front-end slice
+  stored a coroutine as `CoroutineBody`, with the calls irgen makes as parts. Only when the
+  lowering slice walked those parts did it turn out that flowing off the end needs
+  `promise.return_void()` as a part of its own, which sema had checked and then dropped. Every
+  branch stacked on the front end had to be rebased onto the changed node.
+  - Do: when one slice adds a node and a later slice lowers it, write a rough version of the
+    lowering's walk over every part before the node's PR opens, even if it does not compile yet.
+  - Learned on #318.
+
+- **A constant expression inside a type reads like a template argument, or its dependence is
+  lost.** `Ts...[J::value]` worked in requires-clauses and member aliases but failed in return
+  types, default template arguments and noexcept-specifiers, which is where libycxx's `variant`
+  has it. The pack-index-specifier parsed its index as a plain constant expression, so only a
+  lone parameter or a literal survived into the type. Reading it with
+  `in_template_value_argument_` set, as a template argument is read, kept `J::value`, `idx<J>`
+  and `sizeof...(T) - 1` as `VDep*` values; the mangler then needed one branch to write them as
+  expressions, which GCC and Clang already agreed on.
+  - Do: when a type holds an expression (a pack index, an array bound, a `noexcept`), read it as a
+    template value argument is read, and probe it in a signature, not only in a body or alias.
+    When a reduced test fails on a second gap (here a dependent `__is_constructible` in a default
+    template argument, #2616), file that gap and rewrite the test the way the library spells it.
+  - Learned on #297.
+
+- **A class item's order can differ from its declarators' order.** In a typedef with a class
+  definition, the item precedes its members, but the typedef names are declared after the body.
+  - Do: check lookup from a nested class member against an outer declaration of the same name,
+    and check that each typedef name becomes visible after its declarator. Replace tests that
+    expected this spelling to be unsupported with a matching cold and incremental accept case.
+  - Learned on #180.
+
+- **A function-try-block can protect work outside the written compound statement.** Its handlers
+  also cover a constructor's member initializers or a destructor's subobject destruction.
+  - Do: keep those operations inside the protected region, and verify that the handler sees
+    the function's parameters and obeys its separate return and rethrow rules.
+  - Learned on #2651.
+
+- **A partial feature can pick a different overload without any error.** The first version of
+  inherited constructors added only the nominated base's own constructors. `struct C : B { using
+  B::B; }` with `B : A { using A::A; B(long); }` compiled, and `C(1)` silently ran `B(long)`
+  instead of `A(int)`, which B inherits. Only the draft example with two inheritance paths
+  showed that the base's inherited constructors are among those it names. The symbol names
+  had the same problem: precomputing `CI1 1B` as a string hid the base from the substitution
+  table, and that only showed in a signature that names the base again (`B(B*, int)` is
+  `CI11BEPS0_i` for GCC).
+  - Review then found the /9 exclusion inverted. A copy ran a forwarding template, and only a
+    run-time test that recorded which constructor ran could show it. The draft example was an
+    accept test that passed for an unrelated reason.
+  - Do: for a feature that adds overload candidates, run each draft example of its clauses and a
+    case where two candidates differ only by conversion, and check at run time which one ran, not
+    just that it compiles. Test each rule that removes candidates from both sides: one case it
+    removes and one it keeps. Check the other initialization forms too (copy-initialization, a
+    by-value argument, a return). For a new name component, probe a signature that repeats it,
+    with a namespaced and a template base, in every `-fcompat` mode.
+  - The second review found that a derived constructor template with other constraints hid the
+    base's: hiding used the helper that partial ordering uses, which ignores constraints. Do:
+    decide hiding and correspondence by the identity redeclarations use (`EntityRec::head` and
+    `constraints`), never a looser helper. Test both sides: a different type-constraint or
+    requires-clause keeps the base's template, and the same ones hide it.
+  - Learned on #308.
+
+- **A new conversion rule must reach every implicit conversion, not only `convert`.** #2302 made
+  a lower-rank floating conversion explicit-only in `Sema::convert` and `Sema::ics`. Compound
+  assignment converts only its right operand to the computation type and never converted the
+  result back, so `F32 x; x += 1.0;` still compiled. Before #2302 every arithmetic pair converted
+  implicitly, so no one had needed that check.
+  - Do: when a conversion stops being implicit, grep for each place that computes a type
+    without calling `convert` (compound assignment, list initialization) and add a reject
+    test for each.
+  - Learned on #2329.
+
+- **A directive may change a function with every C++ token preserved.** In the OpenMP design,
+  `-E` retained pragmas separately while item identity hashed C++ body tokens. An edit to a
+  reduction clause could therefore leave a cached body eligible for reuse. Hash the expanded
+  directive and its placement in the body, and test a macro edit whose only use is in the
+  directive. Keep its source range on the diagnostic and debug paths. Learned on #2721.
+
+- **A generic lambda's specialization rebuilds its frame from the closure, not the definition.**
+  A capture of a constant reads as the constant's value through `LambdaFrame::const_fields`,
+  which `add_capture` fills while the lambda is defined. `open_generic` rebuilt the frame from the
+  closure's `ClassRec` and lost that map, so `E<i>` in `[&](auto) { ... }` was "not a constant"
+  only once a call instantiated it. An uncalled generic lambda compiled. The same capture in a
+  template's definition was not marked value-dependent, unlike the constant itself. Together they
+  made `<thread>` fail with 32 errors.
+  - Do: when a frame or scope gains per-capture or per-local state, check that both replay paths
+    rebuild it: a generic lambda's specialization (`open_generic`, `GenericClosure`) and the
+    pattern analysed again for each template instantiation. Test each through a call, not just a
+    definition.
+  - Review found the first fix matching fields to the enclosing constants by name. An
+    init-capture `[i = 5]` then read the enclosing `constexpr i`, which compiled to the wrong value
+    with no error. Do: carry such state by field index from the definition (`GenericClosure`,
+    `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
+  - Learned on #2783.
+
+- **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
+  in one expansion can share an outer source location. Matching that location can miss the
+  recovered name or suppress an independent error.
+  - Do: carry the recovery mark with the token that survives the rejected call. Check an
+    independent use of the same name inside the same outer expansion.
+  - Learned on #2232.
+
+- **Check omitted reference defaults while validating their declarations.** An aggregate can
+  omit an earlier valid reference initializer and a later recursive one. A runtime replay
+  limitation on the first can hide the required diagnostic for the second.
+  - Use the declaration's semantic replay to reach the later initializer. Cover a recursive
+    omission and an omission that selects a different default. Learned on #2865.
+
+- **Class deduction uses candidates with no function entity.** A guide's underlying overload
+  candidate can have no entity even when a constructor or explicit deduction guide was written.
+  - Carry the source of the candidate independently of its semantic identity. Count tokens in
+    semantic ranges, and preserve the initializer and guide locations when the source moves.
+  - Report crossed conversion rankings as ambiguous deduction. Learned on #2632.
+
+- **The explicit object participates in deduction before the arguments written in the call.**
+  Count the written arguments after the object, and say when deduction failed on the object itself.
+  Use a second viable overload to check that trial failures stay silent. Learned on #2982.
+
+- **Keep a source range for every matching AST occurrence.** Two identical calls can share
+  one interned node. Walk with `ast::Red` and keep its item-relative range with each match.
+  Exercise the same call twice in one body to check that both locations survive.
+
+- **Fetch build configuration through the request input.** Engine query keys are structural
+  and at most 32 bytes. Key source checks by request ID and unit index, then fetch `BuildIn`
+  for the rule vector. Move a finding by editing one source and check that other units reuse
+  their findings. Learned on #3409.
+
+- **Keep catalog parsing in its own module implementation.** The planner needs only the
+  catalog's public value types and parser declaration. Importing the compiler pipeline into
+  the planner triggered a GCC 16.2 module crash while instantiating its file reader.
+  Learned on #3409.
+
 ## Evidence and tests
+
+- **A linear function parameter has no local acquisition expression.** Keep the exit as the
+  primary span and locate the incoming owner on the function definition's signature. Test the
+  same related range in cached diagnostics, the editor, and the selected trace event. Learned
+  on #3169.
+
+- **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
+  returned a bitmask with bits at 256 and above. Those checks failed while the process
+  reported success. Named observations revealed an incorrect expectation on both compilers
+  and a separate copy defect on ycxx.
+  - Do: report each observation and use a nonzero exit status small enough to survive
+    process exit. Compare surprise failures on the oracle before treating them as compiler bugs.
+  - Learned on #2712.
+
+- **Reference binding needs the conversion function's result before value conversion.** The
+  fallback in [dcl.init.ref]/5.4.1 uses the non-reference copy-initialization rules to pick a
+  function. The binding then sees that function's result with its own type and value category.
+  Converting it to the destination's value type first permitted moves from related lvalues and
+  dropped qualifications from a const class prvalue.
+  - Keep the selected result intact and test both a related lvalue that must be rejected and an
+    unrelated one that can undergo a standard conversion. Before materializing a class prvalue,
+    run the normal object checks. The full fixture run caught an incomplete class result that
+    the focused reference tests did not exercise. Learned on #2694 and #2838.
+
+- **Compile shared fixtures from their original paths.** The int128 and daemon compatibility
+  CTests copied fixtures to temporary directories and lost their relative includes of the
+  runtime check helper.
+  - Do: keep objects and executables in the temporary directory and pass source paths
+    from the fixture directory.
+  - Learned on #2712.
+
+- **A layout test that compares with the peer catches what hard-coded offsets miss.** #2542's
+  bug was silent: a class with virtual bases dropped its virtual bases' empty subobjects as a
+  member, so a later `[[no_unique_address]] E` shared an address and nothing failed. The fix
+  needed two views of one class, as a base and as a complete object. One probe printing sizes
+  and offsets under GCC, Clang and ycxx in each mode found 11 of 19 classes wrong in minutes.
+  The test then became one macro that measures every class, expanded in the test and in its
+  Clang or GCC peer, so each value is checked against whichever oracle runs it.
+  - Do: for a layout change, measure the same classes in the test and its peer and compare them
+    all, instead of writing down offsets for one target.
+  - Do: when a layout fact differs between a class as a base and as a complete object, test it as
+    a member, an array element, a `[[no_unique_address]]` member and a base.
+  - Learned on #2542.
+
+- **Run a builtin test through both oracles before ycxx reads it.** On #2630, the first
+  `gnu-atomics-pointer.run.cpp` failed three times for reasons unrelated to the feature. ycxx
+  rejected the C-style cast `(char*)p` (#199). GCC rejected a function as the value of
+  `__atomic_exchange_n`, where Clang converts it. Each failure meant another round of edits and
+  rebuilds. The GCC behaviour also had to be recorded in the compatibility row.
+  - Do: compile a new builtin test with GCC and Clang first. Keep its arithmetic to forms ycxx
+    already accepts (`sizeof` multiples instead of casts between pointer types), and name each
+    oracle split in `docs/compatibility.toml` as it is found.
+  - Learned on #2630.
+
+- **Check which node reaches the lowering before writing a branch for it.** On #740,
+  `out[g] = c ? Cap{…} : Cap{…}` failed in `class_source`. A new branch in `assign_class` for a
+  conditional right operand built cleanly and changed nothing: sema binds the trivial copy
+  assignment's reference parameter first, so the operand reaching IR was a `Materialize` of the
+  conditional, lowered by `materialize`. One rebuild cycle was lost. The fix went into
+  `materialize`, which also covers every other temporary materialized from a selection.
+  - Do: before adding a lowering case, print the node kind at the failing site, or read the sema
+    function that builds the node, and fix the most general place that sees it.
+  - Learned on #740.
+
+- **When a header error does not reproduce by hand, vary the caller before the callee.**
+  `<filesystem>`'s "default arguments of templates are not supported yet" sat on
+  `path::string<C, T, A>(const A& = A())`. Six hand-written callees with the same default all
+  compiled, because each was called from an ordinary function. A line delta of the header ran for
+  over an hour. Moving the same call into a function template reproduced it at once. The header
+  makes the call from `operator<<`, a template, with dependent explicit arguments.
+  - Do: when a callee copied from a header works, rewrite the call the way the header makes it: in a
+    template definition, with dependent or explicit arguments, through an object or a qualified
+    name. Do this before starting a delta reduction.
+  - Learned on #2596.
 
 - **A broad gate can hide a wider gap than the issue that names it.** #1780 listed "the implicit
   copy assignment of classes with virtual bases" as its last step. The gate behind it,
@@ -1649,6 +2389,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before you implement a gated case, probe the nearest case the gate also covers. When the
     probe fails too, fix the general case and test both.
   - Learned on #1780.
+
+- **A Linux XPASS does not clear a marker on macOS.** #2126 removed the XFAILs of
+  `draft/temp/temp.arg.general-1.accept.cpp` and `draft/over/over.ics.list-2.reject.cpp` because
+  they passed on Linux. Both include `<complex>`, which on macOS reaches the SDK's `math.h` and its
+  `_Float16` declarations, so main turned red on darwin-arm64 only. The local gates run on Linux
+  and could not see it.
+  - Do: when an XPASS test includes a system header, either wait for the PR's macos-arm64 job or
+    keep an `@darwin-arm64` marker with the macOS reason until that job passes.
+  - Learned on #351.
 
 - **An `extern template` test needs a definition for every specialization it uses, inline ones
   included.** The first two-unit test for #2394 left out the explicit instantiation definitions of
@@ -1740,6 +2489,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the same shape without the new feature.
   - Learned on #2184.
 
+- **A by-value exception handler needs its own object.** An integer catch receives the address
+  of the exception object from the runtime, while an ordinary pointer catch receives the
+  adjusted pointer value. Copy the integer or the pointer into separate local storage.
+  Reassign the parameter and rethrow in the regression so the outer handler must see the
+  original exception. Use each handler's type descriptor even in a unit that only catches.
+  - Learned on #2665.
+
 - **A rule from an older standard can outlive its revision.** ycxx rejected a compare-exchange
   whose failure order was stronger than its success order, the C++11 rule that P0418R2 removed
   in C++17. libycxx's mutex uses that form, so four headers stopped on it (#1293).
@@ -1768,6 +2524,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example has no valid compilation order.
   - Learned on #2372.
 
+- **Keep the first TLS probes independent of the thread library.** The compiler can link
+  some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
+  A test that includes `<thread>` or `<pthread.h>` can fail on unrelated header syntax
+  before it reaches a TLS declaration. Start with separate namespace, block, static-member,
+  and extern cases. Check a thread-creation control before adding a per-thread runtime probe.
+  Learned on #2299.
+
 - **A native unwind scenario's caller needs unwind information too.** On #2162, a constructor's
   landing pads were right, yet its scenario terminated: the `extern "C"` function that called the
   constructor had nothing to destroy, so it had no landing pad, and x86-64 Linux writes no FDE
@@ -1776,6 +2539,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     ycxx frame between the thrower and the catcher. Give each scenario function an object to
     destroy until #1931 lands.
   - Learned on #2162.
+
+- **Test explicit instantiation across a translation-unit boundary.** A call in the same unit
+  can instantiate the function implicitly and hide a missing explicit definition. Build a peer
+  with just the declarations and link it against the unit that supplies the definition. For
+  `extern template`, use a consumer that sees an incomplete type and a provider that completes
+  it, so a consumer that instantiates the body fails. Learned on #2305.
+
+- **Distinguish a draft example's library prerequisite from the language it exercises.** The
+  sorting lambda in [expr.prim.lambda.general]/1 waits for `<cmath>` (#349). An arithmetic
+  magnitude comparator exercises the same lambda and `std::sort` call. Mixed-sign input whose
+  numeric and magnitude order differ checks that the algorithm uses the closure.
+  - Learned on #2391.
 
 - **A peer's optimizer can remove what an unwind test observes.** On #1932, the native
   `allocated` scenario passed with ycxx's object and with GCC's at `-O0`, and failed with GCC's at
@@ -1799,10 +2574,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     keep the hosted build of the same source with exceptions.
   - Learned on #1932.
 
+- **A by-value catch parameter is initialized before its handler becomes active.**
+  `__cxa_get_exception_ptr` supplies the adjusted address to copy from, and `__cxa_begin_catch`
+  activates the exception and decrements the uncaught count. A base-class handler supplies a
+  mandatory copy witness even when an exact-class handler could elide the copy.
+  - Do: check the uncaught count in the copy and in the body separately. Check the order of
+    body-local, parameter, and exception-object destruction after the handler exits. Keep the
+    scalar-handler rejection checks in sync when the diagnostic names the supported forms.
+  - Learned on #2555.
+
+- **Anonymous union names need the same backing object.** An unqualified block name and a
+  qualified namespace name each designate a member of the unnamed union object. Giving variant
+  names separate storage would make an ordinary assignment and read pass, while breaking their
+  required address identity.
+  - Do: compare the addresses of two differently typed variants and verify that an inner union
+    shadows the outer name while using its own storage.
+  - Learned on #1755.
+
 - **Put a leading member in an alignment harness.** A buffer at offset zero satisfies every
   offset check. Test a request above and below the element type’s natural alignment, and
   check the buffer’s size and offset as well as the enclosing type’s alignment. Verify that
   removing the stronger request fails the test. Learned on #2229.
+
+- **Distinguish expansion statements from an ordinary range loop.** A single-type sum can
+  succeed after ordinary loop lowering. Use a heterogeneous list with `if constexpr`, a
+  constexpr iterating binding used as a template argument, or distinct static locals in
+  the expanded bodies. Record each form's oracle result independently. Learned on #2314.
 
 - **Remove cached oracle verdicts when adding a reviewed draft case.** macOS regeneration reruns
   the automatic fragments and leaves reviewed cases to the driver. #2218 caught old rows that
@@ -1825,6 +2622,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   pass count unchanged. Join every draft test to a result from the same CI revision and target,
   and count `PASS` and `XPASS` from the report. Display the measured revision beside the score.
 
+- **A test checkout and its compiler binary can have different revisions.** Switching to a merge
+  commit leaves the candidate executable on disk. The test driver records the checkout revision
+  and the compiler's version separately. A warm build can replace the binary at the same path.
+  A report from a run that builds and tests must capture the compiler version after the build.
+  - Do: rebuild the compiler at the measured revision and compare its reported revision against
+    the checkout revision in each shard and feature measurement. Matching verdicts can also come
+    from a stale binary, including when feature measurements supply the draft coverage fallback.
+  - Learned on #2486, #2524, and #2664.
+
 - **An example can name the diagnostic line in another comment.** In [basic.scope.class]/1,
   `error at #1` appears on the line that instantiates a template, and `#1` labels the declaration
   that must be diagnosed. All three compilers reported the declaration line, while the generated
@@ -1833,10 +2639,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
 
+- **Constant evaluation of a closure involves its provider and its captured state.**
+  The draft's nested-lambda example initially failed in the assertion header and in calls
+  through stateless non-constexpr provider objects, before the intended mutable-state read.
+  - Do: use constexpr stateless providers when isolating the captured-state check. Verify
+    that making the captured closure constexpr removes its diagnosis, and retain a native
+    case to exercise calls through runtime state.
+  - Learned on #2333.
+
 - **Track earlier constructor bodies read by a delegation-cycle check.** An out-of-class
   definition can close a cycle that crosses incremental groups. Follow the resolved constructor
   identities and read the earlier bodies through the program's existing queries. Edit an earlier
   delegation edge to check that the later diagnostic is updated. Learned on #1751.
+
+- **Ignorable attributes require a negative control.** An initialized local and a parameter
+  still produce the expected result when a compiler discards `[[indeterminate]]`. GCC diagnoses
+  use on a variable with static storage as an attribute warning, while Clang 23 recognizes
+  neither the placement constraint nor the attribute.
+  - Do: pair valid uses with isolated argument, storage and redeclaration diagnostics. Promote
+    GCC's diagnostic in the storage fixture only after verifying it recognizes the attribute.
+  - Learned on #2317.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
@@ -1846,6 +2668,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before you chase a library error for a new element type `T`, compile
     `::new (p) T(x)`, `delete new T(x)` and `new T[n]` on their own.
   - Learned on #329.
+
+- **A user-generated static assertion can fail before rendering the message.** The location
+  of an unsupported message expression differs from the assertion diagnostic. Matching only
+  an exit code counts both as the same result.
+  - Do: put the assertion and message expression on separate lines and verify the error
+    locations. Compare the rendered diagnostic before and after shifting the data pointer or
+    changing the reported length.
+  - Learned on #2326.
 
 - **A local oracle run can pass by skipping the oracle.** On #2135, two new reject tests passed
   locally and failed CI's oracle job. A container restart had removed Clang 23 (apt-installed
@@ -1859,6 +2689,31 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give an oracle's extra error lines `//! error[gcc]` or `//! error[clang]`, which apply
     to that compiler only.
   - Learned on #2135 and #2155.
+
+- **Variadic friendship needs an access check after the expansion.** A compiler can parse
+  a friend pack without granting access to its elements, and a wrong rejection can occur
+  while parsing the friend declaration.
+  - Do: observe private state from multiple expanded friends, including packs of different
+    sizes. Check an unlisted specialization's diagnostic at the private access and verify that
+    adding it to the pack makes the program compile.
+  - Learned on #2319.
+
+- **Return-reference lifetime checks start at the initialized result.** A static lvalue
+  can create a temporary during reference binding. A call returning a reference can also
+  contain a temporary argument while its result still refers to a retained object.
+  - Do: trace the existing lifetime-preserving expression paths after return conversion.
+    Include both a converted lvalue rejection and a call with a temporary argument that
+    returns a stable reference.
+  - Learned on #2334.
+
+- **A new check that rejects valid code may be reporting a wrong binding.** On #2352, the
+  returned-reference check rejected `S s; return s;` through `operator const int&()`, which GCC
+  and Clang accept. The check read the tree correctly: ycxx copied the conversion function's
+  result into a temporary and bound the reference to that, so `main` returned a dangling
+  reference ([dcl.init.ref]/5.1.2 binds to the function's result directly).
+  - Do: when a new diagnostic fires on code both oracles accept, compare at run time the address
+    the old build binds with the oracles' before exempting the path from the check.
+  - Learned on #2352.
 
 - **A call that works with one candidate can fail with two.** On #2129, `push(std::string&&)`
   alone accepted `push("hello")`, and so did `push(const std::string&)` alone. With both
@@ -1879,6 +2734,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: in a constant test, destroy a subobject of an object with a trivial destructor (a member
     or an array element), and run the oracles before writing the ycxx side.
   - Learned on #765.
+
+- **Measure inherited construction through both subobjects.** Check that the call argument
+  is evaluated before base construction and that the derived member is initialized afterward.
+  A public constructor using-declaration does not grant access to a protected base constructor.
+  - Learned on #2292.
 
 - **A run test checks only the order the draft guarantees.** #368's
   `own/dynamic-init/inline-variables.run.cpp` expected inline variables to initialize in declaration
@@ -1914,6 +2774,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     host-qualified XFAIL rows, each naming its issue, made `run` hold on x86-64 Linux, and the
     core stage went from 35 s to 63 s on four cores.
 
+- **Keep the draft's header blocks as headers in an ordered test.** Generate a companion from
+  the pinned block and point its include sites at that file. Give unrelated examples distinct
+  companion names when the prose uses the same header name. Then check the provider and the
+  importer through the driver's ordered-unit path.
+  - Learned on #2379.
+
 - **A new target turns an OS gate into a machine gate.** On #1991, eight tests marked
   `REQUIRES: linux` were about x86-64 Linux (x87 `long double`, the host's x86-64 glibc headers).
   On linux-arm64 they failed, and two preprocessing tests were UNRESOLVED, since Clang could not
@@ -1923,6 +2789,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     nearest existing target: on #1991 only two of 21 failures were the new back end's own.
   - Do: measure the new target from any host first: `tools/test --target TRIPLE --sysroot DIR
     --emulator 'qemu-aarch64 -L DIR'` ran the whole core stage in a minute on four cores.
+- **Check whether a fragment's diagnostic is optional before adding a harness.** The pinned
+  [temp.res.general]/6 example deliberately leaves the invalid templates uninstantiated.
+  Record the draft's reason for skipping the example so a compiler's early syntax diagnostic
+  does not become a required conformance verdict. Learned on #2405.
+
 - **Read `DT_NEEDED` before you conclude a library made no difference.** #2084's reproducer
   linked with `-lc` and still hit glibc 2.39's `_dl_fini` assertion, so the issue blamed the
   loader for every libc-free program. Ubuntu's GCC links `--as-needed` by default, and `-lc` never
@@ -1932,6 +2803,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: `readelf -d` every probe binary whose link flags are part of the experiment.
   - Do: to compare loader state black-box, break at the loader's finalizer in `gdb`
     (`break *$rdx` at the program's entry) and walk `r_debug` from `DT_DEBUG`.
+- **A closure capture and its receiver can fail for different constant-evaluation reasons.**
+  The pinned [expr.const.core]/2 example calls through namespace-scope lambda objects whose
+  values are not constant (#2140). A separate case with constexpr factories still exercises
+  copying and invoking the closures created during evaluation. Learned on #2404.
+
 - **Run the real program that a constant-evaluation issue blocks, not only its reduction.** The
   playground calculator's compile-time run (#1990) stopped at #1870 first. Once that was fixed,
   it stopped again at a trivial copy of a result whose `int values[N]` member was never
@@ -1981,6 +2857,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **A measured feature map already records the applicable draft cases.** On #2330 the
+  site could show a measured inventory while the draft page waited for its own archive.
+  - Do: reuse the validated same-revision cases for draft outcomes and report generated
+    tests outside their measured plan. Use the complete archive when its revision matches.
+  - Learned on #2330.
+
 - **Build your own baseline: another worktree's `build/bin/ycxx` may predate its checkout.**
   #1721 took the `<iostream>` baseline from a sibling worktree whose HEAD was the same `main`
   commit, but whose binary was built 12 hours earlier, before several merges. Its 251 errors were
@@ -1993,6 +2875,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: debug with `ycxx cxx --no-daemon`. Through the daemon, the compiler's own stderr
     (temporary prints) never reaches your terminal.
   - Learned on #1721.
+
+- **A reflection test must see the declaration that evaluation produces.** A successful
+  `define_aggregate` call can hide wrong member order or dropped layout options unless a
+  later declaration uses the synthesized class.
+  - Do: initialize generated members positionally, check named member values and query layout
+    when the member descriptions supply alignment or bit widths. For invalid descriptions,
+    correct only the invalid input to confirm the diagnostic belongs to that constraint.
+  - Learned on #2322.
 
 - **A `PEER:` test runs under every oracle, and the peer is always Clang's.** #1778's
   `own/abi/dependent-operator-args.run.cpp` passed with ycxx and Clang. Under `tools/test --cxx gcc`
@@ -2090,6 +2980,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: keep the survey a loop over `tools/test core` plus a direct run, and rerun it last.
   - Do: an expected-failure list must never cover a crash (`Crashed` in tests/driver/kinds.py).
   - Learned on #41.
+
+- **Keep member-query results within the constant evaluation.** Reflection member queries return
+  a vector. Use it as a local in a consteval function, then return the result of the checks.
+  For a test of static materialization, verify that the resulting storage is readable at runtime.
+  - Learned on #2288.
+
 - **A default-constructed handle is a real handle.** `QualType{}` is type number 0, the first type
   interned (often `int`). The interpreter used it as "no pointee" for `std::nullptr_t`, and so
   skipped its `void*` cast check for every `int*`. The unit tests' world happened to intern `int`
@@ -2109,6 +3005,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: before treating `EntityId::none` as "nothing there", check whether the place can mean the
     global namespace (an enclosing namespace, a scope, a lookup context). Test at global scope and
     inside a named namespace.
+- **Qualified lookup follows directives throughout the inline namespace set.** The visible-name
+  index can answer a direct search without visiting each inline child. If that search finds
+  nothing, the directive fallback must still visit the children, including nested inline
+  namespaces. Check qualified class and function templates and a direct declaration that hides
+  the nominated namespace's declaration.
+  - Learned on #2373.
 - **Test blocked storage past its first block.** #107's chunked pools passed a concurrency test
   that never left block 0; the review found that any list longer than the next block aborted,
   which one 3,000-statement function triggers.
@@ -2127,6 +3029,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
+  request delivered the same missing-semicolon report in different positions in the trace stream.
+  - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
+    independently in the executing and reused query events.
+  - Learned on #2593.
 - **Editor aliases can have different unsaved contents.** Before offering an edit, compare the
   target buffer with the source snapshot that supplied the range. Attach the edit to that
   document's version. Test divergent open aliases and confirm that matching buffers receive
@@ -2174,6 +3081,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `.accept.cpp`, `.reject.cpp` and `.run.cpp` under `tests/unit/` and ran Linux fixtures with the
   default Darwin target, after their Linux CTest passed.
   - Do: give CTest-only C++ fixtures plain `.cpp` names and check discovery before the full gate.
+
+- **Shared JSON readers can have different duplicate-member policies.** Preserve the wire
+  parser's behavior when extracting it from the language server. Validate configuration
+  documents through the strict entry point and test both against the same upstream fixtures.
+  Keep deliberate malformed byte sequences in the repository's binary test input layout.
+  - Learned on #3054.
   - Learned on #196.
 
 - **A harness check must be able to fail: mutate where the data actually flows.** On #19, a
@@ -2316,6 +3229,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     objects to find out which convention each one uses, and ask for a decision (#230 chose the
     oracles by default, with `-fclass-call-abi=apple` for Apple Clang).
   - Learned on #116.
+- **Link a draft example that leaves a name undefined in a discarded statement.** Keep the
+  discarded operand undefined and call the function from a linked program. When the same
+  example has recursive pack expansion, make each call observable so the test checks the
+  pack's order and termination.
+  - Learned on #2377.
 - **A recovery loop that may consume nothing hangs only on real headers.** The requires-expression
   loop skipped to `;` after a failed requirement; at a `}` that consumed nothing, so 17 draft
   tests that include libycxx timed out while every small test passed. The next symptom, a 2×
@@ -2344,6 +3262,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run hand checks with `YCXX_NO_DAEMON=1`, and stop your worktree's daemons
     (`pkill -f '<worktree>/build/bin/ycxx daemon'`) after rebuilding.
   - Learned on #88 step 8.
+- **Measure aligned allocation at both entry points.** An explicit call to the global
+  overload can return an aligned block and release it through the matching delete. A
+  `new` expression also needs the over-aligned class layout and automatic overload
+  selection. Test each path with the actual pointer alignment and keep their verdicts
+  visible in the feature tile. Learned on #2312.
+
 - **Eager implicit declarations can change traces for unrelated source.** Installing allocation
   functions in the shared world interned a `noexcept(true)` value before sema saw any source.
   The ordinary trace's constant IDs shifted even though its source and queries stayed the same.
@@ -2366,6 +3290,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     target only where the code is target-specific (object format, calling convention). Before
     porting a feature, compile its fixtures for both targets and diff the results.
   - Learned on #650.
+
+- **A dynamic reference upcast has its own result category.** Reuse the base-subobject
+  adjustment and apply the target qualifiers and value category to the resulting glvalue.
+  Use overloads to check the cast expression directly, since a reference declaration can
+  supply its own qualifiers and hide an incorrect expression type.
+  - Learned on #2296.
+
 - **Name target capabilities for the operation a caller needs.** The first #1241
   version used `int3_statement_asm`, exposing the x86 mnemonic in a capability
   check. Use a name such as `breakpoint_statement_asm`. Keep the accepted
@@ -2386,11 +3317,105 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   candidate, its declaration and failure reason are still available. Keep them on the diagnostic
   value and resolve its positions from the current source snapshot. Reconstructing diagnostics
   from stderr loses secondary locations and editor ranges.
+- **The cached trace can move a front-end error to the build cell.** A cold trace points to
+  `TuFront`, and a repeated build can point to `Build` because its children did not run again.
+  Check the report at each selected origin in the stream, JSON, and the interactive pane.
+  Learned on #2992.
+- **A cached compiler build receives diagnostics from several stages.** Exercise a backend
+  rejection and a linker rejection separately. The first should keep the signature and its repair
+  guidance. The second should keep both object names and the linker spelling when available.
+  Learned on #2809.
+- **Writing compiler outputs can fail after the engine has finished (#2508).** Keep the requested
+  destination and system error when intermediate I/O uses a temporary path. Emit the client-side
+  diagnostic before closing the trace so it remains visible in the browser.
+
+- **Keep both inputs when reporting a duplicate definition.** Two selected archive members can
+  share a name. Use their input order to distinguish them and verify the name of each defining
+  object in the cold and reused linker reports. Compare the visible labels when deciding whether
+  to add ordinals. A raw filename byte and its written escape can display identically.
+  - Learned on #2926.
+
+- **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
+  exit status, signal, or missing required output in the headline even when the tool prints its own
+  message. Resolve a written generator's location against the manifest that produced the action so
+  the receipt stays valid when the declaration moves.
+
+- **A generator can fail while preparing a rule's inputs.** The action trace already knows which
+  required output failed. Preserve that diagnostic through staging and guard revalidation, and
+  use the failed action as the trace origin. An obsolete action must not become the final error
+  after the manifest has changed. Learned on #2975.
+
+- **Compiler fallback cannot repair a blocked workspace directory.** Keep the filesystem path,
+  entry type or operating-system error with the setup diagnostic. Report it once at workspace
+  setup and keep candidate-specific tool failures in the fallback loop.
+  - Learned on #2697.
+
+- **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
+  evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
+  and convert the parser's byte position to the displayed line before drawing its caret.
+
+- **A failed manifest parse still belongs to the planning trace (#2613).** Carry its exact
+  snapshot and related ranges through build and watch as well as inspection. Compare the
+  diagnostic text inside each command's output format, and test that repair resumes the build.
+
+- **A library cycle closes at a dependency, away from the declaration header.** Keep the
+  traversed edges in order and carry their authored tokens to the planning report. Identify the
+  rule output for an edge whose authored token is uncertain.
+  - Learned on #2946.
+
+- **A rule package has its own authored manifest (#2700).** Render parser spans against the
+  package's workspace-relative filename and mention the rule that required the package. Check
+  both an imported rule and a package used as a compiler probe when testing watch recovery.
+
+- **Rule expansion failures need both sides of the invocation (#2617).** Point to the rule call
+  in the workspace and label the offending output using the exact generated text. Reuse the failed
+  plan report when replaying a saved expansion and test that watch preserves the earlier executable.
+
+- **Keep generated source-path spans separate from authored tokens.** A rule can copy the
+  complete `sources` field or emit a different list. Use the written workspace span for a
+  copy. For a changed list, pair the rule invocation with the exact generated entry.
+  - Learned on #3181.
+
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request. Page
+  the detail pane when toolchain search paths push the watched file past the first screen.
+  - Learned on #2914.
+
+- **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
+  Policies stderr reporter explicitly so bare links keep working. Test the same installed package
+  with both interface targets and a failure originating in a separate translation unit. Call
+  POSIX signal-set operations unqualified so Darwin's function-like macros can expand.
+
+- **Report the stage that failed when replacing an archive (#2527).** Capture the filesystem
+  reason before cleaning up staging files. Use the user's destination path when reporting the
+  error and name the operation that failed.
+- **Startup warnings belong to the caller's output route (#2512).** Return a diagnostic from
+  configuration parsing so a cold compile can include it in its JSON result. A resident process
+  reports its startup settings in its own log.
+- **Required daemon failures belong to the interactive build.** Publish a failed connection
+  event with the same report that the client prints after restoring the terminal. Escape the
+  runtime path and verify that an optional daemon failure can still retry locally.
+  - Learned on #3155.
+
+- **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
+  environment diagnostics through mode selection so an invocation can report the effective setting
+  and keep every stderr record parseable in JSON mode.
+- **Speculative semantic checks can contain catalog references in decision lists.** Trace the
+  diagnostic through the trial before treating the reference as a producer. A predicate that
+  only returns a language-failure classification has its own audit entry. Keep the original
+  emitters and any later user-facing report in the coverage inventory.
+  - Learned on #3029.
+
 - **Two declarators can share a name and a line (#2233).** Match a candidate to its declaration
   ordinal before looking up its name token. Show distinct underlines when notes share a source line.
 - **An unreadable input still has an origin.** Keep the operand as written in the per-input build
   result so the compiler and the build trace can identify the same failed input. Test several
   missing operands alongside a readable file with its own diagnostic. Learned on #2220.
+- **An option's operand can look like a diagnostic flag.** Keep the first invocation error and
+  continue reading presentation flags and query options through the same argument parser. Check a
+  late color flag and the same spelling used as the operand of `-o`. An invocation failure can be
+  a trace event before there are any compiler queries. Learned on #2506.
 
 - **A written template call and a synthetic demand can share one worklist (#2197).** Keep the
   source range explicitly on written calls. Attach the caller path when collecting diagnostics
@@ -2414,7 +3439,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   not identify which storage owns it.
   - Pass the storage context when a helper reads both. For a draft that adopts a published node,
     look up the adopted node through the builder before reading it from the interner.
-  - The discarded-cast and `noexcept` probes exercise both paths.
+  - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
+    also probes committed loop controls. Read an adopted literal through the interner and
+    adopt an interned child before recursively probing it.
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -2503,6 +3530,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: give a frequently updated bar no transition, and check a bar by its rendered width in
     Playwright, not by the value the code sets.
   - Learned on #1990.
+- **A `*` after a grouped cast operand resolves direct-initializer ambiguity.** In
+  `Holder h(unsigned(n) * 20)`, the `*` cannot extend the grouped parameter declarator
+  `unsigned(n)`. Keep declaration precedence for `unsigned(n)` and for a pointer inside the
+  group, as in `unsigned(*n)`.
+  - Learned on #1881.
 - **A shared probe prelude can fail every probe for one unrelated reason.** #231's probes shared a
   prelude with an unused `ILd(std::initializer_list<double>) {}` constructor. Each probe then
   reported an x86-64 ABI error at the prelude's line, which looked like a by-value class
@@ -2533,6 +3565,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example's expected failure and use the reduction to verify the compiler fix.
   - Learned on #2246 and #2247.
 
+- **A rejected module interface cannot supply its own importer.** The [basic.link] example
+  checks an invalid redeclaration in the interface and two independent conflicts after import.
+  GCC and Clang diagnose the interface error before they can write a module file.
+  - Do: check the original interface first, then build a second copy with just the offending
+    declaration removed. Compile the positive import and the original invalid importer against
+    that module file, retaining each expected diagnostic location.
+  - Learned on #2472.
+
+- **An independent guard makes constraint self-subsumption observable.** Equal constraints
+  give neither overload a strict ordering advantage. Compare `C` with `C && Guard`: the
+  latter can win only by matching `C`'s own atoms when the guard contributes a fresh atom.
+  Ordinary overloads can check this without relying on constrained template template parameters.
+  - Do: call with both constraints satisfied and with the guard unsatisfied. Replace a reused
+    atom with an independently declared equivalent predicate and check that the call becomes
+    ambiguous.
+  - Learned on #2484.
+
 - **Probe a standard-library program on a local merge of every queued PR it needs.** On #1786,
   the branch was stacked on #2136, and `v.push_back({1, 2.0})` stopped in `<vector>` at errors
   that #2123 had already fixed (`'~'`, `'default'`, `'friend'`). Those errors said nothing about
@@ -2562,3 +3611,844 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the reduction already fails there, fix the root cause, and write the test so that nothing else
     in it requires what the probe uses (here, separate `holder`/`box` and `make`/`set`).
   - Learned on #2443.
+
+- **Place cross-unit policy notes from their own source snapshots.** A conflicting registry
+  declaration can come from an unchanged semantic result even after its source lines move.
+  - Do: keep the declaring unit and token with each note. Resolve the locations when placing
+    the diagnostic, and check that a line-only edit moves the note in resident CLI and trace output.
+  - Learned on #2495.
+
+- **A source census can miss strings that become compiler input.** The P2688R6 lowerer emits
+  directives and assertions as string literals. It can also report issues directly through
+  `ycxx rewrite`, and the installed support header has its own assertions.
+  - Do: include the generator and shipped headers in the census, and compare generated reports
+    with direct lowering reports on the same malformed input.
+  - Learned on #2547.
+
+- **Pin the committed ledger when verifying a diagnostic release.** A worktree can contain proof
+  for a report that another revision cannot yet verify.
+  - Do: use `tools/diagnostics/audit --committed-ledger --main <revision>` with the inventory
+    scanner at the selected revision. Use the worktree ledger while developing new evidence.
+  - Learned on #2961.
+
+- **An inventory hit is only a starting point for regression coverage.** Reporting paths that
+  share a catalog identifier can differ in cause, source mapping, or presentation. A regression
+  can verify one surface while a different surface still needs evidence.
+  - Do: record the distinct path, ledger anchors, concrete regression, and tested commit. Check
+    each applicable surface before counting the path as verified.
+  - Learned on #2556.
+
+- **A diagnostic can guide parsing without originating a report.** Tentative parsing and
+  substitution inspect records already produced by the compiler. Classify the predicate on its
+  pinned lines and keep the producers and presentation paths available for coverage.
+  - Learned on #2863.
+
+- **Catalog lookups can appear as separate uses in the inventory.** References that recover a
+  code or clause and locate cached text operate on an existing report.
+  - Classify the lookup in the pinned inventory and keep the original report and its
+    presentation in the verification ledger.
+  - Learned on #3085.
+
+- **A public diagnostics example should be reproducible on main.** The compiler, editor, and
+  engine trace develop at different rates.
+  - Do: use verified reports in the guide, explain which view shows which evidence, and link
+    readers to the coverage issue for gaps.
+  - Learned on #2763.
+
+- **Effect budget checks can stop before counting calls.** A callee can supply no finite limit,
+  and the checker can encounter a `goto` or `switch` before it can verify the caller's limit.
+  - Do: carry the limiting contract into both reports. Point at the callee contract or the
+    control-flow keyword and give help specific to the reason the check stopped.
+  - Learned on #2590.
+
+- **A checked call can fail for different reasons before its effect budget is checked.** A callee
+  may lack a contract, or its contract may allow an effect the caller excludes.
+  - Do: show the call and the declarations that establish the obligation. Explain the repair for
+    each case and link to the project documentation through the shared diagnostic.
+  - Learned on #3064.
+
+- **A scoped handler call can name its implementation on a different line.** Nested handlers
+  of the same type can bind different functions. Carry the chosen implementation argument's body
+  offset from the binding into the report and verify that the selected note points to that binding.
+  - Learned on #3211.
+
+- **Check the trace node that owns the diagnostic.** The translation-unit trace had a complete
+  macro error while the preprocessing node only had a headline.
+  - Do: verify the source range and related locations at the earliest failing query in JSON
+    and the terminal trace. Capture source evidence before caching the query value.
+  - Learned on #2568.
+
+- **An include's resolved name can differ from the operand the author can edit.** Say which header
+  the compiler searched for, underline the written name or macro invocation, and give advice that
+  fits the search form. A direct angle-bracket name is one preprocessing token.
+  - Do: keep the header spelling on the diagnostic. Interned name IDs can differ across warm
+    and cold sessions after unrelated edits.
+  - Learned on #2855.
+
+- **A compiler can fail before its first query starts.** Starting the worker pool can throw
+  before there is an engine result to render.
+  - Do: report the requested worker count and host failure through the compiler diagnostic.
+    Emit a failed trace event for the startup step, and test color and JSON with a process-local limit.
+  - Learned on #2624.
+
+- **A single function lookup finds is a plain `DeclRef`, and explicit template arguments on it are
+  dropped.** `explicit_template_args` records arguments only on an overload set or a `DepName`.
+  So `g<long>(n::S{})`, with one non-template `g` visible, lost `<long>` before ADL added the
+  template, and `g<long>(1)` silently called the non-template.
+  - Do: give a template-id callee its explicit arguments as an overload set (`adl_template_id`),
+    and test a template-id against each lookup result: nothing, one function, several, a template.
+  - Learned on #1766.
+
+- **A -fsyntax-only oracle run misses checks GCC makes only in code generation.** GCC 16 refuses
+  a variable `__builtin_return_address` level only when it generates code, so the syntax-only
+  reject run passed it while `g++ -c` refused it. At -O2 it also took a function returning
+  `__builtin_return_address(0)` for a const function and merged two calls of it.
+  - Do: when an oracle accepts a reject line, rerun it with `-c` before recording a divergence.
+    Call a function whose result depends on its call site through a volatile pointer.
+  - Learned on #2097.
+
+- **tools/check-parity sees an AArch64 op only by its `case l2::Op::x:` label in `root()`.** #2097
+  dispatched two ops with an `if` in the selector, so the checker said aarch64 did not handle them,
+  and the policy step failed linux-x86_64 and linux-arm64 CI.
+  - Do: dispatch a new L2 op in `select.cppm` through a `case` label (or a pattern in
+    `aarch64.patterns`), and run `tools/check-policy` before pushing.
+  - Learned on #2097.
+
+- **An import can fail at a line in a successfully compiled module.** GCC and Clang both accepted
+  a module containing a dependent call, then reported the error on that module's source line when
+  the importer instantiated the template. The test driver used to expect the error when compiling
+  the module itself and stopped before running the importer.
+  - Do: record the compile step and source location separately. Check that the provider builds
+    successfully and that the importer reports the exact provider location. Move a marker to the
+    wrong line or trigger an importer error to verify that the fixture rejects both substitutions.
+  - Learned on #2475.
+
+- **A run test of an extension's oracle answers needs every host's oracles before it merges.**
+  #2636 merged on Linux CI alone. Its level-1 frame check then failed under GCC on darwin-arm64,
+  where GCC leaves a nonzero level unspecified, and every later oracles run on macOS went red.
+  - Do: split checks that rest on behaviour an oracle documents as unspecified into their own
+    test, so one host's XFAIL does not hide the checks that hold everywhere.
+  - Learned on #2661.
+
+- **Two accepted declarations can still collapse into one entity.** A syntax-only
+  [temp.over.link] fragment would admit a compiler that loses a dependent return
+  expression or merges two equivalent-in-value constraints.
+  - Do: select the dependent return types through typed pointers and run both
+    bodies. Give the constrained members separate definitions and verify that
+    repeating the same written constraint diagnoses a redeclaration.
+  - Learned on #2251.
+
+- **A direct class template use can reuse constraint evidence from satisfaction.** A zero
+  runtime budget identified the class but omitted the positive-limit check.
+  - Do: carry the decided constraint and its range into the diagnostic, show concrete bindings
+    at the written specialization, and exercise both a rejected use and a valid requires probe.
+  - Learned on #2574.
+
+- **A demand without a written call can still have a written ancestor.** A failed member
+  specialization omitted both its member-call site and the outer call that required it.
+  Taking the address of a specialization could also hide the outer call from the report.
+  - Do: record the span of a selected written member call and walk across demands that lack
+    spans when assembling the instantiation notes. Test edits in both the header and caller.
+  - Learned on #2230.
+
+- **A qualified template friend needs an existing namespace declaration.** Match the template
+  head, type and constraints before granting access. The friend remains the namespace's entity.
+  - Do: test private access through the selected template and use overload and namespace controls.
+    Check qualified friend ADL separately because the reference compilers differ on that lookup.
+  - Learned on #1765.
+
+- **Resolve added member defaults at the caller’s source point.** The class record serves every
+  call, including calls before an out-of-class definition. Read the definition’s merged
+  parameter list only where it is visible. Change and remove a default in a header to
+  check that resident callers match cold compilation. Learned on #354.
+
+- **A compatibility warning can keep its oracle policy with a better source range.** The
+  over-width bit-field warnings pointed to the member name, or to the colon for an unnamed field.
+  - Do: use the parsed width expression and the evaluated width and capacity. Verify that the
+    compatibility mode, warning flags, and cached build still decide when it is reported.
+  - Learned on #2553.
+
+- **Backend diagnostic ranges must identify the operation that failed lowering.** A function's
+  body location points at its opening brace when the x86-64 ABI check rejects the signature.
+  Calls such as `get()(x, 7)` also share a start token, although either call could fail lowering.
+  - Do: match written items and call targets before attaching ranges, resolve them against the
+    same snapshot as preprocessing, and use the shared renderer in the object and trace paths.
+  - Learned on #2223.
+
+- **A missing library declaration can hide the behavior a draft example checks.** The chained
+  string example stopped at an undeclared assertion, and a defaulted three-way comparison
+  stopped at its undeclared comparison category.
+  - Do: supply the required declaration in the reviewed fixture or preserve the original check
+    through an executable result. Verify the fixture with both reference compilers before
+    counting outcomes from the compiler under test.
+  - Learned on #2580.
+
+- **An XFAIL hides every gap behind its first one.** `template-pack-base.run.cpp` was marked
+  XFAIL for pack using-declarators (#308). Once they worked, it still failed on x86-64 only: the
+  `overloaded` class it returns by value has empty bases, an aggregate result layout #641 tracks.
+  The arm64 targets compiled it, so the feature was done and the reason was stale.
+  - Do: when a feature lands, build each test its XFAIL names for every target
+    (`--target aarch64-unknown-linux-gnu`, `arm64-apple-darwin`) before deciding it still fails,
+    and point a remaining XFAIL at the issue for the gap that is left, scoped to the target.
+  - Learned on #2587.
+
+- **Settle an ABI classification with a mismatched prototype, not with the oracle's code.** For
+  #641 the question was which empty classes take a register or stack slot on x86-64. Reading the
+  code GCC or Clang emit is not allowed for that, so each shape went through an `extern "C"`
+  callee that omits the empty parameter while the caller declares it: if the later arguments
+  still arrive, the class takes no slot. Six shapes in both directions, and one aarch64 run under
+  `qemu-aarch64`, settled it in minutes. The answer was wider than the old one-byte rule: any
+  class whose bases and members are all such classes is NO_CLASS up to two eightbytes. Review
+  then found that past two eightbytes the oracles split (Clang: MEMORY; GCC: still NO_CLASS),
+  and that the new rule had made `struct { E e[17]; }` match neither: no probe had a shape that
+  big, or one whose only content is an unnamed bit-field.
+  - Do: for a calling-convention question, write a caller and a callee that disagree on purpose
+    about one parameter, build them with each oracle and with ycxx, and run every pairing. Probe
+    each size class boundary (1, 2, 8, 16, 17 and 64 bytes) and every member kind that layout
+    stores apart (unnamed bit-fields, `[[no_unique_address]]`), not just the shapes the issue
+    names. Then keep the agreed shapes as a `// PEER:` run test, which checks both directions in
+    CI, and record any split in docs/compatibility.toml.
+  - Learned on #641.
+
+- **A temporary path on macOS is not its resolved path.** macOS's temporary directory
+  `/var/folders/...` is a symlink to `/private/var/folders/...`. A selftest built its expected
+  message from the `tempfile` name while the driver resolves companion paths, so it passed on
+  Linux and turned `macos-arm64 (build & ctest)` red on `main` before the build even started.
+  - Do: resolve a temporary root (`Path(tmp).resolve()`) before building expected paths or URIs
+    from it. Check on Linux with `TMPDIR` set to a symlink to a real directory.
+  - Learned on #2683.
+
+- **Qualified destruction combines type lookup and direct dispatch.** In [basic.lookup.qual],
+  the type in `C::I::~I()` is looked up in `C`, and the terminal name in `I1::~I2()` takes
+  type-only unqualified lookup.
+  - Do: use a base subobject with a distinct address to observe the receiver adjustment, and
+    compare its qualified destructor call with ordinary virtual destruction.
+  - Learned on #2121.
+
+- **A portable guard's compile-time assertion needs its own explanation.** A variant's
+  `noexcept(T(...))` checks both constructing the temporary and destroying it.
+  - Do: name the selected alternative and both obligations. Test throwing construction,
+    throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
+  - Learned on #2546.
+
+- **A floating literal's type and value come from its spelling and target (#2701).** Keep
+  lexer and target-specific sema warnings on their current paths. Name the actual literal type
+  and the resulting infinity or zero, and check each compatibility mode's warning controls.
+  The `f32` and `f64` suffixes have their own types even when they share storage formats with
+  `float` and `double`. Keep those names in preprocessor diagnostics too.
+- **A trace summary can repeat a preprocessing error from its child (#2708).** Check the
+  Pp event that owns the report and its excerpt in the text stream and interactive trace.
+  Verify related notes in the same event when the report has them.
+
+- **A worker may fail before it can produce a diagnostic (#2709).** Inventory thread and pool
+  construction even when the source contains no error result. Follow the exception through each
+  caller before recording where it becomes observable.
+
+- **The trace detail pane wraps a report independently of the full terminal width.** A budget
+  headline crossed rows even in a 240-column terminal because the tree occupies most of the width.
+  - Do: match wrapped detail text across rows and check the colors on the rows that carry the
+    severity, underline, note, and help. When two reports have equally long spans, check the
+    source lines as well as the underlines.
+  - Learned on #2586.
+
+- **A per-call effect limit can fail verification before the checker can count uses (#2710).**
+  Test the actual blocking statement in the editor and trace. For a callee with no limit, check
+  that the report retains the contract in the caller as well as the one in the callee's file.
+
+- **An unfinished linear obligation can have two different source locations.** Carry the
+  operation or scope exit as the primary span. Keep the owner's initialization as related
+  evidence. For a call nested inside a non-throwing expression, retain the inner operation
+  whose exception ends the checked path. A parameter without a body-relative location still
+  has an incoming obligation that can be named in a note.
+  - Learned on #2999.
+
+- **A wrong variant alternative and an already extracted owner need different evidence.** Keep
+  the written selector as the primary range. Use the dataflow state for the alternatives that can
+  reach it. When a predecessor has taken the active value, show that earlier extraction and
+  explain that the obligation now belongs to the extracted owner.
+  - Learned on #3005.
+
+- **An ownership checker can stop while a resource is still live.** A generic unsupported-flow
+  message hides which construct stopped verification and which ownership evidence the checker had.
+  - Do: underline the construct and name a resource only when the known incoming state supports
+    the note. Keep the diagnostic tied to verification of that construct.
+  - Learned on #2634.
+
+- **An object-only policy report can show the function signature.** The checked link has the
+  ABI symbol and the object format even after the written declaration is unavailable.
+  - Do: decode Itanium C++ names for display only, accounting for Mach-O's extra underscore.
+    Keep the raw symbol as a quoted fallback when the name has no supported decoding.
+  - Learned on #2718.
+
+- **Independent build entry points need to request planning evidence.** The read-only preview
+  shared the planner with builds but discarded its structured source information by taking only
+  the fallback error string.
+  - Do: verify authored and cached generated failures at the preview entry point. Check that
+    previewing a cold rule leaves the workspace build state empty.
+  - Learned on #2706.
+
+- **A checked link can emit trace events after its diagnostics record.** Selecting the final
+  JSON line missed valid reports when parallel trace work finished later.
+  - Do: find the diagnostics record by its field and the origin by its failed `Link` event.
+    Compare both with plain stderr, including which object and evidence the report names.
+    The detail pane can wrap a demangled function name and the cause across lines. Check the
+    full cause across those lines and check the red label on the line naming the input object.
+  - Learned on #2717.
+
+- **A runtime budget's minimum is part of the type constraint.** Verify the stated maximum
+  in the compiler report for a directly named invalid budget. The generic type requirement
+  should evaluate cleanly, and an empty static effect set remains available.
+  - Learned on #2546.
+
+- **A standalone policy guard has its own reporting surface.** Run the consuming program to
+  check its diagnostics. The compiler's editor or trace tests exercise a different phase.
+  - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
+    for hosted reports, default traps, and disabled checks.
+  - Learned on #2728.
+
+- **A missing command argument and a missing manifest reference have different locations.**
+  The target lookup once attached both reports to the manifest's first line or a single point.
+  - Do: report an unknown command target with invocation context and instructions to list targets.
+    Underline a written dependency name where its spelling survives rule lowering.
+  - Learned on #2730.
+- **An engine cell can carry the same diagnostic as its error and its value.** Lowering can
+  attach the failed result to both fields in the trace.
+  - Do: render the identical text once in the error pane, where the source and help receive
+    diagnostic colors. Exercise error navigation against the actual terminal frame.
+  - Learned on #2742.
+
+- **Drain diagnostic output before closing the last terminal descriptor.** A short-lived macOS
+  project command returned the expected exit status with empty captured terminal output.
+  - Do: keep the parent pseudo-terminal slave open while collecting stderr. Drain the master
+    after the child exits, and capture stdout independently so a full pipe cannot block the child.
+  - Learned on #3295.
+
+- **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
+  originally needed a historical commit that the ARM job's two-commit checkout lacked.
+  - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
+    audit in a checkout that contains the baseline to verify the source anchors.
+  - Learned on #2709.
+
+- **A readable function signature can represent several linker names.** The Itanium ABI gives
+  constructor and destructor variants distinct names even when they demangle to the same signature.
+  - Do: place the readable name first in a native link error and retain the exact linker name
+    as context. Use the object format when removing its external-name prefix.
+  - Learned on #2754.
+
+- **Project trace regressions can wait for the diagnostic itself.** The compiler trace's
+  completion sentence failed to synchronize the project-build browser in the generated-rule test.
+  - Do: wait for the trace to open, navigate to the error origin and check the rule failure,
+    its source evidence and the repair in the detail pane.
+  - Learned on #2733.
+
+- **A variadic callee can disagree with its own compiler's callers.** GCC 16.2's callers omit a
+  24-byte class of empty classes through an ellipsis, but its variadic definition with such a
+  fixed parameter starts the ellipsis three words further on the stack. A probe that pairs only
+  a caller with a callee of the other compiler misses it.
+  - Do: run every caller–callee pairing of each compiler, itself included, with enough leading
+    arguments to exhaust the registers. Have the callee read the values back rather than
+    returning a pass flag, so a skipped slot shows which side moved.
+  - Learned on #641.
+
+- **A compatibility mode's trait and its call rule are separate facts.** Under `-fcompat=gcc`,
+  `__is_trivially_copyable` of a class with a volatile class member already matched GCC, so the
+  mode looked done. Its call rule still read the deleted copy, and x86-64 Linux refused the class
+  by value. A class holding such a class, which GCC also passes in registers, needed the rule
+  carried through its subobjects.
+  - Do: for an ABI divergence, probe the trait, the call (registers or address, by a callee
+    that reads the first argument register) and a class that contains the shape, in every mode.
+  - Learned on #641.
+
+- **A lambda coroutine does not copy its closure.** The closure is the call operator's object
+  parameter, a reference, so [dcl.fct.def.coroutine]/13 copies only the other parameters into the
+  frame. #318's lambda test first called a lazy generator lambda as a temporary inside a function
+  template and resumed the generator after the template returned: it read a dead closure, and
+  the wrong output looked like a sema bug in the new template path.
+  - Do: in a coroutine test, keep a lambda alive until its coroutine finishes, or capture
+    nothing the body reads. When one output differs, check object lifetimes before debugging
+    the compiler.
+  - Learned on #318.
+
+- **A related policy declaration can have a point without a token range.** Proposal lowering
+  can retain the original location when the diagnostic cannot show a source excerpt.
+  - Do: format the point using the same note placement helper for registry conflicts and
+    ownership or effect checks. Exercise this fallback with a lowered ownership conflict.
+  - Learned on #2705.
+
+- **A project build can fail after the compiler produces an executable.** The publisher stages
+  the output and its runtime assets, then installs them or restores the previous executable.
+  - Do: keep the failing publication step and path in the shared report. Carry restoration
+    results as notes so they remain visible in the CLI, watch, and the failed trace event.
+  - Learned on #2588.
+
+- **The Link trace callback renders native errors and checked-policy messages.** Both arrive
+  through the same event but use separate code paths.
+  - Do: pin a native duplicate definition and a checked effect-bound mismatch separately.
+    Verify the owning Link event and the report shown to the caller for each path.
+  - Learned on #2774.
+
+- **Two nested teams can make sequential tests miss contention-group overcommit.** Either team
+  can legally reserve the remaining workers first. Hold both primary threads at a rendezvous
+  and compare the unordered team sizes. A second round with two initial pthreads checks that
+  the first reservation was released and that the groups have independent budgets.
+  - Learned on #2747.
+
+- **An ignored once directive can be written as a pragma or a pragma operator.** Both spellings
+  need the same advice during preprocessing and compilation. A `.cpp` can be compiled directly
+  and included in a unity build, which still uses the directive to suppress repeated inclusion.
+  - Learned on #2850.
+
+- **A linker input can fail before a Link event exists.** A directory named like an object file
+  once reached the ELF parser and produced a truncated-header error. A missing object failed the
+  command while the compilation events all appeared successful.
+  - Do: preserve the file-system cause while opening the input and report the output named by the
+    invocation. Put the same report in a failed trace event once the source files have compiled.
+  - Learned on #2832.
+
+- **Explicit shared inputs go through format-specific readers.** Linux shared objects and Darwin
+  dylibs take different driver paths before a link starts.
+  - Do: choose the target explicitly, verify the failed input's report, then build the library
+    and link again with the same arguments.
+  - Learned on #2847.
+
+- **A POSIX path can contain bytes outside UTF-8.** Trace keys, diagnostic text, and compiler
+  paths can carry those bytes even if an invalid source span is omitted.
+  - Do: test the whole JSON Lines stream with a strict UTF-8 decoder. Preserve valid text and
+    show invalid bytes with visible hex escapes at the serialization boundary.
+  - Learned on #2777.
+
+- **Overload candidates can bind the same template parameter differently.** For a failed
+  member template constraint, collect scalar bindings while resolving names in the written atom.
+  An inherited member uses its declaring class's arguments. Keep each binding with the atom
+  that used it so one candidate's evidence stays with that candidate.
+  - Learned on #2830.
+
+- **A class constraint diagnostic spans the use and the declaration.** Both locations can move
+  while the editor keeps its buffers open.
+  - Do: observe the moved ranges at the specific editor version. Check the complete report at
+    the owning trace event and the written specialization and requirement in a real terminal.
+  - Learned on #2781.
+
+- **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
+  an ordinary helper and run two nested teams through different synchronization rounds.
+  Keep each team's barrier lifetime tied to formation and join.
+  - Learned on #2748.
+
+- **Explicit OpenMP data sharing follows the resolved object.** A shared name keeps
+  its original address. Each worker binds a private name to its own storage. Editing
+  only the clause macro should change the affected function and preserve cold and
+  resident artifact parity.
+  - Learned on #2753.
+
+- **An invisible manifest character needs a name and a visible landmark.** A caret at the end of
+  the line can mark a line break correctly and still leave the cause unclear.
+  - Do: name the offending character, point to the opening quote, and show a supported escape
+    when one exists. Check the same placed report in the terminal and the owning trace event.
+  - Learned on #2789.
+
+- **Team launch and reduction completion are separate effects.** Exercise combined loops
+  with and without the accumulator in one linked program. Compare the same logical iteration
+  ownership after a schedule-only edit in cold and resident compilation.
+  - Learned on #2752.
+
+- **A discarded `if constexpr` branch in a template still has a definition to check.** Clang
+  rejects a non-dependent `__builtin_convertvector` operand or destination there; GCC waits for
+  an instantiation, which a discarded branch never has. A first fixture that widened through a
+  plain `long` passed GCC and failed Clang.
+  - Do: make every type a discarded-branch fixture relies on depend on a template parameter, as
+    `<simd>` does, and run both oracles before writing its marks. Record a split like this one in
+    docs/compatibility.toml with a `-fcompat=gcc` case.
+  - Learned on #2785.
+
+- **A parallel structured block can be a single statement.** Use distinct observable effects
+  in an expression, a selection, and an iteration statement. Verify that associated statement
+  parsing still rejects a transfer across the outlined boundary.
+  - Learned on #2755.
+
+- **An interactive note can wrap inside its source location.** Give the fixture a long path,
+  verify the ANSI color on the wrapped rows, and check the complete note after joining them.
+  The ordinary terminal and editor checks can still require the exact location.
+  - Learned on #2846.
+
+- **Standalone preprocessing still needs a trace origin when it fails.** The driver can return
+  a complete `-E` diagnostic even while its trace viewer has no selectable event.
+  - Do: capture the placed errors as the driver renders them, then attach them to an event for
+    the source. Keep stdout and warning policy the same in regular, JSON, and interactive requests.
+  - Learned on #2885.
+
+- **An unresolved C++ symbol needs its referring object and requested signature.** A link-time
+  failure may have no reliable source expression. Carry the raw symbol and referring object from
+  resolution, then render the demangled name, link output, and repair in the shared diagnostic.
+  - Do: link a mismatched declaration and definition, then repair the signature and link again.
+    Check the `Link` event and the reused `Build`, which owns the same report on a cache hit.
+  - Learned on #2873.
+
+- **A reused project failure can hide the query that reported it.** The final build summary
+  still has the link errors even when the trace contains only the reused workspace query.
+  - Do: keep the shared linker report on the failed workspace result. Let the trace select the
+    original linker when it ran and the reused workspace when it is the only event present.
+  - Learned on #2890.
+
+- **Carry individual linker diagnostics through project results.** Flattening them into the
+  build's text entries loses the terminal's severity styling and the roles of notes and repairs.
+  - Do: pass the shared records through the daemon and render them in the client. Preserve the
+    order and boundaries of the existing JSON entries, and keep tool output in its text stream.
+  - Learned on #2900.
+
+- **A successful tool can still leave an invalid project output.** A missing file, a directory,
+  and a file shared by two output names require different repairs.
+  - Do: retain the collection failure and earlier output's identity. Place the written filename
+    ranges against the manifest bytes used for planning and carry the same range into the trace.
+  - Learned on #2965.
+
+- **An outlined OpenMP call uses the normal C++ function ABI.** Link the called function from
+  a separate object and exercise both normal hosted mode and `-fno-exceptions -nostdlib++`.
+  Compare cold and resident artifacts to catch missing call dependencies in the outline.
+  - Learned on #2757.
+
+- **Inspect macro expansions before attributing an oracle failure to the feature under test.**
+  The OpenMP firstprivate example reached a glibc assertion that uses the GNU expression marker.
+  A one-line assertion reproduced the same parser failure without OpenMP. Keep assertions active
+  in the resulting libc fixture.
+  - Learned on #1913.
+
+- **Atomic updates inherit the operand sequencing of the C++ expression.** A compound
+  assignment evaluates its right operand before computing the object address. Keep that order
+  when lowering to an atomic read-modify-write and evaluate each written operand once.
+  - Learned on #2773.
+
+- **Older hint examples can use bit patterns outside the current OpenMP enumeration.** Check
+  both the advisory semantics and the allowed constant values. Keep the atomic operation
+  unchanged, diagnose invalid bit combinations in spec mode, and record the legacy cases
+  that reference compilers accept.
+  - Learned on #2773.
+
+- **Oracle syntax checks can miss invalid data-sharing attributes.** GCC accepted a reduction
+  on the predetermined private loop index in syntax-only mode and diagnosed it when compiling
+  an object. Probe the object stage and check the enclosing object's value when an oracle accepts
+  an explicit `shared` clause.
+  - Learned on #2775.
+
+- **Critical names are global and the locks are local to a contention group.** Separate
+  translation units must resolve the same spelling to the same group lock. An
+  independent pthread can enter a critical region under that spelling while the first
+  group holds its lock. Drop the group metadata mutex before waiting on any region lock.
+  - Learned on #2784.
+
+- **A floating atomic update can compute at a wider type than it stores.** Preserve
+  the ordinary C++ arithmetic conversions and narrow the result at the write.
+  Retry compare-and-exchange with the observed representation and keep the user
+  operand and address outside the loop.
+  - Learned on #2790.
+
+- **Lock syntax acceptance and runtime availability can differ.** Both reference
+  compilers accept the hinted initializer, while the installed GCC runtime lacks its
+  symbol. Check linking separately from syntax and keep a blocking-versus-testing
+  witness with another worker holding the lock.
+  - Learned on #2792.
+
+- **A conforming opaque handle can use a native pointer type.** A wrapper class can introduce
+  class-array allocation requirements even though the underlying object is allocated by the runtime.
+  Test the published array-based lock examples with the project's public header.
+  - Learned on #2792 and #2794.
+
+- **A combined OpenMP directive can apply data clauses to different constituents.**
+  Check which directives receive each clause before diagnosing a duplicate attribute.
+  Probe the equivalent nested spelling separately when an oracle rejects the combined
+  spelling.
+  - Learned on #2794.
+
+- **A rank filter does not add a synchronization point.** Use separate release/acquire
+  handshakes to show that a peer can reach the construct after the selected thread has
+  entered and can leave while the selected thread is still executing its body.
+  - Learned on #2797.
+
+- **A worksharing region must restore the enclosing item's storage at exit.** Use an
+  orphaned loop with task-local originals, then use a second worksharing loop to observe
+  the originals. This catches a leaked private binding without introducing a race if
+  the first loop accidentally accesses its original objects.
+  - Learned on #2798.
+
+- **A reduction clause alone can require an enclosing capture.** Include a case whose body
+  never names the reduction variable, and pair it with private originals initialized to
+  different values. The first test checks the clause's implicit reference. The second checks
+  that the common contribution is applied to every original once.
+  - Learned on #2803.
+
+- **An invariant bound expression can read more than one local.** Test direct writes to every
+  operand, and exercise a valid expression with a negative intermediate and positive inclusive
+  bound. The whole bound still uses native C++ expression semantics before the loop computes its
+  widened trip count.
+  - Learned on #2804.
+
+- **An OpenMP wall-clock origin can vary between threads.** Test elapsed time and positive
+  resolution independently within each participating thread. Use an interruptible short
+  sleep and handle interruptions so scheduler delays do not invalidate the test.
+  - Learned on #2806.
+
+- **A reduction on a reference updates its original referent without rebinding the reference.**
+  Use a shared reference with an unambiguous enclosing data attribute, and pass distinct
+  task-local objects by reference to the private-original control.
+  - Learned on #2808.
+
+- **An empty loop can still assign to a predeclared induction variable.** Test a sentinel
+  distinct from the initializer and verify both static ownership and the completed sequential
+  value. The OpenMP induction-specific rule applies even when the first condition is false.
+  - Learned on #2812.
+
+- **Atomic extrema checks need signed values and both comparison orientations.** Use disjoint
+  candidate data and a join before checking the result. Include an update whose condition
+  fails and separate that unchanged value from successful compare-and-exchange cases.
+  - Learned on #2817.
+
+- **OpenMP can specify a stronger order on failure than on success.** Test acquire success
+  with sequentially consistent failure. Add a separate publication witness whose acquire
+  ordering comes from a failed comparison.
+  - Learned on #2823.
+
+- **Firstprivate copies use the encountering task's value.** Snapshot referenced items
+  before launching the team, then initialize separate objects from the snapshots. Check
+  private addresses while their lifetimes overlap and check the enclosing values through
+  aliases established before the region.
+  - Learned on #2826.
+
+- **A list-free OpenMP flush has the corresponding C++ thread-fence order.** Use
+  relaxed atomic publication between the writer's release-side fence and the reader's
+  acquire-side fence. Check code generation separately for the full x86-64 fence
+  because native ordering can otherwise let the publication test pass.
+  - Learned on #2828.
+
+- **Validate the placement of OpenMP standalone directives independently of their clauses.**
+  A successful named flush lookup can expose an invalid immediate substatement that earlier
+  diagnostics hid. Check selections, iterations and labels, and keep braced controls and the
+  unchanged ARB negative example in the oracle lane.
+  - Learned on #2866.
+
+- **A taskwait joins direct children and a team barrier drains every bound task.**
+  A completed task can still have descendants. Keep its ancestry available to the tied
+  scheduler until those descendants complete, and retain the parent's task controls
+  independently of the worker that executes a child.
+  - Learned on #2829.
+
+- **A worksharing-private object is firstprivate by default in a nested task.**
+  Use a predeclared index and explicit private list item to distinguish the worksharing
+  environment from the enclosing parallel scope. Include the implicit worksharing barrier
+  of a one-thread reduction, which must still finish the team's tasks.
+  - Learned on #2829.
+
+- **Partial unroll changes the units worksharing assigns to threads.** Check rank ownership
+  with a unit static chunk, then check both the values and visit count of the original iterations
+  across a partial final group.
+  - Learned on #2836.
+
+- **Initialize loop transformation controls before lowering.** Keep the optional parse result
+  local to validation and copy a successful result into controls with a defined default factor.
+  Check GCC 16 Release as well as the development build. Optimization can produce warnings about
+  optional payload reads and the development build disables `-Wmaybe-uninitialized`.
+  - Learned on #3183.
+
+- **Widen canonical loop controls after evaluating the written arithmetic.** Preserve signed
+  `int` division when computing the source start or bound. Check a negative start, a range
+  that becomes empty after division, and a captured variable used only in the initializer.
+  - Learned on #2837.
+
+- **A taskgroup owns transitive members of its binding team.** Record membership at
+  submission and preserve the group until all those tasks finish. In the test, read
+  group effects immediately after group exit and unrelated task effects after the team join.
+  - Learned on #2840.
+
+- **Dependence locators identify storage.** Check a scalar and a C++ reference to it
+  in both lookup directions. Include a one-worker taskgroup whose member waits for an
+  earlier sibling generated before the group.
+  - Learned on #2842.
+
+- **Pin the configured OpenMP version when probing legacy reductions.** The C++ subtraction
+  reduction had a zero identity and an addition combiner in OpenMP 5.2. Compiler defaults can
+  keep that deprecated identifier after the selected OpenMP version removes it. Check both
+  clause acceptance and the sign of the combined private values.
+  - Learned on #2879.
+
+- **An unmarked first OpenMP section belongs to the distribution.** Count it in the same
+  lexical order as each marked sequence. Exercise fewer workers than sequences to catch
+  a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
+  visibility and `nowait` progress independently of the implementation's choice of worker.
+  - Learned on #2880.
+
+- **Count OpenMP taskloop tasks independently of worker identities.** Several logical tasks
+  can execute on the same worker. Use a firstprivate counter reset by each task, and verify
+  descendants immediately after the implicit taskgroup before a surrounding team join can
+  complete them.
+  - Learned on #2883.
+
+- **A C-style cast can select object pointer reinterpretation.** For array pointers,
+  round-trip through an equally aligned non-array object pointer before accessing the
+  array. Check named `static_cast` separately so the cast-notation fallback stays
+  confined to that syntax.
+  - Learned on #2888.
+
+- **Collapse only the associated loop dimensions.** A third loop can carry a serial
+  recurrence even when the surrounding rectangle is workshared. Check both the flattened
+  visits and the sequential induction values when either dimension has no iterations.
+  - Learned on #2886.
+
+- **One implicit task can execute several OpenMP sections.** Check the values it sees
+  across its assigned sequences, then check the enclosing variable after the construct.
+  A nested task can be the only statement using a firstprivate item, so include its
+  implicit captures when finding copies to initialize.
+  - Learned on #2901.
+
+- **Serialized parallel regions can differ in task inquiry behavior.** Probe from an
+  explicit task on the initial thread, in an inactive team, and in an active team. A
+  runtime compatibility inquiry must leave task ownership and lifetime unchanged.
+  - Learned on #2902.
+
+- **The last task to finish need not own the last taskloop iteration.** Carry the
+  logical end in the worker capture and compare it with the chunk end. Read the
+  copied value inside the encountering task immediately after the taskloop.
+  - Learned on #2906.
+
+- **Check specified stdout in the upstream OpenMP runner.** An executable can
+  exit successfully after printing a stale task value. Pin the expectation to
+  the reviewed source digest and repeat the original program at different team
+  sizes. [#3318](https://github.com/yrashk/ycxx/issues/3318)
+
+- **An OpenMP requirement can change an unchanged function body.** Include the
+  effective atomic default in the pragma's semantic fingerprint. Change only the
+  defining header in a resident run and check the resulting IR even when relaxed
+  and acquire or release lower to the same processor instructions.
+  - Learned on #2908.
+
+- **A combined loop must apply its order clause while parsing the associated body.**
+  Test the same nested atomic and runtime inquiry on standalone and combined
+  worksharing in every compatibility mode.
+  - Learned on #2910.
+
+- **Deferrable OpenMP tasks may still execute on one worker.** Check that a false
+  taskloop `if` runs chunks on the encounterer and that a true condition visits every
+  iteration. A published scheduler-sensitive witness can pass or fail on the same
+  reference runtime without an implementation change.
+  - Learned on #2912.
+
+- **Keep Pages rendering when an optional artifact download fails.** The
+  checked-in coverage inventory can render while a demo recording or playground
+  image is unavailable. Test a failed transfer followed by a successful one and
+  verify that the partial archive is removed. [#3340](https://github.com/yrashk/ycxx/issues/3340)
+
+- **Task reduction copies can be reused across generated tasks.** Check the final
+  result and when the encounterer can see it. Check the identity in a fresh reduction
+  with one generated task and a zero original so the witness also covers runtimes
+  that use the original in a serialized context.
+  - Learned on #2915.
+
+- **Check an upstream compiler's evidence for OpenMP declarations.** A compiler
+  can ignore an unknown pragma and still produce an object or run a program.
+  Record the diagnostic or compare the expected output alongside the exit status.
+  [#3345](https://github.com/yrashk/ycxx/issues/3345)
+
+- **An OpenMP oracle run takes its worker cap as an argument.** The clean
+  runtime environment drops inherited OpenMP settings. Pass
+  `--openmp-thread-limit N` and check the recorded cap when comparing unchanged
+  cases across cold and resident runs. [#3349](https://github.com/yrashk/ycxx/issues/3349)
+
+- **A predeclared taskloop index becomes private in its associated body.** Expose
+  that binding while parsing the body so an inner task captures the iteration value.
+  For `lastprivate` distinguish the last visited index from the sequential post-loop
+  index and verify the behavior of an empty loop.
+  - Learned on #2917.
+
+- **Taskloop granularity tests must distinguish equal and reversed empty bounds.**
+  Clang 23.1.7 executes the tested strict-grainsize taskloop with equal bounds and
+  aborts when the ascending loop starts above its upper bound. Verify both empty
+  shapes independently of the nonempty chunk partition.
+  - Learned on #2918.
+
+- **Runtime completion tests alone cannot prove that a taskloop omitted its implicit
+  taskgroup.** A runtime may execute every generated task before the encounterer
+  proceeds. Inspect the task submission and group references in emitted objects
+  and check that editing the clause invalidates resident compilation.
+  - Learned on #2919.
+
+- **Combined diagnostics must fit their fixed storage.** When composing OpenMP
+  clause lists on a rebased release branch, keep the combined taskloop message
+  within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
+  Learned on #2917.
+
+- **Task reduction participation matches storage in an enclosing region.** A
+  participating task may be generated in a helper through a reference, and a
+  descendant may name an ancestor's reduction copy. Resolve the target when
+  the task is generated and retain the group through descendant completion.
+  - Learned on #2920.
+
+- **File-scope task reduction items have both original and private addresses.**
+  Resolve direct access in the participating body to its private address. A
+  separate helper naming the object uses its namespace-scope address and the
+  runtime finds the enclosing reduction. Test the lifetime of helper-generated
+  children at the implicit taskgroup.
+  - Learned on #2922.
+
+- **Transparent task order depends on the parent relationship.** Check an
+  exporting parent's predecessor relationship before treating an assertion
+  about its child's order as an oracle. Preserve both observed exit statuses
+  of the pinned V&V cases and keep crashes and timeouts visible.
+  - Learned on #3379.
+
+- **Large automatic zero fills need bounded lowering.** Keep the zero fill as
+  a stateful region operation through instruction selection so frame storage
+  scales with the actual arrays. Check uneven byte tails and replay the original
+  V&V case with both arrays at their full size.
+  - Learned on #2925.
+
+- **Test compound masked filters independently of plain masked.** Clang 23.1.7
+  used rank zero for the tested literal filters on masked taskloop combinations.
+  Plain masked and parallel masked selected the requested rank. Keep the
+  compatibility rule scoped to the compound taskloop and test completion
+  after the implicit taskgroup. [#2927](https://github.com/yrashk/ycxx/issues/2927)
+
+- **Check the object-compilation verdict for prohibited SIMD nesting.** GCC 16.2
+  accepts a nested task under `taskloop simd` with `-fsyntax-only` and diagnoses
+  it when compiling an object. Keep that diagnostic in the native checks and use
+  the unchanged executable witnesses for shared updates and reductions.
+  - Learned on #2930.
+
+- **Observe the original SIMD index through an alias.** A predeclared
+  induction variable uses private storage during iteration. Check the
+  alias within the loop and the published value afterward. Include an
+  empty range because Clang 23.1.7 preserves the incoming index there.
+  - Learned on #2931.
+
+- **Compare the owner of SIMD index copy-out across worker counts.** Track
+  which thread reaches the final logical iteration of a collapsed worksharing
+  loop. Check each thread's original indices afterward. Empty combined loops
+  need a separate probe because pinned GCC produced an unstable value there.
+  - Learned on #2933.
+
+- **Separate explicit SIMD index privacy from its default treatment.** GCC
+  keeps the original index when `private` names it explicitly. Pinned Clang
+  still publishes the final index for a nonempty loop. Test both modes and
+  the empty range alongside ordinary implicit index copy-out.
+  - Learned on #2936.
+
+- **Copy taskloop grainsize under the guard that unwraps its body.** GCC's
+  optimized build warns when submission reads the body through an optional
+  guarded by a separate control node. Save the scalar while the body is present
+  and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
+
+- **Exercise mutex task readiness alongside exclusion.** Give a ready sibling
+  an unrelated locator while two tasks contend for another address. Check
+  the input and output dependence edges and the undeferred task path as well
+  as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)
+
+- **Preserve reference differences when a test assumes a league size.** The
+  pinned Clang reduces the tested league under low outer worker limits. Record
+  the resulting V&V verdict by compatibility mode and keep separate checks
+  for valid team counts and limits. [#2943](https://github.com/yrashk/ycxx/issues/2943)
+
+- **Check tiled loop order as well as visits.** A stacked transform can visit
+  every element and still group tiles in the wrong order. Exercise a partial
+  outer grid, unequal tile sizes, and positive strides. [#2956](https://github.com/yrashk/ycxx/issues/2956)
+
+- **Keep new transform oracles scoped by compiler mode.** Register the
+  common rectangular flatten examples and check the additional apply forms
+  against pinned GCC. Exercise ordered visits and the unroll tail in the
+  native fixtures. Preserve the initialized unroll request when composing
+  `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)

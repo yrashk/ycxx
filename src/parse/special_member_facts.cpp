@@ -29,6 +29,19 @@ void combine(CopyOperation& into, CopyOperation from) {
   if (strength(from) > strength(into)) into = from;
 }
 
+// How the declarations of one kind of special member combine ([class.prop]/1): an unknown one
+// leaves the kind unknown, a nontrivial eligible one makes it nontrivial, and it is ineligible
+// only when none is eligible.
+int rank(CopyOperation o) {
+  switch (o) {
+  case CopyOperation::ineligible: return 0;
+  case CopyOperation::eligible_trivial: return 1;
+  case CopyOperation::eligible_nontrivial: return 2;
+  case CopyOperation::unknown: return 3;
+  }
+  return 3;
+}
+
 }  // namespace
 
 // What overload resolution selects for the operation `kind` of `at.owner`'s subobject of class
@@ -73,7 +86,8 @@ CopyOperation Program::resolved_subobject_operation(const SubobjectContext& at, 
   if (!result.ok() || sm.has_error_since(0)) {
     constexpr std::array language{
         sema::Diag::no_viable_constructor, sema::Diag::ambiguous_constructor, sema::Diag::deleted_constructor,
-        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::deleted_function,
+        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::class_deduction_ambiguous,
+        sema::Diag::deleted_function,
         sema::Diag::private_member, sema::Diag::protected_member, sema::Diag::inaccessible_base,
         sema::Diag::const_member_assign, sema::Diag::const_member_call, sema::Diag::not_assignable,
         sema::Diag::bind_drops_qualifiers, sema::Diag::bind_to_rvalue, sema::Diag::no_conversion};
@@ -117,8 +131,8 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   auto& types = w_->types;
   QualType t = types.canonical(declared);
   while (types.is_array(t)) t = types.canonical(types.add_cv(types.rec(t).inner, sema::Types::cv(t)));
-  // No implicit operation takes a volatile class object.
-  if (!types.is_class(t) || types.is_dependent(t) || sema::Types::is_volatile(t)) return {};
+  if (!types.is_class(t) || types.is_dependent(t)) return {};
+  const bool volatile_object = sema::Types::is_volatile(t);
   const EntityId cls = types.class_of(t);
   const sema::ClassRec* sub = classes_.find(cls);
   if (!sub || !sub->defined || !sub->member_declarations_valid) return {};
@@ -132,16 +146,24 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   const sema::MemberDeclRec* copy_assign = nullptr;
   const sema::MemberDeclRec* move_assign = nullptr;
   bool ctor_templates = false, assignment_templates = false, qualified_assignment = false;
+  // A kind with several eligible declarations: which one a copy or move selects is not modelled.
+  bool overloaded_ctor = false, overloaded_assignment = false;
   for (const sema::MemberDeclRec& m : sub->members) {
     if (!member_decl(m.entity)) continue;  // implicitly declared
     if (m.is_template) {
       if (at.draft) continue;
       ctor_templates |= m.is_ctor;
       assignment_templates |= m.is_function && w_->ins.names.spelling(m.name) == "operator=";
+    } else if (m.ineligible) {
+      // Not a candidate ([special]/6, [over.match.viable]/3).
     } else if (const auto p = copy_move_constructor_parameter(m, type)) {
-      (types.rec(*p).rvalue_ref ? move_ctor : copy_ctor) = &m;
+      const sema::MemberDeclRec*& slot = types.rec(*p).rvalue_ref ? move_ctor : copy_ctor;
+      overloaded_ctor |= slot != nullptr;
+      slot = &m;
     } else if (const auto a = assignment_parameter(m, type)) {
-      (types.is_reference(*a) && types.rec(*a).rvalue_ref ? move_assign : copy_assign) = &m;
+      const sema::MemberDeclRec*& slot = types.is_reference(*a) && types.rec(*a).rvalue_ref ? move_assign : copy_assign;
+      overloaded_assignment |= slot != nullptr;
+      slot = &m;
       qualified_assignment |= types.rec(m.type).fn_cv != sema::Cv::none;
     }
   }
@@ -158,6 +180,18 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
     });
     return member_friend ? unknown : ineligible;
   };
+  if (volatile_object) {
+    // No implicit copy or move operation takes a volatile class object: each binds a reference to
+    // a cv-unqualified or const class, so the subobject has none to select. A written one could
+    // take it (#641). GCC 16 copies the subobject as if it were not volatile, so its facts do too
+    // (volatile-member-call-abi in docs/compatibility.toml).
+    if (copy_ctor || move_ctor || copy_assign || move_assign || ctor_templates || assignment_templates) return {};
+    if (!at.draft) {
+      sema::TrivialCopyability selected{ineligible, ineligible, ineligible, ineligible, unknown, std::nullopt};
+      selected.destructor = accessible(facts.destructor, sub->destructor_declaration());
+      return selected;
+    }
+  }
   // The parameter of a written copy operation binds a const source, and an rvalue.
   const auto takes_const = [&](const sema::MemberDeclRec& m, bool assignment) {
     const auto function = types.rec(m.type);
@@ -171,6 +205,11 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
     return sema::Types::cv(types.canonical(types.referee(types.rec(m.type).params.front()))) == sema::Cv::none;
   };
 
+  const auto overloaded = [&](sema::TrivialCopyability selected) {
+    if (overloaded_ctor) selected.copy_constructor = selected.move_constructor = unknown;
+    if (overloaded_assignment) selected.copy_assignment = selected.move_assignment = unknown;
+    return selected;
+  };
   sema::TrivialCopyability selected;
   selected.destructor = accessible(facts.destructor, sub->destructor_declaration());
 
@@ -207,7 +246,7 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
       selected.copy_assignment = assignment_templates ? resolved(SpecialMember::copy_assignment, ineligible) : ineligible;
       selected.move_assignment = assignment_templates ? resolved(SpecialMember::move_assignment, ineligible) : ineligible;
     }
-    return selected;
+    return overloaded(selected);
   }
   CopyOperation copy_assignment = unknown;
   if (copy_assign)
@@ -230,7 +269,7 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   } else {
     selected.move_assignment = facts.move_assignment == ineligible ? copy_assignment_moves() : facts.move_assignment;
   }
-  return selected;
+  return overloaded(selected);
 }
 
 // The facts of the completed class `cls`, defined by `item` (at `point` for a specialization), by
@@ -364,26 +403,35 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
     }
     return implicit.destructor;
   };
+  // Whether any declaration of kind `k` has satisfied constraints, for Clang's facts below.
+  std::array<bool, 5> satisfied{};
+  const bool clang = compatibility() == ast::Compatibility::clang;
   // A written declaration of kind `k`: deleted, defaulted on its first declaration (the implicit
   // operation, unless its declaration deletes it), or user-provided. A defaulted copy from a
-  // non-const reference can select other operations of the subobjects than the implicit one.
+  // non-const reference can select other operations of the subobjects than the implicit one. A
+  // declaration that is not eligible ([special]/6) is still declared, and counts for nothing else:
+  // a kind's operation is the eligible declarations', nontrivial if any of them is, and ineligible
+  // when none is ([class.prop]/1).
   const auto written = [&](Kind k, const sema::MemberDeclRec& member, bool would_delete, bool other_source = false) {
     if (types.is_dependent(member.type)) return false;
     const auto decl = member_decl(member.entity);
     const auto first = decl ? decl_sema(*decl) : std::nullopt;
     if (!first) return false;
-    CopyOperation& o = operation(k);
+    // A specialization's constraints were checked for eligibility (`eligible_special_members`).
     const bool constrained = first->constraint != NodeId::none || first->constraints != ConstId::none;
-    if (declared[k] || constrained) {
-      declared[k] = true;
-      o = unknown;
-      if (k == destructor) facts.destructor_user_provided = std::nullopt;
-      return true;
-    }
+    if (constrained && member.constraints == ConstId::none) return false;
+    const bool first_of_kind = !declared[k];
     declared[k] = true;
+    CopyOperation o = ineligible;
     bool user_provided = false;
-    // [dcl.fct.def.default]/5: defaulting after the in-class declaration is user-provided.
-    if (member.is_deleted && member.defaulted == sema::CopyState::ordinary && !member.explicit_defaulted_assignment) {
+    const bool unsatisfied =
+        constrained && !this->satisfied(member.constraints, at.point.value_or(end())).value_or(true);
+    satisfied[k] |= !unsatisfied;
+    if (member.ineligible) {
+      o = ineligible;
+    } else if (member.is_deleted && member.defaulted == sema::CopyState::ordinary &&
+               !member.explicit_defaulted_assignment) {
+      // [dcl.fct.def.default]/5: defaulting after the in-class declaration is user-provided.
       o = ineligible;
     } else if (defaulted_member_definition(index(decl->item), *first)) {
       o = would_delete ? ineligible : other_source ? unknown : implicit_operation(k);
@@ -393,7 +441,10 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
       o = eligible_nontrivial;
       user_provided = true;
     }
-    if (k == destructor) facts.destructor_user_provided = user_provided;
+    // [class.dtor]/4: the selected destructor is the eligible one.
+    if (k == destructor && (first_of_kind || o != ineligible)) facts.destructor_user_provided = user_provided;
+    CopyOperation& kind = operation(k);
+    if (first_of_kind || rank(o) > rank(kind)) kind = o;
     return true;
   };
 
@@ -426,6 +477,11 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
     }
   }
 
+  // Clang 23 counts a kind none of whose declarations has satisfied constraints as nontrivial,
+  // where the draft finds no eligible one; GCC 16 follows the draft (docs/compatibility.toml).
+  if (clang)
+    for (Kind k : {copy_constructor, move_constructor, copy_assignment, move_assignment, destructor})
+      if (declared[k] && !satisfied[k]) operation(k) = eligible_nontrivial;
   // Even deleted declarations affect the implicit declaration rules ([class.copy.ctor],
   // [class.copy.assign]).
   const bool declares_move = declared[move_constructor] || declared[move_assignment];

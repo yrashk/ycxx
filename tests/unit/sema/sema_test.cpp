@@ -610,6 +610,53 @@ void handler_kinds() {
         "catch-all handler with a stable type placeholder");
 }
 
+void constructor_function_try_block() {
+  Analysed a("struct Object { int value; Object(int); }; "
+             "Object::Object(int initial) try : value(initial) {} catch (...) { (void)initial; }");
+  const bool clean = a.diags().empty();
+  check(clean, "a constructor function-try-block retains its parameter in the handler");
+  if (!clean) return;
+  const auto root = a.body(a.its.top.at(1)).tree;
+  const auto statements = a.children(a.get<ast::Compound>(root).stmts);
+  const bool wrapped = statements.size() == 1 && a.is<ast::TryBlock>(statements.front().id);
+  check(wrapped, "a constructor function-try-block has one protected region");
+  if (!wrapped) return;
+  const auto trial = a.get<ast::TryBlock>(statements.front().id);
+  const auto protected_statements = a.children(a.get<ast::Compound>(trial.body.id).stmts);
+  check(trial.constructor_or_destructor && protected_statements.size() == 2 &&
+            a.is<ast::MemberInit>(protected_statements.front().id) && a.is<ast::Compound>(protected_statements.back().id),
+        "the member initializer precedes the compound statement inside the protected region");
+}
+
+void coroutine_function_try_block() {
+  // [dcl.fct.def.coroutine]/5: the function-body, its handlers included, is the replacement
+  // body's own statement, so a handler runs with the promise and the parameter copies alive.
+  Analysed a("namespace std { "
+             "template <class R, class... A> struct coroutine_traits { using promise_type = typename R::promise_type; }; "
+             "template <class P> struct coroutine_handle { static coroutine_handle from_promise(P&) noexcept { return {}; } "
+             "static coroutine_handle from_address(void*) noexcept { return {}; } }; "
+             "struct suspend_never { bool await_ready() const noexcept { return true; } "
+             "template <class H> void await_suspend(H) const noexcept {} void await_resume() const noexcept {} }; } "
+             "struct Task { struct promise_type { Task get_return_object() { return {}; } "
+             "std::suspend_never initial_suspend() noexcept { return {}; } "
+             "std::suspend_never final_suspend() noexcept { return {}; } "
+             "void return_void() {} void unhandled_exception() {} }; }; "
+             "Task run(int value) try { co_return; } catch (...) { (void)value; }");
+  const bool clean = a.diags().empty();
+  check(clean, "a coroutine with a function-try-block is valid");
+  if (!clean) return;
+  const auto root = a.body(a.its.top.back()).tree;
+  const bool coroutine = a.is<ast::CoroutineBody>(root);
+  check(coroutine, "the coroutine's replacement body is the root");
+  if (!coroutine) return;
+  const auto parts = a.children(a.get<ast::CoroutineBody>(root).parts);
+  const auto body = parts.at(std::to_underlying(ast::CoroutinePart::body)).id;
+  const auto statements = a.children(a.get<ast::Compound>(body).stmts);
+  check(statements.size() == 1 && a.is<ast::TryBlock>(statements.front().id) &&
+            !a.get<ast::TryBlock>(statements.front().id).constructor_or_destructor,
+        "the function-try-block, handlers included, is the coroutine's function-body");
+}
+
 void class_trivial_copyability() {
   using enum sema::CopyOperation;
   using Operations = std::array<sema::CopyOperation, 4>;
@@ -1093,6 +1140,8 @@ int main() {
   diagnostics();
   control_flow();
   handler_kinds();
+  constructor_function_try_block();
+  coroutine_function_try_block();
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
   conditional_lifetime_extension();

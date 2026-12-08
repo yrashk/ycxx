@@ -1,3 +1,5 @@
+// CHECKS: b-g b-k b-tg c-p c-g
+#include "../coverage-checks.h"
 // #2181 [expr.prim.this]/3, [expr.prim.id.general]/2, [expr.ref], [dcl.type.decltype]
 // A member function's trailing return type names `this` and the class's earlier members, through
 // `(*this)` when named without an object, though the class is not complete yet. `this` has the
@@ -58,14 +60,23 @@ static_assert(same<decltype(C<long>{}.k(1)), const C<long>*>);
 static_assert(same<decltype(C<long>{}.g(1)), long>);
 static_assert(same<decltype(C<long>{}.later(1)), long>);
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   int r = 7;
   B b{1, 0, r};
-  if (b.g(1) != 3 || b.t(1) != 3 || b.c(2) != 4 || b.e(3) != 6 || b.out(2) != 3) return 1;
-  if (b.k() != &b || &b.lv() != &b.base || &b.mu() != &b.counter || &b.rf() != &r) return 2;
-  if (b.tg(1) != 3 || b.tt(1) != 3 || b.tc(2) != 4 || b.tk(0) != &b) return 3;
+  checks.fail_if("b-g", (b.g(1) != 3 || b.t(1) != 3 || b.c(2) != 4 || b.e(3) != 6 || b.out(2) != 3) ? true : false);
+  checks.fail_if("b-k", (b.k() != &b || &b.lv() != &b.base || &b.mu() != &b.counter || &b.rf() != &r) ? true : false);
+  checks.fail_if("b-tg", (b.tg(1) != 3 || b.tt(1) != 3 || b.tc(2) != 4 || b.tk(0) != &b) ? true : false);
   C<int> c;
-  if (c.p(1) != 3 || c.j() != &c || c.later(2) != 3) return 4;
-  if (c.g(1) != 3 || c.t(1) != 3 || c.c(2) != 4 || c.k(0) != &c || c.u(3) != 4) return 5;
+  checks.fail_if("c-p", (c.p(1) != 3 || c.j() != &c || c.later(2) != 3) ? true : false);
+  checks.fail_if("c-g", (c.g(1) != 3 || c.t(1) != 3 || c.c(2) != 4 || c.k(0) != &c || c.u(3) != 4) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

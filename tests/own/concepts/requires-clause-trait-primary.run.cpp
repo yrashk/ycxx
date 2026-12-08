@@ -1,3 +1,5 @@
+// CHECKS: f-result-1 f-result-2 v-result s g-result
+#include "../coverage-checks.h"
 // #218: a type-trait built-in is a primary-expression, so it can be a requires-clause's operand
 // without parentheses ([temp.pre]/9). Its parenthesized operands are not the declarator's
 // parameters: the template that follows is still declared.
@@ -15,12 +17,23 @@ int g(T) { return 5; }
 
 struct Empty {};
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   int i = 0;
   long l = 0;
-  if (f(&i) != 1) return 1;
-  if (f(&l) != 2) return 2;
-  if (v<Empty> != 3) return 3;
-  if (S<long>::value != 4) return 4;
-  return g('x') == 5 ? 0 : 6;
+  checks.fail_if("f-result-1", (f(&i) != 1) ? true : false);
+  checks.fail_if("f-result-2", (f(&l) != 2) ? true : false);
+  checks.fail_if("v-result", (v<Empty> != 3) ? true : false);
+  checks.fail_if("s", (S<long>::value != 4) ? true : false);
+  const int final_status = g('x') == 5 ? 0 : 6;
+  checks.check("g-result", final_status == 0);
+  return final_status;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

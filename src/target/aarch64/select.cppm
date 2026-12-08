@@ -473,7 +473,15 @@ class Selector {
         return;
       }
       case l2::Op::ret: ret(n); return;
+      case l2::Op::tail_call_ind: tail_call(n); return;
       case l2::Op::va_start: va_start(n); return;
+      case l2::Op::zero_region: {
+        const auto address = vreg(f_.operands_of(n)[1]);
+        const auto sizes = f_.imms_of(n);
+        emit({Form::ZEROp, true, 3, 3, {MOp::vreg(address), MOp::imm(std::int64_t(sizes[0])),
+                                        MOp::imm(std::int64_t(sizes[1]))}});
+        return;
+      }
       case l2::Op::atomic_load:
       case l2::Op::atomic_store:
       case l2::Op::atomic_rmw:
@@ -488,7 +496,27 @@ class Selector {
         d = new_vreg(f_.type(f_.result(n, r)));
         vreg_of_[raw(f_.result(n, r))] = d;
       }
-    munch(n, d);
+    switch (nd.op) {
+      case l2::Op::frame_address:
+      case l2::Op::return_address: frame_query(n, d); return;
+      default: munch(n, d);
+    }
+  }
+
+  // x29 points at the frame record: the caller's x29, then the return address (AAPCS64 §6.4.6).
+  // Each level follows a saved x29.
+  void frame_query(NodeId n, std::uint32_t d) {
+    std::uint32_t record = new_vreg(Type::ptr);
+    emit(mov(MOp::vreg(record), MOp::preg(R::fp)));
+    for (std::uint64_t level = 0; level < f_.imms_of(n)[0]; ++level) {
+      const std::uint32_t next = new_vreg(Type::ptr);
+      emit({Form::LDRui, true, 3, 3, {MOp::vreg(next), MOp::vreg(record), MOp::imm(0)}});
+      record = next;
+    }
+    if (f_.node(n).op == l2::Op::return_address)
+      emit({Form::LDRui, true, 3, 3, {MOp::vreg(d), MOp::vreg(record), MOp::imm(8)}});
+    else
+      emit(mov(MOp::vreg(d), MOp::vreg(record)));
   }
 
   // `v` of type `t` extended to `bits`, by its signedness `s`; `v` itself when it is that wide.
@@ -578,6 +606,16 @@ class Selector {
       emit(mov(MOp::preg(result_regs(t)[i++]), MOp::vreg(vreg(ops[r]))));
     }
     emit({Form::RETp, true, 3, 0, {}});
+  }
+
+  // A tail call of a `void(void*)` function (coroutine symmetric transfer): the argument in x0,
+  // the callee in x17, which neither the slot allocator nor frame layout uses (`abi.cppm`); then
+  // the epilogue and `br x17`.
+  void tail_call(NodeId n) {
+    auto ops = f_.operands_of(n);
+    emit(mov(MOp::preg(R::x0), MOp::vreg(vreg(ops[2]))));
+    emit(mov(MOp::preg(R::x17), MOp::vreg(vreg(ops[1]))));
+    emit({Form::TAILp, true, 3, 0, {}});
   }
 
   // --- Matching --------------------------------------------------------------------------------

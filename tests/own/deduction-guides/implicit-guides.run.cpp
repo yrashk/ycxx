@@ -1,3 +1,5 @@
+// CHECKS: direct-v p-first
+#include "../coverage-checks.h"
 // #316: the guides the constructors imply, the copy deduction candidate, and each form of initialization ([over.match.class.deduct]/1, [dcl.type.class.deduct])
 template <class A, class B> struct same { static constexpr bool value = false; };
 template <class A> struct same<A, A> { static constexpr bool value = true; };
@@ -26,7 +28,9 @@ template <class T = long> struct Defaulted {
 Box ns(1.5);
 static_assert(same<decltype(ns), Box<double>>::value);
 
-int main() {
+using Coverage = ycxx_test::Checks<2>;
+
+static int exercise(Coverage& checks) {
     Box direct(3);
     static_assert(same<decltype(direct), Box<int>>::value);
     Box list{'a'};
@@ -46,7 +50,14 @@ int main() {
     static_assert(same<decltype(h), Holder<int>>::value);
     Defaulted d{};
     static_assert(same<decltype(d), Defaulted<long>>::value);
-    if (direct.v != 3 || list.v != 'a' || copied.v != 4 || again.v != 3 || same_list.v != 3) return 1;
-    if (p.first != 1 || p.second != 2.0 || h.v != 5 || d.v != 9 || constant.v != 7 || ns.v != 1.5) return 2;
+    checks.fail_if("direct-v", (direct.v != 3 || list.v != 'a' || copied.v != 4 || again.v != 3 || same_list.v != 3) ? true : false);
+    checks.fail_if("p-first", (p.first != 1 || p.second != 2.0 || h.v != 5 || d.v != 9 || constant.v != 7 || ns.v != 1.5) ? true : false);
     return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

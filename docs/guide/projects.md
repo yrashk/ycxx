@@ -13,9 +13,91 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `--trace-engine=interactive` or `--trace-engine=json` to inspect the tool steps and native
   compiler queries.
 - Use `ycxx build app --watch` to rebuild after workspace edits.
+- An unknown field in `build.ycxx` points at the field name and suggests a replacement when
+  there is one clear match among that target's fields.
+- A failed native link reports each linker error. In the interactive trace, select the `Link`
+  event for a fresh failure or the `WorkspaceBuild` event when the build reuses that result.
+  In interactive watch, press `g` for the latest request and its diagnostics.
+- A publication error identifies the target and the output path that failed. If a directory
+  occupies the executable path, move it aside and run the build again.
+
+Stdout contains the executable path. Stderr shows the result and elapsed time, including
+whether the target was already up to date or outputs were restored from memory.
+A terminal shows a single live status line for slower builds. Set `NO_COLOR=1` for
+uncolored text. Watch mode shows each rebuild result and a count of watched files.
 
 The bundled C++ rule package builds from source. A workspace can replace its C++ rules with
 `use plugin("tools/custom/rules") as cpp`.
+
+### Source paths
+
+Write paths in `sources` from the workspace root. For example, use `"lib/main.cc"` for
+`main.cc` in the workspace's `lib` directory. Absolute paths and `..` components are rejected.
+YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
+`artifact(target, output)`.
+
+### Run source checks and policies
+
+Select a catalog for a C++ target with `check_catalogs` and set each rule by
+its catalog-qualified ID. Levels are `off`, `warning`, and `error`. Warning
+findings are shown on successful builds. An error prevents publication.
+
+```text
+cpp.executable "app" {
+    sources = ["src/main.cc"]
+    check_catalogs = ["checks.json"]
+    checks = { "app/no-poll-in-loop" = "error" }
+    policies = "warning"
+}
+```
+
+A catalog is a JSON document validated against Draft 2020-12 JSON Schema.
+
+```json
+{
+  "schemaVersion": 1,
+  "catalog": "app",
+  "rules": [
+    {
+      "id": "no-poll-in-loop",
+      "title": "Keep poll calls out of loops",
+      "message": "Move this poll call outside the loop.",
+      "check": {
+        "kind": "match",
+        "query": {
+          "all": [
+            { "callee": "device::poll" },
+            { "ancestor": { "any": [{ "kind": "while" }, { "kind": "for" }, { "kind": "do" }] } }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Only rules selected in `checks` run. A target searches analyzed function
+bodies in its own source inputs, including generated sources. The primary
+location of a finding belongs to one of those source files. Libraries can set
+their own selections. Mark a manual or unsupported rule as `unavailable` and
+supply its coverage note. The build rejects attempts to enable it. Edits to a
+catalog participate in resident and watched builds.
+[Semantic node queries](../design/node-queries.md)
+
+`policies = "error"` enables checked ownership and effect verification for
+the executable and its source libraries, including checks at link time.
+`policies = "warning"` reports policy findings from the source inputs and
+permits an ordinary link. A source library can require either level. The
+strongest requirement in the dependency graph applies to the executable.
+Host executable targets also accept these fields.
+
+### Preview the next build
+
+Run `ycxx build app --dry-run` to see which known generators would run, which results the
+resident daemon can reuse, and which steps depend on a tool result or a native input check.
+The preview reads current inputs and cached results without running tools, compiling code,
+or publishing outputs. A cold workspace with an unresolved rule shows the first rule result
+the build needs. Pass `--target` to preview another target configuration.
 
 ## List the targets
 
@@ -27,9 +109,15 @@ build. Add `--format=html` for a catalog with links to their declarations in the
 `ycxx show app` describes the resolved plan and how each input was selected. Its JSON snapshots
 can be compared with the checkout and rendered as a standalone HTML report.
 
+- Use `ycxx show app --tree` for the target's dependency tree in the terminal. Shared
+  dependencies are expanded once. The tree marks plans that need more rule results.
 - Use `ycxx show app --format=html` to follow resolved library and named artifact dependencies
   back to their declarations.
 - Add `--against before.json` to compare dependency counts with a saved JSON plan.
+- If library dependencies form a cycle, the report identifies the dependency that closes it and
+  lists the dependencies that lead back to it. It underlines an authored `deps` entry when its
+  location is available. Select the `ProjectPlan` error in the interactive trace to see those
+  locations in color.
 
 ### The HTML report
 
@@ -49,6 +137,11 @@ Generators and witnesses can use `target_triple()` and `host_triple()` in `args`
 `environment` to pass canonical triples to the tool.
 
 ## Generators and host tools
+
+A generator must leave a separate regular file for each declared output. When a generator runs
+after planning, a collection failure names the required output and points to its filename in
+`build.ycxx` when it can locate the written value. If two declarations resolve to the same file,
+the diagnostic identifies both.
 
 A generator can take the executable output of a `cpp.host_executable` rule as an input. ycxx
 builds the tool for the host even when the app targets another platform.

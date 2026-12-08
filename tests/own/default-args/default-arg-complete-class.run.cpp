@@ -1,3 +1,5 @@
+// CHECKS: l-add-105 l-add-106 l-mode late-twice l-twice
+#include "../coverage-checks.h"
 // ι (#300): a default argument of a member function is a complete-class context: it can name a
 // static data member, an enumerator and a static member function declared after the function
 // in the class ([class.mem.general] (complete-class context), [dcl.fct.default]/1, /9).
@@ -15,13 +17,22 @@ struct Late {
 
 int Late::step = 5;
 
-int main() {
+using Coverage = ycxx_test::Checks<5>;
+
+static int exercise(Coverage& checks) {
   Late l;
-  if (l.add() != 105) return 1;
+  checks.fail_if("l-add-105", (l.add() != 105) ? true : false);
   Late::step = 6;
-  if (l.add() != 106) return 2;
-  if (l.mode() != 2) return 3;
-  if (Late::twice() != 42) return 4;
-  if (l.twice(1) != 2) return 5;
+  checks.fail_if("l-add-106", (l.add() != 106) ? true : false);
+  checks.fail_if("l-mode", (l.mode() != 2) ? true : false);
+  checks.fail_if("late-twice", (Late::twice() != 42) ? true : false);
+  checks.fail_if("l-twice", (l.twice(1) != 2) ? true : false);
   return 0;
+}
+
+int main() {
+  Coverage checks;
+  const int status = exercise(checks);
+  checks.report();
+  return status ? status : (checks.passed() ? 0 : 1);
 }

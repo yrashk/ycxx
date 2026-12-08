@@ -1,15 +1,20 @@
 """Run bundled and project-owned C++ rule packages through the resident engine (#1257, #1281)."""
 
+import base64
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
 
-from project_build import check_program, env_for, run_client, traced_build, tu_outcomes
-from project_build_watch import Watch
+from project_build import (
+    check_program, check_wire_output_terminal, env_for, run_client, terminal_build, traced_build, tu_outcomes,
+)
+from project_build_watch import Watch, check_imported_manifest_watch, replace_source
 from runtime_dir import runtime_root
+from trace_tui import Tui, plain_lines
 
 
 PACKAGE = 'tools/wire-rules'
@@ -23,6 +28,41 @@ REPLACEMENT_EXECUTABLE = '''cpp.executable "app" {
     sources = ["replacement.cc"]
 }
 '''
+DUPLICATE_OUTPUT = ('duplicate-output', 'action.generate "wire" {\n    outputs = {}\n    outputs = {}\n}',
+                    "invalid expansion for 'wire': duplicate field 'outputs'", 'first assignment of this field',
+                    'keep one assignment for this field and combine the values if needed')
+REJECTED_EXPANSIONS = (
+    DUPLICATE_OUTPUT,
+    ('wrong-target', 'action.generate "another" {}',
+     "rule must emit a declaration named 'wire'", 'first declaration in the generated definition',
+     'have the rule use the requested target name for its public declaration'),
+    ('no-target', '# This definition contains no declarations.\n',
+     "rule must emit a declaration named 'wire'", None,
+     'have the rule use the requested target name for its public declaration'),
+    ('unknown-primitive', 'wrong.primitive "wire" {}',
+     "rule emitted unsupported primitive 'wrong.primitive'", 'the unsupported generated declaration is here',
+     'emit action.generate, action.observe, native.executable, native.host_executable, or native.library'),
+    ('nested-import', 'use plugin("tools/extra/rules") as extra\naction.generate "wire" {}',
+     'rule expansions cannot import plugins', 'this import appears in the generated definition',
+     'declare the plugin import in the workspace manifest'),
+    ('private-after-native', 'native.executable "wire" {}\naction.generate "private" {}',
+     'only an action.generate expansion can have private declarations', 'the generated public declaration is here',
+     'emit private declarations only from a public action.generate declaration'),
+    ('private-invalid-name', 'action.generate "wire" {}\naction.generate "dir/private" {}',
+     'private rule declarations must be action.generate with local names', 'the invalid private declaration is here',
+     'emit a private action.generate declaration whose name is a single path component'),
+    ('private-conflict', 'action.generate "wire" {}\naction.generate "private" {}',
+     "private action 'wire/private' conflicts with a workspace declaration", 'the conflicting generated declaration is here',
+     'give the emitted private action a different local name'),
+)
+COLLECTION_FAILURES = (
+    ('missing-output', 'exit 0', 'did not produce required output',
+     'help: make the tool write to "outputs/wire.side" before returning successfully'),
+    ('directory-output', '/bin/mkdir "$2"', 'could not collect required output',
+     'help: make the tool write a regular file at "outputs/wire.side"'),
+    ('alias-output', '/bin/ln "$1" "$2"', 'could not collect required output',
+     'help: make the tool write each declared output to a separate regular file'),
+)
 
 
 def generator_declaration(kind, target, source):
@@ -40,10 +80,31 @@ def generator_plan(value):
     return generator_declaration('action.generate', 'wire', f'int wire_answer() {{ return {value}; }}')
 
 
+def collection_plan(command):
+    shell_command = json.dumps("printf 'int wire_answer() { return 17; }\\n' > \"$1\" || exit 5\n" + command)
+    return f'''\
+action.generate "wire" {{
+    tool = "/bin/sh"
+    args = ["-c", {shell_command}, "generator", output("source"), output("side")]
+    outputs = {{ source = "wire.cc" side = "wire.side" }}
+}}
+'''
+
+
 def plugin_source(generation):
     declarations = '\n'.join(
         f'constexpr char plan_{value}[] = R"plan({generator_plan(value)})plan";'
         for value in (7, 11, 17)
+    )
+    invalid_plan = generator_plan(17).replace('outputs =', 'ouptuts =')
+    declarations += f'\nconstexpr char invalid_plan[] = R"plan({invalid_plan})plan";'
+    rejected = '\n'.join(
+        f'    if (setting == "{setting}\\n")\n        return emit(host, R"plan({definition})plan");'
+        for setting, definition, *_ in REJECTED_EXPANSIONS
+    )
+    rejected += '\n' + '\n'.join(
+        f'    if (setting == "{setting}\\n")\n        return emit(host, R"plan({collection_plan(command)})plan");'
+        for setting, command, *_ in COLLECTION_FAILURES
     )
     return (r'''
 #include "ycxx_rule_api.h"
@@ -99,13 +160,16 @@ extern "C" int ycxx_rule_plan_v1(const ycxx_rule_host_v1* host) {
         return 24;
     if (setting == "fail\n")
         std::abort();
+@REJECTED@
     if (setting == "11\n")
         return emit(host, plan_11);
     if (setting == "17\n")
         return emit(host, plan_17);
+    if (setting == "invalid-plan\n")
+        return emit(host, invalid_plan);
     return 25;
 }
-''').replace('@GENERATION@', generation)
+''').replace('@GENERATION@', generation).replace('@REJECTED@', rejected)
 
 
 def write_package(package, tool, *, reject_native=False):
@@ -258,6 +322,8 @@ def check_malformed_package(ycxx, scope, env, executable):
     pid = daemon_pid(ycxx, scope, env)
     manifest = scope / PACKAGE / 'build.ycxx'
     valid = manifest.read_bytes()
+    output_line = b'    outputs = { plugin = "rules.so" }\n'
+    duplicate_package = valid.replace(output_line, output_line + b'    outputs = {}\n')
     previous = executable.read_bytes()
     try:
         manifest.write_text('cpp.executable "rules" { sources = ["rules.cc"] }\n', encoding='utf-8')
@@ -266,8 +332,159 @@ def check_malformed_package(ycxx, scope, env, executable):
         assert any('rule package target must be a host_action' in diagnostic
                    for diagnostic in summary['diagnostics']), summary
         assert executable.read_bytes() == previous, 'malformed package changed the existing executable'
+
+        manifest.write_bytes(valid.replace(b'outputs =', b'ouptuts ='))
+        summary, events = traced_build(ycxx, scope, env, 'mistyped package field', succeeds=False)
+        check_actions(summary, events)
+        expected = (
+            f'{PACKAGE}/build.ycxx:7:5: error: unknown field \'ouptuts\' for host_action\n'
+            '  7 |     ouptuts = { plugin = "rules.so" }\n'
+            '    |     ^~~~~~~\n'
+            f"note: while planning rule package '{PACKAGE}/rules'\n"
+            "help: did you mean 'outputs'?\n"
+        )
+        assert expected in summary['diagnostics'], summary
+        [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+        assert event['errors'] == expected, event
+        assert event['span'] == {'file': f'{PACKAGE}/build.ycxx', 'line': 7, 'column': 5,
+                                 'end_line': 7, 'end_column': 12}, event
+        terminal = run_client(ycxx, scope, env, 'build', 'app')
+        # The terminal ends a failed build with its summary line (#2658).
+        assert terminal.returncode == 1, terminal.stderr
+        assert terminal.stderr.removeprefix(expected).startswith('Build failed · app ('), terminal.stderr
+        assert executable.read_bytes() == previous, 'a package typo changed the existing executable'
+
+        watch = Watch(ycxx, scope, env)
+        try:
+            summary, events, watched = watch.build('watch mistyped package field', succeeds=False)
+            assert expected in summary['diagnostics'] and str(manifest) in watched, (summary, watched)
+            assert any(event.get('kind') == 'ProjectPlan' and event.get('errors') == expected
+                       for event in events), events
+            restored = scope / '.ycxx' / 'restore-package-manifest'
+            restored.write_bytes(valid.replace(output_line, output_line.replace(b'outputs', b'ouptuts') + output_line))
+            restored.replace(manifest)
+            summary, _, _ = watch.build('watch removes stale package suggestion', succeeds=False)
+            assert expected.removesuffix("help: did you mean 'outputs'?\n") in summary['diagnostics'], summary
+
+            restored.write_bytes(duplicate_package)
+            restored.replace(manifest)
+            summary, events, watched = watch.build('watch duplicate field in package source', succeeds=False)
+            duplicate = (
+                f"{PACKAGE}/build.ycxx:8:5: error: duplicate field 'outputs'\n"
+                '  8 |     outputs = {}\n'
+                '    |     ^~~~~~~\n'
+                f'{PACKAGE}/build.ycxx:7:5: note: first assignment of this field\n'
+                '  7 |     outputs = { plugin = "rules.so" }\n'
+                '    |     ^~~~~~~\n'
+                f"note: while planning rule package '{PACKAGE}/rules' required by rule 'app'\n"
+                'help: keep one assignment for this field and combine the values if needed\n'
+            )
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            assert summary['diagnostics'] == [duplicate] and event['errors'] == duplicate, (summary, event)
+            assert event['outcome'] == 'failed' and event['span'] == {
+                'file': f'{PACKAGE}/build.ycxx', 'line': 8, 'column': 5, 'end_line': 8, 'end_column': 12,
+            }, event
+            assert str(manifest) in watched and executable.read_bytes() == previous, (watched, summary)
+            built = run_client(ycxx, scope, env, 'build', 'app')
+            assert built.returncode == 1 and built.stderr.startswith(duplicate + 'Build failed · app ('), built
+            direct, direct_events = traced_build(ycxx, scope, env, 'duplicate package field in build', succeeds=False)
+            [direct_plan] = [origin for origin in direct_events if origin.get('kind') == 'ProjectPlan']
+            assert direct['diagnostics'] == [duplicate] and direct_plan['errors'] == duplicate, direct_plan
+            assert direct_plan['outcome'] == 'failed' and direct_plan['span'] == event['span'], direct_plan
+
+            terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(42, 240),
+                           command=['build', 'app', '--trace-engine=interactive'])
+
+            def displays_package_error(output):
+                frame = Tui.frame_of(output)
+                return (any('\x1b[1;31m' in row and f'{PACKAGE}/build.ycxx:8:5' in row for row in frame)
+                        and any('\x1b[1;36m' in row and 'first assignment' in row for row in frame)
+                        and any('\x1b[1;32m' in row and 'keep one assignment' in row for row in frame))
+
+            try:
+                assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
+                terminal.send(b'x')
+                assert terminal.read_until(displays_package_error, timeout=15), plain_lines(terminal.last_frame())
+            finally:
+                terminal.send(b'q')
+                status, cooked = terminal.wait()
+                os.close(terminal.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            malformed = manifest.read_bytes()
+            restored.write_bytes(malformed.replace(b'plugin = "rules.so"', b'plugin = "edited.so"'))
+            restored.replace(manifest)
+            summary, events, _ = watch.build('refresh the earlier duplicate field excerpt', succeeds=False)
+            refreshed = duplicate.replace('plugin = "rules.so"', 'plugin = "edited.so"')
+            assert summary['diagnostics'] == [refreshed], (summary, events)
+            assert executable.read_bytes() == previous, 'changing bad syntax replaced the last executable'
+
+            restored.write_bytes(valid)
+            restored.replace(manifest)
+            summary, events, _ = watch.build('watch repaired package field')
+            check_actions(summary, events)
+        finally:
+            watch.close()
     finally:
         manifest.write_bytes(valid)
+
+    check_imported_manifest_watch(ycxx, scope, env, f'{PACKAGE}/build.ycxx', duplicate_package.decode(), 8,
+                                  f"while planning rule package '{PACKAGE}/rules' required by rule 'app'")
+
+    workspace_manifest = scope / 'build.ycxx'
+    workspace_definition = workspace_manifest.read_text(encoding='utf-8')
+    tab_path = 'tools/with\ttab'
+    tab_package = scope / tab_path
+    tab_package.mkdir()
+    tab_manifest = tab_package / 'build.ycxx'
+    tab_manifest.write_bytes(valid.replace(output_line, output_line + b'    outputs = {}\n'))
+    workspace_manifest.write_text(workspace_definition.replace(f'{PACKAGE}/rules', r'tools/with\ttab/rules'),
+                                  encoding='utf-8')
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'physical package path contains a tab', succeeds=False)
+        [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+        assert event['span']['file'] == f'{tab_path}/build.ycxx', event
+        visible_path = r'tools/with\u{9}tab/build.ycxx'
+        assert f'{visible_path}:7:5: note: first assignment' in summary['diagnostics'][0], summary
+        terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR='', YCXX_CLIPBOARD='osc52'),
+                       size=(42, 240), command=['build', 'app', '--trace-engine=interactive'])
+        try:
+            assert terminal.read_until(lambda output: b'ycxx trace' in output, timeout=15)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda out: any(f'{visible_path}:8:5' in row for row in Tui.frame_of(out)),
+                                       timeout=15), plain_lines(terminal.last_frame())
+            terminal.send(b'p')
+            location = f'{tab_path}/build.ycxx:8:5'.encode()
+            assert terminal.read_until(lambda out: base64.b64encode(location) in out
+                                       and f'copied {visible_path}:8:5'.encode() in out, timeout=15)
+        finally:
+            terminal.send(b'q')
+            status, cooked = terminal.wait()
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+        tab_manifest.write_bytes(valid.replace(b'outputs =', b'outputs  '))
+        summary, events = traced_build(ycxx, scope, env, 'missing assignment in a package with a tab', succeeds=False)
+        assert f"help: insert '= ' at {visible_path}:7:" in summary['diagnostics'][0], (summary, events)
+
+        # by design: a Linux filesystem can store an invalid UTF-8 byte in a filename.
+        if sys.platform == 'linux':
+            raw_package = scope / os.fsdecode(b'tools/invalid_\xff')
+            raw_package.mkdir()
+            (raw_package / 'build.ycxx').write_bytes(
+                b'host_action "rules" {\r    outputs = {}\r    outputs = {}\r}\r')
+            workspace_manifest.write_bytes(workspace_definition.encode().replace(
+                f'{PACKAGE}/rules'.encode(), b'tools/invalid_\xff/rules'))
+            summary, events = traced_build(ycxx, scope, env, 'unrepresentable package path with CR', succeeds=False)
+            [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+            [report] = summary['diagnostics']
+            invalid_path = r'tools/invalid_\xff/build.ycxx'
+            assert f"{invalid_path}:3:5: error: duplicate field 'outputs'" in report, report
+            assert f'{invalid_path}:2:5: note: first assignment' in report, report
+            assert event['errors'] == report and 'span' not in event, event
+            [histogram] = [entry['summary']['histogram'] for entry in events if 'summary' in entry]
+            assert any(group['file'] == '(no source)' for group in histogram['by_file']), histogram
+    finally:
+        workspace_manifest.write_text(workspace_definition, encoding='utf-8')
 
     summary, events = traced_build(ycxx, scope, env, 'restored package after malformed target')
     check_actions(summary, events)
@@ -275,8 +492,155 @@ def check_malformed_package(ycxx, scope, env, executable):
     check_program(executable, 41)
 
 
+def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, *, related=()):
+    built = run_client(ycxx, scope, env, 'build', 'app')
+    assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
+    shown = run_client(ycxx, scope, env, 'show', 'app')
+    assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+
+    note_color = re.compile(r'\x1b\[1;36m[^\x1b]*note(?:: [^\x1b]*)?\x1b\[0m')
+    caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')
+
+    def shows_related_excerpts(styled, margin=''):
+        rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled)]
+        return all(any(tuple(rows[index:index + 3]) == excerpt
+                       and note_color.search(styled[index]) and caret_color.search(styled[index + 2])
+                       for index in range(len(rows) - 2)) for excerpt in related)
+
+    terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
+    for command in (['build', 'app'], ['show', 'app']):
+        terminal = Tui(str(ycxx), scope, terminal_env, command=command)
+        try:
+            status, cooked = terminal.wait()
+        finally:
+            os.close(terminal.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (command, status, cooked)
+        output = terminal.out
+        assert b'\x1b[1;31merror\x1b[0m: output from rule package' in output, output
+        assert b'\x1b[1;32mhelp\x1b[0m: ' + help_text.encode() in output, output
+        if evidence:
+            assert b'\x1b[1;36mnote\x1b[0m: ' + evidence.encode() in output, output
+        assert shows_related_excerpts(output.decode().splitlines()), output
+
+    terminal = Tui(str(ycxx), scope, terminal_env, size=(42, 360), command=['build', 'app', '--trace-engine=interactive'])
+
+    def plan_has_failed(output):
+        tree = [row.partition('│')[0] for row in Tui.frame_of(output)]
+        return any('ProjectPlan(app) failed' in row for row in plain_lines(tree))
+
+    def shows_rejection(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        visible = ''.join(' '.join(rows).split())
+        return ('ProjectPlan' in rows and ''.join(cause.split()) in visible and ''.join(help_text.split()) in visible
+                and any('\x1b[1;31m' in row and 'error: output from rule package' in row for row in pane)
+                and any('\x1b[1;32m' in row and 'help:' in row for row in pane)
+                and shows_related_excerpts(pane, ' ')
+                and (not evidence or any('\x1b[1;36m' in row and f'note: {evidence}' in plain_lines([row])[0]
+                                         for row in pane)))
+
+    try:
+        assert terminal.read_until(plan_has_failed, timeout=15), plain_lines(terminal.last_frame())
+        terminal.send(b'x')
+        assert terminal.read_until(shows_rejection, timeout=15), plain_lines(terminal.last_frame())
+    finally:
+        terminal.send(b'q')
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+
+def check_rejected_expansions(ycxx, scope, env, executable):
+    settings = scope / 'settings.txt'
+    manifest = scope / 'build.ycxx'
+    definition = manifest.read_text(encoding='utf-8')
+    previous = executable.read_bytes()
+    invocation = 'wire.generator "wire"'
+    for setting, _, cause, evidence, help_text in REJECTED_EXPANSIONS:
+        settings.write_text(setting + '\n', encoding='utf-8')
+        if setting == 'private-conflict':
+            manifest.write_text(definition + '\ngenerate "wire/private" {}\n', encoding='utf-8')
+        try:
+            summary, events = traced_build(ycxx, scope, env, setting, succeeds=False)
+            [report] = summary['diagnostics']
+            check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text)
+        finally:
+            if setting == 'private-conflict':
+                manifest.write_text(definition, encoding='utf-8')
+        [event] = [entry for entry in events if entry.get('kind') == 'ProjectPlan']
+        assert event['outcome'] == 'failed' and event['span'] == {
+            'file': 'build.ycxx', 'line': 2, 'column': 1, 'end_line': 2, 'end_column': len(invocation) + 1,
+        }, event
+        assert report == event['errors'], (report, event)
+        assert f"build.ycxx:2:1: error: output from rule package '{PACKAGE}/rules': {cause}" in report, report
+        assert f'  2 | {invocation} {{\n    | ^{"~" * (len(invocation) - 1)}\n' in report, report
+        assert report.endswith(f'help: {help_text}\n'), report
+        if evidence:
+            assert '<generated rule output>:' in report and f'note: {evidence}' in report, report
+        else:
+            assert '<generated rule output>:' not in report, report
+        if setting == 'private-conflict':
+            assert 'note: the workspace already declares this name here' in report, report
+            assert 'generate "wire/private" {}' in report, report
+        assert 'wire' in event_keys(events, 'RuleWorker') and not event_keys(events, 'Link'), events
+        assert executable.read_bytes() == previous, 'a rejected definition replaced the last executable'
+
+    settings.write_text('duplicate-output\n', encoding='utf-8')
+    summary, _ = traced_build(ycxx, scope, env, 'duplicate-output', succeeds=False)
+    cached, events = traced_build(ycxx, scope, env, 'cached duplicate-output', succeeds=False)
+    assert not event_keys(events, 'RuleWorker'), events
+    assert cached['diagnostics'] == summary['diagnostics'], (cached, summary)
+    report = cached['diagnostics'][0]
+    snapshots = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                 for path in (scope / '.ycxx' / 'rules').glob('target-*.json')}
+    assert snapshots, 'the failed build did not save the rule output'
+    _, _, cause, evidence, help_text = DUPLICATE_OUTPUT
+    related = tuple((f'<generated rule output>:{line}:5: note: {note}',
+                     f'  {line} |     outputs = {{}}', '    |     ^~~~~~~')
+                    for line, note in ((3, 'the generated definition fails to parse here'),
+                                       (2, 'first assignment of this field')))
+    check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, related=related)
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 1 and not preview.stdout and preview.stderr == report, preview
+    assert f'  2 | {invocation} {{\n    | ^{"~" * (len(invocation) - 1)}\n' in preview.stderr, preview
+    for excerpt in related:
+        assert '\n'.join(excerpt) + '\n' in preview.stderr, preview
+    terminal_env = dict(env, TERM='xterm')
+    terminal_env.pop('NO_COLOR', None)
+    status, output, log = terminal_build(ycxx, scope, terminal_env, '--dry-run')
+    assert status == 1 and not output, (status, output, log)
+    assert b'\x1b[1;31merror\x1b[0m: output from rule package' in log, log
+    assert b'\x1b[1;36mnote\x1b[0m: first assignment of this field' in log, log
+    assert b'\x1b[1;32mhelp\x1b[0m:' in log, log
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in (scope / '.ycxx' / 'rules').glob('target-*.json')} == snapshots
+    assert executable.read_bytes() == previous, 'preview replaced the last executable'
+    settings.write_text('11\n', encoding='utf-8')
+    traced_build(ycxx, scope, env, 'repair the emitted definition')
+    assert executable.read_bytes() == previous, 'repairing the definition changed the equivalent output'
+
+    watch = Watch(ycxx, scope, env)
+    try:
+        watch.build('watch the valid expansion')
+        replace_source(scope, 'settings.txt', 'duplicate-output\n')
+        failed, events, paths = watch.build('reject the newly malformed expansion', succeeds=False)
+        assert failed['diagnostics'] == cached['diagnostics'] and str(settings) in paths, (failed, paths)
+        assert event_keys(events, 'ProjectPlan', outcome='failed') == ['app'], events
+        assert executable.read_bytes() == previous, 'watch replaced the executable after rejected output'
+        replace_source(scope, 'settings.txt', '11\n')
+        watch.build('watch the repaired expansion')
+        assert executable.read_bytes() == previous, 'watch did not restore the equivalent build'
+    finally:
+        watch.close()
+
+
 def check_package(ycxx, scope, env, compiler):
     manifest = prepare(scope, compiler)
+    preview = run_client(ycxx, scope, env, 'build', 'app', '--dry-run')
+    assert preview.returncode == 0 and 'needs a current rule result' in preview.stdout, preview
+    assert not preview.stderr and not list((scope / '.ycxx').iterdir()), preview
     check_standard(ycxx, scope, env)
     (scope / 'build.ycxx').write_text(manifest, encoding='utf-8')
     executable = scope / '.ycxx' / 'out' / 'app'
@@ -305,6 +669,7 @@ def check_package(ycxx, scope, env, compiler):
     assert 'executed' in tu_outcomes(events, 'wire.cc'), 'new rule output did not compile'
     check_program(executable, 11)
     before_failure = executable.read_bytes()
+    check_rejected_expansions(ycxx, scope, env, executable)
 
     settings.write_text('fail\n', encoding='utf-8')
     summary, events = traced_build(ycxx, scope, env, 'worker failure', succeeds=False)
@@ -312,6 +677,41 @@ def check_package(ycxx, scope, env, compiler):
     check_actions(summary, events, failed=1)
     assert executable.read_bytes() == before_failure, 'a failed rule replaced the last successful output'
     check_program(executable, 11)
+
+    settings.write_text('invalid-plan\n', encoding='utf-8')
+    definition = scope / 'build.ycxx'
+    definition.write_bytes(manifest.replace('\n', '\r \n', 1).encode('utf-8'))
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'invalid emitted field', succeeds=False)
+    finally:
+        definition.write_text(manifest, encoding='utf-8')
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    assert "build.ycxx:3:1: error: unknown field 'ouptuts' for wire.generator" in event['errors'], event
+    assert 'wire.generator "wire" {' in event['errors'], event
+    assert 'this field was emitted by the rule invoked here' in event['errors'], event
+    assert event['span'] == {'file': 'build.ycxx', 'line': 3, 'column': 1,
+                             'end_line': 3, 'end_column': 1}, event
+    assert 'did you mean' not in event['errors'], event
+    assert event['errors'] in summary['diagnostics'], summary
+    assert executable.read_bytes() == before_failure, 'an invalid expansion replaced the last successful output'
+
+    for setting, _, cause, help_line in COLLECTION_FAILURES:
+        settings.write_text(setting + '\n', encoding='utf-8')
+        summary, events = traced_build(ycxx, scope, env, setting, succeeds=False)
+        [report] = summary['diagnostics']
+        [action] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
+        assert report.startswith(f"ycxx: error: generator 'wire' {cause} 'side' (\"wire.side\")"), report
+        assert action['errors'] == report and 'span' not in action, action
+        assert f'{help_line}\n' in report, report
+        if setting == 'alias-output':
+            assert 'note: the same file also supplies output \'source\' ("wire.cc")\n' in report, report
+        check_event_keys(events, 'RuleWorker', 'wire')
+        cached, cached_events = traced_build(ycxx, scope, env, f'cached rule for {setting}', succeeds=False)
+        [cached_action] = [event for event in cached_events if event.get('error_here') and event['kind'] == 'ExternalAction']
+        assert cached['diagnostics'] == [report] and cached_action['errors'] == report, (cached, cached_action)
+        assert 'span' not in cached_action and not event_keys(cached_events, 'RuleWorker'), cached_events
+        check_wire_output_terminal(ycxx, scope, env, report, has_source=False)
+        assert executable.read_bytes() == before_failure, 'a failed generated action replaced the last successful output'
 
     settings.write_text('17\n', encoding='utf-8')
     summary, events = traced_build(ycxx, scope, env, 'worker recovery')
@@ -396,6 +796,33 @@ def check_fallback_watch(ycxx, scope, env, compiler, tools, early, log):
         watch.close()
 
 
+def check_blocked_fallback_reuses_receipt(ycxx, scope, env, tools, log, executable, warm_events):
+    first = tools / 'c++'
+    compiler_bytes = first.read_bytes()
+    journal = log.read_bytes()
+    output = executable.read_bytes()
+    jobs = scope / '.ycxx' / 'jobs'
+    saved = jobs.with_name('saved-jobs-directory')
+    marker = b'preserve the blocking file\n'
+
+    compiler_wrapper(first, log, label='a changed preferred candidate')
+    jobs.rename(saved)
+    jobs.write_bytes(marker)
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'reuse a later compiler while job setup is blocked')
+        warm = {event['key'] for event in warm_events if event.get('kind') == 'RulePackageResult'}
+        current = {event['key'] for event in events if event.get('kind') == 'RulePackageResult'}
+        assert warm and current - warm, (warm, current)
+        assert summary['actions_executed'] == 0 and not summary['diagnostics'], summary
+        assert not any(event.get('kind') == 'BuildDirectory' for event in events), events
+        assert executable.read_bytes() == output and log.read_bytes() == journal
+        assert jobs.read_bytes() == marker
+    finally:
+        jobs.unlink()
+        saved.rename(jobs)
+        first.write_bytes(compiler_bytes)
+
+
 def check_fallback(ycxx, scope, env, compiler):
     package = scope / PACKAGE
     package_ref = f'{PACKAGE}/rules'
@@ -426,6 +853,7 @@ def check_fallback(ycxx, scope, env, compiler):
     check_actions(summary, events)
     assert log.read_text(encoding='utf-8').splitlines() == ['c++', 'clang++'], 'warm build launched a compiler'
     assert executable.read_bytes() == previous, 'warm fallback build changed the output'
+    check_blocked_fallback_reuses_receipt(ycxx, scope, build_env, tools, log, executable, events)
     check_fallback_watch(ycxx, scope, build_env, compiler, tools, early, log)
 
     failing_tools = scope / 'failing-compilers'

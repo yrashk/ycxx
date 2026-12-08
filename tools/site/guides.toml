@@ -10,6 +10,11 @@ summary = 'Compile and run programs on macOS arm64 and x86-64 Linux, and the dri
 documents = ['docs/BUILDING.md']
 
 [[guide]]
+slug = 'diagnostics'
+path = 'docs/guide/diagnostics.md'
+summary = 'Source ranges, template and policy notes, safe repairs, and what to check when writing a report.'
+
+[[guide]]
 slug = 'projects'
 path = 'docs/guide/projects.md'
 summary = '`ycxx build` and `build.ycxx` workspaces: targets, generators, host tools, modules.'

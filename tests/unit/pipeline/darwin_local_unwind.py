@@ -1,8 +1,10 @@
-"""Check one automatic destructor on both exits from a hosted Darwin call."""
+"""Check automatic destructors on both exits from hosted Darwin calls: the single hosted cleanup
+(#663) and the local cleanups' landing pads, throw-expressions and handlers (#1930)."""
 
 import os
 from pathlib import Path
 import resource
+import signal
 import struct
 import subprocess
 import sys
@@ -130,12 +132,72 @@ def main():
         compile(nonthrowing, 'nonthrowing.o')
         assert (b'__TEXT', b'__gcc_except_tab') not in Image(scope / 'nonthrowing.o', kind=1).sections
 
+        placement = sources.parents[2] / 'own' / 'placement-new' / 'by-value-release.run.cpp'
+        compile(placement, 'placement.o')
+        placement_image = Image(scope / 'placement.o', kind=1)
+        assert (b'__TEXT', b'__gcc_except_tab') in placement_image.sections
+        assert '__ZdlPv3Tag' in {name for name, _, _, _ in placement_image.symbols}
+
         # PARITY: by design: hosted arm64 Mach-O execution requires macOS.
         if host:
+            # The system linker can carry the handler LSDA (#72).
+            run(host[0], 'placement.o', '-o', 'placement')
+            run('./placement')
             for optimization in ('-O0', '-O2'):
                 run(host[0], '-std=c++20', '-pedantic-errors', '-fexceptions', '-fno-lto', optimization,
                     sources / 'peer.cpp', 'checked.o', '-o', 'hosted')
                 run('./hosted')
+
+        # The local cleanups' landing pads, throw-expressions and handlers (#1930): the Linux
+        # scenarios, linked with the same native peers. The peer compiler's own build of each part
+        # is the oracle for the destruction order.
+        parts = (('throwing_destructor', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'),
+                 ('obligations', 'obligations_peer.cpp'),
+                 ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'), ('frames', 'frames_peer.cpp'),
+                 ('class_throws', 'class_throws_peer.cpp'))
+        for part, _ in parts:
+            compile(sources / f'{part}.cpp', f'{part}.o')
+            image = Image(scope / f'{part}.o', kind=1)
+            assert (b'__TEXT', b'__gcc_except_tab') in image.sections, part
+            assert '__Unwind_Resume' in {name for name, _, _, _ in image.symbols}, part
+        compile(sources / 'terminating.cpp', 'terminating.o')
+        assert (b'__TEXT', b'__eh_frame') not in Image(scope / 'terminating.o', kind=1).sections
+        if host:
+            native = [host[0], '-std=c++26', '-pedantic-errors', '-fexceptions', '-fno-lto']
+            for part, _ in parts:
+                run(*native, '-O1', '-c', sources / f'{part}.cpp', '-o', f'{part}-native.o')
+            for optimization in ('-O0', '-O2'):
+                for suffix in ('', '-native'):
+                    for part, peer in parts:
+                        run(*native, optimization, sources / peer, f'{part}{suffix}.o', '-o', 'mixed')
+                        run('./mixed')
+            # Linked and run by ycxx alone, without an exception.
+            run(ycxx, 'cxx', '--target=arm64-apple-darwin', sources / 'reduction.cpp', '-o', 'reduction')
+            run('./reduction')
+            # A noexcept frame has no unwind information, so the exception terminates there
+            # ([except.spec]/5).
+            run(*native, '-O2', sources / 'terminating_peer.cpp', 'terminating.o', '-o', 'terminating')
+            result = subprocess.run(['./terminating'], cwd=scope, env=env, capture_output=True, timeout=30)
+            assert result.returncode == -signal.SIGABRT, result
+
+        tests = sources.parents[2]
+        cleanup_fixtures = (
+            'draft/except/except.ctor-1.run.cpp',
+            'draft/except/except.pre-2.run.cpp',
+            'draft/expr/expr.call-3.run.cpp',
+            'own/block-try-catch/destructor-during-unwind.run.cpp',
+            'own/block-try-catch/destructor-scope-exit.run.cpp',
+        )
+        for fixture in cleanup_fixtures:
+            obj = f'{Path(fixture).stem}.o'
+            compile(tests / fixture, obj)
+            image = Image(scope / obj, kind=1)
+            assert (b'__TEXT', b'__gcc_except_tab') in image.sections, fixture
+            assert '___cxa_begin_catch' in {name for name, _, _, _ in image.symbols}, fixture
+            # PARITY: #72. Test the handler's runtime semantics through the system linker.
+            if host:
+                run(host[0], obj, '-o', 'cleanup-fixture')
+                run('./cleanup-fixture')
 
 
 if __name__ == '__main__':
