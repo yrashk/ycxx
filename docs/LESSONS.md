@@ -2357,6 +2357,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Module coverage claims need the tested stage and witness.** A provider can pass syntax
+  checking and fail during interface emission. A standard-library consumer can demonstrate
+  one global name and one absent macro.
+  - Record syntax, interface or object emission, and separate consumption at the stage that
+    ran. Name the exact declarations or macros used in a probe. Learned on #2864.
+
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
