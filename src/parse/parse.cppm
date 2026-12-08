@@ -2472,8 +2472,13 @@ private:
   std::set<std::tuple<EntityId, ItemId, u32>> replaying_function_defaults_;
   std::map<u32, std::vector<sema::BaseRec>> class_bases_;  // by class entity
   std::map<u32, std::vector<ClassBasePattern>> class_base_patterns_;  // by defining item, in declaration order
-  struct AliasCallPattern { u32 item, begin, end; sema::AliasCallPattern call; };
+  struct AliasCallPattern {
+    u32 item, begin, end;
+    sema::AliasCallPattern call;
+    std::vector<u32> dependent_calls;
+  };
   std::map<EntityId, AliasCallPattern> alias_call_patterns_;
+  std::map<u32, std::vector<u32>> member_alias_dependent_calls_;  // by member item
   std::set<std::pair<u32, u32>> dependent_type_trait_operands_;  // source item and token offset
   std::set<EntityId> failed_type_trait_instantiations_;
   std::map<u32, u32> nested_constraint_operand_ends_;  // offsets in this program's token region
@@ -3775,6 +3780,7 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   AtItem q(*p_, pattern.item, false);
   q.at_point = default_instantiation_point.value_or(point());
   q.type_trait_demand = q.at_point;
+  q.instantiation_calls = pattern.dependent_calls;
   const auto before = caller.diag_count();
   sema::Sema s(p_->world(), caller.builder(), q, caller.diagnostics(), p_->id(pattern.item), 0);
   s.replaying_type_default = caller.replaying_type_default;
