@@ -25,6 +25,9 @@ int hidden(int n) {
 int value;
 )";
   constexpr std::string_view path = "source.c";
+  constexpr std::string_view include_dir = "/c23-source-standard";
+  constexpr std::string_view support_header = "/c23-source-standard/ycxx/proposals/p2688.hpp";
+  cpp_config.angle_dirs.emplace_back(include_dir);
 
   pp::Session cpp(host, cpp_config);
   const auto cpp_file = cpp.files.id(path);
@@ -61,11 +64,16 @@ int value;
   engine::Db db;
   constexpr pp::FileId file{0};
   db.set<pp::FileText>(file, std::string(input));
+  // Rewriting inserts a support include even though the match itself is skipped.
+  db.set<pp::FileContent>(pp::path_id(support_header), std::string{});
   const pp::Source cpp_source{std::string(path), {}, cpp_config};
   const pp::Source c_source{std::string(path), {}, c_config};
   db.set<pp::SourceOf>(file, cpp_source);
-  const auto cpp_fingerprint = fingerprint(db.get<pp::Pp>(file));
-  check(db.diags_of<pp::Pp>(file).empty(), "the original C++ source has no preprocessing errors");
+  const auto& original = db.get<pp::Pp>(file);
+  const auto cpp_fingerprint = fingerprint(original);
+  check(original.size() > 1 && std::ranges::contains(original.dependencies, support_header),
+        "the C++ control preprocesses its source and the injected support header");
+  check(db.diags_of<pp::Pp>(file).empty(), "the original C++ preprocessing has no diagnostics");
 
   db.set<pp::SourceOf>(file, c_source);
   const auto& rejected = db.get<pp::Pp>(file);
@@ -74,8 +82,9 @@ int value;
         "the resident input rejects C23 after a standard-only edit");
 
   db.set<pp::SourceOf>(file, cpp_source);
-  check(fingerprint(db.get<pp::Pp>(file)) == cpp_fingerprint && db.diags_of<pp::Pp>(file).empty(),
-        "restoring the C++ standard recovers the original results without changing the source");
+  check(fingerprint(db.get<pp::Pp>(file)) == cpp_fingerprint,
+        "restoring the C++ standard recovers the original result");
+  check(db.diags_of<pp::Pp>(file).empty(), "the restored C++ preprocessing has no diagnostics");
 }
 
 }  // namespace
