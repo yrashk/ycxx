@@ -138,6 +138,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::cond_float_out_of_range) {
     m.code = "pp.float_operand_overflow";
     m.help = "use an integer expression in this directive";
+  } else if (kind == lex::LexDiag::global_module_text) {
+    m.code = "pp.global_module_text";
+    m.clause = "cpp.pre";
   } else if (kind == lex::LexDiag::include_not_found) {
     m.code = "pp.include_not_found";
     m.clause = "cpp.include";

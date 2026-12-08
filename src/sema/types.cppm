@@ -722,6 +722,7 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+  std::optional<NameId> named_module{};
 
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
@@ -752,6 +753,8 @@ public:
     f = ast::mix(f, std::to_underlying(r.kind));
     f = ast::mix(f, ins_->names.fp(r.name));
     if (r.scope != EntityId::none) f = ast::mix(f, ins_->entities.fp(r.scope));
+    if (r.named_module)
+      f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.named-module")), ins_->names.fp(*r.named_module));
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different

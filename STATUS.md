@@ -2040,7 +2040,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 `YCXX_NO_DAEMON=1`, `--no-daemon` or `YCXX_DAEMON=0` turn it off, and any failure to use it falls
 back to running the same handler in-process. Requests run in it at once. The test driver runs
 ycxx in-process unless `YCXX_TEST_DAEMON=1`; the daemon's own tests and the `.incr` suite start
-private daemons.
+private daemons. On Linux, daemon CTests and `tools/test` run under a child subreaper that
+cleans up detached test descendants, including after interruption or a CTest timeout (#1079).
 
 - `ycxx.compile` (`src/client/compile.cppm`): the c++-compatible request handler, which was the
   body of `client::cxx`. It takes argv, cwd, the environment table and the client's clock. It
@@ -5835,7 +5836,11 @@ omits occurrence locations, so moving a directive can refresh provenance
 without changing the dependencies. Read-only plans show physical source
 locations and mark scans that probe declared generated outputs as pending
 (#1354). Build traces include these units once the virtual inputs are available.
-Named-module semantics and BMI support are tracked in #319.
+Native compilation accepts import-free named interfaces and partitions with ordinary namespace
+functions and statically initialized objects (#319). The front end tracks their module attachment
+and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
+provide an initializer entry. Native imports, dynamic module initialization, and BMI support
+remain in #319. Header units and the standard library modules remain in #320.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and

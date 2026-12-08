@@ -65,6 +65,14 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:168:11 policy-object-metadata",
     "src/pipeline/policy_objects.cppm:186:7 error-result",
     "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
+    "src/project_build/plan.cppm:687:7 build-manifest",
+    "28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use",
+    "src/sema/diag.cppm:89:3 Diag-warning",
+    "src/sema/actions_expr.cpp:58:44 catalog-use",
+    "src/sema/diag.cppm:90:3 Diag-warning",
+    "src/sema/actions_expr.cpp:61:65 catalog-use",
+    "src/sema/diag.cppm:91:3 Diag-warning",
+    "src/sema/actions_expr.cpp:62:67 catalog-use",
 ]
 
 [[route]]
@@ -1293,12 +1301,12 @@ assertions = [
 surfaces = ["terminal"]
 
 [[route.verification]]
-commit = "5950c549251b75a8e137799f2756d7bba750a541"
+commit = "93622cf0d1b571ee4677f18f18bcc39440ed07f4"
 regression = "tests/daemon/link_input_diagnostics.py"
 assertions = [
     '''    main(sys.argv[1])''',
     '''check_link_input_failure(env, (linux, '-nostdlib', malformed, '-o', 'app'),''',
-    ''''bad\\u{a}format.o: truncated ELF header')''',
+    ''''bad\\u{a}format.o: truncated ELF header', repair)''',
     '''[origin] = [event for event in records if event.get('error_here')]''',
     '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
     '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
@@ -1307,13 +1315,70 @@ assertions = [
 surfaces = ["json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["json", "interactive"]
+
+[[route]]
+name = "driver.link_inputs.hosted_malformed_elf"
+anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
+inapplicable = { lsp = "Hosted object-file decoding is part of the linker, outside the editor's source check." }
+
+[[route.verification]]
+commit = "05d59cdf2630ea7afd9f33718963b6f7b358b55b"
+regression = "tests/daemon/link_input_diagnostics.py"
+assertions = [
+    '''    main(sys.argv[1])''',
+    '''assert probe == (0, b'', b'') and (env.scope / 'hosted-probe').is_file(), probe''',
+    '''hosted = (linux, '-nostdlib++', 'main.cpp', malformed, '-o', 'app')''',
+    '''check_link_input_failure(env, hosted, 'bad\\u{a}format.o: truncated ELF header', repair)''',
+    """repair = 'rebuild this link input for the selected target, or replace it with an intact file'""",
+    '''for execution in (env.cold, env.daemon):
+        environment = dict(execution, LC_ALL='C')
+        assert env.cxx(args, env.scope, environment) == (1, b'', expected.encode())
+        status, stdout, stderr = env.cxx(['--trace-engine=json', *args], env.scope, environment)''',
+    '''assert origin['kind'] == 'LinkInputs' and origin['outcome'] == 'failed' and origin['key'] == 'app', origin''',
+    '''assert origin['errors'] == result['diagnostics'] == expected and result['exit_status'] == 1, records''',
+    '''    status, colored = terminal(env, args, LC_ALL='C')
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    if repair is not None:
+        assert b'\x1b[1;32mhelp' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == expected.encode(), colored''',
+    '''    fragments = [('31', f'ycxx: error: {headline}'), ('36', f'note: {note}')]
+    if repair is not None:
+        fragments.append(('32', f'help: {repair}'))''',
+    '''    def selected(out):
+        pane = [line.partition('│')[2] for line in Tui.frame_of(out)]
+        return ('LinkInputs' in [line.strip() for line in plain_lines(pane)]
+                and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(text), line) for line in pane)
+                        for color, text in fragments))''',
+    '''assert ui.read_until(selected, timeout=15), plain_lines(ui.last_frame())''',
+    '''        assert env.cxx((linux, '-c', 'shared.cpp', '-o', malformed), env.scope, env.cold) == (0, b'', b'')
+        assert env.cxx(hosted, env.scope, env.daemon) == (0, b'', b'')
+        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+        (env.scope / 'app').unlink()''',
+    '''        with tempfile.TemporaryDirectory(prefix='ycxx-link-input-', dir='/tmp') as directory:
+            script_input = Path(directory) / 'valid.o'
+            script_input.write_bytes((env.scope / malformed).read_bytes())
+            (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
+            scripted = env.cxx(hosted, env.scope, env.cold)
+            assert scripted == (0, b'', b''), scripted
+            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertions = [
+    '''add_test(NAME daemon.link_input_diagnostics''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+]
+surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
 name = "driver.link_inputs.hosted_runtime_resolution"
@@ -1353,11 +1418,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1385,11 +1450,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1416,11 +1481,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1448,11 +1513,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -5427,7 +5492,7 @@ name = "sema.namespace_conflict.object"
 anchors = ["src/parse/item_analysis_members.cpp:2459:28 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-object',''',
@@ -5437,8 +5502,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
     '''Case('conflicting-qualified',''',
@@ -5453,7 +5518,7 @@ name = "sema.namespace_conflict.return"
 anchors = ["src/parse/item_analysis_members.cpp:2445:30 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-return',''',
@@ -5463,8 +5528,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
 ]
@@ -5475,7 +5540,7 @@ name = "sema.namespace_conflict.alias"
 anchors = ["src/parse/item_analysis_decls.cpp:1263:19 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-alias',''',
@@ -5485,8 +5550,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
 ]
@@ -6898,9 +6963,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -6943,9 +7008,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -6996,9 +7061,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7049,9 +7114,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7104,9 +7169,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7151,9 +7216,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7197,9 +7262,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7243,9 +7308,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7269,3 +7334,374 @@ assertions = [
     '''assert b'generic-lambda.cpp:3:' not in report, report''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "project.plan.target_kind.host_library_or_unknown"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
+
+[[route.verification]]
+commit = "440802e825f4a1f87f5b7d8b2eb51f912d655cc9"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_project_root_kind(ycxx)''',
+    '''('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",''',
+    '''('core', 2, 'cpp.library', "target 'core' is a library",''',
+    '''('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",''',
+    '''assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan''',
+    ''''end_line': line, 'end_column': column + len(kind)}, plan''',
+    '''assert events[-1]['diagnostics'] == [expected], events[-1]''',
+    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview''',
+    '''and marker.partition('|')[2].rstrip() == ' ' * column + caret''',
+    '''and caret + '\x1b[0m' in styled_marker and '\x1b[1;31m' in styled_marker''',
+    '''assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())''',
+    '''assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.target_kind.non_native_rule"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
+
+[[supplemental]]
+revision = "28e00c52a7a324ea6d6195b691db16c675272a7b"
+anchors = ["src/parse/item_analysis_members.cpp:440:26 catalog-use"]
+
+[[route]]
+name = "sema.namespace_conflict.qualified_return"
+anchors = ["28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use"]
+
+[[route.verification]]
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('conflicting-qualified-return', 'reading', 'namespace metrics { int reading(); }',\n             'long metrics::reading() { return 42; }', 'int metrics::reading() { return 42; }',\n             'sema.conflicting_function_return', 'over.load',\n             \"'reading' returns 'long' here and 'int' in its earlier declaration\"),",
+    "        for case in cases:\n            header = scope / f'{case.name}.hpp'\n            unit = scope / f'{case.name}.cpp'",
+    "            policy_capability_constraint_cases(env)\n            conflicting_namespace_declarations(env)\n    finally:\n        env.close()",
+    "            if case.name == 'conflicting-qualified-return':\n                underline = '^' + '~' * (width - 1)\n                assert f'  2 | {case.written}\\n    | {\" \" * column}{underline}\\n' in report, report\n                assert 'help: use the same return type on both declarations of this function\\n' in report, report",
+    "            for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == 1 and not stdout and origin['outcome'] == outcome, (origin, final)\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, args)\n            assert status == 1 and all(marker in styled for marker in (b'\\x1b[1;31merror', b'\\x1b[1;31m^',\n                                                                        b'\\x1b[1;36mnote', b'\\x1b[1;36m^',\n                                                                        b'\\x1b[1;32mhelp')), styled\n            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
+    "            editor.open(unit, source)\n            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'\n                                    and item['params']['uri'] == unit.as_uri() and item['params'].get('version') == 1,\n                                    case.name)\n            [diagnostic] = published['params']['diagnostics']\n            assert diagnostic['code'] == case.code and case.cause in diagnostic['message'], diagnostic\n            assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic\n            [related] = diagnostic['relatedInformation']\n            assert related['message'] == 'the earlier declaration is here' and related['location'] == {\n                'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),\n            }, diagnostic",
+    "            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):\n                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 340),\n                           command=['cxx', '--trace-engine=interactive', *args])\n\n                def selected(output):\n                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                    rows = list(zip(plain_lines(pane), pane))\n                    plain = [text.strip() for text, _ in rows]\n                    underline = f'^{\"~\" * (width - 1)}'\n                    return ('TuFront' in plain\n                            and any(cause in text and '\\x1b[1;31m' in styled for text, styled in rows)\n                            and any(note in text and '\\x1b[1;36m' in styled for text, styled in rows)\n                            and any('help:' in text and '\\x1b[1;32m' in styled for text, styled in rows)\n                            and any(plain[i:i + 2] == [f'{line} | {previous}', f'| {\" \" * first}{underline}']\n                                    and '\\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1)))\n",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "            repaired = including + case.repaired + '\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "if __name__ == '__main__':\n    main()",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "literal.floating_range.float_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float high = 0x1p128f;', '0x1p128f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('float-overflow.cpp', 'float high = 0x1p128f;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.double_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('double', 'double high64 = 1e309;', '1e309'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('double-overflow.cpp', 'double high = 1e309;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.extended_overflow"
+anchors = ["src/sema/diag.cppm:89:3 Diag-warning", "src/sema/actions_expr.cpp:58:44 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('long double', 'long double high_ext = 1e5000L;', '1e5000L'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('extended-overflow.cpp', 'long double high = 1e5000L;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.gcc_underflow"
+anchors = ["src/sema/diag.cppm:90:3 Diag-warning", "src/sema/actions_expr.cpp:61:65 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.clang_underflow"
+anchors = ["src/sema/diag.cppm:91:3 Diag-warning", "src/sema/actions_expr.cpp:62:67 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.fixed_width_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "fixed.write_text('auto high32 = 0x1p128f32;\\nauto high64 = 1e309f64;\\n')",
+    "(1, b'0x1p128f32', b'_Float32'), (2, b'1e309f64', b'_Float64')",
+    "assert headline + b\"'\" + kind + b\"' and becomes infinity\" in warm[2]",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
