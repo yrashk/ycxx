@@ -38,10 +38,22 @@ class C23Fixtures(unittest.TestCase):
         source = r'R"(x)" "a"suffix <:: ^ ^ ^^ <=> ->* .* [: :] \u00F8'
         self.assertEqual(pp_tokens.spellings(source, standard='c23'),
                          ['R', '"(x)"', '"a"', 'suffix', '<:', ':', '^', '^', '^', '^',
-                          '<=', '>', '->', '*', '.', '*', '[', ':', ':', ']', r'\u00F8'])
+                          '<=', '>', '->', '*', '.', '*', '[', ':', ':', ']', 'ø'])
         self.assertEqual(pp_tokens.spellings(source),
                          ['R"(x)"', '"a"suffix', '<', '::', '^', '^', '^^',
                           '<=>', '->*', '.*', '[:', ':]', r'\u00F8'])
+
+    def test_c23_preprocessing_identifier_spelling(self):
+        raw = 'a·b ø 1a·b 1\'a·b'
+        escaped = r"a\U000000b7b \u00F8 1a\u00B7b 1'a\u00B7b"
+        for source in (raw, escaped):
+            self.assertEqual(pp_tokens.spellings(source, standard='c23'),
+                             ['a·b', 'ø', '1a·b', "1'a·b"])
+        for source in ('a · b', 'a²b', r'a\u00B2b', r'a\uD800b', r'a\U00110000b'):
+            self.assertGreater(len(pp_tokens.spellings(source, standard='c23')), 1)
+        self.assertEqual(pp_tokens.spellings('a\u00a0b', standard='c23'), ['a', '\u00a0', 'b'])
+        quoted = r'"\u00F8" u8"ø"'
+        self.assertEqual(pp_tokens.spellings(quoted, standard='c23'), [r'"\u00F8"', 'u8"ø"'])
 
     def test_fixture_flags_cannot_switch_dialect(self):
         with tempfile.TemporaryDirectory() as tmp:
