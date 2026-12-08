@@ -3060,15 +3060,17 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     d.type = world.entities.rec(spec).type;
     declare(d, std::nullopt);
   }
-  // The implicitly defined special members needed by this unit ([special]). The implicit
-  // constructors of dynamic classes and of classes containing one are emitted where something
-  // calls them, as a keyless table is emitted where something installs it (#309).
+  // The implicitly defined special members needed by this unit ([special]). A keyless table
+  // is emitted where a used constructor or destructor installs it (#309).
   std::vector<std::size_t> on_use;
   const auto emit_synthesized = [&](std::size_t i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
     const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    // A deleted implicit constructor of a dynamic class has no body (`validate_dynamic_constructors`).
+    const auto& body = program.synthesized_body(i);
+    if (body.tree == ast::NodeId::none) return true;
     declare(s.decl, std::nullopt);
-    tu.functions.push_back({s.decl.entity, s.decl, program.synthesized_body(i), program.id(s.item), 0, program.this_type(s.decl)});
+    tu.functions.push_back({s.decl.entity, s.decl, body, program.id(s.item), 0, program.this_type(s.decl)});
     tu.functions.back().vague = true;
     using enum parse::Program::SpecialMember;
     if ((s.kind == default_constructor || s.kind == copy_constructor) && classes.rec(cls).dynamic)
@@ -3086,8 +3088,6 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const EntityId cls = world.entities.rec(s.decl.entity).scope;
     // A class template's current instantiation is not code ([temp.dep.type]).
     if (world.types.is_dependent(world.types.class_type(cls))) continue;
-    // A deleted implicit constructor of a dynamic class has no body (`validate_dynamic_constructors`).
-    if (program.synthesized_body(i).tree == ast::NodeId::none) continue;
     if (program.emitted_on_use(s.decl.entity)) {
       on_use.push_back(i);
       continue;
