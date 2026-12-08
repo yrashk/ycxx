@@ -1308,11 +1308,11 @@ assertions = [
 surfaces = ["json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["json", "interactive"]
 
@@ -1388,11 +1388,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1420,11 +1420,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1451,11 +1451,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -1483,11 +1483,11 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route.verification]]
-commit = "14b9233fa45253dafa8090c073b1ab8a9cb69745"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertions = [
     '''add_test(NAME daemon.link_input_diagnostics''',
-    '''COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
+    '''COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)''',
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -6933,9 +6933,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -6978,9 +6978,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7031,9 +7031,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7084,9 +7084,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "7ae5ce176f92b385503003200e40396433fe1055"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7139,9 +7139,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7186,9 +7186,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7232,9 +7232,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
@@ -7278,9 +7278,9 @@ assertions = [
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route.verification]]
-commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
-assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
