@@ -1049,6 +1049,90 @@ def check_missing_project_targets(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_project_root_kind(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-root-kind-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+        contents = ('cpp.host_executable "scanner" { sources = ["scanner.cc"] }\n'
+                    'cpp.library "core" { sources = ["core.cc"] }\n'
+                    'cpp.executable "app" { sources = ["main.cc"] deps = ["core"] }\n'
+                    '    missing.rule "unresolved" {}\n')
+        manifest = scope / 'build.ycxx'
+        manifest.write_text(contents)
+        (scope / 'scanner.cc').write_text('int main() { return 0; }\n')
+        (scope / 'core.cc').write_text('int core() { return 0; }\n')
+        (scope / 'main.cc').write_text('int core();\nint main() { return core(); }\n')
+        cases = (
+            ('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",
+             'use this host executable as a generator input, or select an application target to build',
+             'generators-and-host-tools'),
+            ('core', 2, 'cpp.library', "target 'core' is a library",
+             "build an executable target that lists this library in 'deps'", 'build-a-workspace'),
+            ('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",
+             "check the rule name and import its package in 'build.ycxx'", 'build-a-workspace'),
+        )
+        try:
+            for target, line, kind, cause, help_text, guide in cases:
+                source = contents.splitlines()[line - 1]
+                column = source.index(kind) + 1
+                headline = f"build.ycxx:{line}:{column}: error: {cause} and cannot be built directly"
+                caret = '^' + '~' * (len(kind) - 1)
+                expected = (f'{headline}\n  {line} | {source}\n    |{" " * column}{caret}\n'
+                            f'help: {help_text}\nsee: https://ycxx.org/guides/projects/#{guide}\n')
+                for _ in range(2):
+                    result = run_client(ycxx, scope, env, 'build', target, '--trace-engine=json')
+                    assert result.returncode == 1 and not result.stdout, result
+                    events = [json.loads(row) for row in result.stderr.splitlines()]
+                    [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+                    assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan
+                    assert plan['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                            'end_line': line, 'end_column': column + len(kind)}, plan
+                    assert events[-1]['diagnostics'] == [expected], events[-1]
+                preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
+                assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
+                status, stdout, ansi = terminal_command(ycxx, scope, colored, 'build', target)
+                assert status == 1 and not stdout, (status, stdout, ansi)
+                assert ('\x1b[1;31m' + caret + '\x1b[0m').encode() in ansi, ansi
+                assert b'\x1b[1;32mhelp\x1b[0m' in ansi, ansi
+                assert '\n'.join(plain_lines(ansi.decode().splitlines())).startswith(expected), ansi
+
+                terminal = Tui(str(ycxx), scope, colored, size=(42, 330),
+                               command=['build', target, '--trace-engine=interactive'])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    return ('ProjectPlan' in [row.strip() for row in plain_lines(pane)]
+                            and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                            and any(caret + '\x1b[0m' in row and '\x1b[1;31m' in row for row in pane)
+                            and any(help_text in row and '\x1b[1;32m' in row for row in pane))
+
+                try:
+                    assert terminal.read_until(lambda out: any('ProjectPlan' in row.partition('│')[0]
+                                               for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                    terminal.send(b'x')
+                    assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())
+                finally:
+                    terminal.send(b'q')
+                    status, cooked = terminal.wait()
+                    os.close(terminal.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            for target in ('scanner', 'core'):
+                result = run_client(ycxx, scope, env, 'show', target, '--format=json')
+                assert result.returncode == 0 and json.loads(result.stdout)['target'] == target, result
+            shown = run_client(ycxx, scope, env, 'show', 'unresolved', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout, shown
+            report = json.loads(shown.stderr)['error']
+            assert "target 'unresolved' uses unrecognized rule 'missing.rule' and cannot be inspected directly" in report, report
+            assert "help: check the rule name and import its package in 'build.ycxx'" in report, report
+            app = run_client(ycxx, scope, env, 'build', 'app')
+            assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_cached_link_diagnostic(ycxx):
     triple = 'arm64-apple-darwin'
     args = [f'--target={triple}']
@@ -1349,6 +1433,7 @@ def main():
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
+    check_project_root_kind(ycxx)
     check_cached_link_diagnostic(ycxx)
     check_source_checks_and_policies(ycxx)
 

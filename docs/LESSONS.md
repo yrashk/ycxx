@@ -3388,6 +3388,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
 
+- **A resolved target still needs to support the command that selected it.** Use the resolved
+  rule kind to explain why a library or host executable cannot be built directly. Anchor the
+  report at the authored rule token in the workspace manifest. Check build, preview and
+  inspection separately because they accept different target kinds (#3473).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.

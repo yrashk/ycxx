@@ -1186,6 +1186,9 @@ class Planner {
     } else if (kind == Primitive::library) {
       rule = "is a library";
       help = "build an executable target that lists this library in 'deps'";
+    } else if (kind == Primitive::unknown) {
+      rule = std::format("uses unrecognized rule '{}'", declaration.kind);
+      help = "check the rule name and import its package in 'build.ycxx'";
     }
 
     const auto at = declaration.location;
@@ -2103,7 +2106,8 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
   if (!diagnostic) return;
   if (error.diagnostic) {
     auto message = *error.diagnostic;
-    if (error.diagnostic_range && std::in_range<std::uint32_t>(snapshot.size())) {
+    if (error.diagnostic_range && error.diagnostic_range->end <= snapshot.size() &&
+        std::in_range<std::uint32_t>(snapshot.size())) {
       const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
       message.offset = static_cast<std::uint32_t>(error.diagnostic_range->first);
       message.source = source.range(*error.diagnostic_range);

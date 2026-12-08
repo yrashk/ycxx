@@ -15,6 +15,8 @@ targets from C++ source groups and declared external generators. The executable 
 - Use `ycxx build app --watch` to rebuild after workspace edits.
 - An unknown field in `build.ycxx` points at the field name and suggests a replacement when
   there is one clear match among that target's fields.
+- Passing a library or a host tool to `ycxx build` highlights its rule in `build.ycxx`.
+  Build an executable that lists the library in `deps`, or use the host tool as a generator input.
 - A failed native link reports each linker error. In the interactive trace, select the `Link`
   event for a fresh failure or the `WorkspaceBuild` event when the build reuses that result.
   In interactive watch, press `g` for the latest request and its diagnostics.
