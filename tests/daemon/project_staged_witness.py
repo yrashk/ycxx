@@ -15,6 +15,7 @@ from project_inspection import (
     check_dependency_graph, check_dependency_html, check_location, check_target_dependencies_html,
     check_value_bindings_html, dependency_edge, fact, scope_state,
 )
+from project_rule_package import check_expansion_views
 from project_shader_bundle import check_external_actions, check_native_reused, publication
 from project_staged_tool import journal_bytes
 from runtime_dir import runtime_root
@@ -288,9 +289,15 @@ def check_unknown_witness_field(ycxx, scope, env, journal):
         assert ('<generated rule output>:5:5: note: the rule emitted the unknown field here\n'
                 '  5 |     shcema = "example.score.v1"\n'
                 '    |     ^~~~~~\n') in report, report
-        assert "note: while planning the witness for rule 'observed'\n" in report, report
-        assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report
+        evidence = "while planning the witness for rule 'observed'"
+        repair = "change the rule to emit 'schema' instead of 'shcema'"
+        related = ('<generated rule output>:5:5: note: the rule emitted the unknown field here',
+                   '  5 |     shcema = "example.score.v1"',
+                   '    |     ^~~~~~')
+        assert f'note: {evidence}\n' in report and report.endswith(f'help: {repair}\n'), report
         assert str(rule) in watched and not action_keys(events, 'RuleWitness'), (watched, events)
+        check_expansion_views(ycxx, scope, env, report, "unknown field 'shcema' for tools.observe", evidence, repair,
+                              related=(related,), inspect=False)
         assert publication(executable) == previous and journal_bytes(journal) == recorded
         check_program(executable, 8)
         replace_source(scope, RULE, original)

@@ -492,16 +492,17 @@ def check_malformed_package(ycxx, scope, env, executable):
     check_program(executable, 41)
 
 
-def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, *, related=()):
+def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, *, related=(), inspect=True):
     built = run_client(ycxx, scope, env, 'build', 'app')
     assert built.returncode == 1 and not built.stdout and built.stderr.startswith(report + 'Build failed · app ('), built
-    shown = run_client(ycxx, scope, env, 'show', 'app')
-    assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
-    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
-    assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+    if inspect:
+        shown = run_client(ycxx, scope, env, 'show', 'app')
+        assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+        shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+        assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
 
     note_color = re.compile(r'\x1b\[1;36m[^\x1b]*note(?:: [^\x1b]*)?\x1b\[0m')
-    caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~~~~~~\x1b\[0m')
+    caret_color = re.compile(r'\x1b\[1;36m[^\x1b]*\^~*\x1b\[0m')
 
     def shows_related_excerpts(styled, margin=''):
         rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled)]
@@ -510,7 +511,8 @@ def check_expansion_views(ycxx, scope, env, report, cause, evidence, help_text, 
                        for index in range(len(rows) - 2)) for excerpt in related)
 
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
-    for command in (['build', 'app'], ['show', 'app']):
+    commands = (['build', 'app'], ['show', 'app']) if inspect else (['build', 'app'],)
+    for command in commands:
         terminal = Tui(str(ycxx), scope, terminal_env, command=command)
         try:
             status, cooked = terminal.wait()
