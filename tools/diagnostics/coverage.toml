@@ -4604,6 +4604,37 @@ name = "policy.ownership.scope.incoming_parameter"
 anchors = ["src/pipeline/policies.cppm:1359:16 policy-finding"]
 
 [[route.verification]]
+commit = "611ed6280febd5f0570b233f54286a0e28a56d6f"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "owner_span='void finish(Transaction tx)'",
+    "linear resource 'tx' enters this function as a live parameter",
+    "assert build['kind'] == 'Build' and build['outcome'] == 'executed'",
+    "reused['kind'] == 'Build' and reused['outcome'] == 'reused'",
+    "ownership_source_range(owner_line, owner_column, case.owner_span)",
+    "            policy_ownership_exit(env)",
+    "assert reused['errors'] == final['diagnostics'] == report, final",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report, (colored, report)\n        status, _, encoded = env.cxx(['--trace-engine=json', *arguments], scope, env.daemon)",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "611ed6280febd5f0570b233f54286a0e28a56d6f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "for case in OWNERSHIP_EXIT_CASES:",
+    "owner_column = case.owner_line.index(case.owner_span)",
+    "and any('\\x1b[1;36m' in pane and case.owner_note in pane for pane in panes)",
+    "check(t.read_until(ownership_exit_is_visible, timeout=15),",
+    "and '\\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))",
+    "'● executed' in lines",
+    "lines[i].endswith(f'| {case.owner_line}')",
+    "and lines[i + 1] == f'| {\" \" * owner_column}{owner_marker}'",
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
 commit = "5f63a9b63b02e760033ca511a3c9fe553a924c64"
 regression = "tests/unit/pipeline/policies_ownership.py"
 assertions = ["parameter = source(\"parameter_exit\",", "enters this function as a live parameter"]
