@@ -1186,6 +1186,91 @@ assertions = [
 surfaces = ["json"]
 
 [[route]]
+name = "driver.query.unsupported_option"
+anchors = ["src/client/compile.cppm:646:5 driver-failure", "src/client/compile.cppm:414:53 error-result"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
+    "assert result == {'exit_status': 1, 'diagnostics': report}, result",
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "use '-fcheck-policies'",
+    "'DriverQuery' in [row.strip() for row in plain_lines(pane)]",
+    "check(t.read_until(driver_query_is_visible, timeout=15),",
+    "and any('\\x1b[1;31m' in row and \"unsupported option '-fcheck-policy'\" in row for row in pane)",
+    "and any('\\x1b[1;32m' in row and \"use '-fcheck-policies'\" in row for row in pane)",
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "8a5d3a4c74ef3ca56aeeb0d06731f572ea13bc71"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported option '-fcheck-policy'",
+    "colored = terminal_query(ycxx, scope, env, flag)",
+    "assert b'\\x1b[1;31merror\\x1b[0m' in colored and b'\\x1b[1;32mhelp\\x1b[0m' in colored",
+    "assert plain == report.encode()",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.query.unsupported_target"
+anchors = ["src/client/compile.cppm:646:5 driver-failure", "src/client/compile.cppm:377:27 error-result"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route.verification]]
+commit = "78bea2451af098e07ca89885492e24abecda516f"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported target 'invalid'",
+    "assert (event['kind'], event['key'], event['outcome']) == ('DriverQuery', 'ycxx cxx query', 'failed'), event",
+    "assert result == {'exit_status': 1, 'diagnostics': report}, result",
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "8a5d3a4c74ef3ca56aeeb0d06731f572ea13bc71"
+regression = "tests/unit/driver_queries.py"
+assertions = [
+    "unsupported target 'invalid'",
+    "colored = terminal_query(ycxx, scope, env, flag)",
+    "assert b'\\x1b[1;31merror\\x1b[0m' in colored and b'\\x1b[1;32mhelp\\x1b[0m' in colored",
+    "assert plain == report.encode()",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "driver.query.other_option_failures"
+anchors = ["src/client/compile.cppm:646:5 driver-failure"]
+inapplicable = { lsp = "The editor never launches a compiler driver query for the target triple or resource directory." }
+
+[[route]]
+name = "driver.query.resource_directory_missing"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route]]
+name = "driver.query.resource_path_is_file"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route]]
+name = "driver.query.resource_directory_other_filesystem_error"
+anchors = ["src/client/compile.cppm:630:7 driver-failure"]
+inapplicable = { lsp = "The editor opens translation units and never asks the compiler driver to print the resource directory." }
+
+[[route]]
 name = "driver.request_rejection.buffer"
 anchors = ["src/client/compile.cppm:619:3 direct-error-buffer"]
 
