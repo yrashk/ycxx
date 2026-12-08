@@ -4441,6 +4441,13 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
     rels.push_back({out.size(), tgt, addend, fn_target});
     emit_word(out, 0);
   };
+  auto emit_table_slot = [&](std::vector<std::uint8_t>& out, std::vector<wasm::DataReloc>& rels, EntityId target) {
+    if (target == EntityId::none) emit_word(out, 0);
+    else emit_ptr(out, rels, target, 0, true);
+  };
+  auto emit_table_offsets = [&](std::vector<std::uint8_t>& out, std::span<const std::int64_t> offsets) {
+    for (std::int64_t offset : offsets | std::views::reverse) emit_word(out, std::uint64_t(offset));
+  };
   auto emit_zts = [&](const std::string& encoding) -> EntityId {
     const std::string zts_name = "_ZTS" + encoding;
     const EntityId e = get_or_add_rtti_entity(zts_name);
@@ -4556,18 +4563,12 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
         emit_word(bytes, std::uint64_t(offset_to_top));
         if (ti_ent) emit_ptr(bytes, rels, *ti_ent);
         else emit_word(bytes, 0);
-        for (std::size_t i = 0; i < count; ++i) emit_ptr(bytes, rels, dt.slots[next++], 0, true);
+        for (std::size_t i = 0; i < count; ++i) emit_table_slot(bytes, rels, dt.slots[next++]);
       };
-      for (auto it = dt.vbase_offsets.rbegin(); it != dt.vbase_offsets.rend(); ++it)
-        emit_word(bytes, std::uint64_t(*it));
+      emit_table_offsets(bytes, dt.offsets);
       emit_subtable(0, dt.slots.size() - secondary_slots - construction_slots);
       for (std::size_t i = 0; i < dt.secondaries.size(); ++i) {
-        if (i < dt.secondary_vcall_offsets.size())
-          for (auto it = dt.secondary_vcall_offsets[i].rbegin(); it != dt.secondary_vcall_offsets[i].rend(); ++it)
-            emit_word(bytes, std::uint64_t(*it));
-        if (i < dt.secondary_vbase_offsets.size())
-          for (auto it = dt.secondary_vbase_offsets[i].rbegin(); it != dt.secondary_vbase_offsets[i].rend(); ++it)
-            emit_word(bytes, std::uint64_t(*it));
+        if (i < dt.secondary_offsets.size()) emit_table_offsets(bytes, dt.secondary_offsets[i]);
         emit_subtable(dt.secondaries[i].first, dt.secondaries[i].second);
       }
       wasm_data.push_back({dt.entity, wasm::DataKind::data_const, std::move(bytes), 0, ptr_align, std::move(rels),
@@ -4585,14 +4586,11 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
       std::vector<std::uint8_t> bytes;
       std::vector<wasm::DataReloc> rels;
       for (const ConstructionTable& t : group.tables) {
-        for (auto it = t.vcall_offsets.rbegin(); it != t.vcall_offsets.rend(); ++it)
-          emit_word(bytes, std::uint64_t(*it));
-        for (auto it = t.vbase_offsets.rbegin(); it != t.vbase_offsets.rend(); ++it)
-          emit_word(bytes, std::uint64_t(*it));
+        emit_table_offsets(bytes, t.offsets);
         emit_word(bytes, std::uint64_t(t.offset_to_top));
         if (base_ti != EntityId::none) emit_ptr(bytes, rels, base_ti);
         else emit_word(bytes, 0);
-        for (std::uint32_t i = 0; i < t.slots; ++i) emit_ptr(bytes, rels, dt.slots[next++], 0, true);
+        for (std::uint32_t i = 0; i < t.slots; ++i) emit_table_slot(bytes, rels, dt.slots[next++]);
       }
       if (defined_data_entities.insert(cent).second) {
         wasm_data.push_back({cent, wasm::DataKind::data_const, std::move(bytes), 0, ptr_align, std::move(rels),
