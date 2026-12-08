@@ -57,7 +57,7 @@ constexpr std::string_view spelling(Builtin b) {
 
 enum class TypeKind : u8 {
   builtin, pointer, array, function, class_, reference, enum_, template_param, dep_name, pack_expansion, transform,
-  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, other
+  placeholder, dep_spec, builtin_spec, member_pointer, pack_index, deferred_alias, decltype_, bit_int, complex, other
 };
 
 // The canonical form of a type, read out by value.
@@ -88,6 +88,8 @@ struct TypeRec {
   bool alias_type_default = false;  // a deferred alias in a template type parameter default
   bool decltype_auto = false;  // a placeholder's: `decltype(auto)`, not `auto`
   EntityId deduced_class = EntityId::none;  // a deduced class type placeholder's class template
+  u16 bitint_width = 0;                     // `_BitInt(N)` width
+  bool bitint_signed = false;               // `_BitInt(N)` signedness
 };
 
 class Types {
@@ -97,6 +99,8 @@ public:
 
   QualType builtin(Builtin b) { return ast::builtin(*ins_, b); }
   QualType pointer(QualType pointee) { return ast::pointer_to(*ins_, pointee); }
+  QualType bit_int(u16 width, bool is_signed) { return ins_->intern_type(ast::TBitInt{width, u8(is_signed)}); }
+  QualType complex(QualType elem) { return ins_->intern_type(ast::TComplex{canonical(elem)}); }
   bool valid_member_owner(QualType owner) const { return is_class(owner) || is_dependent(owner); }
   bool valid_member_type(QualType member) const { return !is_void(member) && !is_reference(member); }
   // [dcl.mptr]: the nested-name-specifier names a possibly incomplete class; no member of that
@@ -238,6 +242,14 @@ public:
       r.kind = TypeKind::member_pointer;
       r.inner = p.member;
       r.member_owner = p.cls;
+    } else if (t.is<ast::TBitInt>(c)) {
+      auto bi = t.get<ast::TBitInt>(c);
+      r.kind = TypeKind::bit_int;
+      r.bitint_width = bi.width;
+      r.bitint_signed = bi.is_signed != 0;
+    } else if (t.is<ast::TComplex>(c)) {
+      r.kind = TypeKind::complex;
+      r.inner = t.get<ast::TComplex>(c).elem;
     } else if (t.is<ast::TArray>(c)) {
       auto a = t.get<ast::TArray>(c);
       r.kind = TypeKind::array;
@@ -384,6 +396,9 @@ public:
   }
   bool is_pointer(QualType q) const { return ast::is_pointer(*ins_, q); }
   bool is_member_pointer(QualType q) const { return ins_->types.is<ast::TMemberPtr>(ins_->types.canon(q)); }
+  bool is_bit_int(QualType q) const { return ins_->types.is<ast::TBitInt>(ins_->types.canon(q)); }
+  bool is_complex(QualType q) const { return ins_->types.is<ast::TComplex>(ins_->types.canon(q)); }
+  QualType complex_elem(QualType q) const { return ins_->types.get<ast::TComplex>(ins_->types.canon(q)).elem; }
   bool is_function(QualType q) const { return ast::is_function(*ins_, q); }
   bool is_cvref_function(QualType q) const {
     QualType c = ins_->types.canon(q);
@@ -392,6 +407,11 @@ public:
     return f.cv != Cv::none || f.ref != ast::RefQual::none;
   }
   bool is_array(QualType q) const { return ast::is_array(*ins_, q); }
+  // [basic.link]: one declaration of an array can omit its outermost bound.
+  bool differs_only_by_missing_array_bound(QualType a, QualType b) const {
+    return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
+           (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);
@@ -416,7 +436,8 @@ public:
   // [basic.types.general]: arithmetic, enumeration, pointer, pointer-to-member and std::nullptr_t
   // types, cv-qualified or not.
   bool is_scalar(QualType q) const {
-    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q);
+    return is_arithmetic(q) || is_pointer(q) || is_member_pointer(q) || is(q, Builtin::nullptr_t) || is_enum(q) ||
+           is_bit_int(q) || is_complex(q);
   }
   // [basic.types.general]: an object type is not a function, reference or void type.
   bool is_object(QualType q) const { return !is_function(q) && !is_void(q) && !ast::is_reference(*ins_, q); }
@@ -446,6 +467,11 @@ private:
     switch (r.kind) {
     case TypeKind::builtin:
       return cvs + std::string(sema::spelling(r.builtin)) + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::bit_int:
+      return cvs + (r.bitint_signed ? "" : "unsigned ") + "_BitInt(" + std::to_string(r.bitint_width) + ")" +
+             (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+    case TypeKind::complex:
+      return cvs + "_Complex " + nested(r.inner, inner);
     case TypeKind::pointer:
     case TypeKind::member_pointer: {
       std::string p = r.kind == TypeKind::member_pointer ? nested(r.member_owner) + "::*" : "*";
@@ -978,6 +1004,7 @@ struct GroupTable {
   std::vector<Subobject> overriders;          // parallel to slots
   std::vector<std::optional<u32>> vcalls;     // parallel to slots
   std::vector<Subobject> vcall_overriders;
+  std::vector<Subobject> primary_vcall_overriders;
 };
 
 struct DynamicClass {
@@ -999,6 +1026,7 @@ struct DynamicClass {
   // (§2.5.2), and the final overriders of its own vcall entries, which a construction table of it
   // as a virtual base carries in Clang's form (#2489).
   std::vector<GroupTable> group;
+  std::optional<GroupTable> primary_group;  // a virtual primary can need adjusting entries
   std::vector<Subobject> vcall_overriders;
   std::optional<u32> slot_of(EntityId function, VirtualSlotKind kind = VirtualSlotKind::function) const {
     for (u32 i = 0; i < slots.size(); ++i)
@@ -1007,23 +1035,32 @@ struct DynamicClass {
   }
 };
 
-// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
-// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
-// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
-// A nearly empty virtual base that would be primary is not supported yet.
+// Itanium C++ ABI §2.4 layout for a class with virtual bases. The primary base supplies the
+// vptr at offset zero. A virtual base that is primary within a base subobject is placed there.
 struct VirtualBaseLayout {
   bool vptr = false;
+  EntityId primary_virtual = EntityId::none;
+  // The virtual base whose vcall offsets are closest to the primary table's address point.
+  EntityId primary_vcall_base = EntityId::none;
+  u32 primary_vcall_count = 0;
   std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
   std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Each virtual base placed within a nonvirtual direct base, by direct base index and local offset.
+  std::vector<std::optional<ast::VirtualBasePlacement>> embedded_virtual_bases;
   // The order a complete object constructs them in ([class.base.init]/13.1): a depth-first
   // left-to-right traversal that reaches a virtual base after its own bases.
   std::vector<EntityId> construction_order;
   // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
   // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
   std::vector<EntityId> vbase_offsets;
+  std::optional<u32> primary_virtual_index() const {
+    if (primary_virtual == EntityId::none) return std::nullopt;
+    const auto at = std::ranges::find(virtual_bases, primary_virtual);
+    return at == virtual_bases.end() ? std::nullopt : std::optional(u32(at - virtual_bases.begin()));
+  }
   std::optional<u32> vbase_index(EntityId base) const {
     const auto at = std::ranges::find(vbase_offsets, base);
-    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(primary_vcall_count + u32(at - vbase_offsets.begin()));
   }
   bool operator==(const VirtualBaseLayout&) const = default;
 };
@@ -1043,9 +1080,11 @@ struct TrivialCopyability {
   std::optional<bool> result() const {
     using enum CopyOperation;
     const std::array operations{copy_constructor, move_constructor, copy_assignment, move_assignment};
+    if (destructor == eligible_nontrivial || destructor == ineligible ||
+        std::ranges::contains(operations, eligible_nontrivial))
+      return false;
     if (destructor == unknown || std::ranges::contains(operations, unknown)) return std::nullopt;
-    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial) &&
-           !std::ranges::contains(operations, eligible_nontrivial);
+    return destructor == eligible_trivial && std::ranges::contains(operations, eligible_trivial);
   }
 };
 
@@ -1996,6 +2035,7 @@ struct World {
   QualType builtin_va_list() {
     switch (target.va_list) {
     case ast::VaList::char_pointer: return types.pointer(types.builtin(Builtin::char_));
+    case ast::VaList::void_pointer: return types.pointer(types.builtin(Builtin::void_));
     case ast::VaList::sysv_x86_64: return types.array(types.class_type(sysv_va_list_tag_), 1);
     case ast::VaList::aapcs64: return types.class_type(sysv_va_list_tag_);
     }

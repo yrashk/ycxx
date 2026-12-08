@@ -3,6 +3,37 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## WebAssembly targets: wasm32 and wasm64, freestanding and hosted WASI (#2548, #2816, 2026-12-06)
+
+- Targets `wasm32-unknown-unknown` (`wasm32`), `wasm32-wasip1` (`wasm32-wasi`), `wasm64-unknown-unknown`
+  (`wasm64`), and `wasm64-wasip1` (`wasm64-wasi`), covering ILP32 and LP64 (Memory64 / Table64)
+  with dedicated per-target `sema::World`s and Clang-compatible macros, layouts, and calling
+  conventions (`docs/design/wasm-target.md`).
+- Standard WebAssembly 3.0 relocatable object format (`src/obj/wasm`), deterministic GNU `ar`
+  archive production (`ycxx archive -o`), native static WebAssembly linker (`src/link/wasm`) with
+  multi-pass archive rescanning, structured-CFG code generation (`src/target/wasm/`), and
+  bidirectional Clang 23 / `wasm-ld` mixed-object interoperability.
+- Hosted WASI Preview 1 linking (`src/pipeline/runtime.cppm.in`, `src/client/compile.cppm`):
+  - `wasm32-wasip1`: links WASI sysroot startup (`crt1-command.o` or `crt1-reactor.o` with
+    `-mexec-model=reactor`), `libycxx.a` and `libycxx-abi.a` (`YCXX_PAL=wasi`,
+    `YCXX_EXCEPTIONS=OFF`), `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and
+    `libclang_rt.builtins.a`; `-nostdlib++`, `-nostartfiles`, `-nodefaultlibs`, and `-nostdlib`
+    are honored.
+  - `wasm64-wasip1`: links `libycxx`'s raw `wasi_snapshot_preview1` no-`clib` hosted layers
+    (`libycxx.a`, `libycxx-abi.a`, `libycxx-wasi-crt.a`) without requiring a C sysroot, and
+    synthesizes a guarded `_initialize` reactor entry for `-mexec-model=reactor`.
+  - Zero-argument `int main()` emits `__original_main`, `__main_void`, and a 2-arg `main` thunk;
+    `int main(int, char**)` emits `__main_argc_argv`.
+- Test driver supports `tools/test --target wasm32-wasip1 --sysroot DIR --emulator wasmtime` and
+  `tools/test --target wasm64-wasip1 --emulator wasmtime` (`tests/driver/toolchain.py`,
+  `tests/driver/kinds.py`).
+- Covered by `tests/own/targets/wasm*`, `tests/own/pp/predefined-target-wasm*`, `unit.wasm_obj`,
+  `unit.wasm_link`, `unit.wasm_freestanding`, `unit.wasm_clang_abi_oracle`, and
+  `unit.wasm_wasi_hosted`.
+- Deferred follow-ups tracked in #2548 and `docs/design/wasm-target.md`: WebAssembly exception
+  handling (`try_table`/`throw`), multithreaded Wasm (`-matomics`), SIMD128 (`v128`), and
+  PIC/dynamic linking (`dylink.0`).
+
 ## Expansion statements (#325, 2026-12-07)
 
 - `template for` enumerates expression lists and parameter packs. It also destructures arrays
@@ -3727,7 +3758,16 @@ template's tokens again with the arguments bound.
   A declaration leaves a non-inline specialization with no deduced return type to the unit with
   the definition ([temp.inst]/1): calls reference it externally. A definition instantiates and
   emits it. The item splitter marks such items `explicit_instantiation`; `Program` records them
-  per entity. Classes, variables and member templates are #315.
+  per entity.
+- **Ordinary class and variable explicit instantiations** ([temp.explicit], #315). A class
+  instantiation reaches its direct non-template member functions. A definition instantiates those
+  with a body available at that point, including an earlier out-of-class definition. Namespace
+  qualification selects the function template in its namespace, and a declaration in a namespace
+  that does not enclose the template is diagnosed. An ordinary variable template definition
+  checks the declared type, allowing an omitted outer array bound under [basic.link].
+  Open follow-ups include extern variable instantiations, virtual members, static data,
+  nested classes, and member templates. The two-unit fixture checks that the instantiation
+  definitions supply the symbols used by a separate consumer.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
@@ -3917,11 +3957,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   `_ZN3BoxIiE1gIiEEDTplcl1hfp_Ecvi_EET_`. libycxx's `std::less<void>`, and with it `std::max`,
   `std::max_element` and the other comparing algorithms, works.
 - Forming a specialization's type reads the trailing return type's tokens again when
-  substitution leaves it dependent (`Templates::trailing_return`,
+  substitution leaves it dependent or it contains a lambda (`Templates::trailing_return`,
   `AtItem::replay_trailing_return`): in the template's scope, with its parameters bound and the
   function parameters declared with their substituted types ([temp.deduct.general]/7).
   Argument-dependent lookup for the pattern's dependent calls is at the point of instantiation
-  ([temp.dep.candidate]). An invalid type is a substitution failure.
+  ([temp.dep.candidate]). An invalid type is a substitution failure. Diagnostics from an
+  instantiated lambda body are reported outside the immediate context of substitution
+  ([temp.deduct.general]/9, #2349).
 - Overload ranking now also forms a user-defined conversion sequence through a converting
   constructor of the parameter's class from an argument of another class (`Y(X)`,
   [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
@@ -6221,6 +6263,18 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Nearly empty virtual primary bases (#2492, 2026-12-08)
+
+A nearly empty polymorphic virtual base supplies the vptr when there is no dynamic nonvirtual
+primary base. Layout places a shared diamond root inside its first primary owner. The virtual
+table group preserves the inherited vcall offsets and emits zero words for displaced inherited
+slots where needed. Construction tables and VTT entries keep each base phase on its own
+overriders. Runtime coverage checks both branches of the shared root, mixed GCC and Clang
+objects, and virtual destructor order. The pinned examples `class.cdtor-4`,
+`class.virtual-1` and `class.virtual-9` exercise the supported cases. Nested virtual primaries,
+additional empty subobjects of the primary, and the older out-of-line peer layout remain in
+[#2492](https://github.com/yrashk/ycxx/issues/2492).
+
 ## Virtual base classes, step 4: polymorphic virtual bases (#1780, 2026-12-05)
 
 The rules below come from the design check for this step (Fable, on #1780). Its reference model
@@ -6248,6 +6302,8 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
 
     A virtual base's table also records the final overrider of each of its class's vcall entries.
   - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
+    Class completion checks shared virtual subobjects even when their ABI layout is unavailable
+    (#3457). The nearly empty base in the sibling-dispatch example is covered by the #2492 work above.
 - **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
   construction group's base, at the complete class's offsets:
   - the vbase offsets, vcall offsets, offset-to-top and entries;
@@ -8306,6 +8362,11 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Tests: `tests/own/templates/nontype-default-*` (5, agreeing with Clang and GCC). One test
   covers the template heads at namespace scope and of members, followed by a requires-clause,
   `noexcept`, `->` and later members.
+- A dependent lambda in a namespace-scope function template's non-type default, such as
+  `sizeof([] { T::value; })`, is replayed at the declaration that supplies the omitted
+  argument. The earlier template arguments are bound for that replay. An explicit argument
+  bypasses it. Lambda body errors are reported as hard errors ([temp.deduct.general]/9, #2349).
+  Retaining an earlier default across a later declaration is tracked in #3459.
 - `<iostream>` hello on macOS arm64: 445 → 446 errors at `5269e5c25`. The
   `ranges_subrange.hpp:198` error is gone. The class now reaches its CRTP base
   `view_interface<subrange<…>>` (line 200), which reports two errors (#1280). With that base

@@ -111,7 +111,8 @@ public:
   Program(sema::World& w, const pp::Region& r, const items::Items& its, const pp::Config& config = {},
           std::shared_ptr<const Index> index = nullptr)
       : instantiation_limit(config.template_depth), exceptions_enabled_(config.exceptions_enabled),
-        rtti_enabled_(config.rtti_enabled), compatibility_(config.compatibility), w_(&w), r_(&r),
+        rtti_enabled_(config.rtti_enabled), threadsafe_statics_(config.threadsafe_statics),
+        compatibility_(config.compatibility), w_(&w), r_(&r),
         view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its)) {
     w.install_builtin_classes(classes_);
     may_have_virtual_layouts_ = classes_.has_virtual_layouts() || ix_->says_virtual;
@@ -382,6 +383,7 @@ public:
   const pp::Region& region() const { return *r_; }
   bool exceptions_enabled() const { return exceptions_enabled_; }
   bool rtti_enabled() const { return rtti_enabled_; }
+  bool threadsafe_statics() const { return threadsafe_statics_; }
   ast::Compatibility compatibility() const { return compatibility_; }
   const ItemsView& items() const { return *items_; }
   // Records the items this Program reads into `reads` (#947).
@@ -505,6 +507,33 @@ public:
     auto it = asm_labels_.find(std::to_underlying(e));
     if (it == asm_labels_.end()) return std::nullopt;
     return ast::Loc{id(it->second.item), it->second.offset};
+  }
+  struct SymbolAttrs {
+    bool used = false;
+    std::optional<u32> constructor_priority{};
+    std::optional<u32> init_priority{};
+    std::string export_name{};
+    std::string import_module{};
+    std::string import_name{};
+    u32 var_align = 0;
+  };
+  const SymbolAttrs* symbol_attrs(EntityId e) const {
+    auto it = symbol_attrs_.find(std::to_underlying(e));
+    return it == symbol_attrs_.end() ? nullptr : &it->second;
+  }
+  EntityId member_pattern_entity(EntityId spec) const {
+    auto it = member_patterns_.find(std::to_underlying(spec));
+    if (it == member_patterns_.end()) return EntityId::none;
+    const MemberOf of = it->second;
+    auto cell_it = class_member_cells_.find(std::pair(of.item, std::to_underlying(of.spec)));
+    if (cell_it == class_member_cells_.end() || !item_cells_[of.item])
+      return EntityId::none;
+    const auto inst = w_->ins.seqs.elements(cell_it->second.value.decls);
+    const auto pattern = w_->ins.seqs.elements(item_cells_[of.item]->value.decls);
+    for (std::size_t i = 0; i < inst.size() && i < pattern.size(); ++i) {
+      if (inst[i].entity == spec) return pattern[i].entity;
+    }
+    return EntityId::none;
   }
   // Whether class `c` is complete at `item` ([class.mem.general]): its definition is an earlier
   // item that does not enclose `item`.
@@ -1879,7 +1908,8 @@ public:
                                                  std::vector<engine::Diagnostic>* diags);
   // A class with virtual bases: its vcall entries' and table group's final overriders (#1780).
   // False, with a diagnostic, for a function with more than one final overrider.
-  bool virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass& out,
+  // With no output table, check the final overriders from the class hierarchy alone.
+  bool virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, sema::DynamicClass* out,
                      std::vector<engine::Diagnostic>* diags);
   // The vcall entries of a dynamic class (Itanium C++ ABI §2.5.3).
   std::vector<sema::VcallEntry> vcall_entries(const sema::ClassRec& rec, const sema::DynamicClass& out);
@@ -2029,9 +2059,10 @@ public:
   // ([temp.dep.candidate]); its instantiations add argument-dependent lookup to them.
   // Whether a call of the templated body of `item` at `offset` was dependent, read from the
   // body's analysis (ast.md §6.4).
-  bool dependent_call(u32 item, u32 offset) {
-    const ast::BodySema& b = analyze_body(item).value;
-    for (u32 o : w_->ins.seqs.elements(b.dependent_calls))
+  bool dependent_call(u32 item, u32 offset, u32 part = 1) {
+    const ast::SeqId<u32> list =
+        part == 0 ? item_sema(item).value.dependent_calls : analyze_body(item).value.dependent_calls;
+    for (u32 o : w_->ins.seqs.elements(list))
       if (o == offset) return true;
     return false;
   }
@@ -2310,6 +2341,7 @@ private:
 
   const bool exceptions_enabled_;
   const bool rtti_enabled_;
+  const bool threadsafe_statics_;
   const ast::Compatibility compatibility_;
   sema::World* w_;
   const pp::Region* r_;
@@ -2417,6 +2449,7 @@ private:
     std::string spelling;
   };
   std::map<u32, AsmLabel> asm_labels_;  // the last written label per entity
+  std::map<u32, SymbolAttrs> symbol_attrs_;  // sparse GNU/Clang symbol attributes (used, constructor, export/import)
   std::map<u32, ast::DeclSema> class_heads_;  // by class item: the class's record, for its members
   std::map<u32, lex::Tk> class_definition_keys_;  // by defining item: the parsed class-key
   std::map<u32, u32> class_templates_;        // by class template entity: its defining item
@@ -2709,7 +2742,7 @@ private:
     std::optional<ast::DeclSema> instance = std::nullopt;
   };
   std::map<EntityId, DefaultedComparison> defaulted_comparisons_;
-  void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec);
+  void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point = std::nullopt);
   bool comparison_subobjects(sema::Sema& sm, EntityId cls, Ex x, Ex y, std::function_ref<bool(Ex, Ex)> each);
   std::optional<Ex> defaulted_equality(sema::Sema& sm, EntityId cls, Ex x, Ex y);
   // [class.spaceship]: a defaulted three-way comparison's return type R and its subobject
@@ -2744,10 +2777,27 @@ private:
     std::optional<bool> nonthrowing = std::nullopt;
   };
   std::map<EntityId, MemberException> member_exceptions_;
-  // A namespace-scope function template's trailing return type tokens, read again for a
-  // specialization whose return type substitution leaves dependent (#1884), and each read's
-  // result by the template and its arguments.
-  std::map<EntityId, MemberException> trailing_returns_;
+  // Read a function template's trailing return type again if substitution leaves it dependent
+  // (#1884), or if a lambda body must be checked outside the immediate context (#2349).
+  struct TrailingReturn {
+    u32 item;
+    std::pair<u32, u32> tokens;
+    bool has_lambda;
+  };
+  std::map<EntityId, TrailingReturn> trailing_returns_;
+  struct LambdaValueDefault {
+    u32 item;
+    std::pair<u32, u32> tokens;
+  };
+  // A lambda body in a dependent default must be checked when that default is used.
+  std::map<std::pair<EntityId, sema::u16>, LambdaValueDefault> lambda_value_defaults_;
+  std::set<std::tuple<EntityId, sema::u16, u32>> replaying_lambda_value_defaults_;
+  void publish_lambda_body_diagnostics(std::span<const engine::Diagnostic> diagnostics,
+                                      std::span<const engine::Diagnostic> lambda_body_diagnostics) {
+    for (const auto& diagnostic : lambda_body_diagnostics)
+      if (std::ranges::contains(diagnostics, diagnostic) && !std::ranges::contains(end_diags_, diagnostic))
+        end_diags_.push_back(diagnostic);
+  }
   std::map<std::pair<EntityId, u32>, std::optional<QualType>> resolved_trailing_returns_;
   std::set<std::pair<EntityId, u32>> replaying_trailing_returns_;
   std::map<EntityId, std::vector<u32>> trailing_return_calls_;  // the pattern's dependent calls
@@ -2954,12 +3004,15 @@ public:
     return r;
   }
   std::vector<ast::DeclSema> adl_functions(EntityId ns, ast::NameId name, bool at_instantiation) override {
-    if (at_instantiation) return p_->adl_functions(ns, name, point(), false);
+    if (at_instantiation || adl_at_point) return p_->adl_functions(ns, name, point(), false);
     if (initializer_source) return p_->adl_functions(ns, name, initializer_source->item, false);
     return p_->adl_functions(ns, name, item_, self_);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
-    bool complete = at_instantiation ? is_complete(c) :
+    const bool distinct_specialization =
+        completing_class != EntityId::none && c != completing_class && at_point &&
+        p_->world().entities.rec(c).templ != EntityId::none;
+    bool complete = (at_instantiation || adl_at_point || distinct_specialization) ? is_complete(c) :
         (completing_class != EntityId::none && completing_class == c) || is_complete_at_source(c);
     return complete ? p_->classes().find(c) : nullptr;
   }
@@ -3099,6 +3152,9 @@ public:
                                                  EntityId function, QualType type) override;
   std::optional<QualType> replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
                                                  std::span<const ast::TemplateArg> args, QualType type) override;
+  std::optional<ast::TemplateArg> replay_lambda_value_default(sema::Sema& caller, EntityId tmpl,
+                                                             const ast::TemplateParamSema& param,
+                                                             const sema::Bindings& args) override;
   bool deferred_exception(EntityId f) override {
     const auto slot = p_->member_exceptions_.find(f);
     return slot != p_->member_exceptions_.end() && slot->second.condition_tokens.has_value();
@@ -3307,6 +3363,7 @@ public:
   bool own_class_complete = false;
   std::optional<u32> declaration_lookup_end;
   EntityId completing_class = EntityId::none;
+  bool adl_at_point = false;
   bool special_member_exception = false;
   std::optional<u32> class_default_argument_start;
   bool failed_class_completion_dependency = false;
@@ -3357,7 +3414,8 @@ public:
   // calls also looks at the point of instantiation ([temp.dep.candidate]).
   bool instantiation_calls_all = false;
   bool dependent_call(sema::u32 offset) override {
-    return instantiation_calls_all || std::ranges::contains(instantiation_calls, offset);
+    return instantiation_calls_all || std::ranges::contains(instantiation_calls, offset) ||
+           (at_point && !initializer_source && p_->dependent_call(item_, offset, 0));
   }
 
 private:
@@ -3933,17 +3991,18 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
 std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
                                                        std::span<const ast::TemplateArg> args, QualType type) {
   const auto slot = p_->trailing_returns_.find(tmpl.entity);
-  if (slot == p_->trailing_returns_.end() || !slot->second.condition_tokens) return type;
+  auto& types = p_->world().types;
+  if (slot == p_->trailing_returns_.end() ||
+      (!slot->second.has_lambda && !types.is_dependent(types.rec(type).inner))) return type;
   auto& ins = p_->world().ins;
   const auto key = std::pair(tmpl.entity, ins.intern_seq(args).index);
   if (const auto cached = p_->resolved_trailing_returns_.find(key); cached != p_->resolved_trailing_returns_.end()) {
     if (!cached->second) return std::nullopt;
-    auto& types = p_->world().types;
     const auto f = types.rec(type);
     return types.function(*cached->second, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
   }
   const u32 item = slot->second.item;
-  const auto tokens = *slot->second.condition_tokens;
+  const auto tokens = slot->second.tokens;
   // The declaration that wrote the tokens, for its parameters' names: a member template's in its
   // class (#1893), a namespace-scope function template's in its item.
   const bool member_of_class = (tmpl.flags & sema::decl_flag::member) != 0;
@@ -4048,6 +4107,8 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   }
   Parser parser(p_->region(), item_begin, tokens.second, replay);
   parser.set_questions(source);
+  std::vector<engine::Diagnostic> lambda_body_diagnostics;
+  parser.preserve_lambda_body_diagnostics(lambda_body_diagnostics);
   parser.seek(tokens.first);
   std::optional<QualType> ret;
   try {
@@ -4055,13 +4116,77 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   } catch (const TooDeep&) {
     return std::nullopt;
   }
+  p_->publish_lambda_body_diagnostics(diagnostics, lambda_body_diagnostics);
   if (!ret || !parser.at_end() || replay.has_error_since(before) || replay.types().is_dependent(*ret)) ret = std::nullopt;
   else caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
   p_->resolved_trailing_returns_.emplace(key, ret);
   if (!ret) return std::nullopt;
-  auto& types = p_->world().types;
   const auto f = types.rec(type);
   return types.function(*ret, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, f.fn_noexcept);
+}
+
+std::optional<ast::TemplateArg> AtItem::replay_lambda_value_default(sema::Sema& caller, EntityId tmpl,
+                                                                  const ast::TemplateParamSema& param,
+                                                                  const sema::Bindings& args) {
+  const auto found = p_->lambda_value_defaults_.find({tmpl, param.index});
+  if (found == p_->lambda_value_defaults_.end()) return std::nullopt;
+  std::vector<ast::TemplateArg> prior;
+  for (sema::u16 i = 0; i < param.index; ++i) {
+    const auto arg = args.at(param.depth, i);
+    if (!arg) return std::nullopt;
+    if (p_->world().arg_dependent(*arg)) return param.default_;
+    prior.push_back(*arg);
+  }
+  auto& ins = p_->world().ins;
+  const auto key = std::tuple(tmpl, param.index, ins.intern_seq(std::span<const ast::TemplateArg>(prior)).index);
+  const auto& site = found->second;
+  const u32 item_begin = p_->items().items[site.item].begin;
+  auto& active = p_->replaying_lambda_value_defaults_;
+  if (p_->too_deep(active.size(), site.item, site.tokens.first - item_begin) || !active.insert(key).second)
+    return std::nullopt;
+  struct EndReplay {
+    std::set<std::tuple<EntityId, sema::u16, u32>>& active;
+    std::tuple<EntityId, sema::u16, u32> key;
+    ~EndReplay() { active.erase(key); }
+  } end_replay{active, key};
+
+  const auto& cell = p_->item_sema(site.item).value;
+  const auto declarations = ins.seqs.elements(cell.decls);
+  const auto written = std::ranges::find(declarations, tmpl, &ast::DeclSema::entity);
+  if (written == declarations.end()) return std::nullopt;
+  auto head = ins.seqs.elements(written->template_params);
+  if (head.size() <= param.index) return std::nullopt;
+  // Read the default in its declaring head, even after a redeclaration changes parameter names.
+  head.resize(param.index);
+  AtItem source(*p_, site.item, false);
+  source.at_point = default_instantiation_point.value_or(point());
+  std::vector<engine::Diagnostic> diagnostics;
+  sema::Sema replay(p_->world(), caller.builder(), source, diagnostics, p_->id(site.item), 0);
+  replay.template_scopes.push_back(std::move(head));
+  replay.template_args = args;
+  const auto type = replay.templates().substitute(param.type, args);
+  if (!type) return std::nullopt;
+
+  Parser parser(p_->region(), item_begin, site.tokens.second, replay);
+  parser.set_questions(source);
+  std::vector<engine::Diagnostic> lambda_body_diagnostics;
+  parser.preserve_lambda_body_diagnostics(lambda_body_diagnostics);
+  parser.seek(site.tokens.first);
+  Ex expression;
+  std::optional<ConstId> value;
+  QualType target = *type;
+  try {
+    expression = parser.template_argument_expression(/*replay_layout=*/false, target);
+    if (expression.ok() && param.placeholder != ast::Placeholder::none)
+      target = sema::Types::unqualified(replay.rvalue(expression).type());
+    if (expression.ok()) value = parser.template_value(expression, target);
+  } catch (const TooDeep&) {
+    return std::nullopt;
+  }
+  p_->publish_lambda_body_diagnostics(diagnostics, lambda_body_diagnostics);
+  if (!value || !parser.at_end() || replay.has_error_since(0)) return std::nullopt;
+  caller.demands.insert(caller.demands.end(), replay.demands.begin(), replay.demands.end());
+  return ast::TemplateArg{ast::TemplateArgKind::value, replay.types().canonical(target), *value};
 }
 
 std::optional<bool> AtItem::replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) {
@@ -4393,6 +4518,11 @@ public:
                                                  std::span<const ast::TemplateArg> args, QualType type) override {
     return at_.replay_trailing_return(caller, tmpl, args, type);
   }
+  std::optional<ast::TemplateArg> replay_lambda_value_default(sema::Sema& caller, EntityId tmpl,
+                                                             const ast::TemplateParamSema& param,
+                                                             const sema::Bindings& args) override {
+    return at_.replay_lambda_value_default(caller, tmpl, param, args);
+  }
   bool deferred_exception(EntityId f) override { return at_.deferred_exception(f); }
   bool unresolved_special_member_exception(EntityId f) override { return at_.unresolved_special_member_exception(f); }
   const sema::Classes& classes() override { return p_->classes(); }
@@ -4429,7 +4559,8 @@ public:
     return at_.namespace_members(ns, name, type_only, direct_only, immediate_call, expression_lookup);
   }
   std::vector<ast::DeclSema> adl_functions(EntityId ns, ast::NameId name, bool at_instantiation) override {
-    return at_instantiation ? p_->adl_functions(ns, name, p_->end(), false) : at_.adl_functions(ns, name, false);
+    return (at_instantiation || adl_at_instantiation) ? p_->adl_functions(ns, name, p_->end(), false)
+                                                      : at_.adl_functions(ns, name, false);
   }
   const sema::ClassRec* adl_class(EntityId c, bool at_instantiation) override {
     // A specialization that only the instantiation's arguments name, `box<D>` for `get<0>(t)`, is
@@ -4437,7 +4568,7 @@ public:
     // the call, before its arguments may be complete.
     const bool new_specialization = p_->world().entities.rec(c).templ != EntityId::none &&
                                     !p_->classes_instantiated_.contains(std::to_underlying(c));
-    if (!at_instantiation && !new_specialization) return at_.adl_class(c, false);
+    if (!at_instantiation && !adl_at_instantiation && !new_specialization) return at_.adl_class(c, false);
     return is_complete(c) ? p_->classes().find(c) : nullptr;
   }
   ast::DeclSema decl_sema(DeclId d) override { return at_.decl_sema(d); }
@@ -4532,6 +4663,7 @@ public:
   }
 
   AtItem& pattern_context() { return at_; }
+  bool adl_at_instantiation = false;
 
 private:
   Program* p_;
@@ -4723,9 +4855,11 @@ public:
       root = s_.node(ast::DeclGroup{b_.list(cs)}, 0, it_->decl_length()).id;
     }
     std::vector<sema::Expansion> none;
+    std::vector<u32> no_calls;
     ast::ItemSema v{root, b_.seq(std::span<const ast::DeclSema>(decls_)), expansion_list(b_, inst_ || var_ ? none : s_.expansions),
                     b_.seq(std::span<const ast::ClosureDef>(s_.closures)), asm_hidden_symbol_, asm_directive_at_,
-                    b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings))};
+                    b_.seq(std::span<const ast::TemplateTypeSpelling>(s_.template_type_spellings)),
+                    b_.seq(std::span<const u32>(inst_ || var_ ? no_calls : s_.dependent_calls))};
     out_.value = b_.commit(v);
     s_.check_enclosing_locals(out_.value.tree, 0);
     s_.check_immediate_addresses(out_.value.tree);
@@ -4733,6 +4867,19 @@ public:
     for (const ast::ClosureDef& c : p_->world().ins.seqs.elements(out_.value.closures))
       s_.check_immediate_addresses(c.body, c.body_begin);
     p_->declaration_closures(out_.value.closures, k_, 0);
+    if (!ps_.lambda_value_defaults().empty() && sema::no_errors(out_.diags)) {
+      const auto function = std::ranges::find_if(decls_, [&](const ast::DeclSema& decl) {
+        return decl.entity != EntityId::none && decl.kind == ast::DeclKind::function && (decl.flags & sema::decl_flag::template_) &&
+               p_->is_namespace(p_->world().entities.rec(decl.entity).scope);
+      });
+      for (const auto& argument : ps_.lambda_value_defaults()) {
+        if (function == decls_.end() || two_heads_)
+          s_.diag(argument.tokens.first - it_->begin, Diag::not_supported, Tk::kw_template);
+        else
+          p_->lambda_value_defaults_.try_emplace(std::pair(function->entity, argument.index),
+                                                 Program::LambdaValueDefault{k_, argument.tokens});
+      }
+    }
     out_.demands = std::move(s_.demands);
     return std::move(out_);
   }
@@ -5122,6 +5269,8 @@ private:
   // member function of a class template specialization: `extern template R f<A>(A);` declares it,
   // `template R f<A>(A);` defines it. It declares no name; `Program::instance` reads it.
   void explicit_instantiation();
+  void explicit_class_instantiation(const DeclSpec& spec, u32 at, bool definition);
+  void explicit_variable_instantiation(const parse::Declarator& declaration, u32 at, bool definition);
   // A lambda in a constraint's definition belongs to no declaration; its closure type there is a
   // pattern, and each satisfaction has its own (`AtomAnalysis`).
   sema::Sema::ClosureOwner constraint_owner() {
@@ -5596,10 +5745,11 @@ private:
     return e.head == head_fp(s_.template_scopes.back()) && e.constraints == associated_constraints_fp();
   }
   // A constructor or destructor defined outside its class: `N::C::C(…)`, `C::~C()`.
-  void out_of_class_special(QualType cls, u32 next, u16 flags);
+  void out_of_class_special(QualType cls, u32 next, u16 flags, const DeclAttributes& attributes = {});
 
   bool check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member,
-                                       Parser::Suffix& suffix, u32 name_at, bool definition);
+                                       Parser::Suffix& suffix, u32 name_at, bool definition,
+                                       DeclAttributes* trailing_out = nullptr);
 
   // `namespace N { … }` ([namespace.def]): the namespace its members belong to.
   // A namespace's or linkage block's `}` ([namespace.def], [dcl.link]): the splitter cut the item
@@ -5663,7 +5813,8 @@ private:
   // it says.
   std::optional<u16> constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at = nullptr,
                                        std::optional<u32>* explicit_at = nullptr,
-                                       parse::Parser::ExplicitSpec* explicit_spec = nullptr);
+                                       parse::Parser::ExplicitSpec* explicit_spec = nullptr,
+                                       DeclAttributes* attributes = nullptr);
 
   // A constructor's noexcept-specifier. In a template, a condition is kept as tokens in
   // `fs.noexcept_tokens` and evaluated for each specialization when it is needed
@@ -5694,8 +5845,15 @@ private:
   }
 
   // The declarator's tokens end at the body.
-  bool finish_member_definition_declarator() {
-    ps_.skip_attributes();
+  bool finish_member_definition_declarator(DeclAttributes* trailing_out = nullptr) {
+    const u32 at = ps_.pos();
+    DeclAttributes trailing;
+    ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+    if (trailing.has_any_init_priority()) {
+      s_.diag(at, Diag::attributes_not_allowed);
+      return false;
+    }
+    if (trailing_out) trailing_out->merge(trailing);
     if (ps_.at_end()) return true;
     ps_.unsupported(ps_.pos());
     return false;
@@ -5864,7 +6022,7 @@ private:
   // A constructor or destructor declared in class `c` ([class.ctor], [class.dtor]), possibly
   // deleted ([dcl.fct.def.delete]).
   void special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at,
-                      parse::Parser::ExplicitSpec explicit_spec);
+                      parse::Parser::ExplicitSpec explicit_spec, const DeclAttributes& attributes = {});
 
   // Require directly spelled scalar types for the first native virtual definitions. Canonical
   // types erase attributes and mode changes carried by aliases.
@@ -7010,8 +7168,8 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
       return std::nullopt;
   }
   sema::DynamicClass out;
-  // Itanium §2.4 II.3: the primary base is the first nonvirtual dynamic base, a class with virtual
-  // bases included; a nearly empty virtual base is never primary here (#2492).
+  // Itanium §2.4 II.3: prefer the first nonvirtual dynamic base. The layout identifies
+  // a nearly empty virtual primary when there is no nonvirtual primary.
   for (u32 i = 0; i < rec.bases.size(); ++i) {
     const sema::ClassRec* base = classes_.find(rec.bases[i].cls);
     if (!base) return std::nullopt;
@@ -7022,6 +7180,8 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
     out.primary_base = true;
     out.primary = i;
   }
+  if (rec.vbase_layout && rec.vbase_layout->primary_virtual != EntityId::none)
+    out.slots = classes_.rec(rec.vbase_layout->primary_virtual).dynamic->slots;
   const auto replace_destructor = [&](EntityId destructor, bool pure) {
     bool replaced = false;
     for (auto& slot : out.slots) {
@@ -7074,7 +7234,7 @@ std::optional<sema::DynamicClass> Program::dynamic_class(u32 item, EntityId cls,
   }
   out.vcalls = vcall_entries(rec, out);
   if (rec.vbase_layout) {
-    if (!virtual_group(item, cls, rec, out, diags)) return std::nullopt;
+    if (!virtual_group(item, cls, rec, &out, diags)) return std::nullopt;
     return out;
   }
   // The final overrider here of a base's slot: this class's destructor, or its member that has the
@@ -7393,23 +7553,60 @@ std::optional<sema::VirtualBaseLayout> Program::virtual_base_layout(const sema::
     }
   };
   construction(rec);
-  // [Itanium §2.4 II.1]: without a nonvirtual dynamic base, a nearly empty virtual base would
-  // be primary. Such a class, or one whose base uses one so, is not laid out yet.
+  // [Itanium §2.4 II.1]: a nearly empty virtual base supplies the vptr when there is no
+  // nonvirtual dynamic base.
   for (EntityId v : out.virtual_bases) {
     const auto* record = classes_.find(v);
     if (!record || !dynamic(*record)) continue;
-    if (record->fields.empty() && record->vbase_layout) return std::nullopt;  // perhaps nearly empty
-    const auto size = class_size(v);
-    if (!size) return std::nullopt;
-    if (*size == w_->target.pointer_size) return std::nullopt;
+    if (const auto& nested = record->vbase_layout;
+        nested && (record->fields.empty() || nested->primary_virtual != EntityId::none ||
+                   !nested->embedded_virtual_bases.empty())) return std::nullopt;
+    const auto layout = laid_out(v);
+    if (!layout) return std::nullopt;
+    if (primary || out.primary_virtual != EntityId::none || !record->polymorphic || !record->fields.empty() ||
+        layout->nvsize != w_->target.pointer_size) continue;
+    if (std::ranges::any_of(record->unnamed_bit_fields, [](const auto& field) { return field.bit_width || field.wide_bit_width; }))
+      continue;
+    if (std::ranges::all_of(layout->placed.empties, [](const auto& empty) {
+          return empty.base == 0 && empty.max_offset == 0;
+        })) {
+      // A displaced primary's empty subobjects belong to the shared virtual subobject.
+      if (!record->dynamic || !layout->placed.empties.empty()) return std::nullopt;
+      out.primary_virtual = v;
+    }
   }
-  out.vptr = !primary;
+  // An indirect primary virtual base occupies its first owner's nonvirtual subobject.
+  for (u32 i = 0; i < rec.bases.size(); ++i) {
+    const auto& base = rec.bases[i];
+    if (base.virtual_) continue;
+    const auto& inherited = classes_.rec(base.cls).vbase_layout;
+    if (!inherited || (inherited->primary_virtual == EntityId::none && inherited->embedded_virtual_bases.empty()))
+      continue;
+    const auto offsets = virtual_base_offsets(base.cls);
+    if (!offsets) return std::nullopt;
+    if (out.embedded_virtual_bases.empty()) out.embedded_virtual_bases.resize(out.virtual_bases.size());
+    for (std::size_t j = 0; j < inherited->virtual_bases.size(); ++j) {
+      const EntityId v = inherited->virtual_bases[j];
+      if (v != inherited->primary_virtual &&
+          (inherited->embedded_virtual_bases.empty() || !inherited->embedded_virtual_bases[j])) continue;
+      const auto position = std::ranges::find(out.virtual_bases, v);
+      if (position == out.virtual_bases.end()) return std::nullopt;
+      auto& owner = out.embedded_virtual_bases[std::size_t(position - out.virtual_bases.begin())];
+      if (!owner) owner = ast::VirtualBasePlacement{i, (*offsets)[j]};
+    }
+  }
+  out.vptr = !primary && out.primary_virtual == EntityId::none;
   if (primary) out.nonvirtual.push_back(*primary);
   for (u32 i = 0; i < rec.bases.size(); ++i)
     if (!rec.bases[i].virtual_ && i != primary) out.nonvirtual.push_back(i);
+  out.primary_vcall_base = out.primary_virtual;
   if (primary)
-    if (const auto* record = classes_.find(rec.bases[*primary].cls); record && record->vbase_layout)
+    if (const auto* record = classes_.find(rec.bases[*primary].cls); record && record->vbase_layout) {
       out.vbase_offsets = record->vbase_layout->vbase_offsets;
+      out.primary_vcall_base = record->vbase_layout->primary_vcall_base;
+    }
+  if (out.primary_vcall_base != EntityId::none)
+    out.primary_vcall_count = u32(classes_.rec(out.primary_vcall_base).dynamic->vcalls.size());
   for (EntityId v : out.virtual_bases)
     if (!std::ranges::contains(out.vbase_offsets, v)) out.vbase_offsets.push_back(v);
   return out;
@@ -7432,6 +7629,8 @@ void Program::complete_virtual_members(u32 item, EntityId cls, sema::ClassRec& r
     if (rec.peer_virtual_layout == sema::PeerVirtualLayout::none && rec.peer_automatic_primary_base == EntityId::none &&
         member_declarations_valid)
       rec.dynamic = dynamic_class(item, cls, rec, members, diags);
+    if (member_declarations_valid && !rec.dynamic && !rec.vbase_layout)
+      virtual_group(item, cls, rec, nullptr, diags ? diags : &end_diags_);
   }
   // A class with virtual bases is laid out by `vbase_layout`; its virtual calls, constructors
   // and tables are not supported yet (#310), and the back end refuses to emit them.
@@ -9563,7 +9762,12 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     d.entity = w_->entities.entity({copy ? sema::EntityKind::constructor : sema::EntityKind::destructor,
                                     w_->ins.names.intern(copy ? cname : "~" + cname), type, LangLinkage::cxx,
                                     ast::Linkage::external, {}, cls});
-    synth_.push_back({item, b.commit(d), copy ? SpecialMember::copy_constructor : SpecialMember::destructor});
+    if (copy) {
+      defaulted_constructors_.insert_or_assign(
+          d.entity, DefaultedConstructor{{item, b.commit(d), SpecialMember::copy_constructor}});
+      return d.entity;
+    }
+    synth_.push_back({item, b.commit(d), SpecialMember::destructor});
     return synth_.back().decl.entity;
   };
   // The types of its subobjects: its direct bases', then its members' ([class.base.init]/13).
@@ -9816,28 +10020,68 @@ bool Program::special_members(u32 item, EntityId cls, sema::ClassRec& rec, std::
     const auto first = decl ? decl_sema(*decl) : std::nullopt;
     return first && defaulted_member_definition(index(decl->item), *first);
   };
-  const bool user_provided_member = std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& member) {
+  const bool cxx11_pod = compatibility_ == ast::Compatibility::clang &&
+                         (w_->target.operating_system == ast::OperatingSystem::darwin || w_->target.is_wasm());
+  // [class.default.ctor]/1: a constructor callable with zero arguments (not a template).
+  const auto is_default_ctor = [&](const sema::MemberDeclRec& m) {
+    if (!m.is_ctor || m.is_template) return false;
+    if (types.rec(m.type).params.empty()) return true;
+    if (auto deferred = member_default_tokens_.find(m.entity); deferred != member_default_tokens_.end())
+      return !deferred->second.empty() && deferred->second.front();
+    return !m.defaults.empty() && m.defaults.front() != NodeId::none;
+  };
+  const auto counts_as_user_provided = [&](const sema::MemberDeclRec& member) {
     // An ineligible assignment does not count ([special]/6), as Clang and GCC lay classes out.
-    return (member.is_ctor || member.is_dtor || (!member.ineligible && assignment_parameter(member, ct))) &&
-           !member.is_deleted && !first_defaulted(member);
-  });
+    if (member.is_deleted || first_defaulted(member)) return false;
+    if (member.is_dtor || (!member.ineligible && assignment_parameter(member, ct))) return true;
+    if (!member.is_ctor) return false;
+    if (!cxx11_pod) return true;  // C++03: any user-declared ctor disqualifies POD
+    // C++11 [class]/6: only user-provided default, copy, or move constructors disqualify triviality.
+    return !member.ineligible && (is_default_ctor(member) || copy_move_constructor_parameter(member, ct).has_value());
+  };
+  const bool user_provided_member = std::ranges::any_of(rec.members, counts_as_user_provided);
   rec.pod = !rec.layout_requires_virtual_support && !user_provided_member &&
             std::ranges::none_of(rec.fields, &sema::FieldRec::dmi) &&
             std::ranges::all_of(rec.fields, [&](const sema::FieldRec& f) { return pod_type(f.type); });
-  if (compatibility_ == ast::Compatibility::clang && w_->target.operating_system == ast::OperatingSystem::darwin) {
-    // Darwin Clang also requires a default constructor and a standard-layout field arrangement.
+  if (cxx11_pod) {
+    // Darwin and WebAssembly Clang use the C++11 POD-for-layout rule: a trivial/deleted default
+    // constructor, uniform access control, at most one class in the hierarchy with NSDMs, and
+    // the first NSDM (unwrapping arrays) not matching any direct base class.
     const bool default_constructor = !rec.user_ctors || std::ranges::any_of(rec.members, [&](const sema::MemberDeclRec& m) {
-      return m.is_ctor && !m.ineligible && types.rec(m.type).params.empty() && (m.is_deleted || first_defaulted(m));
+      return is_default_ctor(m) && !m.ineligible && (m.is_deleted || first_defaulted(m));
     });
     const bool one_access = std::ranges::adjacent_find(rec.fields, [&](const sema::FieldRec& a, const sema::FieldRec& b) {
       return rec.access_of(a.entity) != rec.access_of(b.entity);
     }) == rec.fields.end();
+    const auto has_data_members = [&](this const auto& self, EntityId c) -> bool {
+      const auto* r = classes_.find(c);
+      if (!r) return false;
+      if (!r->fields.empty()) return true;
+      return std::ranges::any_of(r->bases, [&](const sema::BaseRec& b) { return self(b.cls); });
+    };
+    std::size_t bases_with_fields = 0;
+    bool bases_ok = true;
+    for (const sema::BaseRec& b : rec.bases) {
+      const auto* base = classes_.find(b.cls);
+      if (!base) continue;
+      if (!base->pod) {
+        bases_ok = false;
+        break;
+      }
+      if (has_data_members(b.cls)) ++bases_with_fields;
+    }
+    bases_ok = bases_ok && (rec.fields.empty() ? bases_with_fields <= 1 : bases_with_fields == 0);
+    bool first_member_ok = true;
+    if (!rec.fields.empty()) {
+      const QualType first = types.innermost_array_element(rec.fields.front().type);
+      if (types.is_class(first)) {
+        const EntityId first_cls = types.class_of(first);
+        first_member_ok = std::ranges::none_of(rec.bases, [&](const sema::BaseRec& b) { return b.cls == first_cls; });
+      }
+    }
     // No operation of a volatile class member is trivial for it, even one that is deleted.
     rec.pod = rec.pod && default_constructor && one_access && std::ranges::none_of(rec.fields, volatile_field) &&
-              std::ranges::all_of(rec.bases, [&](const sema::BaseRec& b) {
-      const auto* base = classes_.find(b.cls);
-      return !base || (base->pod && (rec.fields.empty() || base->fields.empty()));
-    });
+              bases_ok && first_member_ok;
   } else {
     // The Itanium rule uses the C++03 aggregate layout. Section 2.4 finalization reserves
     // the full size of an otherwise POD record even with potentially overlapping fields.
@@ -10465,7 +10709,7 @@ std::optional<Ex> Program::defaulted_comparison_result(sema::Sema& sm, const ast
 // function declared in it (a member or a friend) is deleted, and its implicit exception
 // specification ([except.spec]): non-throwing unless an expression of the implicit definition
 // is potentially-throwing.
-void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) {
+void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point) {
   auto complete = [&](EntityId f, DeclId decl, sema::MemberDeclRec* member) {
     const u32 item = index(decl.item);
     const std::string_view name = w_->ins.names.spelling(w_->entities.rec(f).name);
@@ -10483,6 +10727,9 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec) 
     // A specialization's subobject comparisons are looked up at its point of instantiation.
     if (const auto p = class_points_.find(std::to_underlying(cls)); p != class_points_.end()) {
       q.at_point = p->second;
+      q.instantiation_calls_all = true;
+    } else if (point) {
+      q.at_point = *point;
       q.instantiation_calls_all = true;
     }
     q.completing_class = cls;
@@ -11135,7 +11382,7 @@ const sema::ClassRec* Program::replay_class(EntityId spec, u32 k, u32 point,
   built.defined = true;
   return &classes_.publish(spec, std::move(built), [&](sema::ClassRec& fresh) {
     // Its defaulted comparisons, as a non-template class's once complete ([class.compare.default]).
-    complete_defaulted_comparisons(spec, fresh);
+    if (member_declarations_valid) complete_defaulted_comparisons(spec, fresh, point);
     validate_dynamic_constructors(fresh);
   });
 }
@@ -11314,6 +11561,7 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
     for (const ast::DeclSema& d : w_->ins.seqs.elements(cell.value.decls))
       if (d.entity == spec) decl = d;
     if (!decl) return nullptr;
+    *decl = completed_declaration(*decl);
     // A declared specialization through `extern template` ([temp.inst]/1): a member defined in
     // its class is inline ([class.mfct]/1), and so instantiated still.
     if (k != decl_item && !(decl->flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
@@ -11394,11 +11642,17 @@ const Program::Instance* Program::instance(EntityId spec, u32 point) {
   // (#2163): otherwise the parameter kept the template's dependent type, and the body with it.
   {
     const sema::Templates values = parameter_sema.templates();
+    t.class_definition = values.class_definition;
+    t.member_type = values.member_type;
+    t.member_template = values.member_template;
     t.call_constant = values.call_constant;
     t.member_constant = values.member_constant;
     t.concept_constant = values.concept_constant;
     t.operator_constant = values.operator_constant;
     t.layout_constant = values.layout_constant;
+    t.satisfied_constraint = values.satisfied_constraint;
+    t.variable_specialization_type = values.variable_specialization_type;
+    t.array_extent_fits = values.array_extent_fits;
   }
   // A deferred alias in a parameter's type is read again with the bound arguments ([temp.alias]/2).
   t.alias_type = [&parameter_sema](const ast::DeclSema& alias, std::span<const ast::TemplateArg> args,
@@ -12299,7 +12553,8 @@ sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema:
   const sema::EntityRec sr = w_->entities.rec(spec);
   if (auto it = instance_index_.find(key); it != instance_index_.end()) {
     const Instance& in = instances_[it->second];
-    if (in.failed || !in.body.value.deduced) return {std::nullopt, true};
+    if (in.failed || !in.body.value.deduced)
+      return {.type = std::nullopt, .diagnosed = true, .diagnosed_instance = !sema::no_errors(in.body.diags)};
     return {in.body.value.deduced_type};
   }
   // Called in its own body: known if its return type is declared, not deduced.
@@ -12431,7 +12686,10 @@ sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema:
   instances_.push_back(std::move(in));
   instance_order_.push_back(&instances_.back());
   const Instance& r = instances_.back();
-  if (r.failed) return {std::nullopt, !sema::no_errors(r.body.diags)};
+  if (r.failed) {
+    const bool diagnosed = !sema::no_errors(r.body.diags);
+    return {.type = std::nullopt, .diagnosed = diagnosed, .diagnosed_instance = diagnosed};
+  }
   return {r.body.value.deduced_type};
 }
 

@@ -177,6 +177,12 @@ public:
     TypeRec r = types().rec(t);
     Cv cv = Types::cv(types().canonical(t));
     switch (r.kind) {
+    case TypeKind::bit_int: return t;
+    case TypeKind::complex: {
+      auto elem = substitute(r.inner, b, trailing_return);
+      if (!elem) return std::nullopt;
+      return types().add_cv(types().complex(*elem), cv);
+    }
     case TypeKind::template_param: {
       auto a = b.at(r.depth, r.index);
       if (!a) return t;
@@ -1787,6 +1793,8 @@ private:
              pr.pack == ar.pack && pr.args == ar.args;
     case TypeKind::placeholder: return pr.decltype_auto == ar.decltype_auto;
     case TypeKind::builtin: return pr.builtin == ar.builtin;
+    case TypeKind::bit_int: return pr.bitint_width == ar.bitint_width && pr.bitint_signed == ar.bitint_signed;
+    case TypeKind::complex: return deduce(pr.inner, ar.inner, depth, out);
     case TypeKind::class_:
       if (pr.entity == ar.entity) return true;
       return deduce_specialization(pr.entity, ar.entity, depth, out);
@@ -2743,7 +2751,7 @@ public:
 
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every
   // parameter must have an argument.
-  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema&, std::span<const ast::TemplateParamSema> params,
+  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema& tmpl, std::span<const ast::TemplateParamSema> params,
                                                     std::vector<std::optional<TemplateArg>> out,
                                                     std::optional<TemplateArgumentFailure>* failure = nullptr) {
     if (params.empty()) return std::vector<TemplateArg>{};
@@ -2777,16 +2785,22 @@ public:
         if (!s) return std::nullopt;
         d = *s;
       } else if (ins().values.is<ast::VDepParam>(d.value)) {
-        // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
         auto p = ins().values.get<ast::VDepParam>(d.value);
-        auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
-        auto pt = substitute(params[i].type, bindings(depth, out));
-        auto v = !a                                                 ? std::nullopt
-                 : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
-                 : pt                                               ? converted_value(*a, *pt)
-                                                                    : std::nullopt;
-        if (!v) return std::nullopt;
-        d = *v;
+        if (p.depth == dependent_depth && lambda_value_default) {
+          auto value = lambda_value_default(tmpl.entity, params[i], bindings(depth, out));
+          if (!value) return std::nullopt;
+          d = *value;
+        } else {
+          // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
+          auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
+          auto pt = substitute(params[i].type, bindings(depth, out));
+          auto v = !a                                                 ? std::nullopt
+                   : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
+                   : pt                                               ? converted_value(*a, *pt)
+                                                                      : std::nullopt;
+          if (!v) return std::nullopt;
+          d = *v;
+        }
       } else if (params[i].placeholder == ast::Placeholder::none && types().is_dependent(params[i].type)) {
         // A concrete default of a parameter whose type depends on earlier ones (`T N = 0`,
         // `enable_if_t<C<T>, int> = 0`): converted to the substituted type, whose failure is
@@ -2851,7 +2865,6 @@ public:
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     auto type = substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
     if (!type || !tmpl.has_trailing_return || !trailing_return || !types().is_function(*type) ||
-        !types().is_dependent(types().rec(*type).inner) ||
         std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); }))
       return type;
     return trailing_return(tmpl, args, *type);
@@ -3476,6 +3489,7 @@ public:
   // A function template specialization's type `type` with its trailing return type read again
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
+  std::function<std::optional<TemplateArg>(EntityId, const ast::TemplateParamSema&, const Bindings&)> lambda_value_default;
   std::function<void(EntityId, QualType)> demand_variable;
   // Whether a substituted normal form is satisfied (`Questions::satisfied`), for
   // `substitute_for_satisfaction`.

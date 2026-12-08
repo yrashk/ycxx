@@ -740,6 +740,100 @@ def check_manifest_field_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_invalid_manifest_field_encoding(ycxx):
+    with (tempfile.TemporaryDirectory(prefix='ycxx-manifest-field-encoding-') as workspace,
+          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime):
+        scope = Path(workspace).resolve()
+        manifest = scope / 'build.ycxx'
+        (scope / 'main.cpp').write_text('int main() { return 0; }\n')
+        env = env_for(runtime)
+        colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+        try:
+            for source, key in ((b'    "bad\\n\xff" = []', r'bad\u{a}\xff'),
+                                (b'    sources = [[{ "nested\xff" = [] }]]', r'nested\xff')):
+                manifest.write_bytes(b'cpp.executable "app" {\n' + source + b'\n}\n')
+                column = source.index(b'\xff') + 1
+                headline = f"build.ycxx:2:{column}: error: rule field name '{key}' contains invalid UTF-8"
+                repair = 'save the manifest as UTF-8 or replace the invalid byte in this field name'
+                excerpt = source.replace(b'\xff', b'?').decode()
+                expected = f'{headline}\n  2 | {excerpt}\n    | {" " * (column - 1)}^\nhelp: {repair}\n'
+
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown
+                summary, events = traced_build(ycxx, scope, env, 'invalid rule field encoding', succeeds=False)
+                [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+                assert plan['outcome'] == 'failed' and plan['errors'] == expected and summary['diagnostics'] == [expected], (plan, summary)
+                assert plan['span'] == {'file': 'build.ycxx', 'line': 2, 'column': column,
+                                        'end_line': 2, 'end_column': column + 1}, plan
+                assert not any(event.get('kind') == 'RuleWorker' for event in events), events
+
+                for command in ('build', 'show'):
+                    status, output, report = terminal_command(ycxx, scope, colored, command, 'app')
+                    assert status == 1 and not output, (status, output, report)
+                    assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
+                                                           b'\x1b[1;32mhelp\x1b[0m')), report
+                    visible = plain_lines(report.decode().splitlines())
+                    first = next(row for row in visible if ': error: ' in row or ': warning: ' in row)
+                    assert first == headline and expected.rstrip() in '\n'.join(visible), report
+
+                trace = Tui(str(ycxx), scope, colored, size=(40, 275),
+                            command=['build', 'app', '--trace-engine=interactive'])
+
+                def selected_encoding_error(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = [row.strip() for row in plain_lines(pane)]
+                    source_row, marker_row = [row.strip() for row in expected.splitlines()[1:3]]
+                    return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
+                            and any('\x1b[1;31m' in row and 'contains invalid UTF-8' in row for row in pane)
+                            and any(visible == source_row and marker == marker_row
+                                    and '\x1b[1;31m' in styled and '^\x1b[0m' in styled
+                                    for visible, marker, styled in zip(rows, rows[1:], pane[1:]))
+                            and any('\x1b[1;32m' in row and repair in row for row in pane))
+
+                try:
+                    assert trace.read_until(lambda out: any('ProjectPlan(app) failed' in row
+                                                            for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                    trace.send(b'x')
+                    assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            valid = b'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+            unused = b'cpp.library "unused" { "bad\xff" = [] }\n'
+            manifest.write_bytes(valid + unused)
+            column = unused.index(b'\xff') + 1
+            encoding_error = (f'build.ycxx:4:{column}: error: invalid UTF-8 in build definition\n'
+                              '  4 | cpp.library "unused" { "bad?" = [] }\n'
+                              f'    | {" " * (column - 1)}^\n'
+                              'help: save build.ycxx as UTF-8 before exporting the project inspection\n')
+            for format_ in ('json', 'html'):
+                shown = run_client(ycxx, scope, env, 'show', 'app', f'--format={format_}')
+                assert shown.returncode == 1 and not shown.stdout, shown
+                error = json.loads(shown.stderr)['error'] if format_ == 'json' else shown.stderr
+                assert error == encoding_error, shown
+            raw = subprocess.run([ycxx, 'show', 'app', '--format=source'], cwd=scope, env=env,
+                                 capture_output=True, timeout=20)
+            assert raw.returncode == 0 and raw.stdout == valid + unused and not raw.stderr, raw
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            manifest.write_bytes(valid)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
+            repaired = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert repaired.returncode == 0 and json.loads(repaired.stdout)['definition'] == valid.decode(), repaired
+            (scope / 'saved.json').write_text(repaired.stdout, encoding='utf-8')
+            manifest.write_bytes(valid + unused)
+            result = run_client(ycxx, scope, env, 'build', 'app')
+            assert result.returncode == 0, result.stderr
+            compared = run_client(ycxx, scope, env, 'show', 'app', '--format=json', '--against', 'saved.json')
+            assert compared.returncode == 0 and json.loads(compared.stdout)['changes'] == [], compared
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def check_manifest_syntax_diagnostic(ycxx):
     with tempfile.TemporaryDirectory(prefix='ycxx-manifest-syntax-') as workspace, \
          tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
@@ -1045,6 +1139,96 @@ def check_missing_project_targets(ycxx):
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
             manifest.write_text(manifest.read_text().replace('deps = ["libary"]', 'deps = ["library"]'))
             traced_build(ycxx, scope, env, 'apply the suggested library name')
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
+def check_project_root_kind(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-root-kind-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+        contents = ('cpp.host_executable "scanner" { sources = ["scanner.cc"] }\n'
+                    'cpp.library "core" { sources = ["core.cc"] }\n'
+                    'cpp.executable "app" { sources = ["main.cc"] deps = ["core"] }\r'
+                    '    missing.rule "unresolved" {}\n')
+        manifest = scope / 'build.ycxx'
+        manifest.write_text(contents)
+        (scope / 'scanner.cc').write_text('int main() { return 0; }\n')
+        (scope / 'core.cc').write_text('int core() { return 0; }\n')
+        (scope / 'main.cc').write_text('int core();\nint main() { return core(); }\n')
+        cases = (
+            ('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",
+             'use this host executable as a generator input, or select an application target to build',
+             'generators-and-host-tools'),
+            ('core', 2, 'cpp.library', "target 'core' is a library",
+             "build an executable target that lists this library in 'deps'", 'build-a-workspace'),
+            ('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",
+             "check the rule name and import its package in 'build.ycxx'", 'build-a-workspace'),
+        )
+        try:
+            for target, line, kind, cause, help_text, guide in cases:
+                source = contents.splitlines()[line - 1]
+                column = source.index(kind) + 1
+                headline = f"build.ycxx:{line}:{column}: error: {cause} and cannot be built directly"
+                caret = '^' + '~' * (len(kind) - 1)
+                expected = (f'{headline}\n  {line} | {source}\n    |{" " * column}{caret}\n'
+                            f'help: {help_text}\nsee: https://ycxx.org/guides/projects/#{guide}\n')
+                for _ in range(2):
+                    result = run_client(ycxx, scope, env, 'build', target, '--trace-engine=json')
+                    assert result.returncode == 1 and not result.stdout, result
+                    events = [json.loads(row) for row in result.stderr.splitlines()]
+                    [plan] = [event for event in events if event.get('kind') == 'ProjectPlan']
+                    assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan
+                    assert plan['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                            'end_line': line, 'end_column': column + len(kind)}, plan
+                    assert events[-1]['diagnostics'] == [expected], events[-1]
+                preview = run_client(ycxx, scope, env, 'build', target, '--dry-run')
+                assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview
+                status, stdout, ansi = terminal_command(ycxx, scope, colored, 'build', target)
+                assert status == 1 and not stdout, (status, stdout, ansi)
+                assert ('\x1b[1;31m' + caret + '\x1b[0m').encode() in ansi, ansi
+                assert b'\x1b[1;32mhelp\x1b[0m' in ansi, ansi
+                assert '\n'.join(plain_lines(ansi.decode().splitlines())).startswith(expected), ansi
+
+                terminal = Tui(str(ycxx), scope, colored, size=(42, 330),
+                               command=['build', target, '--trace-engine=interactive'])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = plain_lines(pane)
+                    exact_span = any(
+                        excerpt.strip() == f'{line} | {source}'
+                        and marker.partition('|')[2].rstrip() == ' ' * column + caret
+                        and caret + '\x1b[0m' in styled_marker and '\x1b[1;31m' in styled_marker
+                        for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
+                    return ('ProjectPlan' in [row.strip() for row in rows]
+                            and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                            and exact_span
+                            and any(help_text in row and '\x1b[1;32m' in row for row in pane))
+
+                try:
+                    assert terminal.read_until(lambda out: any('ProjectPlan' in row.partition('│')[0]
+                                               for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                    terminal.send(b'x')
+                    assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())
+                finally:
+                    terminal.send(b'q')
+                    status, cooked = terminal.wait()
+                    os.close(terminal.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+            for target in ('scanner', 'core'):
+                result = run_client(ycxx, scope, env, 'show', target, '--format=json')
+                assert result.returncode == 0 and json.loads(result.stdout)['target'] == target, result
+            shown = run_client(ycxx, scope, env, 'show', 'unresolved', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout, shown
+            report = json.loads(shown.stderr)['error']
+            assert "target 'unresolved' uses unrecognized rule 'missing.rule' and cannot be inspected directly" in report, report
+            assert "help: check the rule name and import its package in 'build.ycxx'" in report, report
+            app = run_client(ycxx, scope, env, 'build', 'app')
+            assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
@@ -1441,11 +1625,13 @@ def main():
 
     check_nested_scope(ycxx)
     check_manifest_field_diagnostic(ycxx)
+    check_invalid_manifest_field_encoding(ycxx)
     check_blocked_build_directory(ycxx)
     check_publication_diagnostic(ycxx)
     check_publication_escaped_path(ycxx)
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
+    check_project_root_kind(ycxx)
     check_cached_link_diagnostic(ycxx)
     check_source_checks_and_policies(ycxx)
 

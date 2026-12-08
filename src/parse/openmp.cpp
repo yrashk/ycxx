@@ -2,6 +2,7 @@ module ycxx.parse;
 
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
 import ycxx.lex;
 import ycxx.pp;
@@ -1084,6 +1085,15 @@ bool Parser::openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> claus
   return true;
 }
 
+void Parser::openmp_ignored_suffix(u32 begin, Diag warning, std::size_t count) {
+  const auto& directive = r_->openmp_directives[r_->tokens[begin_ + begin].payload];
+  const auto at = s_->diagnostic_location(begin);
+  const auto suffix = engine::DiagnosticTokenSlice{u32(directive.tokens.size() - count), u32(count)};
+  engine::Diagnostic report{at, sema::diag_id(warning), {}, engine::DiagnosticRange{at, 1, suffix}};
+  report.notes.push_back({{}, sema::diag_id(Diag::openmp_ignored_suffix_help), {}, true});
+  s_->emit_diagnostic(std::move(report));
+}
+
 Ex Parser::openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   using ir::MemOrder;
   const auto empty = [&] { return s_->node(ast::ExprStmt{}, begin, pos()); };
@@ -1103,7 +1113,7 @@ Ex Parser::openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> cl
     if (order && clauses.size() > 1) {
       if (*order != MemOrder::relaxed && s_->compatibility() == ast::Compatibility::clang &&
           clauses[1].kind == Tk::l_paren) {
-        s_->diag(begin, Diag::openmp_flush_extra_tokens);
+        openmp_ignored_suffix(begin, Diag::openmp_flush_extra_tokens, clauses.size() - 1);
       } else {
         order.reset();
       }
@@ -1521,7 +1531,7 @@ Ex Parser::openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken
       s_->diag(begin, Diag::openmp_taskyield_operands);
       return s_->node(ast::ExprStmt{}, begin, pos());
     }
-    s_->diag(begin, Diag::openmp_taskyield_extra_tokens);
+    openmp_ignored_suffix(begin, Diag::openmp_taskyield_extra_tokens, operands.size());
   }
   const auto runtime = openmp_runtime_entity("__ycxx_omp_taskyield_v1", sema::Builtin::void_);
   return s_->node(ast::OpenMpTaskyield{runtime}, begin, pos());
@@ -2393,7 +2403,7 @@ Ex Parser::openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> c
       clauses = clauses.subspan(1);
       if (!clauses.empty() && clauses.front().kind == Tk::l_paren) {
         if (mode == ast::Compatibility::clang) {
-          s_->diag(begin, Diag::openmp_assume_extra_tokens);
+          openmp_ignored_suffix(begin, Diag::openmp_assume_extra_tokens, clauses.size());
           return true;
         }
         const auto close = std::ranges::find(clauses, Tk::r_paren, &pp::OpenMpToken::kind);

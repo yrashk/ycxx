@@ -20,3 +20,45 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
             -P ${CMAKE_CURRENT_SOURCE_DIR}/elf_exec.cmake)
 endif()
 ycxxc_unit_test(elf_aarch64_link elf_aarch64_test.cpp ycxxc_link)
+
+ycxxc_unit_test(wasm_link wasm_test.cpp ycxxc_link)
+
+find_program(YCXX_WASM_VALIDATE wasm-validate)
+find_program(YCXX_WASM_LD wasm-ld)
+find_program(YCXX_WASMTIME wasmtime)
+find_program(YCXX_WASM_CLANGXX NAMES clang++-23 clang++)
+set(YCXX_WASI_SYSROOT "" CACHE PATH "Optional path to WASI sysroot for WebAssembly oracle tests")
+set(YCXX_WASI_BUILTINS "" CACHE FILEPATH "Optional path to libclang_rt.builtins.a for WASI oracle tests")
+set(_wasm_link_clang_ok FALSE)
+if(YCXX_WASM_CLANGXX)
+  execute_process(
+    COMMAND ${YCXX_WASM_CLANGXX} --target=wasm64-unknown-unknown -dM -E -x c++ /dev/null
+    RESULT_VARIABLE _wasm_link_clang_rc
+    OUTPUT_QUIET ERROR_QUIET)
+  if(_wasm_link_clang_rc EQUAL 0)
+    set(_wasm_link_clang_ok TRUE)
+  endif()
+endif()
+if(YCXX_WASM_VALIDATE AND YCXX_WASM_LD AND YCXX_WASMTIME AND _wasm_link_clang_ok)
+  if(YCXX_WASI_SYSROOT)
+    set(_wasi_sysroot "${YCXX_WASI_SYSROOT}")
+  else()
+    set(_wasi_sysroot "${PROJECT_SOURCE_DIR}/../.cache/wasi-sdk/wasi-sysroot-34.0")
+  endif()
+  if(YCXX_WASI_BUILTINS)
+    set(_wasi_builtins "${YCXX_WASI_BUILTINS}")
+  else()
+    set(_wasi_builtins "${_wasi_sysroot}/../libclang_rt-34.0/wasm32-unknown-wasip1/libclang_rt.builtins.a")
+  endif()
+  add_test(NAME unit.wasm_link_oracle
+    COMMAND ${CMAKE_COMMAND}
+      -DLINKER=$<TARGET_FILE:unit_wasm_link>
+      -DWASM_VALIDATE=${YCXX_WASM_VALIDATE}
+      -DWASM_LD=${YCXX_WASM_LD}
+      -DWASMTIME=${YCXX_WASMTIME}
+      -DCLANGXX=${YCXX_WASM_CLANGXX}
+      -DWASI_SYSROOT=${_wasi_sysroot}
+      -DWASI_BUILTINS=${_wasi_builtins}
+      -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm_oracle.cmake)
+endif()

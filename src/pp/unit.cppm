@@ -1400,13 +1400,14 @@ private:
     const auto mode = s_->config.compatibility;
     auto skip_line_text = [&](const PTok& first, bool header_probes = false) {
       rest_of_line(f, header_probes);
-      if (mode == ast::Compatibility::spec || f.lex_diags.empty()) return;
+      if (f.lex_diags.empty()) return;
+      if (mode == ast::Compatibility::spec && !f.system) return;
       const u32 next = f.pending.front().loc.offset;
       const auto unmatched = [&](const lex::LexDiagnostic& d) {
         return d.offset >= first.loc.offset && d.offset < next &&
                (d.kind == lex::LexDiag::unterminated_char || d.kind == lex::LexDiag::unterminated_string);
       };
-      if (mode == ast::Compatibility::clang) {
+      if (mode == ast::Compatibility::clang || f.system) {
         std::erase_if(f.lex_diags, unmatched);
       } else {
         for (auto& d : f.lex_diags)
@@ -1584,7 +1585,7 @@ private:
     const bool ordinary = function && function->advertised && (function->type != 'l' ||
         ast::native_values((*s_->config.target)[ast::Builtin::long_double].format)) &&
         (function->function != lex::BuiltinFunction::source_location ||
-         s_->config.target->triple == ast::x86_64_linux.triple) &&
+         s_->config.target->supports(ast::NativeOperation::source_location_descriptor)) &&
         (function->function != lex::BuiltinFunction::atomic ||
          s_->config.target->supports(ast::NativeOperation::gnu_atomic32));
     const auto* trait = lex::type_trait(name);
@@ -1629,7 +1630,17 @@ private:
       if (a.tok.kind == Tk::r_paren && depth-- == 0) break;
       operand.push_back(a);
     }
-    if (op == CondOp::has_attribute) return number_token(t, 0);
+    if (op == CondOp::has_attribute) {
+      if (n == "__has_cpp_attribute" && operand.size() == 3 &&
+          operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
+          operand[2].tok.kind == Tk::identifier) {
+        const std::string_view ns = s_->spellings.name(operand[0].tok.payload);
+        const std::string_view attr = s_->spellings.name(operand[2].tok.payload);
+        if ((ns == "gnu" || ns == "__gnu__") && (attr == "may_alias" || attr == "__may_alias__"))
+          return number_token(t, 1);
+      }
+      return number_token(t, 0);
+    }
     // [cpp.cond]/? the header, as for #include: a string literal, `<...>`, or tokens that become
     // one after replacement.
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))
@@ -2011,8 +2022,11 @@ private:
     def->fp = fingerprint(*def);
     std::shared_ptr<const MacroDef> old = lookup(def->name);
     // Clang treats redefinitions in system headers as warnings and hides them there.
-    const bool clang_system = f.system && s_->config.compatibility == ast::Compatibility::clang;
-    if (old && !old->same_as(*def) && !clang_system) report(f, *name, lex::LexDiag::macro_redefined);
+    // WASI sysroot headers (e.g. wasi/version.h) also redefine __wasip1__ with an empty body.
+    const bool suppress_system_redef =
+        f.system && (s_->config.compatibility == ast::Compatibility::clang ||
+                     (s_->config.target && s_->config.target->is_wasm()));
+    if (old && !old->same_as(*def) && !suppress_system_redef) report(f, *name, lex::LexDiag::macro_redefined);
     macros_.insert_or_assign(def->name, std::move(def));
     touch(name->tok.payload);
   }

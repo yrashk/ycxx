@@ -195,6 +195,12 @@
             "clz",
             "bitcast",
             "compiler_memory_barrier",
+            "wasm_memory_size",
+            "wasm_memory_grow",
+            "wasm_memory_copy",
+            "wasm_memory_fill",
+            "wasm_fp_unary",
+            "wasm_fp_copysign",
             "frame_address",
             "return_address"
           ],
@@ -467,7 +473,8 @@
                   "pair",
                   "umulh",
                   "ptradd",
-                  "va_start"
+                  "va_start",
+                  "wasm_fp_copysign"
                 ]
               }
             }
@@ -1053,7 +1060,8 @@
             "properties": {
               "op": {
                 "enum": [
-                  "va_arg"
+                  "va_arg",
+                  "wasm_memory_grow"
                 ]
               }
             }
@@ -1084,6 +1092,70 @@
             "properties": {
               "op": {
                 "enum": [
+                  "wasm_memory_size"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "wasm_memory_copy",
+                  "wasm_memory_fill"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 4,
+                "maxItems": 4
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "wasm_fp_unary",
                   "frame_address",
                   "return_address"
                 ]
@@ -1614,6 +1686,12 @@
             "clz",
             "bitcast",
             "compiler_memory_barrier",
+            "wasm_memory_size",
+            "wasm_memory_grow",
+            "wasm_memory_copy",
+            "wasm_memory_fill",
+            "wasm_fp_unary",
+            "wasm_fp_copysign",
             "frame_address",
             "return_address"
           ],
