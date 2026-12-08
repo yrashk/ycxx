@@ -187,6 +187,7 @@ export enum class Op : std::uint16_t {
   // Memory: the result's or the stored value's type is the access width.
   load [[=state({S, V}, {V}).imms({alias}).accepts({volatile_})]],
   store [[=state({S, V, V}, {S}).imms({alias}).accepts({volatile_})]],
+  zero_region [[=state({S, V}, {S}).imms({i64, u32, alias})]],  // byte count, alignment, alias
   // Native atomics access naturally aligned i8, i16, i32 or i64 objects (the target says which widths).
   atomic_load [[=state({S, V}, {S, V}).imms({order}).accepts({volatile_})]],
   atomic_store [[=state({S, V, V}, {S}).imms({order}).accepts({volatile_})]],
@@ -599,6 +600,10 @@ std::expected<void, std::string> verify(const Function& f) {
           break;
         case Op::load: case Op::store:
           if (t(1) != Type::ptr) return at("the address must be a ptr");
+          break;
+        case Op::zero_region:
+          if (t(1) != Type::ptr || !std::has_single_bit(imms[1]) || imms[1] > 8)
+            return at("zero initialization takes a ptr and an alignment of 1, 2, 4, or 8 bytes");
           break;
         case Op::atomic_load:
           if (t(1) != Type::ptr || !atomic_word(f.type(res[1])))

@@ -398,6 +398,8 @@ public:
   virtual bool value_dependent_member(EntityId /*v*/) { return false; }
   // False when its initializer was in error, which was reported: what uses it says nothing more.
   virtual bool use_static_member(EntityId /*v*/, bool /*unevaluated*/ = false) { return true; }
+  // A definition visible at this use may complete the static member's array type ([dcl.array]).
+  virtual std::optional<QualType> completed_static_member_array(EntityId) { return std::nullopt; }
   // A static local declared ([stmt.dcl]/3), for constant evaluation's questions about it
   // (`global`): its type, its constant if constant-initialized, and whether it is usable in
   // constant expressions ([expr.const]).
@@ -665,6 +667,11 @@ struct Demand {
   std::optional<QualType> variable_type = std::nullopt;
   // A diagnostic span for a written call that required this definition.
   std::optional<engine::DiagnosticRange> call = std::nullopt;
+};
+
+struct WrittenTemplateArgument {
+  u32 begin;
+  u32 end;
 };
 
 class Sema {
@@ -1116,7 +1123,8 @@ public:
   std::optional<QualType> class_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at,
                                            std::optional<u32> written_end = std::nullopt, bool directly_named = true,
                                            bool* alias_constraint_failed = nullptr, bool replay_partial_alias = false,
-                                           bool record_spelling = true);
+                                           bool record_spelling = true,
+                                           std::span<const WrittenTemplateArgument> written = {});
 
   std::optional<QualType> substitute_alias(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
                                            const Bindings& bindings, u32 at, AliasSubstitution use,
@@ -1165,10 +1173,12 @@ public:
   // `v<args>` naming a variable template specialization ([temp.pre], [temp.inst]/7): an lvalue of
   // the specialization, of the template's type with the arguments substituted. Its entity is the
   // template and the canonical arguments (§B1.5), as a function template specialization's is.
-  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end);
+  Ex variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
+                          std::span<const WrittenTemplateArgument> written = {});
   Ex dependent_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 begin, u32 end,
-                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {}) {
-    auto full = template_arguments(tmpl, args, begin);
+                                    bool qualified = false, bool global = false, std::span<const NameId> qualifier = {},
+                                    std::span<const WrittenTemplateArgument> written = {}) {
+    auto full = template_arguments(tmpl, args, begin, end, written);
     if (!full) return {NodeId::none, begin, end};
     const auto converted = ins().intern_seq(std::span<const TemplateArg>(*full));
     const bool gcc = compatibility() == ast::Compatibility::gcc;
@@ -1180,16 +1190,27 @@ public:
   // The initializer is replayed with bound arguments. Check the written arguments here without
   // forming a specialization while an argument's integral expression still needs evaluation.
   Ex replayed_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
-                                   std::span<const Ex> deferred, u32 begin, u32 end) {
+                                   std::span<const Ex> deferred, u32 begin, u32 end,
+                                   std::span<const WrittenTemplateArgument> written = {}) {
     const NameId name = w_->entities.rec(tmpl.entity).name;
     const auto params = ins().seqs.elements(tmpl.template_params);
     Templates t = templates();
     if (!check_template_expansions(t, params, args, begin)) return {NodeId::none, begin, end};
     std::vector<std::optional<TemplateArg>> out(params.size());
-    const auto omitted = std::span(params).subspan(std::min(args.size(), params.size()));
-    if (!t.explicit_into(params, args, out, /*defer_values=*/true) ||
-        std::ranges::any_of(omitted, [](const auto& p) { return !p.pack && !p.has_default; })) {
-      diag(begin, Diag::template_args_mismatch, name);
+    const auto first_omitted = std::min(args.size(), params.size());
+    const auto omitted = std::span(params).subspan(first_omitted);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/true, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
+      return {NodeId::none, begin, end};
+    }
+    const auto missing = std::ranges::find_if(omitted, [](const auto& p) { return !p.pack && !p.has_default; });
+    if (missing != omitted.end()) {
+      failure = TemplateArgumentFailure{TemplateArgumentFailure::Reason::missing, 0,
+                                        first_omitted + std::size_t(missing - omitted.begin())};
+      report_template_argument_failure(name, tmpl.entity, params, args, begin, end, written, failure);
       return {NodeId::none, begin, end};
     }
     return dependent_node(deferred, begin, end, std::nullopt, ValueCategory::lvalue, expr_flag::type_dependent);
@@ -1201,25 +1222,35 @@ public:
 
   // The arguments of a template-id for `tmpl` ([temp.arg]): each of its parameter's kind, values
   // converted to the parameter's type, defaults for the rest; none, diagnosed, if they do not fit.
-  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args, u32 at) {
+  std::optional<std::vector<TemplateArg>> template_arguments(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
+                                                            u32 at, u32 end = 0,
+                                                            std::span<const WrittenTemplateArgument> written = {}) {
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
     NameId name = w_->entities.rec(tmpl.entity).name;
     bool type_template = tmpl.kind == ast::DeclKind::type_alias || tmpl.kind == ast::DeclKind::class_;
     Templates t = type_template ? templates_for_use(at) : templates();
     if (!check_template_expansions(t, params, args, at)) return std::nullopt;
     std::vector<std::optional<TemplateArg>> out(params.size());
-    if (!t.explicit_into(params, args, out)) {
-      diag(at, Diag::template_args_mismatch, name);
+    std::optional<TemplateArgumentFailure> failure;
+    const auto before = diag_count();
+    if (!t.explicit_into(params, args, out, /*defer_values=*/false, &failure)) {
+      if (!has_error_since(before))
+        report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
       return std::nullopt;
     }
     t.immediate_default_constant = [this, at](EntityId function, std::span<const TemplateArg> operands, QualType target) {
       return evaluate_immediate_template_default(function, operands, target, at);
     };
-    const auto before = diag_count();
-    auto full = t.complete(tmpl, params, out);
-    if (!full && !has_error_since(before)) diag(at, Diag::template_args_mismatch, name);
+    auto full = t.complete(tmpl, params, out, &failure);
+    if (!full && !has_error_since(before))
+      report_template_argument_failure(name, tmpl.entity, params, args, at, end, written, failure);
     return full;
   }
+
+  void report_template_argument_failure(NameId name, EntityId entity, std::span<const ast::TemplateParamSema> params,
+                                        std::span<const TemplateArg> args, u32 at, u32 end,
+                                        std::span<const WrittenTemplateArgument> written,
+                                        const std::optional<TemplateArgumentFailure>& failure);
 
   bool check_template_expansions(Templates& t, std::span<const ast::TemplateParamSema> params,
                                  std::span<const TemplateArg> args, u32 at) {
@@ -1377,13 +1408,14 @@ public:
   // ([temp.constr.atomic]/3). A member template's type-constraint is formed again in each
   // specialization of its class that is instantiated (#1653). What diagnosed something is not kept,
   // so each use says it again.
-  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at) {
+  std::optional<ConstId> concept_constraint(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 at,
+                                            u32 end = 0, std::span<const WrittenTemplateArgument> written = {}) {
     auto* memo = q_->concept_normal_forms();
     const auto key = memo ? std::pair(std::to_underlying(c.entity), ins().intern_seq(args).index) : std::pair(0u, 0u);
     if (memo)
       if (auto it = memo->find(key); it != memo->end()) return it->second;
     const std::size_t before = diag_count();
-    auto full = template_arguments(c, args, at);
+    auto full = template_arguments(c, args, at, end, written);
     if (!full) return std::nullopt;
     std::vector<ast::TemplateParamSema> params = ins().seqs.elements(c.template_params);
     auto normal = templates().substitute_constraint(c.constraints, Bindings::of(params.empty() ? 0 : params[0].depth, *full));
@@ -1420,17 +1452,18 @@ public:
   // `non_structural`: keep the value even when substitution cannot rebuild an argument (a
   // `decltype` type), as a variable template-id's is, for a declaration read again (#2653).
   Ex concept_id_expr(const ast::DeclSema& c, std::span<const TemplateArg> args, u32 begin, u32 end,
-                     bool preserve_value = false, bool non_structural = false) {
+                     bool preserve_value = false, bool non_structural = false,
+                     std::span<const WrittenTemplateArgument> written = {}) {
     QualType b = builtin(Builtin::bool_);
     if (std::ranges::any_of(args, [&](const TemplateArg& a) { return dependent(a); })) {
       if (!preserve_value || (!non_structural && !std::ranges::all_of(args, [&](const TemplateArg& a) {
             return templates().structural_operand(a);
           }))) return dependent_node({}, begin, end, b);
-      if (!template_arguments(c, args, begin)) return {NodeId::none, begin, end};
+      if (!template_arguments(c, args, begin, end, written)) return {NodeId::none, begin, end};
       auto value = ins().intern_value(ast::VDepConcept{c.entity, ins().intern_seq(args)});
       return literal(b, value, ValueCategory::prvalue, begin, end);
     }
-    auto nf = concept_constraint(c, args, begin);
+    auto nf = concept_constraint(c, args, begin, end, written);
     if (!nf) return {NodeId::none, begin, end};
     auto sat = q_->satisfied(*nf);
     if (!sat) return dependent_node({}, begin, end, b);
@@ -3156,6 +3189,34 @@ public:
   Ex list_init(QualType t, const Braced& b, Construction form = Construction::direct_list,
                bool extend_reference = false);
 
+  Ex list_conversion_extent(Ex result, u32 begin, u32 end) {
+    // An elided constructor may already wrap another conversion. Keep every enclosing list's
+    // displacement to that original constructor.
+    if (result.begin > begin && result.end < end) {
+      Ex inner = result;
+      while (auto group = as<ast::Paren>(inner)) inner.id = group->operand.id;
+      if (as<ast::CtorCall>(inner))
+        return node(ast::Paren{result.info, at(result, begin)}, begin, end, result.info);
+    }
+    if (auto ctor = as<ast::CtorCall>(result); ctor && result.begin > begin && result.end == end) {
+      // A constructor of the entire list also includes the written type name. Only change the
+      // diagnostic range on its existing demand, keeping its semantic point of instantiation.
+      if (!demands.empty() && w_->entities.rec(ctor->ctor).templ != EntityId::none) {
+        const engine::DiagnosticRange braces{diagnostic_location(result.begin), result.width()};
+        const auto demand = std::ranges::find_if(demands | std::views::reverse, [&](const auto& d) {
+          return d.spec == ctor->ctor && d.call == braces;
+        });
+        if (demand != demands.rend()) demand->call = engine::DiagnosticRange{diagnostic_location(begin), end - begin};
+      }
+      const auto arguments = b_->children(ctor->args);
+      std::vector<Child> rebased(arguments.begin(), arguments.end());
+      for (auto& argument : rebased) argument.at += result.begin - begin;
+      ctor->args = b_->list(rebased);
+      return node(*ctor, begin, end, result.info);
+    }
+    return {result.id, begin, end, result.info};
+  }
+
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
   // sub-aggregate takes as many clauses as it has elements.
@@ -3495,7 +3556,8 @@ public:
   }
   // `TT<args>` of template template parameter `p` ([temp.names]): bound, the specialization of its
   // argument; otherwise a dependent type.
-  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at);
+  std::optional<QualType> template_param_id(const ast::TemplateParamSema& p, std::span<const TemplateArg> args, u32 at,
+                                           u32 end = 0, std::span<const WrittenTemplateArgument> written = {});
   // The template template parameter `name` names here, if it does.
   const ast::TemplateParamSema* template_template_param(NameId name) {
     const ast::TemplateParamSema* p = template_param(name);
@@ -3947,12 +4009,13 @@ public:
 
   // A template-id naming a function template ([temp.names]): the overload set of `name`, with its
   // explicitly specified template arguments ([temp.arg.explicit]).
-  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end) {
+  Ex template_id(NameId name, std::vector<TemplateArg> args, u32 begin, u32 end,
+                 std::span<const WrittenTemplateArgument> written = {}) {
     if (auto v = variable_template(name)) {
       unqualified_variable_template_access(*v, name, begin);
-      return variable_template_id(*v, args, begin, end);
+      return variable_template_id(*v, args, begin, end, written);
     }
-    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end);
+    if (auto c = concept_named(name)) return concept_id_expr(*c, args, begin, end, false, false, written);
     Ex r = name_expr(name, begin, end);
     if (!r.ok()) return r;
     if (!types().is(r.type(), Builtin::overload_set) && !is_bound_member(r)) {
@@ -5554,9 +5617,13 @@ public:
       diag(begin, Diag::variable_template_without_arguments, w_->entities.rec(v).name);
       return {NodeId::none, begin, end};
     }
-    bool dep = types().is_dependent(types().class_type(c)) && q_->value_dependent_member(v);
-    if (!dep && !types().is_dependent(types().class_type(c)) && !q_->use_static_member(v, unevaluated != 0))
-      return {NodeId::none, begin, end};
+    const bool dependent_class = types().is_dependent(types().class_type(c));
+    const bool incomplete_array = types().is_array(t) && types().rec(t).bound_value == ConstId::none;
+    const bool dep = dependent_class && (incomplete_array || q_->value_dependent_member(v));
+    if (!dependent_class) {
+      if (incomplete_array) t = q_->completed_static_member_array(v).value_or(t);
+      if (!q_->use_static_member(v, unevaluated != 0)) return {NodeId::none, begin, end};
+    }
     ExprInfo info{t, ValueCategory::lvalue, dep ? expr_flag::dependent : u8(0)};
     return node(ast::DeclRef{info, v}, begin, end, info);
   }
@@ -6685,7 +6752,7 @@ public:
                          bool rhs_before_address = false);
   Ex openmp_flush(ir::MemOrder order, u32 begin, u32 end);
   Ex openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin);
-  Ex openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin);
+  Ex openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin);
   Ex openmp_atomic_compare(Ex body, ir::MemOrder order, std::optional<ir::MemOrder> failure_order, u32 begin);
 
   // Builtins with ordinary expression arguments (docs/EXTENSIONS.md).
@@ -6717,7 +6784,7 @@ public:
   // [lex.icon]: the first type in the literal's list that can represent its value.
   Ex integer_literal(const lex::Literal& lit, u32 begin, u32 end);
 
-  enum class LiteralOperatorForm { invalid, integer, raw, other };
+  enum class LiteralOperatorForm { invalid, integer, floating, raw, other };
 
   // [over.literal]: check the adjusted parameter types, including types named by aliases.
   LiteralOperatorForm literal_operator_form(QualType t) {
@@ -6733,7 +6800,8 @@ public:
     };
     if (f.params.size() == 1) {
       if (types().is(first, unsigned_long_long)) return integer;
-      if (types().is(first, long_double) || character(first)) return other;
+      if (types().is(first, long_double)) return floating;
+      if (character(first)) return other;
     }
     if (!types().is_pointer(first)) return invalid;
     QualType elem = types().pointee(first);
@@ -6746,8 +6814,8 @@ public:
     return head.size() == 1 && head[0].kind == ast::TemplateArgKind::value && head[0].pack && types().is(head[0].type, Builtin::char_);
   }
 
-  // [lex.ext]: ordinary lookup selects the integer call form before the value is checked as nULL.
-  Ex integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
+  // [lex.ext]: ordinary lookup selects the numeric call form before evaluating its argument.
+  Ex numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end);
   Ex string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end);
 
   // [lex.fcon]: choose the target's representation of `double`, `float` or `long double`.
@@ -7458,6 +7526,9 @@ public:
   // [expr.reinterpret.cast]: the object and function pointer, pointer/integer, identity and
   // glvalue conversions. Every one stays out of constant evaluation ([expr.const]).
   Ex reinterpret_cast_to(Ex e, QualType to, u32 at_);
+
+  // [expr.cast]: cast notation also supports selected object pointer reinterpretations.
+  Ex c_style_cast_to(Ex e, QualType to, u32 at_);
 
   std::vector<ast::DeclSema> written_allocation_declarations(NameId name) {
     auto written = q_->namespace_members(EntityId::none, name);

@@ -497,6 +497,20 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   return invalid(from);
 }
 
+auto Sema::c_style_cast_to(Ex e, QualType to, u32 at_) -> Ex {
+  if (e.ok() && !dependent(e) && !types().is_dependent(to) &&
+      types().is_pointer(e.type()) && types().is_pointer(to)) {
+    const auto from = types().pointee(e.type());
+    const auto target = types().pointee(to);
+    if (types().is_array(from) != types().is_array(target) && types().is_object(from) &&
+        types().is_object(target) && !casts_away_constness(e.type(), to)) {
+      // [expr.cast] permits reinterpretation when these object pointer shapes differ.
+      return reinterpret_cast_to(e, to, at_);
+    }
+  }
+  return static_cast_to(e, to, at_);
+}
+
 auto Sema::new_class_initializer(QualType t, const std::optional<std::vector<Ex>>& args, const Braced* braces, u32 begin, u32 end) -> Ex {
   Ex fail{NodeId::none, begin, end};
   if (braces) {

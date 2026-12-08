@@ -182,6 +182,7 @@
             "int2ptr",
             "load",
             "store",
+            "zero_region",
             "atomic_load",
             "atomic_store",
             "atomic_rmw",
@@ -699,6 +700,55 @@
                     "minItems": 1,
                     "maxItems": 1,
                     "prefixItems": [
+                      {
+                        "$ref": "#/$defs/aliasType"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "zero_region"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
                       {
                         "$ref": "#/$defs/aliasType"
                       }
@@ -1551,6 +1601,7 @@
             "int2ptr",
             "load",
             "store",
+            "zero_region",
             "atomic_load",
             "atomic_store",
             "atomic_rmw",

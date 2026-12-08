@@ -500,7 +500,8 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
   while (kind(j) == Tk::kw___extension__) ++j;
   at(k).gnu_extension_tokens = j - i_;
-  if (kind(j) == Tk::semi) {
+  if (kind(j) == Tk::semi || (kind(j) == Tk::omp_directive &&
+      r_.openmp_directives[r_.tokens[j].payload].name() == "requires")) {
     at(k).kind = ItemKind::empty;
     at(k).end = i_ = j + 1;
     return k;
@@ -1521,9 +1522,10 @@ void hash_token(Hasher& h, const pp::Region& r, Tok t) {
     h.uint(static_cast<std::uint64_t>(s.size()));
     h.bytes(s);
   } else if (t.kind == Tk::omp_directive) {
-    const auto& line = r.openmp_directives[t.payload];
-    h.uint(line.size());
-    for (const pp::OpenMpToken& token : line)
+    const auto& directive = r.openmp_directives[t.payload];
+    h.uint(std::to_underlying(directive.atomic_default)).uint(std::to_underlying(directive.requirement_issue));
+    h.uint(directive.tokens.size());
+    for (const pp::OpenMpToken& token : directive.tokens)
       h.uint(std::to_underlying(token.kind)).uint(token.spelling.size()).bytes(token.spelling);
   }
 }

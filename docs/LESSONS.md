@@ -7,6 +7,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **A rewrite must own the temporary file it cleans up.** A predictable sibling name can
+  already point to someone else's file. Stage the replacement in a private directory beside
+  the destination and carry the failing stage separately from its path spelling. Test missing
+  parents, existing directories, and a pre-existing symlink at the old name. Learned on #3166.
+
 - **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
   12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
   by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
@@ -205,6 +210,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   encodings, code units and suffix of adjacent string tokens. Pass the array with its added
   terminator and take the length from the decoded units before that terminator is appended
   ([lex.ext], #2202).
+
+- **Use the numeric prefix scan for raw literal calls.** The operator receives the original
+  spelling up to the suffix, including digit separators and exponent signs. Use the same
+  prefix boundary that classifies the token ([lex.ext], #3227).
 
 - **Supply the declarations a draft example assumes.** The literal concatenation example
   omitted its suffix operators, so both oracles diagnosed the valid control too. A fingerprinted
@@ -1074,10 +1083,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: stop the active build before changing module edges, let CMake regenerate, and use an
     implementation partition for a helper imported only by the primary module.
   - Learned on #1255.
-- **Include `<unistd.h>` for `mkdtemp` in host tests.** The new publication test found
+- **Include `<unistd.h>` for `mkdtemp` in host code and tests.** The new publication test found
   the declaration through `<stdlib.h>` on Linux, and the macOS build required
-  `<unistd.h>`. The existing build-action test includes both.
-  - Learned on #1329.
+  `<unistd.h>`. The standalone rewrite's in-place staging needs both headers too.
+  - Learned on #1329 and #3166.
 - **A watcher test that passes at once may not test the race.** The FSEvents test of "an edit
   between the read and the new stream" passed with the replay removed: a stream created "since
   now" still saw an event `fseventsd` had not journaled yet.
@@ -2287,7 +2296,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Count the written arguments after the object, and say when deduction failed on the object itself.
   Use a second viable overload to check that trial failures stay silent. Learned on #2982.
 
+- **Keep a source range for every matching AST occurrence.** Two identical calls can share
+  one interned node. Walk with `ast::Red` and keep its item-relative range with each match.
+  Exercise the same call twice in one body to check that both locations survive.
+
+- **Fetch build configuration through the request input.** Engine query keys are structural
+  and at most 32 bytes. Key source checks by request ID and unit index, then fetch `BuildIn`
+  for the rule vector. Move a finding by editing one source and check that other units reuse
+  their findings. Learned on #3409.
+
+- **Keep catalog parsing in its own module implementation.** The planner needs only the
+  catalog's public value types and parser declaration. Importing the compiler pipeline into
+  the planner triggered a GCC 16.2 module crash while instantiating its file reader.
+  Learned on #3409.
+
+- **An out-of-class definition can supply a static member array's bound.** Class lookup finds
+  the in-class declaration, whose array type still has an unknown bound. Read the definition at
+  the point where the member is used. For a class template, reuse its static member
+  instantiation. Test `sizeof` on each side of the definition and test an element address taken
+  before it. Learned on #1773.
+
 ## Evidence and tests
+
+- **A linear function parameter has no local acquisition expression.** Keep the exit as the
+  primary span and locate the incoming owner on the function definition's signature. Test the
+  same related range in cached diagnostics, the editor, and the selected trace event. Learned
+  on #3169.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -3361,6 +3395,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   copy. For a changed list, pair the rule invocation with the exact generated entry.
   - Learned on #3181.
 
+- **Wait for the watched file before making a watch test's first edit.** The trace window can
+  show its watch title before the first request has installed its file list. Wait for the
+  successful request to list the relevant path, then edit it to test the next request. Page
+  the detail pane when toolchain search paths push the watched file past the first screen.
+  - Learned on #2914.
+
 - **The hosted C++ mode does not establish that libc is linked (#2494).** Select the standalone
   Policies stderr reporter explicitly so bare links keep working. Test the same installed package
   with both interface targets and a failure originating in a separate translation unit. Call
@@ -3372,6 +3412,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Startup warnings belong to the caller's output route (#2512).** Return a diagnostic from
   configuration parsing so a cold compile can include it in its JSON result. A resident process
   reports its startup settings in its own log.
+- **Required daemon failures belong to the interactive build.** Publish a failed connection
+  event with the same report that the client prints after restoring the terminal. Escape the
+  runtime path and verify that an optional daemon failure can still retry locally.
+  - Learned on #3155.
+
 - **Resolve the output mode before reporting launcher settings (#2526).** Carry option and
   environment diagnostics through mode selection so an invocation can report the effective setting
   and keep every stderr record parseable in JSON mode.
@@ -3891,6 +3936,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     diagnostic colors. Exercise error navigation against the actual terminal frame.
   - Learned on #2742.
 
+- **Drain diagnostic output before closing the last terminal descriptor.** A short-lived macOS
+  project command returned the expected exit status with empty captured terminal output.
+  - Do: keep the parent pseudo-terminal slave open while collecting stderr. Drain the master
+    after the child exits, and capture stdout independently so a full pipe cannot block the child.
+  - Learned on #3295.
+
 - **CI can run the test driver from a shallow checkout.** The inventory scanner's regression
   originally needed a historical commit that the ARM job's two-commit checkout lacked.
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
@@ -4186,6 +4237,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   because native ordering can otherwise let the publication test pass.
   - Learned on #2828.
 
+- **Validate the placement of OpenMP standalone directives independently of their clauses.**
+  A successful named flush lookup can expose an invalid immediate substatement that earlier
+  diagnostics hid. Check selections, iterations and labels, and keep braced controls and the
+  unchanged ARB negative example in the oracle lane.
+  - Learned on #2866.
+
 - **A taskwait joins direct children and a team barrier drains every bound task.**
   A completed task can still have descendants. Keep its ancestry available to the tied
   scheduler until those descendants complete, and retain the parent's task controls
@@ -4223,3 +4280,194 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   in both lookup directions. Include a one-worker taskgroup whose member waits for an
   earlier sibling generated before the group.
   - Learned on #2842.
+
+- **Pin the configured OpenMP version when probing legacy reductions.** The C++ subtraction
+  reduction had a zero identity and an addition combiner in OpenMP 5.2. Compiler defaults can
+  keep that deprecated identifier after the selected OpenMP version removes it. Check both
+  clause acceptance and the sign of the combined private values.
+  - Learned on #2879.
+
+- **An unmarked first OpenMP section belongs to the distribution.** Count it in the same
+  lexical order as each marked sequence. Exercise fewer workers than sequences to catch
+  a skipped sequence or a sequence that accidentally runs on every worker. Check barrier
+  visibility and `nowait` progress independently of the implementation's choice of worker.
+  - Learned on #2880.
+
+- **Count OpenMP taskloop tasks independently of worker identities.** Several logical tasks
+  can execute on the same worker. Use a firstprivate counter reset by each task, and verify
+  descendants immediately after the implicit taskgroup before a surrounding team join can
+  complete them.
+  - Learned on #2883.
+
+- **A C-style cast can select object pointer reinterpretation.** For array pointers,
+  round-trip through an equally aligned non-array object pointer before accessing the
+  array. Check named `static_cast` separately so the cast-notation fallback stays
+  confined to that syntax.
+  - Learned on #2888.
+
+- **Collapse only the associated loop dimensions.** A third loop can carry a serial
+  recurrence even when the surrounding rectangle is workshared. Check both the flattened
+  visits and the sequential induction values when either dimension has no iterations.
+  - Learned on #2886.
+
+- **One implicit task can execute several OpenMP sections.** Check the values it sees
+  across its assigned sequences, then check the enclosing variable after the construct.
+  A nested task can be the only statement using a firstprivate item, so include its
+  implicit captures when finding copies to initialize.
+  - Learned on #2901.
+
+- **Serialized parallel regions can differ in task inquiry behavior.** Probe from an
+  explicit task on the initial thread, in an inactive team, and in an active team. A
+  runtime compatibility inquiry must leave task ownership and lifetime unchanged.
+  - Learned on #2902.
+
+- **The last task to finish need not own the last taskloop iteration.** Carry the
+  logical end in the worker capture and compare it with the chunk end. Read the
+  copied value inside the encountering task immediately after the taskloop.
+  - Learned on #2906.
+
+- **Check specified stdout in the upstream OpenMP runner.** An executable can
+  exit successfully after printing a stale task value. Pin the expectation to
+  the reviewed source digest and repeat the original program at different team
+  sizes. [#3318](https://github.com/yrashk/ycxx/issues/3318)
+
+- **An OpenMP requirement can change an unchanged function body.** Include the
+  effective atomic default in the pragma's semantic fingerprint. Change only the
+  defining header in a resident run and check the resulting IR even when relaxed
+  and acquire or release lower to the same processor instructions.
+  - Learned on #2908.
+
+- **A combined loop must apply its order clause while parsing the associated body.**
+  Test the same nested atomic and runtime inquiry on standalone and combined
+  worksharing in every compatibility mode.
+  - Learned on #2910.
+
+- **Deferrable OpenMP tasks may still execute on one worker.** Check that a false
+  taskloop `if` runs chunks on the encounterer and that a true condition visits every
+  iteration. A published scheduler-sensitive witness can pass or fail on the same
+  reference runtime without an implementation change.
+  - Learned on #2912.
+
+- **Keep Pages rendering when an optional artifact download fails.** The
+  checked-in coverage inventory can render while a demo recording or playground
+  image is unavailable. Test a failed transfer followed by a successful one and
+  verify that the partial archive is removed. [#3340](https://github.com/yrashk/ycxx/issues/3340)
+
+- **Task reduction copies can be reused across generated tasks.** Check the final
+  result and when the encounterer can see it. Check the identity in a fresh reduction
+  with one generated task and a zero original so the witness also covers runtimes
+  that use the original in a serialized context.
+  - Learned on #2915.
+
+- **Check an upstream compiler's evidence for OpenMP declarations.** A compiler
+  can ignore an unknown pragma and still produce an object or run a program.
+  Record the diagnostic or compare the expected output alongside the exit status.
+  [#3345](https://github.com/yrashk/ycxx/issues/3345)
+
+- **An OpenMP oracle run takes its worker cap as an argument.** The clean
+  runtime environment drops inherited OpenMP settings. Pass
+  `--openmp-thread-limit N` and check the recorded cap when comparing unchanged
+  cases across cold and resident runs. [#3349](https://github.com/yrashk/ycxx/issues/3349)
+
+- **A predeclared taskloop index becomes private in its associated body.** Expose
+  that binding while parsing the body so an inner task captures the iteration value.
+  For `lastprivate` distinguish the last visited index from the sequential post-loop
+  index and verify the behavior of an empty loop.
+  - Learned on #2917.
+
+- **Taskloop granularity tests must distinguish equal and reversed empty bounds.**
+  Clang 23.1.7 executes the tested strict-grainsize taskloop with equal bounds and
+  aborts when the ascending loop starts above its upper bound. Verify both empty
+  shapes independently of the nonempty chunk partition.
+  - Learned on #2918.
+
+- **Runtime completion tests alone cannot prove that a taskloop omitted its implicit
+  taskgroup.** A runtime may execute every generated task before the encounterer
+  proceeds. Inspect the task submission and group references in emitted objects
+  and check that editing the clause invalidates resident compilation.
+  - Learned on #2919.
+
+- **Combined diagnostics must fit their fixed storage.** When composing OpenMP
+  clause lists on a rebased release branch, keep the combined taskloop message
+  within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
+  Learned on #2917.
+
+- **Task reduction participation matches storage in an enclosing region.** A
+  participating task may be generated in a helper through a reference, and a
+  descendant may name an ancestor's reduction copy. Resolve the target when
+  the task is generated and retain the group through descendant completion.
+  - Learned on #2920.
+
+- **File-scope task reduction items have both original and private addresses.**
+  Resolve direct access in the participating body to its private address. A
+  separate helper naming the object uses its namespace-scope address and the
+  runtime finds the enclosing reduction. Test the lifetime of helper-generated
+  children at the implicit taskgroup.
+  - Learned on #2922.
+
+- **Transparent task order depends on the parent relationship.** Check an
+  exporting parent's predecessor relationship before treating an assertion
+  about its child's order as an oracle. Preserve both observed exit statuses
+  of the pinned V&V cases and keep crashes and timeouts visible.
+  - Learned on #3379.
+
+- **Large automatic zero fills need bounded lowering.** Keep the zero fill as
+  a stateful region operation through instruction selection so frame storage
+  scales with the actual arrays. Check uneven byte tails and replay the original
+  V&V case with both arrays at their full size.
+  - Learned on #2925.
+
+- **Test compound masked filters independently of plain masked.** Clang 23.1.7
+  used rank zero for the tested literal filters on masked taskloop combinations.
+  Plain masked and parallel masked selected the requested rank. Keep the
+  compatibility rule scoped to the compound taskloop and test completion
+  after the implicit taskgroup. [#2927](https://github.com/yrashk/ycxx/issues/2927)
+
+- **Check the object-compilation verdict for prohibited SIMD nesting.** GCC 16.2
+  accepts a nested task under `taskloop simd` with `-fsyntax-only` and diagnoses
+  it when compiling an object. Keep that diagnostic in the native checks and use
+  the unchanged executable witnesses for shared updates and reductions.
+  - Learned on #2930.
+
+- **Observe the original SIMD index through an alias.** A predeclared
+  induction variable uses private storage during iteration. Check the
+  alias within the loop and the published value afterward. Include an
+  empty range because Clang 23.1.7 preserves the incoming index there.
+  - Learned on #2931.
+
+- **Compare the owner of SIMD index copy-out across worker counts.** Track
+  which thread reaches the final logical iteration of a collapsed worksharing
+  loop. Check each thread's original indices afterward. Empty combined loops
+  need a separate probe because pinned GCC produced an unstable value there.
+  - Learned on #2933.
+
+- **Separate explicit SIMD index privacy from its default treatment.** GCC
+  keeps the original index when `private` names it explicitly. Pinned Clang
+  still publishes the final index for a nonempty loop. Test both modes and
+  the empty range alongside ordinary implicit index copy-out.
+  - Learned on #2936.
+
+- **Copy taskloop grainsize under the guard that unwraps its body.** GCC's
+  optimized build warns when submission reads the body through an optional
+  guarded by a separate control node. Save the scalar while the body is present
+  and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
+
+- **Exercise mutex task readiness alongside exclusion.** Give a ready sibling
+  an unrelated locator while two tasks contend for another address. Check
+  the input and output dependence edges and the undeferred task path as well
+  as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)
+
+- **Preserve reference differences when a test assumes a league size.** The
+  pinned Clang reduces the tested league under low outer worker limits. Record
+  the resulting V&V verdict by compatibility mode and keep separate checks
+  for valid team counts and limits. [#2943](https://github.com/yrashk/ycxx/issues/2943)
+
+- **Check tiled loop order as well as visits.** A stacked transform can visit
+  every element and still group tiles in the wrong order. Exercise a partial
+  outer grid, unequal tile sizes, and positive strides. [#2956](https://github.com/yrashk/ycxx/issues/2956)
+
+- **Keep new transform oracles scoped by compiler mode.** Register the
+  common rectangular flatten examples and check the additional apply forms
+  against pinned GCC. Exercise ordered visits and the unroll tail in the
+  native fixtures. Preserve the initialized unroll request when composing
+  `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)

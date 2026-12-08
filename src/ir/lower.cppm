@@ -1231,8 +1231,8 @@ class Lowering {
   // ([except.throw]/2), ending at catch (...) or else, when the way does other work (a pad's
   // destructor or catch.end, a noexcept frame's terminate pad), with a cleanup, so that the
   // personality lands for it even when no handler matches. The result is `unwind_br`'s action.
-  // The selector slot holds one landing's selector, so the way to the last dispatch cannot land
-  // again: no call on it may unwind (Fable design check, invariant I1).
+  // The selector slot holds one landing's selector. A call that throws during cleanup can
+  // replace the selector only if that second landing terminates before dispatch can resume.
   std::expected<std::uint32_t, LowerError> handler_chain(BlockId target) {
     if (auto known = chain_of_.find(raw(target)); known != chain_of_.end()) return known->second;
     std::vector<std::int32_t> chain;
@@ -1261,8 +1261,12 @@ class Lowering {
           way.push_back(f_.succs_of(end)[1].target);
           break;
         }
-        if ((nd.op == Op::invoke || nd.op == Op::invoke_ind || nd.op == Op::throw_ || nd.op == Op::rethrow) && nd.nsucc)
-          return fail("an unwinding call between a landing pad and its try block's dispatch");
+        if ((nd.op == Op::invoke || nd.op == Op::invoke_ind || nd.op == Op::throw_ || nd.op == Op::rethrow) && nd.nsucc) {
+          const auto succs = f_.succs_of(n);
+          if ((nd.op != Op::invoke && nd.op != Op::invoke_ind) || !terminates_on_landing(succs[1].target))
+            return fail("an unwinding call between a landing pad and its try block's dispatch");
+          way.push_back(succs[0].target);
+        }
         if (nd.op == Op::br || nd.op == Op::cond_br) {
           const auto succs = f_.succs_of(n);
           for (std::size_t i = succs.size(); i-- > 0;) way.push_back(succs[i].target);
@@ -1280,6 +1284,19 @@ class Lowering {
     }
     chain_of_.emplace(raw(target), action);
     return action;
+  }
+  // A match-all edge to std::terminate never resumes the original cleanup or its handler.
+  bool terminates_on_landing(BlockId target) const {
+    if (!config_.catch_all || config_.catch_all->terminate == EntityId::none) return false;
+    const auto nodes = f_.nodes_of(target);
+    if (nodes.size() != 4) return false;
+    auto it = nodes.begin();
+    const Node& match = f_.node(*it++);
+    if (match.op != Op::eh__match || !(match.flags & bit(Flag::catch_all))) return false;
+    if (f_.node(*it++).op != Op::catch__begin) return false;
+    const NodeId call = *it++;
+    return f_.node(call).op == Op::call && f_.imms_of(call)[0] == std::to_underlying(config_.catch_all->terminate) &&
+           f_.node(*it).op == Op::unreachable;
   }
   // The type filter of an `eh.match`: its `type_info`, or catch (...)'s null entry, as the
   // 1-based index of its entry in the function's type table (Itanium C++ ABI §2.5.3).
@@ -1906,9 +1923,9 @@ class Lowering {
       case Op::catch__object:
       case Op::catch__begin:
       case Op::catch__end: {
-        // A try block's handler in a function with landing pads (#2184) enters and ends its catch
-        // wherever irgen put them; a hosted handler only in its handler block.
-        const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
+        // Landing pads support written handlers and the synthetic catch before std::terminate.
+        // A hosted invoke still enters and ends its catch in its fixed handler block.
+        const bool handler_ops = config_.unwind_cleanups && config_.catch_all;
         if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
         const bool object = nd.op == Op::catch__object;
@@ -2280,6 +2297,10 @@ class Lowering {
   // Stores zero over the object at `p` (the erroneous value is zero on every target, and `zero`
   // initialization is zero), in the widest chunks its alignment allows.
   ValueId zero(ValueId s, ValueId p, const TypeLayout& l, std::uint64_t alias) {
+    // Large objects use a bounded zero-fill operation. Expanding every word creates
+    // enough temporary values to exhaust frame space before storing into the object itself.
+    if (l.size > 64)
+      return emit1(Op2::zero_region, T::state, {s, p}, {l.size, std::min<std::uint64_t>(8, l.align), alias});
     std::uint64_t off = 0;
     while (off < l.size) {
       std::uint64_t w = 8;

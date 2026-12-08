@@ -996,6 +996,10 @@ std::expected<void, std::string> Emitter::node(NodeId n) {
       read(ops[2]);
       e_.store(rcx, 0, rax, l2::bytes(body_.type(ops[2])));
       return {};
+    case Op::zero_region:
+      read(ops[1], rdi);
+      e_.zero_region(imms[0]);
+      return {};
     case Op::atomic_load:
       // Aligned 1-, 2-, 4- and 8-byte loads are indivisible. TSO provides acquire ordering, and
       // the locked sequentially consistent stores prevent reordering across those stores.

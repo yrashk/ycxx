@@ -538,17 +538,30 @@ struct For {
 };
 
 enum class OpenMpLastprivateIndex : u8 { none, nonempty, including_empty };
+enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty };
+
+struct OpenMpLoopBounds {
+  Child initial;
+  Child bound;
+  u32 step = 1;
+};
+
+struct OpenMpCollapsedLoop {
+  Child outer;
+  Child inner;
+};
 
 // The checked loop bounds, private local indices, and optional static chunk.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
-  Child initial;
-  Child bound;
+  Child bounds;
   u32 induction;
   u32 reduction;
   u32 chunk;  // Zero selects the contiguous static partition.
+  std::int32_t reduction_identity;
   bool inclusive;
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+  OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
   bool has_reduction() const { return reduction != no_reduction; }
 };
@@ -566,8 +579,8 @@ struct OpenMpWorkshare {
   Child loop;
   Child body;
   SeqId<u32> private_locals;
-  EntityId rank;
-  EntityId threads;
+  EntityId rank;     // Absent for thread binding, which uses rank zero.
+  EntityId threads;  // Absent for thread binding, which uses one participant.
   EntityId completion = EntityId::none;
 };
 
@@ -578,9 +591,68 @@ struct OpenMpUnroll {
   u32 full_count;
 };
 
+struct OpenMpLoopSizes {
+  u32 rows;
+  u32 columns;
+  constexpr bool operator==(const OpenMpLoopSizes&) const = default;
+};
+
+struct OpenMpTile {
+  Child loops;
+  Child body;
+  SeqId<OpenMpLoopSizes> sizes;
+};
+
+struct OpenMpStripe {
+  Child loops;
+  Child body;
+  OpenMpLoopSizes sizes;
+};
+
+struct OpenMpFlatten {
+  Child loops;
+  Child body;
+  u16 unroll_factor;
+};
+
+struct OpenMpFuseLoop {
+  Child control;
+  Child body;
+};
+
+struct OpenMpFuse {
+  ChildList before;
+  ChildList loops;
+  ChildList after;
+};
+
+struct OpenMpSimd {
+  static constexpr u32 no_induction = ~0u;
+  Child loop;
+  Child condition;
+  Child data;
+  u32 induction;
+  OpenMpLastprivateIndex index;
+};
+
+struct OpenMpSimdData {
+  SeqId<u32> private_locals;
+  SeqId<u32> lastprivate_locals;
+  u32 reduction;
+};
+
 struct OpenMpSingle {
   Child body;
   EntityId rank;
+  EntityId barrier = EntityId::none;
+};
+
+struct OpenMpSections {
+  ChildList sequences;
+  SeqId<u32> private_locals;
+  SeqId<u32> firstprivate_locals;
+  EntityId rank;
+  EntityId threads;
   EntityId barrier = EntityId::none;
 };
 
@@ -607,13 +679,31 @@ struct OpenMpParallel {
   u32 threads;  // Zero uses the runtime's default request.
 };
 
+struct OpenMpParallelConditionBody {
+  Child body;
+  Child condition;
+  EntityId runtime;
+};
+
+struct OpenMpTeams {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  EntityId worker;
+  EntityId runtime;
+  u32 teams;
+  u32 thread_limit;
+};
+
 struct OpenMpBarrier {
   EntityId runtime;
 };
 
+enum class OpenMpDependenceKind : u8 { read, write, mutex };
+
 struct OpenMpDependence {
   u32 local;
-  bool writes;
+  OpenMpDependenceKind kind;
   constexpr bool operator==(const OpenMpDependence&) const = default;
 };
 
@@ -625,6 +715,18 @@ struct OpenMpTask {
   SeqId<OpenMpDependence> dependences;
   EntityId worker;
   EntityId submit;
+};
+
+struct OpenMpTaskReductionItem {
+  u32 local = OpenMpLoop::no_reduction;
+  EntityId global = EntityId::none;
+};
+
+struct OpenMpTaskReductionBody {
+  Child body;
+  OpenMpTaskReductionItem item;
+  EntityId find;
+  EntityId bind;
 };
 
 struct OpenMpTaskFinalBody {
@@ -642,10 +744,27 @@ struct OpenMpTaskyield {
   EntityId runtime;
 };
 
+struct OpenMpTaskloopControl {
+  Child loop;
+  Child immediate;
+  Child final;
+  EntityId threads;
+  u32 requested_tasks;
+};
+
+struct OpenMpTaskloopBody {
+  Child control;
+  Child body;
+  SeqId<u32> lastprivate_locals;
+  u32 grainsize;
+  OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
+};
+
 struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
+  OpenMpTaskReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -950,9 +1069,12 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,
-                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskwait, OpenMpTaskgroup,
+                          OpenMpWorker, OpenMpParallel, OpenMpLoop, OpenMpBarrier, OpenMpTask, OpenMpTaskReductionBody, OpenMpTaskwait, OpenMpTaskgroup,
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
-                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield>;
+                          OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
+                          OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

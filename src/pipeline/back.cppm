@@ -1815,6 +1815,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
   const FunctionDef& d = src.def;
   irgen::FunctionInput input{d.entity, d.decl, d.body, d.item, d.body_offset};
   input.exceptions_enabled = !config || config->exceptions_enabled;
+  if (config) input.compatibility = config->compatibility;
   input.this_type = d.this_type;
   input.openmp_runtime = d.openmp_runtime;
   input.openmp_parallel_runtime = d.openmp_parallel_runtime;
@@ -2176,6 +2177,10 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
   // the original L1: its body can call immediate functions that have no native definition.
   // FunctionIr carries the flag so that Lower reads no FunctionSourceQ off Linux.
   if (f.body && !f.body->nodes.empty() && f.plain_immediate_template) config.unreachable_body = ir::NodeId(0);
+  // A cleanup can contain a synthetic terminate handler without a written try block.
+  const bool uses_native_handlers = f.body && std::ranges::any_of(f.body->nodes, [](const ir::Node& node) {
+    return node.op == ir::Op::catch__begin;
+  });
   if (target_is_linux) {
     const ast::Interners& in = *universe().in;
     const FunctionSource& src = co_await cx.fetch<FunctionSourceQ>(k);
@@ -2247,7 +2252,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     config.sysv_amd64 = true;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = tu.cleanup_resume;
     // irgen emits these only for local cleanups and handlers when the function's input allowed
     // them; a throw or rethrow straight into a handler has no invoke or resume (#2442).
@@ -2268,7 +2274,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     const TranslationUnit& tu = co_await cx.fetch<TuUnit>(k.tu);
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
     if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
@@ -2288,7 +2295,8 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
     if (def.unwind == UnwindEligibility::hosted_cleanup) config.cleanup_resume = src.cleanup_resume;
     if (def.unwind == UnwindEligibility::cleanup_free_with_throw && tu.throw_runtime)
       config.throw_runtime = &*tu.throw_runtime;
-    if (def.unwind == UnwindEligibility::hosted_catch || def.catches) config.catch_all = tu.catch_runtime;
+    if (def.unwind == UnwindEligibility::hosted_catch || def.catches || uses_native_handlers)
+      config.catch_all = tu.catch_runtime;
     if (def.unwind_cleanups && std::ranges::any_of(f.body->nodes, unwinds_to_pad)) {
       config.unwind_cleanups = true;
       config.cleanup_resume = tu.cleanup_resume;
