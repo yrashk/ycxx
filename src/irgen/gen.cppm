@@ -142,6 +142,7 @@ struct FunctionInput {
     ast::EntityId complete = ast::EntityId::none;
     ast::EntityId base_object = ast::EntityId::none;
     std::uint32_t vtt_index = 0;
+    bool omit_user_parameters = false;  // [class.inhctor.init], Itanium C++ ABI §3.3.2
   };
   std::span<const BaseEntry> base_entries{};
   ast::EntityId vtt_table = ast::EntityId::none;
@@ -1973,10 +1974,15 @@ class Gen {
     if (c.zero_first) zero_fill({object, info(e).type});
     std::vector<ValueId> args{object, vtt_entry(entry.vtt_index)};
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args)) {
-      At x = child(e, arg);
-      if (argument_object(x)) byval |= 1u << args.size();
-      args.push_back(argument(x));
+    if (!entry.omit_user_parameters) {
+      for (ast::Child arg : ast_.children(c.args)) {
+        At x = child(e, arg);
+        if (argument_object(x)) byval |= 1u << args.size();
+        args.push_back(argument(x));
+      }
+    } else if (fn_.compatibility == ast::Compatibility::clang) {
+      // Clang evaluates the written arguments even when the inherited constructor is omitted.
+      for (ast::Child arg : ast_.children(c.args)) (void)argument(child(e, arg));
     }
     call_fn(entry.base_object, facts_.int_type(), args, ImplicitObject::constructor_or_destructor, true, byval, 0,
             ir::bit(ir::Flag::not_constexpr));

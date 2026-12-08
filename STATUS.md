@@ -7719,13 +7719,17 @@ for calls and for selection against a static function-pointer target.
   the same parameter types ([over.match.best.general]/2.7). Access is the base constructor's,
   checked at the use (/19). For the chosen candidate, `Program::inheriting_constructor` declares the
   derived class's constructor on first use (`SpecialMember::inheriting_constructor`). Its body
-  (`implicit_default_constructor` with the base) calls that same base constructor
-  (`Sema::inherited_target_`) with the forwarded parameters, and initializes the rest as the
-  implicit default constructor would ([class.inhctor.init]). The body is analysed at the use, and
+  forwards the parameters to the selected base constructor and initializes the rest as the
+  implicit default constructor would ([class.inhctor.init]). Paths through the same virtual
+  subobject select one constructor, with initialization of the virtual subobject in the most
+  derived entry. A base-object entry leaves that virtual subobject to the most derived class
+  and takes no user parameters. Spec and GCC modes omit evaluation of the inherited arguments
+  in that case. Clang mode evaluates the written arguments for their effects (#2690, Itanium
+  C++ ABI §3.3.2). The body is analysed at the use, and
   an error in it, such as a member with no default constructor, is reported there as a deleted
   constructor. It is named `CI1 <base type>` for the class that declares the inherited
   constructor, with a template's arguments and signature (compatibility row
-  `inheriting-constructor-symbol`). Virtual bases, C-variadic base constructors and the extra
+  `inheriting-constructor-symbol`). C-variadic base constructors and the extra
   move of by-value class parameters are #2690. A derived constructor template in a class template
   does not hide a base's from a class of another template depth yet (#2690).
 - Not yet: member
