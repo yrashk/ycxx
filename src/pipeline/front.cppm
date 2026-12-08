@@ -2198,7 +2198,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
         names_tu_local(program, r.scope, /*include_value_types=*/true)) linkage = ast::Linkage::internal;
     return linkage;
   };
-  auto declare = [&](const ast::DeclSema& d, std::optional<ast::Loc> at) {
+  auto declare = [&](const ast::DeclSema& d, std::optional<ast::Loc> at, EntityId complete_entry = EntityId::none) {
     EntityId e = d.entity;
     if (e == EntityId::none) return;
     if (d.kind == ast::DeclKind::function && (d.flags & sema::decl_flag::definition)) part.defined.insert(e);
@@ -2241,7 +2241,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     // An inheriting constructor ([class.inhctor.init]) is named with the class that declares the
     // constructor it inherits, and that constructor's template arguments and signature (Itanium
     // C++ ABI §5.1.4.3).
-    const EntityId inherited_origin = special == Special::constructor ? program.inherited_constructor_origin(e) : EntityId::none;
+    const EntityId inherited_origin = special == Special::constructor || special == Special::base_object_constructor
+        ? program.inherited_constructor_origin(complete_entry == EntityId::none ? e : complete_entry)
+        : EntityId::none;
     if (inherited_origin != EntityId::none) emitted.inherited_base = world.entities.rec(inherited_origin).scope;
     if (fn) {
       const auto* owner = r.scope == EntityId::none ? nullptr : world.entities.find(r.scope);
@@ -3426,7 +3428,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       d.kind = ast::DeclKind::function;
       d.entity = variant;
       d.type = world.entities.rec(f).type;
-      declare(d, location);
+      declare(d, location, f);
     };
     for (EntityId f : refs) {
       const auto& callee = world.entities.rec(f);
@@ -3434,13 +3436,14 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       const EntityId variant = destructor_variant(world, f, callee.kind == sema::EntityKind::constructor
                                                                  ? sema::EntityKind::base_object_constructor
                                                                  : sema::EntityKind::base_object_destructor);
+      const bool omit_parameters = program.inheriting_constructor_omits_parameters(f);
       if (const auto at = model.nonvirtual_sub_vtts.find(callee.scope); at != model.nonvirtual_sub_vtts.end()) {
-        complete_entries.push_back({f, variant, at->second});
-        base_entries.push_back({f, variant, at->second});
+        complete_entries.push_back({f, variant, at->second, omit_parameters});
+        base_entries.push_back({f, variant, at->second, omit_parameters});
       } else if (const auto at = model.virtual_sub_vtts.find(callee.scope); at != model.virtual_sub_vtts.end()) {
-        complete_entries.push_back({f, variant, at->second});
+        complete_entries.push_back({f, variant, at->second, omit_parameters});
       } else if (delegating && callee.scope == entity.scope && f != tu.functions[i].entity) {
-        base_entries.push_back({f, variant, 0});
+        base_entries.push_back({f, variant, 0, omit_parameters});
       } else {
         continue;
       }
@@ -3478,6 +3481,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     FunctionDef base = complete;
     base.entity = base.decl.entity = destructor_variant(
         world, complete.entity, constructor ? sema::EntityKind::base_object_constructor : sema::EntityKind::base_object_destructor);
+    if (program.inheriting_constructor_omits_parameters(complete.entity))
+      base.decl.params = ins.intern_seq(std::span<const ast::ParamSema>{});
     base.vtt_parameter = true;
     base.skipped_bases = layout.virtual_bases;
     base.secondary_vptrs = model.static_vptrs;
@@ -3486,7 +3491,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     base.vtt_table = EntityId::none;
     virtual_base_variants.insert(complete.entity);
     virtual_base_variants.insert(base.entity);
-    declare(base.decl, location);
+    declare(base.decl, location, complete.entity);
     tu.functions.push_back(std::move(base));
   }
   // The other classes with virtual bases have their layout (#310) but no table group here: a

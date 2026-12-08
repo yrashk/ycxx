@@ -680,6 +680,13 @@ What is true of the code today. Work in progress and its owners are tracked in
   powers of two. The solver mode also selects compatible quotient/remainder pairs using
   an exact prefix model with emitted byte costs. The query engine traces modeling, solving,
   validation and fallback. [Unsigned division experiment](docs/design/optimization.md#93-unsigned-division-on-x86-64).
+- Project-owned JSON tuning profiles scope typed decisions to one or more target triples. They
+  can select division fusion and shorter `i64` constants on x86-64 Linux and apply a checked
+  power-of-two division rewrite on x86-64 Linux, AArch64 Linux, and arm64 Darwin.
+  Rules match a full positionless L2 graph or
+  an ordered block pattern. `-fycxx-tuning=path` opts in for a request. Engine traces report
+  outcomes per decision, and `ycxx tuning show` and `ycxx tuning coverage` inspect profiles
+  and observed decisions. [Compiler tuning guide](docs/guide/tuning.md).
 - `ycxx.bench` in `packages/ycxx-bench/` provides calibrated, warmed sampling and balanced
   comparisons, with typed callable properties and metadata. It reports clock and
   host context, retained samples, and practical comparison verdicts. The optimizer
@@ -6241,6 +6248,8 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
 
     A virtual base's table also records the final overrider of each of its class's vcall entries.
   - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
+    Class completion checks shared virtual subobjects even when their ABI layout is unavailable
+    (#3457). The nearly empty base in the sibling-dispatch example still needs layout support (#2492).
 - **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
   construction group's base, at the complete class's offsets:
   - the vbase offsets, vcall offsets, offset-to-top and entries;
@@ -7712,13 +7721,17 @@ for calls and for selection against a static function-pointer target.
   the same parameter types ([over.match.best.general]/2.7). Access is the base constructor's,
   checked at the use (/19). For the chosen candidate, `Program::inheriting_constructor` declares the
   derived class's constructor on first use (`SpecialMember::inheriting_constructor`). Its body
-  (`implicit_default_constructor` with the base) calls that same base constructor
-  (`Sema::inherited_target_`) with the forwarded parameters, and initializes the rest as the
-  implicit default constructor would ([class.inhctor.init]). The body is analysed at the use, and
+  forwards the parameters to the selected base constructor and initializes the rest as the
+  implicit default constructor would ([class.inhctor.init]). Paths through the same virtual
+  subobject select one constructor, with initialization of the virtual subobject in the most
+  derived entry. A base-object entry leaves that virtual subobject to the most derived class
+  and takes no user parameters. Spec and GCC modes omit evaluation of the inherited arguments
+  in that case. Clang mode evaluates the written arguments for their effects (#2690, Itanium
+  C++ ABI §3.3.2). The body is analysed at the use, and
   an error in it, such as a member with no default constructor, is reported there as a deleted
   constructor. It is named `CI1 <base type>` for the class that declares the inherited
   constructor, with a template's arguments and signature (compatibility row
-  `inheriting-constructor-symbol`). Virtual bases, C-variadic base constructors and the extra
+  `inheriting-constructor-symbol`). C-variadic base constructors and the extra
   move of by-value class parameters are #2690. A derived constructor template in a class template
   does not hide a base's from a class of another template depth yet (#2690).
 - Not yet: member
