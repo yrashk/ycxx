@@ -3,6 +3,7 @@ import std;
 import ycxx.obj;
 import ycxx.obj.wasm;
 import ycxx.obj.archive;
+import ycxx.link;
 import ycxx.link.wasm;
 import ycxx.unit;
 
@@ -221,6 +222,20 @@ void test_comdat() {
   auto o1 = make_comdat_obj("c1.o", 11, 0xAA, 101, 0x11, false, true);
   auto o2 = make_comdat_obj("c2.o", 22, 0xBB, 202, 0x22, true, true);
 
+  {
+    auto prevailing = o1;
+    prevailing.wasm->linking->symbols[2].name = "prevailing_global";
+    auto dependent = o2;
+    auto& module = *dependent.wasm;
+    module.globals.push_back({{ow::val_type::i32(), false}, {0x23, 0, 0x0B}});  // global.get 0; end
+    module.linking->symbols.push_back({ow::symbol_kind::global, binding_global, "read_discarded", 1, 0, 0, 0, 0});
+    const lw::options read{.no_entry = true, .exports = {"read_discarded"}};
+    const auto failure = lw::link_with_diagnostics(std::array{prevailing, dependent}, read);
+    check(!failure && failure.error().missing_definition ==
+                          ycxx::link::undefined_symbol{"comdat_glob", "c2.o", ycxx::obj::target::wasm32},
+          "a live initializer cites its own input when its global was lost with a COMDAT group");
+  }
+
   lw::options opts;
   opts.no_entry = true;
   opts.exports = {"caller_in_obj2", "comdat_data", "comdat_glob", "comdat_tag", "comdat_tab", "__wasm_call_ctors"};
@@ -389,6 +404,27 @@ void test_symbol_resolution() {
   {
     auto caller = make_caller_fn_obj("u.o", "_start", "missing_fn", 1);
     check(!lw::link(std::array{caller}).has_value(), "undefined strong env function rejected by default");
+
+    lw::options forced;
+    forced.no_entry = true;
+    forced.exports = {"run", "missing_fn"};
+    auto root = make_simple_fn_obj("root.o", "run", 0);
+    const auto forced_failure = lw::link_with_diagnostics(std::array{caller, root}, forced);
+    check(!forced_failure && forced_failure.error().missing_definition ==
+              ycxx::link::undefined_symbol{"missing_fn", "", ycxx::obj::target::wasm32},
+          "an explicit export of an undefined symbol does not cite a discarded caller");
+
+    auto weak = make_caller_fn_obj("weak-ref.o", "weak_entry", "missing_fn", 1, binding_global, binding_weak | undefined);
+    lw::options weak_only;
+    weak_only.no_entry = true;
+    weak_only.exports = {"weak_entry"};
+    check(lw::link(std::array{weak}, weak_only).has_value(), "a live weak reference alone does not require a definition");
+    auto both = weak_only;
+    both.exports.push_back("_start");
+    const auto both_failure = lw::link_with_diagnostics(std::array{weak, caller}, both);
+    check(!both_failure && both_failure.error().missing_definition ==
+              ycxx::link::undefined_symbol{"missing_fn", "u.o", ycxx::obj::target::wasm32},
+          "the undefined report cites the live strong caller even when it visits the weak caller first");
 
     lw::options opts_allow;
     opts_allow.allow_undefined = true;
@@ -684,6 +720,28 @@ void test_init_funcs() {
     }
     check(actual.size() == 5 && std::ranges::equal(actual, expected_order),
           "__wasm_call_ctors calls ctors in exact ascending priority & stable tie-break order");
+  }
+
+  {
+    ow::module module;
+    module.types.push_back({{}, {}});
+    module.imports.push_back({"env", "missing_ctor", ow::external_kind::func, 0, {}, {}, {}, {}});
+    module.functions = {0};
+    module.code.push_back({{}, {0x0B}});
+    module.linking.emplace();
+    module.linking->symbols = {
+        {ow::symbol_kind::function, binding_global | undefined, "", 0, 0, 0, 0, 0},
+        {ow::symbol_kind::function, binding_global, "run", 1, 0, 0, 0, 0},
+    };
+    module.linking->init_funcs = {{100, 0}};
+    auto input = make_obj("init-ref.o", false, std::move(module));
+    lw::options missing;
+    missing.no_entry = true;
+    missing.exports = {"run"};
+    const auto failure = lw::link_with_diagnostics(std::array{std::move(input)}, missing);
+    check(!failure && failure.error().missing_definition ==
+              ycxx::link::undefined_symbol{"missing_ctor", "init-ref.o", ycxx::obj::target::wasm32},
+          "an unresolved live initializer names the object containing its initializer record");
   }
 
   // Automatic WASM_INIT_FUNCS export wrapping when __wasm_call_ctors is not explicitly referenced

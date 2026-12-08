@@ -35,10 +35,12 @@ def check_selected(env, args, report, execution, owner, outcome):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
-def check_failure(env, args, output, linker_name):
-    report = (f"ycxx: error: undefined symbol 'load_config(int)' (linker name {linker_name}): "
-              'no linked input provides a matching definition\n'
-              f"note: 'main.o' references this symbol while linking '{output}'\n"
+def check_failure(env, args, output, linker_name, symbol='load_config(int)', referencing='main.o'):
+    note = (f"'{referencing}' references this symbol while linking '{output}'" if referencing is not None
+            else f"the symbol is required while linking '{output}'")
+    rendered = f"'{symbol}'" if linker_name is None else f"'{symbol}' (linker name {linker_name})"
+    report = (f"ycxx: error: undefined symbol {rendered}: no linked input provides a matching definition\n"
+              f'note: {note}\n'
               'help: Add the source or object file that defines this symbol. If you already linked its definition, '
               "check that its signature and language linkage match the declaration.\n")
     cold = dict(env.cold, LC_ALL='C')
@@ -100,6 +102,50 @@ def check_explicit_dynamic(env):
         assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
 
 
+def check_wasm(env):
+    publish = env.scope / 'publish.cpp'
+    publish.write_text('int publish(int);\nextern "C" int run(int v) { return publish(v); }\n')
+    (env.scope / 'unused.cpp').write_text('int publish(int);\nint unused() { return publish(0); }\n')
+    definition = env.scope / 'provider.cpp'
+    for architecture in ('wasm32', 'wasm64'):
+        flags = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-fno-exceptions', '-fno-rtti',
+                 '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run']
+        output = f'{architecture}-publish.wasm'
+        definition.write_text('int publish(long v) { return static_cast<int>(v); }\n')
+        args = [*flags, 'unused.cpp', publish.name, definition.name, '-o', output]
+        check_failure(env, args, output, "'_Z7publishi'", 'publish(int)', 'publish.o')
+
+        allowed = [*flags, '-Wl,--allow-undefined', publish.name, '-o', output]
+        assert env.cxx(allowed, env.scope, env.cold) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+        definition.write_text('int publish(int v) { return v; }\n')
+        assert env.cxx(args, env.scope, env.daemon) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+    (env.scope / 'root.cpp').write_text('extern "C" int run() { return 0; }\n')
+    forced = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+              '-Wl,--export=_Z7publishi', 'unused.cpp', 'root.cpp', '-o', 'forced.wasm']
+    check_failure(env, forced, 'forced.wasm', "'_Z7publishi'", 'publish(int)', None)
+
+    explicit_data = env.scope / 'forced-payload.cpp'
+    explicit_data.write_text('extern int payload;\nint unused() { return payload; }\nextern "C" int run() { return 0; }\n')
+    forced_data = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+                   explicit_data.name, '-o', 'forced-payload.wasm']
+    check_failure(env, ['-Wl,--export=payload', *forced_data], 'forced-payload.wasm', None, 'payload', None)
+    assert env.cxx(forced_data, env.scope, env.cold) == (0, b'', b'')
+    assert (env.scope / 'forced-payload.wasm').read_bytes().startswith(b'\0asm')
+
+    data = env.scope / 'data-user.cpp'
+    data.write_text('extern int payload;\nextern "C" int run() { return payload; }\n')
+    args = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+            data.name, '-o', 'payload.wasm']
+    check_failure(env, args, 'payload.wasm', None, 'payload', 'data-user.o')
+    data.write_text('int payload = 1;\nextern "C" int run() { return payload; }\n')
+    assert env.cxx(args, env.scope, env.cold) == (0, b'', b'')
+    assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
+
+
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
@@ -121,6 +167,7 @@ def main(compiler):
             corrected = env.cxx(args, env.scope, env.daemon)
             assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
         check_explicit_dynamic(env)
+        check_wasm(env)
         check_project_order(env)
     finally:
         env.close()

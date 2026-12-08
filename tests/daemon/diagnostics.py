@@ -2505,6 +2505,166 @@ using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
         assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_scoped_handler_restrictions(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'altered-handler.hpp'
+    wrapper = (POLICIES_INCLUDE / 'ycxx/effects/handler.hpp').read_text()
+    altered = wrapper.replace('namespace ycxx::effects {', 'void extra() noexcept;\nnamespace ycxx::effects {')
+    altered = altered.replace('    return implementation_', '    extra();\n    return implementation_')
+    header.write_text(altered)
+    cleanup = scope / 'cleanup-handler.hpp'
+    cleanup.write_text(wrapper.replace('  scoped_handler(const scoped_handler&)',
+                                      '  ~scoped_handler() {}\n  scoped_handler(const scoped_handler&)'))
+    good = '''#include <ycxx/effects.hpp>
+#include <ycxx/effects/handler.hpp>
+namespace fx = ycxx::effects;
+struct Read;
+using Empty = fx::set<>;
+[[=fx::trusted_contract<Empty>{}]] int pure(int n) noexcept { return n; }
+using Scope = fx::scoped_handler<Read, decltype(pure)>;
+[[=fx::contract<Empty>{}]] int check(int n) {
+  Scope handler(pure);
+  return handler.perform(n);
+}
+'''
+    unused = good.replace('return handler.perform(n);', 'return n;')
+    callable = unused.replace('using Scope = fx::scoped_handler<Read, decltype(pure)>;',
+        'struct Callable { int operator()(int n) { return n; } };\nCallable callback;\n'
+        'using Scope = fx::scoped_handler<Read, Callable>;').replace('handler(pure)', 'handler(callback)')
+    cases = (
+        ('indirect.cpp', good.replace('  Scope handler(pure);', '  auto& target = pure;\n  Scope handler(target);'),
+         '  Scope handler(target);', 'target', 'a checked scoped handler must bind directly to a named function',
+         "pass a named function of the handler's implementation type with a declared effect contract"),
+        ('escape.cpp', good.replace('  return handler.perform(n);', '  auto& alias = handler;\n  return alias.perform(n);'),
+         '  auto& alias = handler;', 'handler', "checked scoped handler 'handler' can only be used through a direct 'perform' call",
+         "call 'perform' directly on the handler variable in this scope"),
+        ('wrapper.cpp', good.replace('<ycxx/effects/handler.hpp>', '"altered-handler.hpp"'),
+         '  return handler.perform(n);', 'handler.perform(n)',
+         'scoped handler wrapper must bind and forward to its function without other operations',
+         'use the YCXX Policies scoped handler, or keep other operations outside the wrapper'),
+        ('qualified.cpp', unused.replace('  Scope handler', '  const Scope handler'),
+         '  const Scope handler(pure);', 'const Scope', 'a checked scoped handler cannot be const or volatile',
+         "declare a non-const, non-volatile local handler and call its 'perform' member directly"),
+        ('cleanup.cpp', good.replace('<ycxx/effects/handler.hpp>', '"cleanup-handler.hpp"'),
+         '  Scope handler(pure);', 'handler(pure)', 'a checked scoped handler cannot require destructor cleanup',
+         'use the YCXX Policies scoped handler and perform other cleanup outside the wrapper'),
+        ('implementation-type.cpp', callable,
+         '  Scope handler(callback);', 'Scope', 'a checked scoped handler requires a function type as its implementation',
+         'use the type of a directly named function with a declared effect contract'),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+    binding_note = 'this argument binds the local handler to its implementation'
+    wrapper_note = 'this extra operation prevents verification of the wrapper'
+    wrapper_excerpt = '    extra();'
+    wrapper_line = altered.splitlines().index(wrapper_excerpt) + 1
+    notes = {
+        'escape.cpp': ('escape.cpp', 9, '  Scope handler(pure);', 'pure', binding_note),
+        'wrapper.cpp': (header.name, wrapper_line, wrapper_excerpt, 'extra()', wrapper_note),
+    }
+
+    for name, source, excerpt, span, cause, help_text in cases:
+        unit = scope / name
+        unit.write_text(source)
+        args = [*flags, name]
+        line = source.splitlines().index(excerpt) + 1
+        column = excerpt.index(span) + 1
+        help_line = 'help: ' + help_text
+        headline = f'{name}:{line}:{column}: error: {cause}'
+        caret = '^' + '~' * (len(span) - 1)
+        status, stdout, stderr = env.cxx(args, scope, env.cold)
+        report = stderr.decode()
+        assert status == 1 and not stdout and report.count('error:') == 1, report
+        rows = report.splitlines()
+        assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report
+        assert rows[2].partition('|')[2] == ' ' * column + caret, report
+        assert help_line in report and f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
+        note = notes.get(name)
+        if note:
+            note_file, note_line, note_excerpt, note_span, note_text = note
+            note_column = note_excerpt.index(note_span) + 1
+            note_headline = f'{note_file}:{note_line}:{note_column}: note: {note_text}'
+            note_caret = '^' + '~' * (len(note_span) - 1)
+            index = rows.index(note_headline)
+            assert rows[index + 1].strip() == f'{note_line} | {note_excerpt}', report
+            assert rows[index + 2].partition('|')[2] == ' ' * note_column + note_caret, report
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, encoded = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and result['diagnostics'] == report, result
+            assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin
+
+        status, ansi = terminal(env, args)
+        assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi
+        assert b'\x1b[1;31m' + caret.encode() in ansi and b'\x1b[1;32mhelp' in ansi, ansi
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 420),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]
+            visible = [row.strip() for row in plain_lines(pane)]
+            if note:
+                if f'{note_line} | {note_excerpt}' not in visible:
+                    return False
+                expected.extend(((note_headline, '\x1b[1;36m'), (note_caret + '\x1b[0m', '\x1b[1;36m')))
+            return ('Build' in visible
+                    and all(any(text in row and color in row for row in pane) for text, color in expected))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, source)
+            for version, shift in ((1, 0), (2, 1)):
+                if shift:
+                    editor.change(unit, '\n' + source, version)
+                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                        and item['params']['uri'] == unit.as_uri()
+                                        and item['params'].get('version') == version, cause)
+                assert published is not None
+                [diagnostic] = published['params']['diagnostics']
+                assert diagnostic['code'] == 'policy.effect_handler' and diagnostic['severity'] == 1, diagnostic
+                assert diagnostic['codeDescription'] == {'href': POLICY_EFFECT_CALL_GUIDE}, diagnostic
+                assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic
+                assert cause in diagnostic['message'] and help_line in diagnostic['message'], diagnostic
+                if note:
+                    [related] = diagnostic['relatedInformation']
+                    note_shift = shift if note_file == name else 0
+                    assert related == {'message': note_text, 'location': {
+                        'uri': (scope / note_file).as_uri(),
+                        'range': ownership_source_range(note_line - 1 + note_shift, note_column - 1, note_span),
+                    }}, related
+            editor.change(unit, good, 3)
+            assert editor.diagnostics(unit, 3, 'direct local handler') == []
+        finally:
+            assert editor.finish() == 0
+        unit.write_text(good)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+        if name == 'wrapper.cpp':
+            header.write_text('\n\n' + altered)
+            unit.write_text(source)
+            status, _, stderr = env.cxx(args, scope, env.daemon)
+            assert status == 1 and headline.encode() in stderr, stderr
+            assert f'{header.name}:{wrapper_line + 2}:{note_column}: note: {wrapper_note}'.encode() in stderr, stderr
+            assert note_headline.encode() not in stderr, stderr
+
+
 def policy_ownership_control(env):
     scope = env.scope.resolve()
     unit = scope / 'ownership-control.cpp'
@@ -3464,6 +3624,7 @@ def main():
             policy_budget(env)
             policy_effect_call_contracts(env)
             policy_scoped_effect_handlers(env)
+            policy_scoped_handler_restrictions(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
