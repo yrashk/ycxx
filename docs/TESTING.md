@@ -98,7 +98,8 @@ The driver uses `-std=c23` and selects the C oracle binaries through
 The usual result checks apply, including located `//! error` annotations
 for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
 C23 identifier and preprocessing number spellings compare by designated
-characters. The matcher preserves string and character literal spellings.
+characters using pinned Unicode 17.0 identifier tables. The matcher preserves
+string and character literal spellings.
 C23 fixture flags must preserve the language and standard. Use dedicated
 driver tests for language or standard selection. The test driver accepts
 C and C++ fixture selections together.

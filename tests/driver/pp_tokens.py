@@ -1,5 +1,8 @@
 """Preprocessing token spellings for examples with specified -E output."""
 import re
+from bisect import bisect_right
+
+from .c23_xid import XID_CONTINUE, XID_START
 
 
 # Keep literals and pp-numbers whole; punctuation takes the longest matching spelling.
@@ -28,6 +31,7 @@ def token_patterns(standard, extra_start=(), extra_continue=()):
     # N3220 §§6.4.3, 6.4.5–6.4.8. C has digraphs and ::, with no <:: exception.
     cpp_only = '' if c23 else r'<=> | ->\* | \.\* | \^\^ | \[: | :\] |'
     left_bracket = r'<:' if c23 else r'<:(?!:(?![:>]))'
+    standalone_ucn = UCN_FIXED + ' | ' if c23 else ''
     other = r'[^ \t\n\v\f\r]' if c23 else r'\S'
     tokens = rf'''
         (?P<comment>//[^\n]*|/\*.*?\*/)
@@ -37,7 +41,7 @@ def token_patterns(standard, extra_start=(), extra_continue=()):
       | {cpp_only} %:%: | >>= | <<= | \.\.\. | :: | -> | \+\+ | -- | << | >>
       | <= | >= | == | != | && | \|\| | [*+/%^&|=-]= | \#\#
       | :> | <% | %> | %: | {left_bracket}
-      | {other}
+      | {standalone_ucn}{other}
     '''
     flags = re.M | re.S | re.X
     return re.compile(tokens, flags), re.compile(MARKER_PATTERN + '|' + tokens, flags)
@@ -49,8 +53,8 @@ PATTERNS = {standard: token_patterns(standard) for standard in ('c++26', 'c23')}
 def patterns_for(standard, text):
     if standard != 'c23' or (text.isascii() and '\\' not in text):
         return PATTERNS[standard]
-    # N3096 §§6.4.2.1, 6.4.3 and 6.4.8. Use Python's XID predicates, as the
-    # lexer's Unicode table generator does. Add only spellings seen in this text.
+    # N3096 §§6.4.2.1, 6.4.3 and 6.4.8. Add only spellings seen in this text,
+    # using the pinned XID ranges irrespective of the host Python's Unicode version.
     characters = {c: c for c in set(text) if not c.isascii()} if not text.isascii() else {}
     for match in FIXED_UCN.finditer(text):
         codepoint = int(match[0][2:], 16)
@@ -58,9 +62,10 @@ def patterns_for(standard, text):
             characters[match[0]] = chr(codepoint)
     start, continuation = [], []
     for spelling, character in sorted(characters.items()):
-        if character.isidentifier():
+        codepoint = ord(character)
+        if bisect_right(XID_START, codepoint) % 2:
             start.append(re.escape(spelling))
-        if ('a' + character).isidentifier():
+        if bisect_right(XID_CONTINUE, codepoint) % 2:
             continuation.append(re.escape(spelling))
     return token_patterns(standard, start, continuation) if continuation else PATTERNS[standard]
 

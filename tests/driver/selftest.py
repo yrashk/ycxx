@@ -49,8 +49,12 @@ class C23Fixtures(unittest.TestCase):
         for source in (raw, escaped):
             self.assertEqual(pp_tokens.spellings(source, standard='c23'),
                              ['a·b', 'ø', '1a·b', "1'a·b"])
+        for source in ['a\u1c89b', r'a\U00001c89b']:
+            self.assertEqual(pp_tokens.spellings(source, standard='c23'), ['a\u1c89b'])
         for source in ('a · b', 'a²b', r'a\u00B2b', r'a\uD800b', r'a\U00110000b'):
             self.assertGreater(len(pp_tokens.spellings(source, standard='c23')), 1)
+        self.assertEqual(pp_tokens.spellings(r'a\u00B2b', standard='c23'), ['a', r'\u00B2', 'b'])
+        self.assertEqual(pp_tokens.spellings(r'a \ u00B2b', standard='c23'), ['a', '\\', 'u00B2b'])
         self.assertEqual(pp_tokens.spellings('a\u00a0b', standard='c23'), ['a', '\u00a0', 'b'])
         quoted = r'"\u00F8" u8"ø"'
         self.assertEqual(pp_tokens.spellings(quoted, standard='c23'), [r'"\u00F8"', 'u8"ø"'])
