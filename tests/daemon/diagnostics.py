@@ -1363,7 +1363,8 @@ def failed_return_instantiation_paths(env):
 
     def selected_return_failure(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-        return (any(cause in row and '\x1b[1;31m' in row for row in pane)
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
                 and sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3
                 and all(any(site in row for row in pane) for site in sites))
 

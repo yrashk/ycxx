@@ -31,6 +31,11 @@ On macOS, programs can use classes and unions with:
 Both targets accept leading `[[…]]` attributes on ordinary data and function member
 declarations. [#190](https://github.com/yrashk/ycxx/issues/190)
 
+A class can declare `static int values[];` and supply its bound in a definition outside the
+class, for example `int C::values[4];`. An expression can take the element address before the
+definition and use `sizeof(C::values)` once the definition is visible.
+[#1773](https://github.com/yrashk/ycxx/issues/1773)
+
 ### Friends
 
 On macOS, unqualified friend definitions are found by argument-dependent lookup or through a
