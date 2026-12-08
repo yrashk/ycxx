@@ -5477,7 +5477,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         const bool own = fns[i].piece == 0;
         wasm::CompiledFunction cf;
         cf.entity = code_entities[i];
-        cf.code = *ms[i].get().wasm_code;
+        cf.code = *ms[i].get().machine.wasm_code;
         cf.weak = weak_definition(def, fns[i]);
         if (own) {
           if (const auto base_name = base_object_names.find(def.entity); base_name != base_object_names.end())
