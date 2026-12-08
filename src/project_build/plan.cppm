@@ -144,7 +144,8 @@ ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_vi
                                 std::span<const RuleExpansion> expansions, std::string_view native_triple = {});
 std::expected<PlanInspection, std::string> inspect_project(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<UnknownManifestField>& field,
+    std::optional<ManifestParseEvidence>& syntax,
     std::optional<diagnostics::Message>& planning_error);
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
@@ -2264,14 +2265,15 @@ ProjectWatchState watch_project(const fs::path& cwd, std::string_view target,
 
 std::expected<PlanInspection, std::string> inspect_project(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<UnknownManifestField>& field,
+    std::optional<ManifestParseEvidence>& syntax,
     std::optional<diagnostics::Message>& planning_error) {
   PlanInspection inspection{.target = std::string(target), .definition = {}, .facts = {},
                             .dependency_graph = DependencyGraphInspection{
                                 .value_edges = std::vector<PlanValueDependencyEdge>{}}};
   auto& graph = *inspection.dependency_graph;
   try {
-    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, nullptr,
+    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, &field,
                              &syntax, &planning_error);
     if (!plan) return std::unexpected(std::move(plan.error()));
     resolved = std::move(*plan);

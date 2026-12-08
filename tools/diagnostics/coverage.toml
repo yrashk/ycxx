@@ -429,7 +429,6 @@ regression = "tests/daemon/diagnostics.py"
 assertions = ["        primary_once_warning(env)", "('once-directive.cpp', '#pragma once', 1, 8, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
 
-
 [[route]]
 name = "pp.pragma_once_in_main.directive.syntax"
 anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:2084:33 catalog-use"]
@@ -481,7 +480,6 @@ regression = "tests/daemon/diagnostics.py"
 assertions = ["        primary_once_warning(env)", "('once-operator.cpp', '_Pragma(\"once\")', 1, 0, 7)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
 
-
 [[route]]
 name = "pp.pragma_once_in_main.operator.syntax"
 anchors = ["src/lex/diag.cppm:124:3 LexDiag-warning", "src/pp/unit.cppm:1244:51 catalog-use"]
@@ -532,7 +530,6 @@ commit = "985f7871a4cb8edf3e848d1ea47338bb1786c73f"
 regression = "tests/daemon/diagnostics.py"
 assertions = ["        primary_once_warning(env)", "('once-macro.cpp', '#define ONCE _Pragma(\"once\")\\nONCE', 2, 0, 4)", "assert restored and color + label in final_report and color + underline.encode() in final_report, final_report", "owner = 'Preprocess' if front == '-E' else 'TuFront'", "assert trace.read_until(promoted_once_is_visible, timeout=15), plain_lines(trace.last_frame())"]
 surfaces = ["interactive"]
-
 
 [[route]]
 name = "pp.pragma_once_in_main.operator_from_macro.syntax"
@@ -1662,6 +1659,7 @@ anchors = [
 inapplicable = { lsp = "The editor does not run generators for planning inputs, witnesses, or host tools." }
 
 # The general route stays pending for failures during guard revalidation and other file I/O errors.
+
 [[route]]
 name = "project.generator.staged_planning_input_outputs"
 anchors = [
@@ -2692,7 +2690,6 @@ regression = "tests/daemon/worker_startup_diagnostics.py"
 assertion = '''assert event['errors'] == answer['diagnostics'] == plain.stderr and answer['exit_status'] == 2, records'''
 surfaces = ["json"]
 
-
 [[route]]
 name = "compiler.workers.cold_pool.stream_trace"
 anchors = ["src/client/client.cppm:736:3 worker-startup", "src/engine/pool.cppm:337:13 worker-startup"]
@@ -2787,7 +2784,6 @@ regression = "tests/daemon/trace_tui.py"
 assertions = ['''('7 |   return external(42);', '|          ^~~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
 surfaces = ["interactive"]
 
-
 [[route]]
 name = "policy.effect_call.disallowed_effect"
 anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
@@ -2816,7 +2812,6 @@ regression = "tests/daemon/trace_tui.py"
 assertions = ['''('4 |   return publish(42);', '|          ^~~~~~~~~~~')''', '''and all(any(lines[i] == excerpt and lines[i + 1] == marker''', '''the selected effect report shows both calls and their contracts in color''']
 surfaces = ["interactive"]
 
-
 [[route]]
 name = "policy.effect_call.default_without_contract"
 anchors = ["src/pipeline/policies.cppm:2143:25 policy-finding"]
@@ -2826,7 +2821,6 @@ commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
 regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''error="cannot verify the effects of 'read' because it has no effect contract"''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in unknown_default''', '''assert "this call evaluates a default argument that calls 'read'" in unknown_default''']
 surfaces = ["terminal"]
-
 
 [[route]]
 name = "policy.effect_call.default_with_disallowed_effect"
@@ -2838,7 +2832,6 @@ regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''default_report = syntax(default_call, error="'read' may use effect 'file::Read'")''', '''assert '\n  5 |   return callee();\n    |          ^~~~~~~~\n' in default_report''', '''assert "this call evaluates a default argument that calls 'read'" in default_report''', '''syntax(explicit_call)''']
 surfaces = ["terminal"]
 
-
 [[route]]
 name = "policy.effect_call.separate_contract_units"
 anchors = ["src/pipeline/policies.cppm:2148:25 policy-finding"]
@@ -2849,7 +2842,6 @@ commit = "3bceea2c300df877655a87a2ac2682811a4eed8e"
 regression = "tests/unit/pipeline/policies_effects.py"
 assertions = ['''assert remote_report == syntax(*remote_sources, error=wrong_effect)''', '''assert f"{remote_caller}:2:3: note: this contract lists the effects"''', '''assert f"{remote_provider}:{3 + inserted_lines}:3: note: the called function's contract permits 'file::Read'"''']
 surfaces = ["terminal"]
-
 
 [[route]]
 name = "policy.effect_call.scoped_handler_without_contract"
@@ -4615,8 +4607,48 @@ assertions = ["parameter = source(\"parameter_exit\",", "enters this function as
 surfaces = ["terminal"]
 
 [[route]]
-name = "policy.ownership.unwind.wrapped_expression_span"
+name = "policy.ownership.unwind.allocation_in_c_style_void_cast"
 anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "OwnershipExitCase('allocation-in-c-style-cast',",
+    "(void)new int;', 'new int',",
+    "assert f'| {\" \" * column}{marker}\\n' in report, report",
+    "case.help in finding['message'] and finding['range'] == case.source_range",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
+
+[[route]]
+name = "policy.ownership.unwind.allocation_in_named_void_cast"
+anchors = ["src/pipeline/policies.cppm:1307:16 policy-finding"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "OwnershipExitCase('allocation-in-named-cast',",
+    "static_cast<void>(new int);', 'new int',",
+    "assert f'| {\" \" * column}{marker}\\n' in report, report",
+    "case.help in finding['message'] and finding['range'] == case.source_range",
+    "assert diagnostics(version + 1) == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "b3f469763e14023cfec1e0ca2cfbb43cc0d6a033"
+regression = "tests/daemon/trace_tui.py"
+assertions = ["for case in OWNERSHIP_EXIT_CASES:", "'Build' in lines and '● executed' in lines", "the operation, live owner, and repair in color"]
+surfaces = ["interactive"]
 
 # Observation and extraction share a primary range builder. The earlier extraction is a separate related span.
 
@@ -5001,3 +5033,248 @@ assertions = [
     "assert not list(scope.glob('.ycxx-rewrite-*'))",
 ]
 surfaces = ["terminal"]
+
+[[route]]
+name = "project.plan.unknown_field.authored_executable"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''    soruces = ["main.cpp"]''',
+    '''help: did you mean 'sources'?''',
+    '''assert result.returncode == 1 and result.stderr.startswith(expected), result.stderr''',
+    '''status, output, report = terminal_build(ycxx, scope, colored)''',
+    '''assert b'\x1b[1;31m^~~~~~~\x1b[0m' in report and b'\x1b[1;32mhelp\x1b[0m' in report, report''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''summary, events = traced_build(ycxx, scope, env, 'unknown manifest field', succeeds=False)''',
+    '''assert expected in summary['diagnostics'], summary''',
+    '''assert event['errors'] == expected, event''',
+    ''''end_line': 2, 'end_column': 12}, event''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''command=['build', 'app', '--trace-engine=interactive'])''',
+    '''assert trace.read_until(selected_manifest_field, timeout=15), plain_lines(trace.last_frame())''',
+    '''and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.plan.unknown_field.cached_inspection"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx.", interactive = "The project inspection command has no engine trace." }
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''for options in ((), ('--tree',), ('--format=html',)):
+                shown = run_client(ycxx, scope, env, 'show', 'app', *options)
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == expected, shown''',
+    '''status, output, report = terminal_command(ycxx, scope, colored, 'show', 'app')''',
+    '''assert all(style in report for style in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^~~~~~~\x1b[0m',
+                                                      b'\x1b[1;32mhelp\x1b[0m')), report''',
+    '''assert '\n'.join(plain_lines(report.decode().splitlines())) + '\n' == expected, report''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown''',
+    '''assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown''',
+]
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.plan.unknown_field.active_watch"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''                check_watch(scope, watch)''',
+    '''summary, events, watched = watch.build('unknown field in edited build definition', succeeds=False)''',
+    ''''file': 'build.ycxx', 'line': line, 'column': 5, 'end_line': line, 'end_column': 9,''',
+    '''assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == previous, watched''',
+    '''watch.build('recover after repairing the unknown field')''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''            check_plain_watch(ycxx, scope, env)''',
+    '''            check_colored_unknown_field_watch(ycxx, scope, env)''',
+    '''assert '    dpes = ["core"]' in diagnostic and "help: did you mean 'deps'?" in diagnostic, diagnostic''',
+    '''assert b"\x1b[1;31merror\x1b[0m: unknown field 'dpes' for cpp.executable" in terminal.out, terminal.out''',
+    '''assert b'\x1b[1;31m^~~~\x1b[0m' in terminal.out, terminal.out''',
+    '''assert b"\x1b[1;32mhelp\x1b[0m: did you mean 'deps'?" in terminal.out, terminal.out''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build_watch.py"
+assertions = [
+    '''            check_interactive_watch_diagnostics(ycxx, env)''',
+    '''assert terminal.read_until(lambda out: shows_report(out, 'request', unknown, '31', 'build 6,'), timeout=15)''',
+    '''assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', '^~~~~~~', '31'), timeout=15)''',
+    '''assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', "did you mean 'sources'?", '32'), timeout=15)''',
+    '''assert terminal.read_until(lambda out: shows_success(out, 'build 7,'), timeout=15)''',
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "project.plan.unknown_field.escaped_key"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''rb'bad\nkey', r'bad\u{a}key'''',
+    ''''bad\u202ekey'.encode(), r'bad\u{202e}key'''',
+    '''summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)''',
+    '''assert field['errors'] == report and report.startswith(
+                    f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report''',
+    '''assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown''',
+    '''status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')''',
+    '''assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled''',
+    '''assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled''',
+]
+surfaces = ["terminal", "json"]
+
+[[route]]
+name = "project.plan.unknown_field.suppressed_suggestion"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "b8f1da65ef327408e3e1b7b5e4d8b61c15353418"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_manifest_field_diagnostic(ycxx)''',
+    '''expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('''',
+    '''status, output, styled = terminal_build(ycxx, scope, colored)''',
+    '''assert status == 1 and not output and b'\x1b[1;31m^~~~~~~\x1b[0m' in styled, styled''',
+    '''assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled''',
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "project.plan.unknown_field.authored_library"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "project.plan.unknown_field.authored_host_executable"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "project.plan.unknown_field.authored_generator"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "project.plan.unknown_field.package_host_action"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "project.plan.unknown_field.emitted_generator"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "project.plan.unknown_field.emitted_observer"
+anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
+inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route]]
+name = "sema.placeholder_return.failed_template_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''sites = ('parse(value)', 'decode(value)', 'record(Device{})')''',
+    '''assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw''',
+    '''assert report.count(': error:') == 1 and report.count('required here') == 3 and cause in report, report''',
+    '''assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report''',
+    '''assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled''',
+    '''assert styled.count(b'\x1b[1;36mnote\x1b[0m:') == 3, styled''',
+    '''assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):''',
+    '''assert event['kind'] == kind and event['outcome'] == outcome, event''',
+    '''assert event['errors'] == final['diagnostics'] == report, (event, final)''',
+]
+surfaces = ["json"]
+
+[[route.verification]]
+commit = "1fb77ec12045f23bf14044e9b9a5abe046a2c489"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''command=['cxx', '--trace-engine=interactive', *args]''',
+    '''any(cause in row and '\x1b[1;31m' in row for row in pane)''',
+    '''sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3''',
+    '''and all(any(site in row for row in pane) for site in sites)''',
+    '''assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())''',
+    '''return ('TuFront' in [row.strip() for row in plain_lines(pane)]''',
+]
+surfaces = ["interactive"]
+
+[[route.verification]]
+commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''    failed_return_instantiation_paths(env)''',
+    '''notification = editor.wait(report_for_current_source, 'failed deduction with the three written calls')''',
+    '''[diagnostic] = notification['params']['diagnostics']''',
+    '''[inner, middle, outer] = diagnostic['relatedInformation']''',
+    '''assert note['location'] == {'uri': file.as_uri(), 'range': {
+                    'start': {'line': line, 'character': column},
+                    'end': {'line': line, 'character': column + len(spelling)},
+                }}, diagnostic''',
+    '''editor.change(source, prefix + '\n' + call, 2)
+        check_notes(3)''',
+]
+surfaces = ["lsp"]
+
+[[route]]
+name = "sema.placeholder_return.failed_member_instantiation_path"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.placeholder_return.genuine_undeduced"
+anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
