@@ -850,6 +850,13 @@ enum class Diag : std::uint32_t {
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
   openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
+  openmp_aligned_item_type [[=message{Severity::error, "'{0:n}' has type '{1:t}'. OpenMP 'aligned' requires a pointer or array"}]],
+  openmp_aligned_repeat [[=message{Severity::error, "'{0:n}' appears more than once in OpenMP 'aligned' clauses"}]],
+  openmp_aligned_value [[=message{Severity::error, "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"}]],
+  openmp_aligned_first [[=message{Severity::error, "the first alignment for '{0:n}' is here"}]],
+  openmp_aligned_item_help [[=message{Severity::error, "name an aligned array or a pointer to aligned data"}]],
+  openmp_aligned_repeat_help [[=message{Severity::error, "keep one 'aligned' item for this variable"}]],
+  openmp_aligned_value_help [[=message{Severity::error, "write the intended alignment in bytes as a decimal integer from 1 to 2147483647"}]],
   immediate_runtime_argument [[=message{Severity::error, "call to runtime function '{0:n}' prevents compile-time evaluation"}]],
   immediate_runtime_argument_context [[=message{Severity::error, "this immediate call to '{0:n}' must be evaluated at compile time"}]],
   immediate_runtime_argument_help [[=message{Severity::error, "pass a constant argument to '{0:n}', or use a function that can accept runtime input"}]],
@@ -857,6 +864,9 @@ enum class Diag : std::uint32_t {
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_aligned_item_type: return {"openmp.aligned.item_type", {}};
+    case Diag::openmp_aligned_repeat: return {"openmp.aligned.repeat", {}};
+    case Diag::openmp_aligned_value: return {"openmp.aligned.value", {}};
     case Diag::module_declaration_position: return {"module.declaration_position", "module.unit"};
     case Diag::module_repeated_declaration: return {"module.repeated_declaration", "module.unit"};
     case Diag::module_fragment_position: return {"module.fragment_position", "module.global.frag"};

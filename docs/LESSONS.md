@@ -3827,6 +3827,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: identify the inline definition and show how to move it. For an absent definition, say
     which function is missing from the checked inputs.
   - Learned on #3598.
+- **A pragma clause can fail at one operand even when its syntax parsed.** OpenMP `aligned`
+  checks the operand type, the alignment value, and prior uses of the same variable.
+  - Do: report the specific failure on the relevant pragma token. Put a related note on the
+    first item when the name appears twice, and use the same checks for combined and standalone SIMD.
+  - Learned on #3611.
 
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
