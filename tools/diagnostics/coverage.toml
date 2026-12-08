@@ -5568,7 +5568,7 @@ anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
 inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
 
 [[route.verification]]
-commit = "9c0b5e4cc63f8459bb240b330f79975053773113"
+commit = "5980625d93e7b1f212e792f1848bfbf9563c4583"
 regression = "tests/daemon/project_build.py"
 assertions = [
     '''    check_invalid_manifest_field_encoding(ycxx)''',
@@ -5585,8 +5585,9 @@ assertions = [
                     status, output, report = terminal_command(ycxx, scope, colored, command, 'app')''',
     '''assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
                                                            b'\x1b[1;32mhelp\x1b[0m')), report''',
-    '''assert ('\n'.join(plain_lines(report.decode().splitlines())) + '\n').startswith(expected), report''',
-    '''and any(row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0].split() == ['|', '^']''',
+    '''assert first == headline and expected.rstrip() in '\n'.join(visible), report''',
+    '''and any(visible == source_row and marker == marker_row
+                                    and '\x1b[1;31m' in styled and '^\x1b[0m' in styled''',
     '''assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())''',
     '''assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)''',
 ]
