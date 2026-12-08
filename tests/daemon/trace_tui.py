@@ -25,8 +25,7 @@ from pathlib import Path
 from diagnostics import (EXPLICIT_TEMPLATE_DECLARATION, EXPLICIT_TEMPLATE_USE,
                          MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
-                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
-                         OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
+                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          POLICY_EFFECT_CALLS, POLICY_EFFECT_CALL_DECLARATIONS, POLICY_EFFECT_CALL_GUIDE,
                          budget_control_reports, ownership_control_source)
@@ -836,14 +835,14 @@ def main(ycxx):
                 start = case.source_range['start']
                 line, column = start['line'] + 1, start['character']
                 marker = '^' + '~' * (len(case.span) - 1)
-                owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
-                owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+                owner_marker = '^' + '~' * (len(case.owner_span) - 1)
+                owner_column = case.owner_line.index(case.owner_span)
                 return ('Build' in lines and '● executed' in lines
                         and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
                         and any(lines[i] == f'{line} | {case.line}'
                                 and lines[i + 1] == f'| {" " * column}{marker}'
                                 and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
-                        and any('\x1b[1;36m' in pane and OWNERSHIP_INITIALIZATION_NOTE in pane for pane in panes)
+                        and any('\x1b[1;36m' in pane and case.owner_note in pane for pane in panes)
                         and any(lines[i].endswith(f'| {case.owner_line}')
                                 and lines[i + 1] == f'| {" " * owner_column}{owner_marker}'
                                 and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))

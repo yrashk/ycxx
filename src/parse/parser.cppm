@@ -5918,7 +5918,6 @@ public:
     }
   }
 
-  // cast-expression ([expr.cast]); explicit type conversion is beyond the α subset.
   // Diagnoses and abandons the item when the nesting is too deep for the stack (#187).
   void deep_enough() {
     if (!stack::deep()) return;
@@ -5929,7 +5928,7 @@ public:
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
-      // `(T)e` ([expr.cast]), as static_cast performs it; a parenthesized expression otherwise.
+      // `(T)e` ([expr.cast]) or a parenthesized expression.
       u32 back = i_, begin = pos();
       bump();
       if (starts_type_id()) {
@@ -5938,7 +5937,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->static_cast_to(e, *t, begin);
+          Ex r = s_->c_style_cast_to(e, *t, begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
@@ -6694,15 +6693,17 @@ public:
   Ex primary_expression(bool before_lambda_front_attributes = false) {
     u32 begin = pos();
     switch (kind()) {
-    case Tk::int_lit: {
+    case Tk::int_lit:
+    case Tk::float_lit: {
+      const Tk number = kind();
       const lex::Literal& l = literal();
       bump();
       if (l.bad) return {NodeId::none, begin, pos()};
       if (l.ud_suffix != lex::no_name) {
         auto n = s_->ins().names.intern(lex::literal_operator_name(r_->names[l.ud_suffix]));
-        return immediate(s_->integer_user_literal(n, l, begin, pos()));
+        return immediate(s_->numeric_user_literal(n, l, number, begin, pos()));
       }
-      return s_->integer_literal(l, begin, pos());
+      return number == Tk::int_lit ? s_->integer_literal(l, begin, pos()) : s_->float_literal(l, begin, pos());
     }
     case Tk::char_lit: {
       const lex::Literal& l = literal();
@@ -7018,16 +7019,6 @@ public:
       if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
       return {r.id, begin, pos(), r.info};
     }
-    case Tk::float_lit: {
-      const lex::Literal& l = literal();
-      bump();
-      if (l.ud_suffix != lex::no_name) {
-        s_->diag(begin, Diag::not_supported, Tk::float_lit);
-        return {NodeId::none, begin, pos()};
-      }
-      if (l.bad) return {NodeId::none, begin, pos()};
-      return s_->float_literal(l, begin, pos());
-    }
     case Tk::l_square:
       // [dcl.attr.grammar]/7: `[[` begins an attribute-specifier only, never a lambda.
       if (kind(1) == Tk::l_square) {
@@ -7191,10 +7182,7 @@ public:
     }
     auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
-    if (list) {
-      Ex r = s_->list_init(*t, *list);
-      return {r.id, begin, pos(), r.info};
-    }
+    if (list) return s_->list_conversion_extent(s_->list_init(*t, *list), begin, pos());
     Ex r = s_->functional_cast(*t, std::move(args), begin, pos());
     return {r.id, begin, pos(), r.info};
   }
@@ -7206,6 +7194,7 @@ public:
       if (!s_->unevaluated && !s_->check_destructor_access(t, begin)) return {NodeId::none, begin, pos()};
       Ex r = s_->list_init(t, *b);
       if (!written_expansion) s_->note_explicit_aggregate_prvalue(t, *b, r, begin);
+      r = s_->list_conversion_extent(r, begin, pos());
       if (writing_constraint_atom_ && !written_expansion) {
         std::vector<ConstId> operands{written_type(t)};
         for (const auto& clause : b->clauses)
@@ -7217,7 +7206,7 @@ public:
         for (const auto& clause : b->clauses) args.push_back(clause.expr);
         record_dependent_construction(r, t, args, ast::DepOp::op_construct_list);
       }
-      return {r.id, begin, pos(), r.info};
+      return r;
     }
     if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
     std::vector<Ex> args;
@@ -8622,8 +8611,12 @@ public:
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
     } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
-      if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
-      else s_->diag(begin, Diag::static_assert_failed_message, message);
+      const auto at = s_->diagnostic_location(e.begin);
+      const auto kind = message == sema::ConstId::none ? Diag::static_assert_failed : Diag::static_assert_failed_message;
+      engine::Diagnostic diagnostic{at, sema::diag_id(kind), {}};
+      if (e.width()) diagnostic.range = engine::DiagnosticRange{at, e.width()};
+      if (message != sema::ConstId::none) diagnostic.args.push_back(s_->arg(message));
+      s_->emit_diagnostic(std::move(diagnostic));
     }
     return s_->node(ast::StaticAssert{sema::Sema::at(cond, begin), message}, begin, pos());
   }
@@ -8960,9 +8953,14 @@ public:
     u32 induction;
     std::optional<u32> reduction;
     std::span<const u32> control_inputs;
+    std::optional<u32> inner_induction = std::nullopt;
   };
-  enum class OpenMpRegion { ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll };
+  enum class OpenMpRegion {
+    ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd, teams
+  };
+  enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
+  ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
   bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
@@ -8973,7 +8971,9 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  enum class OpenMpDataConstruct { parallel, combined_loop, combined_sections, worksharing_loop, task, taskloop };
+  enum class OpenMpDataConstruct {
+    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop, simd, teams, teams_distribute
+  };
   struct OpenMpParallelContext {
     u32 first_local;
     std::span<const u32> private_locals;
@@ -8983,6 +8983,7 @@ public:
     u32 first_local;
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
+    std::optional<u32> reduction;
   };
   struct OpenMpWorkshareContext {
     const OpenMpWorkshareContext* parent;
@@ -8992,12 +8993,24 @@ public:
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    u32 teams = 0;
+    u32 team_thread_limit = 0;
+    std::optional<u32> distribute_chunk;
+    bool teams_default_none = false;
     u32 task_count = 0;
+    u32 taskloop_grainsize = 0;
+    bool nowait = false;
+    bool taskloop_nogroup = false;
     std::optional<bool> task_condition;
+    std::optional<Ex> parallel_condition;
+    std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
+    std::optional<ast::OpenMpTaskReductionItem> taskloop_reduction;
+    std::optional<ast::OpenMpTaskReductionItem> task_in_reduction;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
+    std::vector<u32> lastprivate_locals;
     std::vector<ast::OpenMpDependence> dependences;
   };
   enum class OpenMpUnrollMode { bare, full, partial };
@@ -9012,33 +9025,77 @@ public:
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
   bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
-                              std::vector<ast::OpenMpDependence>& dependences);
+                              std::vector<ast::OpenMpDependence>& dependences, bool allow_mutex = false);
+  bool openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses);
+  Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
+  std::optional<ast::OpenMpTaskReductionItem> openmp_task_reduction_item(
+      u32 begin, std::span<const pp::OpenMpToken>& tokens);
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
   Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
-  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections);
+  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections,
+                               std::function_ref<Ex()> parse_body);
+  Ex openmp_teams_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool distribute);
+  Ex openmp_distribute_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_distribute_loop(u32 begin, u32 chunk);
   Ex openmp_statement(bool immediate_substatement);
+  Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  struct OpenMpTaskloopControl {
+  struct OpenMpCanonicalLoopParts {
+    u32 induction;
+    std::vector<u32> inputs;
+    ast::Child initial;
+    ast::Child bound;
+    ast::Child body;
+    bool inclusive;
+    u32 step;
+  };
+  struct OpenMpCanonicalControl {
     u32 induction;
     std::vector<u32> inputs;
     ast::Child loop;
     ast::Child body;
   };
-  std::optional<OpenMpTaskloopControl> openmp_taskloop_control(NodeId root, Ex statement, u32 first_local);
-  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop);
-  Ex openmp_taskgroup_body(u32 begin, Ex body);
+  bool openmp_league_size_query(NodeId id);
+  std::optional<u32> openmp_positive_step(NodeId increment, u32 induction);
+  std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride,
+                                                                     bool allow_league_query = false);
+  enum class OpenMpCanonicalForm { unit, league, strided };
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(
+      NodeId root, u32 begin, u32 end, OpenMpCanonicalForm form = OpenMpCanonicalForm::unit);
+  std::optional<ast::Child> openmp_rectangular_inner(NodeId root);
+  struct OpenMpRectangle {
+    OpenMpCanonicalControl outer;
+    OpenMpCanonicalControl inner;
+    u32 inner_begin;
+  };
+  std::optional<OpenMpRectangle> openmp_rectangular_controls(NodeId root, u32 begin, u32 end);
+  std::optional<ast::OpenMpLoopSizes> openmp_transform_sizes(
+      std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension);
+  Ex openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor = 1);
+  Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                           OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
+  Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
+                           std::span<const std::string_view> lastprivate_names, bool concurrent);
+  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
+  Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTaskReductionItem> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
-  Ex openmp_taskgroup_statement(u32 begin, bool has_operands);
+  Ex openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_sections_body(u32 begin, bool nowait);
+  Ex openmp_sections_body(u32 begin, const OpenMpDataClauses& data);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_masked_body(u32 begin, int filter, Ex body);
+  Ex openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                              bool parallel, bool taskloop, bool legacy, bool simd);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
-  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
@@ -10522,8 +10579,10 @@ private:
   u32 openmp_ordinal_ = 0;
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
+  bool openmp_simd_region_ = false;
+  bool openmp_teams_region_ = false;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
-  bool openmp_loop_defaults_to_parallel_ = false;
+  OpenMpLoopBinding openmp_loop_default_binding_ = OpenMpLoopBinding::none;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;

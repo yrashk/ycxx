@@ -1801,6 +1801,15 @@ public:
     bool diagnosed_failure = false;
   };
   const std::deque<VarInstance>& variable_instances() const { return var_instances_; }
+  std::optional<QualType> completed_static_member_array(EntityId v, u32 point) {
+    if (const auto decl = declaration(v, point);
+        decl && w_->types.is_array(decl->type) && w_->types.rec(decl->type).bound_value != ConstId::none)
+      return decl->type;
+    if (const auto* instance = variable_instance(v, point))
+      for (const auto& decl : w_->ins.seqs.elements(instance->cell.value.decls))
+        if (decl.entity == v) return decl.type;
+    return std::nullopt;
+  }
   bool variable_instantiation_failed(EntityId v, u32 point) const {
     if (const auto a = ambiguous_.find(std::to_underlying(v)); a != ambiguous_.end() && a->second <= point) return true;
     const auto it = var_index_.find(std::to_underlying(v));
@@ -2175,7 +2184,7 @@ public:
         if (std::ranges::contains(pattern, diagnostic) &&
             sema::no_errors(std::span(&diagnostic, 1)))
           continue;
-        if (w_->entities.rec(in->spec).templ != EntityId::none) {
+        if (w_->entities.rec(in->spec).templ != EntityId::none || sites != instantiation_sites_.end()) {
           diagnostic.specialization = w_->ins.entities.fp(in->spec);
           if (sites != instantiation_sites_.end()) diagnostic.demand_sites = sites->second;
         }
@@ -3190,6 +3199,9 @@ public:
   }
   bool use_static_member(EntityId v, bool unevaluated) override {
     return p_->use_member(v, member_demand(value_point(v)), unevaluated);
+  }
+  std::optional<QualType> completed_static_member_array(EntityId v) override {
+    return p_->completed_static_member_array(v, value_point(v));
   }
   std::vector<EntityId> defining_bases(EntityId c) override {
     std::vector<EntityId> r;
@@ -4497,6 +4509,9 @@ public:
   }
   bool use_static_member(EntityId v, bool unevaluated) override {
     return p_->use_member(v, {p_->end()}, unevaluated);
+  }
+  std::optional<QualType> completed_static_member_array(EntityId v) override {
+    return p_->completed_static_member_array(v, p_->end());
   }
   void static_local(EntityId v, QualType t, std::optional<ConstId> value, bool usable) override {
     p_->static_locals_[std::to_underlying(v)] = {t, value, usable};
@@ -11581,10 +11596,40 @@ void Program::instantiate_all(u32 first) {
         work.push_back({e, ast::Loc{at, 0}});
     }
   };
-  const auto required_part = [&](NodeId root, ast::SeqId<ast::ClosureDef> closures, ItemId at) {
+  const auto required_part = [&](NodeId root, ast::SeqId<ast::ClosureDef> closures, ItemId at, u32 part_offset = 0) {
     std::vector<EntityId> refs;
     part_references(root, closures, refs);
+    const auto first = work.size();
     require(refs, at);
+    if (root == NodeId::none || first == work.size()) return;
+
+    // The committed AST already requires these definitions. Keep their written constructor
+    // sites as evidence without changing the worklist or the semantic point of instantiation.
+    const auto from_part = [&](const sema::Demand& d) {
+      return d.at == ast::Loc{at, 0} && !d.call && !d.variable_type &&
+             member_patterns_.contains(std::to_underlying(d.spec)) &&
+             w_->entities.rec(d.spec).kind == sema::EntityKind::constructor;
+    };
+    auto new_demands = std::span(work).subspan(first);
+    std::map<EntityId, std::optional<engine::DiagnosticRange>> constructors;
+    for (const auto& demand : new_demands)
+      if (from_part(demand)) constructors.try_emplace(demand.spec);
+    if (constructors.empty()) return;
+
+    const auto record_calls = [&](this const auto& self, const ast::Red& node) -> void {
+      // An argument or member initializer replayed from another declaration has its own source.
+      if (node.is<ast::ConstantProbe>() || node.is<ast::DefaultArg>() || node.is<ast::DefaultMemberInit>()) return;
+      if (node.is<ast::CtorCall>() && node.width()) {
+        if (auto site = constructors.find(node.get<ast::CtorCall>().ctor); site != constructors.end() && !site->second)
+          site->second = engine::DiagnosticRange{{std::to_underlying(at), node.offset()}, node.width()};
+      }
+      node.for_each_child(self);
+    };
+    record_calls(ast::Red(w_->ins.ast, root, part_offset));
+    for (auto& demand : new_demands) {
+      if (!from_part(demand)) continue;
+      if (const auto site = constructors.find(demand.spec); site != constructors.end()) demand.call = site->second;
+    }
   };
   auto require_value = [&](ConstId value, ItemId at) {
     if (value == ConstId::none) return;
@@ -11636,7 +11681,7 @@ void Program::instantiate_all(u32 first) {
       work.insert(work.end(), body_cells_[k]->demands.begin(), body_cells_[k]->demands.end());
       const auto& part = body_cells_[k]->value;
       if (!templated_body(k)) {
-        required_part(part.tree, part.closures, id(k));
+        required_part(part.tree, part.closures, id(k), items_->items[k].decl_length());
         if (w_->ins.seqs.size(item_cells_[k]->value.decls) > 0)
           if (const EntityId f = w_->ins.seqs.at(item_cells_[k]->value.decls, 0).entity; f != EntityId::none)
             require_installed(f, id(k));
@@ -11862,7 +11907,7 @@ void Program::instantiate_all(u32 first) {
       parent.push_back(i);
       depth.push_back(depth[i] + 1);
     }
-    required_part(in->body.value.tree, in->body.value.closures, id(in->item));
+    required_part(in->body.value.tree, in->body.value.closures, id(in->item), items_->items[in->item].decl_length());
     require_installed(in->spec, id(in->item));
     walk_synthesized();
     depth.resize(work.size(), depth[i] + 1);
