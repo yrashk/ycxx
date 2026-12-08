@@ -1672,7 +1672,7 @@ public:
         if (expression.ok()) {
           const QualType type = sema::Types::unqualified(s_->types().canonical(expression.type()));
           if (auto value = sema::Evaluator(*s_, questions()).evaluate_annotation(expression, type)) {
-            annotations.push_back({type, *value, s_->loc_base() + at});
+            annotations.push_back({type, *value, s_->loc_base() + at, pos() - at});
           }
         }
       }
