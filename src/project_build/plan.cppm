@@ -358,11 +358,18 @@ bool one_name_edit(std::string_view a, std::string_view b) {
   return a.size() >= 2 && a[0] == b[1] && a[1] == b[0] && a.substr(2) == b.substr(2);
 }
 
-void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed) {
+struct GeneratedFields {
+  const TargetDecl& invocation;
+  const RuleExpansion& expansion;
+  std::map<std::string, SourceRange> ranges;
+};
+
+void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed,
+                  const GeneratedFields* generated) {
   for (const auto& [key, val] : decl.fields) {
     if (std::ranges::contains(allowed, key)) continue;
     auto text = std::format("unknown field '{}' for {}", key, decl.kind);
-    if (!val.field_name) {
+    if (!val.field_name && !generated) {
       const auto at = val.location;
       throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
                           UnknownManifestField{at, std::nullopt, std::move(text), {}}};
@@ -375,6 +382,15 @@ void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view
         break;
       }
       suggestion = candidate;
+    }
+    if (!val.field_name) {
+      const auto spelling = diagnostics::display_diagnostic_text(key);
+      auto help = suggestion.empty() ? "remove the unknown field from the definition emitted by the rule"
+          : std::format("change the rule to emit '{}' instead of '{}'", suggestion, spelling);
+      std::optional<ManifestNote> evidence;
+      if (const auto written = generated->ranges.find(key); written != generated->ranges.end())
+        evidence = ManifestNote{written->second, "the rule emitted the unknown field here"};
+      reject_expansion(generated->invocation, generated->expansion, std::move(text), std::move(help), std::move(evidence));
     }
     const auto at = val.field_name->location;
     auto help = suggestion.empty() ? std::string{} : std::format("did you mean '{}'?", suggestion);
@@ -780,6 +796,7 @@ struct LoweredTarget {
   TargetDecl declaration;
   Primitive kind;
   GeneratedSourceList generated_sources{};
+  GeneratedFields generated_fields;
 };
 
 struct ResolvedTarget {
@@ -872,6 +889,7 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
       decl.name = original.name + '/' + decl.name;
     }
     GeneratedSourceList generated_sources;
+    GeneratedFields generated_fields{original, expansion, {}};
     for (auto& [key, value] : decl.fields) {
       if (const auto* authored = is_public ? field(original, key) : nullptr) {
         std::string declared, emitted;
@@ -890,9 +908,10 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
           for (const auto& entry : *entries) written.push_back(entry.written_string());
         }
       }
+      if (value.field_name) generated_fields.ranges.emplace(key, *value.field_name);
       set_location(value, original.location);
     }
-    lowered.push_back({std::move(decl), kind, std::move(generated_sources)});
+    lowered.push_back({std::move(decl), kind, std::move(generated_sources), std::move(generated_fields)});
   }
   return lowered;
 }
@@ -1029,7 +1048,7 @@ class Planner {
     const auto schema = observation_schema(decl);
     // A producer may reach this observer through another rule's value bindings.
     resolving_rules_.emplace(decl.name, planning_edges_);
-    auto witness = generator(decl, std::nullopt, {}, true);
+    auto witness = generator(decl, std::nullopt, {}, true, &lowered.front().generated_fields);
     return {std::move(witness), std::move(plan_), schema ? std::optional<std::string>(*schema) : std::nullopt};
   }
 
@@ -1368,12 +1387,25 @@ class Planner {
     return use_host ? host->triple : native_triple_;
   }
 
+  void check_target_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed,
+                           const GeneratedFields* generated = nullptr) const {
+    if (!generated) {
+      const auto lowered = primitives_.find(decl.name);
+      if (lowered != primitives_.end() && &lowered->second.declaration == &decl)
+        generated = &lowered->second.generated_fields;
+    }
+    check_fields(decl, allowed, generated);
+  }
+
   GeneratorPlan generator(const TargetDecl& decl, std::optional<std::string_view> sdk_header = std::nullopt,
-                          std::span<const EmbeddedInput> embedded = {}, bool observer = false) {
+                          std::span<const EmbeddedInput> embedded = {}, bool observer = false,
+                          const GeneratedFields* generated = nullptr) {
     if (sdk_header)
-      check_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "native_args", "probe_flags", "probe_inputs"});
-    else if (observer) check_fields(decl, {"export", "schema", "tool", "args", "inputs", "environment", "tool_inputs"});
-    else check_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "tool_inputs"});
+      check_target_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "native_args", "probe_flags", "probe_inputs"},
+                          generated);
+    else if (observer)
+      check_target_fields(decl, {"export", "schema", "tool", "args", "inputs", "environment", "tool_inputs"}, generated);
+    else check_target_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "tool_inputs"}, generated);
     if (inspection_) fact("rule", decl, decl.name, decl.kind, "declared rule", decl.location);
     if (inspection_ && observer)
       if (const auto schema = observation_schema(decl))
@@ -1811,8 +1843,8 @@ class Planner {
     const auto existing = std::ranges::find(plan_.host_executables, decl.name, &HostExecutablePlan::name);
     if (existing != plan_.host_executables.end())
       return static_cast<std::size_t>(existing - plan_.host_executables.begin());
-    check_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat",
-                        "check_catalogs", "checks", "policies"});
+    check_target_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat",
+                               "check_catalogs", "checks", "policies"});
     const auto* host = pp::native_target;
     if (!host) fail(decl.location, "no default native target for this host");
     if (inspection_) {
@@ -1884,9 +1916,9 @@ class Planner {
     const auto [active, inserted] = traversal.active.emplace(decl.name, traversal.dependencies.size());
     if (!inserted) reject_library_cycle(traversal, active->second);
     if (kind != Primitive::host_executable)
-      check_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
-                          "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat",
-                          "check_catalogs", "checks", "policies"});
+      check_target_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
+                                 "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat",
+                                 "check_catalogs", "checks", "policies"});
     const auto* assets = field(decl, "runtime_assets");
     if (assets && kind != Primitive::executable) fail(assets->location, "runtime_assets requires an executable target");
     const auto* private_inputs = field(decl, "link_inputs");
@@ -2535,9 +2567,12 @@ std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_
     result = PlanResult(Planner(root, manifest, watch, nullptr, expansions, native_triple).witness(expansion));
   } catch (PlanningError& error) {
     capture_planning_error(planning_error, error, snapshot);
+    auto context = std::format("while planning the witness for rule '{}'",
+                               diagnostics::display_diagnostic_text(expansion.demand.target));
+    if (error.expansion && planning_error && *planning_error)
+      (*planning_error)->notes.push_back({context});
     if (diagnostic && error.field)
-      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
-                    std::format("while planning the witness for rule '{}'", expansion.demand.target));
+      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx", std::move(context));
     result = std::unexpected(std::move(error.message));
   } catch (RuleDemand& demand) {
     result = PlanResult(std::move(demand));
