@@ -815,7 +815,7 @@ std::optional<std::string_view> observation_schema(const TargetDecl& decl) {
 void set_location(Value& value, SourceLocation at) {
   value.location = at;
   value.field_name.reset();
-  value.written_string.reset();
+  value.written_value.reset();
   if (auto* list = std::get_if<List>(&value.data)) {
     for (auto& entry : *list) set_location(entry, at);
   } else if (auto* record = std::get_if<Record>(&value.data)) {
@@ -886,7 +886,7 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
           generated_sources.expansion = &expansion;
           auto& written = generated_sources.entries;
           written.reserve(entries->size());
-          for (const auto& entry : *entries) written.push_back(entry.written_string);
+          for (const auto& entry : *entries) written.push_back(entry.written_string());
         }
       }
       set_location(value, original.location);
@@ -1646,7 +1646,8 @@ class Planner {
   [[noreturn]] void invalid_source_path(const TargetDecl& decl, const Value& value, std::size_t index,
                                        std::string_view path, WorkspacePathProblem problem) const {
     auto cause = source_path_cause(path, problem);
-    if (!value.written_string) {
+    const auto written = value.written_string();
+    if (!written) {
       const auto lowered = primitives_.find(decl.name);
       if (lowered != primitives_.end() && lowered->second.generated_sources.expansion) {
         const auto& source = lowered->second.generated_sources;
@@ -1661,7 +1662,7 @@ class Planner {
     const auto at = value.location;
     auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
     throw PlanningError{.message = std::move(message),
-                        .source_path = InvalidSourcePath{at, value.written_string, std::move(cause),
+                        .source_path = InvalidSourcePath{at, written, std::move(cause),
                                                         std::string(source_path_help(problem))}};
   }
 
@@ -1674,34 +1675,37 @@ class Planner {
     }
     auto cause = text ? std::format("unknown {} level '{}'", setting, *text)
                       : std::format("the {} level must be a string", setting);
-    reject_check_configuration(value, value.written_string, "build.check_level", std::move(cause),
+    reject_check_configuration(value, value.written_value, "build.check_level", std::move(cause),
                                "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication");
   }
 
   std::vector<sema::query::SourceCheck> source_checks(const TargetDecl& decl) {
+    struct CatalogSource {
+      std::string path;
+      std::string contents;
+    };
     struct Rule {
       sema::query::CatalogEntry entry;
-      std::optional<diagnostics::DiagnosticNote> unavailable_note;
+      std::size_t catalog;
     };
+    std::vector<CatalogSource> snapshots;
     std::map<std::string, Rule, std::less<>> entries;
     const auto* overrides = field(decl, "checks");
-    const auto* configured = overrides ? std::get_if<Record>(&overrides->data) : nullptr;
     if (const auto* catalogs = field(decl, "check_catalogs"))
       for (const auto& value : as<List>(*catalogs, "a list of JSON check catalogs")) {
         const auto relative = relative_path(as<std::string>(value, "a JSON catalog path"), value.location);
         const auto path = cwd_ / relative;
         observe(path);
-        const auto contents = read_file(path, value.location);
+        auto contents = read_file(path, value.location);
         if (watch_) watch_->values.push_back(fingerprint128(contents));
         auto catalog = sema::query::parse_catalog(contents);
         if (!catalog) invalid_catalog(path_text(relative), contents, catalog.error());
+        const auto snapshot = snapshots.size();
+        snapshots.push_back({path_text(relative), std::move(contents)});
         for (auto& entry : *catalog) {
           const auto id = entry.check.id;
           entry.check.message = diagnostics::display_diagnostic_text(entry.check.message);
-          std::optional<diagnostics::DiagnosticNote> note;
-          if (entry.unavailable && configured && field(*configured, id))
-            note = unavailable_catalog_note(path_text(relative), contents, *entry.unavailable);
-          if (!entries.emplace(id, Rule{std::move(entry), std::move(note)}).second)
+          if (!entries.emplace(id, Rule{std::move(entry), snapshot}).second)
             fail(value.location, std::format("duplicate check rule '{}' in '{}'", id, path_text(relative)));
         }
       }
@@ -1734,8 +1738,10 @@ class Planner {
                                    manual ? "requires manual review" : "has no supported query");
           auto help = manual ? "review this rule manually and set its level to 'off'"
                              : "set this rule to 'off' or choose a supported check";
+          const auto& catalog = snapshots[it->second.catalog];
           reject_check_configuration(value, value.field_name, "build.unavailable_check_rule",
-                                     std::move(cause), help, std::move(it->second.unavailable_note));
+                                     std::move(cause), help,
+                                     unavailable_catalog_note(catalog.path, catalog.contents, *unavailable));
         }
         it->second.entry.check.level = level;
         selected.push_back(std::move(it->second.entry.check));
@@ -1972,14 +1978,14 @@ class Planner {
         std::size_t position = 0;
         for (const auto& value : as<List>(*deps, "a list of dependencies")) {
           const auto [dep, dep_kind] = find(as<std::string>(value, "a library target name"), value.location,
-                                          std::nullopt, value.written_string);
+                                          std::nullopt, value.written_string());
           if (dep_kind != Primitive::library) fail(value.location, std::format("'{}' is not a cpp.library", dep.name));
           if (emit_facts) {
             fact("dependency", decl, std::to_string(position), dep.name, "declared in deps", value.location);
             dependency(decl, dep.name, "deps", value.location);
           }
           ++position;
-          traversal.dependencies.push_back({decl.name, dep.name, value.location, value.written_string});
+          traversal.dependencies.push_back({decl.name, dep.name, value.location, value.written_string()});
           const auto& inherited = cxx_target(dep, dep_kind, traversal);
           target.policies = std::max(target.policies, inherited.policies);
           traversal.dependencies.pop_back();

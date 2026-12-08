@@ -1082,7 +1082,7 @@ GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string
     const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
     if (entry == outputs->end()) return std::nullopt;
     const auto* filename = std::get_if<std::string>(&entry->second.data);
-    const auto& range = entry->second.written_string;
+    const auto range = entry->second.written_string();
     if (!filename || *filename != output.filename || !range) return std::nullopt;
     return place(range->first, range->end);
   };

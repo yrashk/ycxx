@@ -1176,9 +1176,15 @@ cpp.executable "app" {{
             assert report.startswith(f'build.ycxx:{line}:{column}: error: {cause}\n'), report
             assert f'help: {help_text}\n' in report and '#run-source-checks-and-policies' in report, report
             if catalog_reason:
-                assert re.search(rf"^checks\.json:\d+:\d+: note: the catalog marks this rule '{catalog_reason}'$",
-                                 report, flags=re.MULTILINE), report
-                assert f'"reason": "{catalog_reason}"' in report, report
+                token = f'"{catalog_reason}"'
+                row, excerpt = next((row, text) for row, text in enumerate(catalog.read_text().splitlines(), 1)
+                                    if f'"reason": {token}' in text)
+                start = excerpt.index(token)
+                note_caret = '^' + '~' * (len(token) - 1)
+                note = (f"checks.json:{row}:{start + 1}: note: the catalog marks this rule '{catalog_reason}'\n"
+                        f'  {row} | {excerpt}\n'
+                        f'  {" " * len(str(row))} | {" " * start}{note_caret}\n')
+                assert note in report, report
             shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
             assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
 
@@ -1191,6 +1197,7 @@ cpp.executable "app" {{
             assert ('\n'.join(plain_lines(styled.decode().splitlines())) + '\n').startswith(report), styled
             if catalog_reason:
                 assert b'\x1b[1;36mnote\x1b[0m' in styled, styled
+                assert b'\x1b[1;36m' + note_caret.encode() + b'\x1b[0m' in styled, styled
 
             return report
 
@@ -1274,8 +1281,12 @@ cpp.executable "app" {{
             configure('warnng', 'off')
             level_help = "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication"
             check_configuration('invalid source check level', '"warnng"', "unknown check level 'warnng'", level_help)
+            manifest.write_text(manifest.read_text().replace('"warnng"', '[]'))
+            check_configuration('non-string source check level', '[]', 'the check level must be a string', level_help)
             configure('off', 'errror')
             check_configuration('invalid policy level', '"errror"', "unknown policy level 'errror'", level_help)
+            manifest.write_text(manifest.read_text().replace('"errror"', '[]'))
+            check_configuration('non-string policy level', '[]', 'the policy level must be a string', level_help)
 
             catalog.write_text(json.dumps(catalog_data, indent=2) + '\n')
             configure('error', 'off', rule='manual-rule')
