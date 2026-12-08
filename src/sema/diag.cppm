@@ -598,6 +598,8 @@ enum class Diag : std::uint32_t {
   no_template_matches [[=message{Severity::error, "no template named '{0:n}' has this specialization"}]],
   explicit_instantiation_specifier [[=message{Severity::error, "an explicit instantiation cannot be '{0:k}'"}]],
   explicit_instantiation_body [[=message{Severity::error, "an explicit instantiation cannot define its function"}]],
+  explicit_instantiation_namespace [[=message{Severity::error, "explicit instantiation of '{0:n}' is outside a namespace enclosing it"}]],
+  explicit_instantiation_class_template_id [[=message{Severity::error, "an explicit class instantiation needs a template-id"}]],
   ambiguous_specialization [[=message{Severity::error, "the specialization of '{0:n}' is ambiguous"}]],
   specialized_after_use [[=message{Severity::error, "'{0:n}' is explicitly specialized after its first use"}]],
   partial_same_as_primary [[=message{Severity::error, "the partial specialization of '{0:n}' has the primary template's own arguments"}]],

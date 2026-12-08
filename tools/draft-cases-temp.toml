@@ -645,3 +645,8 @@ append = "\nA<int> instance;\n"
 fingerprint = "4fd59f07cfa13dd7"
 reason = "Check the diagnostic in the default argument that the final call instantiates."
 errors = [1]
+
+["temp.explicit-1"]
+fingerprint = "a088e9e8896a4b06"
+reason = "Supply the omitted member definition before its explicit instantiation, as required by [temp.explicit]."
+replace = [{from = 'template void Array<int>::mf();', to = "template<class T> void Array<T>::mf() {}\ntemplate void Array<int>::mf();"}]

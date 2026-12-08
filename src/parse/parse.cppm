@@ -5269,6 +5269,8 @@ private:
   // member function of a class template specialization: `extern template R f<A>(A);` declares it,
   // `template R f<A>(A);` defines it. It declares no name; `Program::instance` reads it.
   void explicit_instantiation();
+  void explicit_class_instantiation(const DeclSpec& spec, u32 at, bool definition);
+  void explicit_variable_instantiation(const parse::Declarator& declaration, u32 at, bool definition);
   // A lambda in a constraint's definition belongs to no declaration; its closure type there is a
   // pattern, and each satisfaction has its own (`AtomAnalysis`).
   sema::Sema::ClosureOwner constraint_owner() {

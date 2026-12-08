@@ -205,8 +205,6 @@ draft/temp/temp.expl.spec-4.reject.cpp errors elsewhere: 'class' not supported y
 draft/temp/temp.expl.spec-7.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-8.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.explicit-1.accept.cpp 'template' not supported yet
-draft/temp/temp.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet

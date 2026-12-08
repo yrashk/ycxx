@@ -407,6 +407,11 @@ public:
     return f.cv != Cv::none || f.ref != ast::RefQual::none;
   }
   bool is_array(QualType q) const { return ast::is_array(*ins_, q); }
+  // [basic.link]: one declaration of an array can omit its outermost bound.
+  bool differs_only_by_missing_array_bound(QualType a, QualType b) const {
+    return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
+           (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);

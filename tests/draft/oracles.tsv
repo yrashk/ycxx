@@ -1111,8 +1111,6 @@ temp.expl.spec-8	46d66c93a6fd33da	clang	0
 temp.expl.spec-8	46d66c93a6fd33da	gcc	0	
 temp.expl.spec-9	aa4f7ea2a7ad72ed	clang	1	14: nested name specifier 'A<Y>::B<double>' for declaration does not refer into a class, class template or class template partial specialization
 temp.expl.spec-9	aa4f7ea2a7ad72ed	gcc	1	13: invalid explicit specialization before '>' token ;; 13: enclosing class templates are not explicitly specialized ;; 14: invalid use of incomplete type 'class A<T1>::B<double>'
-temp.explicit-1	f20a54c7d132c403	clang	1	3: explicit instantiation of undefined member function 'mf' of class template 'Array<int>'
-temp.explicit-1	f20a54c7d132c403	gcc	1	3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive] ;; 3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive]
 temp.explicit-2	e5d078f0d741e6f0	clang	1	3: type 'int[]' of explicit instantiation of 'var' does not match expected type 'int[16]' ;; 4: type 'int *' of explicit instantiation of 'var' does not match expected type 'int' ;; 10: explicit instantiation of 'f' does not refer to a function template, variable template, member function, member class, or static data member
 temp.explicit-2	e5d078f0d741e6f0	gcc	1	10: template-id 'f<int>' for 'void f()' does not match any template declaration
 temp.explicit-3	c7dd35ec06b6f5ff	clang	0	

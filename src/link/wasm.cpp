@@ -1581,8 +1581,12 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
       }
 
       if (gs.state == sym_state::defined_strong && incoming_state == sym_state::defined_strong) {
-        return std::unexpected(std::format("duplicate symbol: '{}' (defined in '{}' and '{}')", gs.name,
-                                           inputs[gs.def_obj].obj->name, in.obj->name));
+        const auto& first = inputs[gs.def_obj].obj->name;
+        const auto& second = in.obj->name;
+        ycxx::link::error failure(std::format("duplicate symbol: '{}' (defined in '{}' and '{}')", gs.name, first, second));
+        failure.competing_definitions = ycxx::link::duplicate_symbol{
+            gs.name, {first, gs.def_obj}, {second, oi}, in.obj->arch};
+        return std::unexpected(std::move(failure));
       }
       if (gs.state == sym_state::defined_common && incoming_state == sym_state::defined_common) {
         gs.common_size = std::max(gs.common_size, sym.size);

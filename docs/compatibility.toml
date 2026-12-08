@@ -3571,6 +3571,23 @@ probe = 'template <class C> int get(C c) { return int(c); } extern template stat
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
 
 [[divergence]]
+id = "explicit-instantiation-outer-array-bound"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/6, [basic.link], #315"
+spec = "Allow an omitted outer array bound in an explicit variable instantiation when the specialization has a known bound. Diagnose an unrelated written type."
+gcc = "Use the draft rule."
+gcc_observed = "GCC 16.2 accepts the omitted outer bound and also accepts the mismatched pointer declaration in the pinned example."
+clang = "Use the draft rule."
+clang_observed = "Clang 23.1.6 diagnoses the omitted outer bound and the mismatched pointer declaration."
+probe = """
+template<class T> T var = {};
+template int var<int[16]>[];
+template int* var<int>;
+"""
+evidence = ["tests/draft/temp/temp.explicit-2.reject.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
 id = "numeric-literal-operator-conflict"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
