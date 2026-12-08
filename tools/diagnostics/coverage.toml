@@ -4296,6 +4296,7 @@ assertions = [
     '''check_selected(env, args, report, resident, 'Build', '○ reused')''',
     '''if owner not in lines or outcome not in lines:''',
     '''return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],''',
+    '''assert ui.read_until(selected, timeout=15)''',
 ]
 surfaces = ["interactive"]
 
@@ -5928,11 +5929,13 @@ assertions = [
     "report = duplicate_report(symbol, \"'first.o'\", \"'second.o'\")",
     "assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')",
     "        check_wasm_duplicate_definitions(env)",
+    "check_link_report(env, [*flags, second.name, '-o', output], output, report)",
     "assert origin['errors'] == result['diagnostics'] == report",
     "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
     "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -5949,11 +5952,13 @@ assertions = [
     "'int payload = 2;",
     "assert (env.scope / output).read_bytes().startswith",
     "        check_wasm_duplicate_definitions(env)",
+    "check_link_report(env, [*flags, second.name, '-o', output], output, report)",
     "assert origin['errors'] == result['diagnostics'] == report",
     "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
     "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
 
@@ -5975,6 +5980,7 @@ assertions = [
     "check_selected(env, args, report, cold, 'Link', '● executed')",
     "check_selected(env, args, report, resident, 'Build', '○ reused')",
     "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
 ]
 surfaces = ["terminal", "json", "interactive"]
 
