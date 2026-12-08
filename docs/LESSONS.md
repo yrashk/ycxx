@@ -1683,6 +1683,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   complete-object call that evaluates a side effect and a written base initializer that leaves
   the virtual subobject to its most derived class. Learned on #2690.
 
+- **A displaced virtual primary can leave an empty slot in a complete table.** Its slot
+  still occupies a pointer-sized word, even without a target entity. Use the same slot
+  emission for complete and construction tables so a missing target writes zero without
+  a relocation. Check both paths with an automatic diamond object whose shared root has
+  a virtual destructor. Learned on #2492.
+
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
   lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
@@ -2326,6 +2332,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   binding argument for an invalid construction and retain the original successful binding
   when a later use aliases the handler. If verification rejects the wrapper itself, show its
   definition when the compiler has one. Learned on #3464.
+- **A generic lambda body can already own the return deduction failure.** Keep the call site
+  that required the body and attach it to the original error. An unevaluated call to a lambda
+  with a written return type may use the signature without needing the body. Learned on #3450.
 
 ## Evidence and tests
 
@@ -4571,3 +4580,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **State the role of each checked object in a contract conflict.** A verified effect record
   can provide a checked definition or record a caller's requirement. Explain each role and tell
   the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)
+
+- **A checked array borrow depends on the index that selects the owner.** An unsupported index
+  has a different repair from an initializer that does not identify a tracked owner.
+  - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
+    index from one outside the array, and verify repaired literal selections. (#3528)

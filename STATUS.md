@@ -6263,6 +6263,18 @@ What the process allocates, attributed to the engine's cells, in the trace and t
 - Not yet: drift of retained bytes over a long daemon session, a peak per request, and small
   inexactness (#284).
 
+## Nearly empty virtual primary bases (#2492, 2026-12-08)
+
+A nearly empty polymorphic virtual base supplies the vptr when there is no dynamic nonvirtual
+primary base. Layout places a shared diamond root inside its first primary owner. The virtual
+table group preserves the inherited vcall offsets and emits zero words for displaced inherited
+slots where needed. Construction tables and VTT entries keep each base phase on its own
+overriders. Runtime coverage checks both branches of the shared root, mixed GCC and Clang
+objects, and virtual destructor order. The pinned examples `class.cdtor-4`,
+`class.virtual-1` and `class.virtual-9` exercise the supported cases. Nested virtual primaries,
+additional empty subobjects of the primary, and the older out-of-line peer layout remain in
+[#2492](https://github.com/yrashk/ycxx/issues/2492).
+
 ## Virtual base classes, step 4: polymorphic virtual bases (#1780, 2026-12-05)
 
 The rules below come from the design check for this step (Fable, on #1780). Its reference model
@@ -6291,7 +6303,7 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
     A virtual base's table also records the final overrider of each of its class's vcall entries.
   - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
     Class completion checks shared virtual subobjects even when their ABI layout is unavailable
-    (#3457). The nearly empty base in the sibling-dispatch example still needs layout support (#2492).
+    (#3457). The nearly empty base in the sibling-dispatch example is covered by the #2492 work above.
 - **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
   construction group's base, at the complete class's offsets:
   - the vbase offsets, vcall offsets, offset-to-top and entries;

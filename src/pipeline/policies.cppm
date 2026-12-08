@@ -34,7 +34,9 @@ struct OwnershipBody {
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
 enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
-enum class OwnershipBorrowIssue : ast::u8 { none, initializer, temporary, conditional, self, missing_owner };
+enum class OwnershipBorrowIssue : ast::u8 {
+  none, initializer, temporary, conditional, self, missing_owner, array_index, array_bounds,
+};
 enum class OwnershipExit {
   none, scope, operation, explicit_throw, destructor, indirect_call, allocation, deallocation,
   default_argument, default_member_initializer,
@@ -64,6 +66,7 @@ struct OwnershipBorrowFinding {
   std::string reference;
   ast::NameId name;
   std::optional<OwnershipSpan> declaration;
+  std::size_t array_size;
 };
 
 struct OwnershipFinding {
@@ -153,6 +156,7 @@ struct OwnershipFlow {
     OwnershipBorrowIssue borrow_issue = OwnershipBorrowIssue::none;
     ast::u32 width = 1;
     std::optional<OwnershipSpan> operation_span{};
+    std::size_t borrow_array_size = 0;
   };
 
   std::vector<Local> locals;
@@ -229,6 +233,12 @@ class OwnershipFlowBuilder {
     std::optional<ast::u32> owner;
     std::vector<FieldSlot> children;
     bool array = false;
+  };
+
+  struct ArrayIndexRejection {
+    OwnershipBorrowIssue issue;
+    OwnershipSpan index;
+    std::size_t array_size;
   };
 
   struct Cleanup {
@@ -534,7 +544,7 @@ class OwnershipFlowBuilder {
     return node;
   }
 
-  const FieldSlot* projection_slot(ast::Red node) const {
+  const FieldSlot* projection_slot(ast::Red node, std::optional<ArrayIndexRejection>* rejection = nullptr) const {
     node = unparenthesized(node);
     if (node.is<ast::LocalRef>()) {
       const auto it = field_slots_.find(node.get<ast::LocalRef>().local);
@@ -543,7 +553,7 @@ class OwnershipFlowBuilder {
     if (node.is<ast::Member>()) {
       const auto member = node.get<ast::Member>();
       if (member.arrow || member.reference) return nullptr;
-      const auto* parent = projection_slot(at(node, member.object));
+      const auto* parent = projection_slot(at(node, member.object), rejection);
       return parent && !parent->array && member.field < parent->children.size() ? &parent->children[member.field] : nullptr;
     }
     if (!node.is<ast::Subscript>()) return nullptr;
@@ -552,16 +562,21 @@ class OwnershipFlowBuilder {
     if (!base.is<ast::ImplicitConversion>()) return nullptr;
     const auto decay = base.get<ast::ImplicitConversion>();
     if (decay.conversion != ast::ConversionKind::array_to_pointer) return nullptr;
-    const auto* parent = projection_slot(at(base, decay.operand));
+    const auto* parent = projection_slot(at(base, decay.operand), rejection);
     if (!parent || !parent->array) return nullptr;
     const auto index = unparenthesized(at(node, subscript.index));
+    const auto reject = [&](OwnershipBorrowIssue issue) -> const FieldSlot* {
+      if (rejection) rejection->emplace(issue, OwnershipSpan{index.offset(), index.width()}, parent->children.size());
+      return nullptr;
+    };
     // Read the selected integer literal after sema's promotions. Do not peel a
     // conversion that might have changed which element the expression refers to.
-    if (!index.is<ast::Literal>()) return nullptr;
+    if (!index.is<ast::Literal>()) return reject(OwnershipBorrowIssue::array_index);
     const auto value = index.get<ast::Literal>().value;
-    if (!world_.ins.values.is<ast::VInt>(value)) return nullptr;
+    if (!world_.ins.values.is<ast::VInt>(value)) return reject(OwnershipBorrowIssue::array_index);
     const auto number = ast::int_bits(world_.ins, value);
-    return number.hi == 0 && number.lo < parent->children.size() ? &parent->children[number.lo] : nullptr;
+    if (number.hi != 0 || number.lo >= parent->children.size()) return reject(OwnershipBorrowIssue::array_bounds);
+    return &parent->children[number.lo];
   }
 
   bool observation_scalar(QualType type) const {
@@ -1057,6 +1072,12 @@ class OwnershipFlowBuilder {
         auto issue = OwnershipBorrowIssue::initializer;
         if (expression.is<ast::Materialize>()) issue = OwnershipBorrowIssue::temporary;
         else if (expression.is<ast::Conditional>()) issue = OwnershipBorrowIssue::conditional;
+        std::optional<ArrayIndexRejection> array_index;
+        if (issue == OwnershipBorrowIssue::initializer) projection_slot(expression, &array_index);
+        if (array_index)
+          return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local,
+                      .borrow_issue = array_index->issue, .operation_span = array_index->index,
+                      .borrow_array_size = array_index->array_size});
         return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local, .borrow_issue = issue,
                     .operation_span = OwnershipSpan{init.offset(), init.width()}});
       }
@@ -1493,7 +1514,8 @@ class OwnershipAnalysis {
           declaration = OwnershipSpan{step.offset, span.offset > step.offset ? span.offset - step.offset : 1u};
         return OwnershipFinding{.offset = span.offset, .message = {}, .width = std::max(1u, span.width),
                                 .borrow = OwnershipBorrowFinding{step.borrow_issue, description(step.local),
-                                                                 flow_.locals[step.local].name, declaration}};
+                                                                 flow_.locals[step.local].name, declaration,
+                                                                 step.borrow_array_size}};
       }
       OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
       if (step.control != OwnershipControl::none) {
@@ -2805,6 +2827,15 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
       case OwnershipBorrowIssue::missing_owner:
         cause = std::format("ownership checking cannot trace {} through its source reference to a named owner", borrow->reference);
         help = "initialize each reference in the chain from the owner or from a reference already bound to it";
+        break;
+      case OwnershipBorrowIssue::array_index:
+        cause = std::format("ownership checking needs an integer literal to identify the array element for {}", borrow->reference);
+        help = "choose a valid element first, then borrow it using its literal index inside that branch";
+        break;
+      case OwnershipBorrowIssue::array_bounds:
+        cause = std::format("this index is outside the array's {} {} when binding {}", borrow->array_size,
+                            borrow->array_size == 1 ? "element" : "elements", borrow->reference);
+        help = "use an integer literal that selects an element within the array";
         break;
       }
       auto message = body_message(def, finding.offset, finding.width, std::move(cause));
