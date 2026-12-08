@@ -252,6 +252,15 @@ struct InvalidSourcePath {
   std::string help;
 };
 
+struct InvalidCheckConfiguration {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string_view code;
+  std::string cause;
+  std::string help;
+  std::optional<diagnostics::DiagnosticNote> catalog_note;
+};
+
 struct PlanningError {
   std::string message;
   std::optional<UnknownManifestField> field{};
@@ -259,6 +268,7 @@ struct PlanningError {
   std::optional<MissingTarget> missing_target{};
   std::optional<LibraryDependencyCycle> library_cycle{};
   std::optional<InvalidSourcePath> source_path{};
+  std::optional<InvalidCheckConfiguration> check_configuration{};
   std::optional<diagnostics::Message> diagnostic{};
 };
 
@@ -288,6 +298,18 @@ std::string tool_digest(Fp128 fp) { return std::format("{:016x}{:016x}", fp.lo, 
 }
 
 [[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error);
+diagnostics::DiagnosticNote unavailable_catalog_note(std::string_view path, std::string_view contents,
+                                                      const sema::query::UnavailableCheck& unavailable);
+
+[[noreturn]] void reject_check_configuration(const Value& value, std::optional<SourceRange> written,
+                                             std::string_view code, std::string cause, std::string help,
+                                             std::optional<diagnostics::DiagnosticNote> catalog_note = std::nullopt) {
+  const auto at = written ? written->location : value.location;
+  auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
+  throw PlanningError{.message = std::move(message),
+                      .check_configuration = InvalidCheckConfiguration{at, written, code, std::move(cause),
+                                                                       std::move(help), std::move(catalog_note)}};
+}
 
 [[noreturn]] void reject_expansion(const TargetDecl& original, const RuleExpansion& expansion,
                                    std::string cause, std::string help,
@@ -1643,16 +1665,27 @@ class Planner {
                                                         std::string(source_path_help(problem))}};
   }
 
-  static sema::query::CheckLevel check_level(const Value& value) {
-    const auto& text = as<std::string>(value, "off, warning or error");
-    if (text == "off") return sema::query::CheckLevel::off;
-    if (text == "warning") return sema::query::CheckLevel::warning;
-    if (text == "error") return sema::query::CheckLevel::error;
-    fail(value.location, std::format("unknown check level '{}' (expected off, warning or error)", text));
+  static sema::query::CheckLevel check_level(const Value& value, std::string_view setting) {
+    const auto* text = std::get_if<std::string>(&value.data);
+    if (text) {
+      if (*text == "off") return sema::query::CheckLevel::off;
+      if (*text == "warning") return sema::query::CheckLevel::warning;
+      if (*text == "error") return sema::query::CheckLevel::error;
+    }
+    auto cause = text ? std::format("unknown {} level '{}'", setting, *text)
+                      : std::format("the {} level must be a string", setting);
+    reject_check_configuration(value, value.written_string, "build.check_level", std::move(cause),
+                               "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication");
   }
 
   std::vector<sema::query::SourceCheck> source_checks(const TargetDecl& decl) {
-    std::map<std::string, sema::query::SourceCheck, std::less<>> entries;
+    struct Rule {
+      sema::query::CatalogEntry entry;
+      std::optional<diagnostics::DiagnosticNote> unavailable_note;
+    };
+    std::map<std::string, Rule, std::less<>> entries;
+    const auto* overrides = field(decl, "checks");
+    const auto* configured = overrides ? std::get_if<Record>(&overrides->data) : nullptr;
     if (const auto* catalogs = field(decl, "check_catalogs"))
       for (const auto& value : as<List>(*catalogs, "a list of JSON check catalogs")) {
         const auto relative = relative_path(as<std::string>(value, "a JSON catalog path"), value.location);
@@ -1662,24 +1695,52 @@ class Planner {
         if (watch_) watch_->values.push_back(fingerprint128(contents));
         auto catalog = sema::query::parse_catalog(contents);
         if (!catalog) invalid_catalog(path_text(relative), contents, catalog.error());
-        for (auto& rule : *catalog) {
-          const auto id = rule.id;
-          rule.message = diagnostics::display_diagnostic_text(rule.message);
-          if (!entries.emplace(id, std::move(rule)).second)
+        for (auto& entry : *catalog) {
+          const auto id = entry.check.id;
+          entry.check.message = diagnostics::display_diagnostic_text(entry.check.message);
+          std::optional<diagnostics::DiagnosticNote> note;
+          if (entry.unavailable && configured && field(*configured, id))
+            note = unavailable_catalog_note(path_text(relative), contents, *entry.unavailable);
+          if (!entries.emplace(id, Rule{std::move(entry), std::move(note)}).second)
             fail(value.location, std::format("duplicate check rule '{}' in '{}'", id, path_text(relative)));
         }
       }
     std::vector<sema::query::SourceCheck> selected;
-    if (const auto* overrides = field(decl, "checks"))
-      for (const auto& [id, value] : as<Record>(*overrides, "a record of check levels by rule ID")) {
+    if (overrides) {
+      const auto& rules = as<Record>(*overrides, "a record of check levels by rule ID");
+      for (const auto& [id, value] : rules) {
         const auto it = entries.find(id);
-        if (it == entries.end()) fail(value.location, std::format("unknown check rule '{}'", id));
-        const auto level = check_level(value);
+        if (it == entries.end()) {
+          std::string_view suggestion;
+          for (const auto& [candidate, rule] : entries) {
+            if (rule.entry.unavailable || field(rules, candidate) || !one_name_edit(id, candidate)) continue;
+            if (!suggestion.empty()) {
+              suggestion = {};
+              break;
+            }
+            suggestion = candidate;
+          }
+          std::string help = "use a catalog-qualified rule ID declared in one of this target's check catalogs";
+          if (entries.empty()) help = "load a catalog that declares this rule through 'check_catalogs'";
+          if (!suggestion.empty()) help = std::format("did you mean '{}'?", suggestion);
+          reject_check_configuration(value, value.field_name, "build.unknown_check_rule",
+                                     std::format("unknown check rule '{}'", id), std::move(help));
+        }
+        const auto level = check_level(value, "check");
         if (level == sema::query::CheckLevel::off) continue;
-        if (it->second.query.empty()) fail(value.location, std::format("check rule '{}' is unavailable", id));
-        it->second.level = level;
-        selected.push_back(std::move(it->second));
+        if (const auto& unavailable = it->second.entry.unavailable) {
+          const bool manual = unavailable->reason == sema::query::UnavailableCheckReason::manual_review;
+          auto cause = std::format("check rule '{}' {}", id,
+                                   manual ? "requires manual review" : "has no supported query");
+          auto help = manual ? "review this rule manually and set its level to 'off'"
+                             : "set this rule to 'off' or choose a supported check";
+          reject_check_configuration(value, value.field_name, "build.unavailable_check_rule",
+                                     std::move(cause), help, std::move(it->second.unavailable_note));
+        }
+        it->second.entry.check.level = level;
+        selected.push_back(std::move(it->second.entry.check));
       }
+    }
     return selected;
   }
 
@@ -1838,7 +1899,7 @@ class Planner {
       fact("rule", decl, decl.name, decl.kind, "declared rule", decl.location);
 
     CxxTargetPlan target{&decl, traversal.next_order++, {}, {}, {}, {}};
-    if (const auto* policies = field(decl, "policies")) target.policies = check_level(*policies);
+    if (const auto* policies = field(decl, "policies")) target.policies = check_level(*policies, "policy");
     if (const auto* inputs = public_inputs ? public_inputs : private_inputs) {
       const auto field_name = public_inputs ? "public_link_inputs" : "link_inputs";
       for (const auto& value : as<List>(*inputs, "a list of linker archive inputs")) {
@@ -2050,6 +2111,18 @@ struct ManifestDiagnosticSource {
   }
 };
 
+diagnostics::DiagnosticNote unavailable_catalog_note(std::string_view path, std::string_view contents,
+                                                      const sema::query::UnavailableCheck& unavailable) {
+  const bool manual = unavailable.reason == sema::query::UnavailableCheckReason::manual_review;
+  diagnostics::DiagnosticNote note{manual ? "the catalog marks this rule 'manual-review'"
+                                         : "the catalog marks this rule 'unsupported'"};
+  if (std::in_range<std::uint32_t>(contents.size())) {
+    const ManifestDiagnosticSource source{contents, path};
+    note.source = source.range({{}, unavailable.begin, unavailable.end});
+  }
+  return note;
+}
+
 [[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error) {
   auto text = error.pointer.empty() ? error.message : std::format("{} at {}", error.message, error.pointer);
   diagnostics::Message message{
@@ -2074,19 +2147,33 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
     *diagnostic = error.diagnostic;
     return;
   }
+  const auto place_in_manifest = [&](diagnostics::Message& message, SourceLocation at,
+                                     const std::optional<SourceRange>& written) {
+    if (written && std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(written->first);
+      message.source = source.range(*written);
+      at.line = message.source->first.line;
+      at.column = message.source->first.column;
+    }
+    message.where = std::format("build.ycxx:{}:{}", at.line, at.column);
+  };
+  if (const auto& check = error.check_configuration) {
+    diagnostics::Message message{
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause),
+        .code = std::string(check->code), .help = diagnostics::display_diagnostic_text(check->help),
+        .documentation_url = "https://ycxx.org/guides/projects/#run-source-checks-and-policies"};
+    place_in_manifest(message, check->location, check->written);
+    if (check->catalog_note) message.notes.push_back(*check->catalog_note);
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& path = error.source_path) {
-    const auto at = path->location;
     diagnostics::Message message{
         .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(path->cause),
-        .where = std::format("build.ycxx:{}:{}", at.line, at.column), .code = "build.invalid_source_path",
+        .code = "build.invalid_source_path",
         .help = path->help, .documentation_url = "https://ycxx.org/guides/projects/#source-paths"};
-    if (path->written && std::in_range<std::uint32_t>(snapshot.size())) {
-      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
-      message.offset = static_cast<std::uint32_t>(path->written->first);
-      message.source = source.range(*path->written);
-      const auto first = message.source->first;
-      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
-    }
+    place_in_manifest(message, path->location, path->written);
     *diagnostic = std::move(message);
     return;
   }

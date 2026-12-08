@@ -3363,6 +3363,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
 
+- **A project check can fail to configure before it ever inspects C++.** Place a bad
+  rule ID on the manifest key and a bad level on the value. Retain the catalog's
+  reason when a rule cannot be enabled. Compare the same report in inspection and
+  the selected planning trace. [#3443](https://github.com/yrashk/ycxx/issues/3443)
+
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.
