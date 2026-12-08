@@ -4691,3 +4691,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
   Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
   warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)
+
+- A driver flag can unblock an unchanged compiler test recipe without
+  enabling a new warning category. Check alias precedence with both peers
+  and verify a real existing warning during cold and resident replay.
+  Learned on #3666.

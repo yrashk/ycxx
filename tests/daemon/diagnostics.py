@@ -1057,6 +1057,29 @@ def driver_invocations(env):
         assert result == {'exit_status': 1, 'diagnostics': text.decode()}, result
         assert records[-1]['summary']['executed'] == 0, records[-1]
 
+    source = 'pedantic-warning.cpp'
+    (scope / source).write_text('#warning pedantic ordering witness\nint check_marker(void);\n')
+    for before, after, severity in (
+        ((), (), b'warning'),
+        (('-Wno-pedantic',), (), b'warning'),
+        ((), ('-Wno-pedantic',), b'warning'),
+        (('-pedantic-errors',), (), b'warning'),
+        (('-Werror',), (), b'error'),
+        (('-w', '-Werror'), (), b''),
+    ):
+        args = [target, '-fsyntax-only', *before]
+        reference = env.cxx([*args, '-Wpedantic', *after, source], scope, env.cold)
+        assert reference[0] == (severity == b'error') and not reference[1], reference
+        if severity:
+            assert b':1:2: ' + severity + b': pedantic ordering witness' in reference[2], reference
+        else:
+            assert not reference[2], reference
+        for mode in (env.cold, env.daemon):
+            found = env.cxx([*args, '-pedantic', *after, source], scope, mode)
+            assert found == reference, (before, after, found, reference)
+    assert b"unsupported option '-pedantic=warning'" in rejected(
+        '-fsyntax-only', '-pedantic=warning', 'driver.cpp')
+
     accepted = env.cxx([target, '-fsyntax-only', '-fcheck-policies', 'driver.cpp'], scope, env.cold)
     assert accepted == (0, b'', b''), accepted
     accepted = env.cxx([target, '-c', '-MD', '-MF', 'deps.d', '-o', 'driver.o', 'driver.cpp'], scope, env.cold)

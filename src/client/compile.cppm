@@ -189,6 +189,7 @@ struct WarningSelection {
 };
 
 std::optional<WarningSelection> warning_option(std::string_view arg) {
+  if (arg == "-pedantic") arg = "-Wpedantic";
   if (!arg.starts_with("-W")) return std::nullopt;
   arg.remove_prefix(2);
   const bool enabled = !arg.starts_with("no-");

@@ -214,8 +214,8 @@ The driver and editor recognize:
 - `-Wextra`
 - the sized-deallocation and attribute warning controls used by freestanding libycxx
 
-`-Wno-multichar` suppresses the multicharacter-literal warning. `-Wpedantic` and `-Wno-pedantic`
-are accepted and select no warning. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
+`-Wno-multichar` suppresses the multicharacter-literal warning. `-pedantic` is an alias for
+`-Wpedantic`. These two spellings and `-Wno-pedantic` currently select no warning. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
 [#1172](https://github.com/yrashk/ycxx/issues/1172)
 
 ### Errors and diagnostics
