@@ -4654,3 +4654,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   sequence from the unchanged ARB example. Exercise skipped iterations and
   dynamic chunks independently because completion outside the ordered block
   also affects progress. [#2985](https://github.com/yrashk/ycxx/issues/2985)
+- **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
+  Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
+  warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)

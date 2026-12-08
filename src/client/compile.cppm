@@ -312,6 +312,10 @@ class WarningTracer final : public engine::Tracer {
     const auto warning = static_cast<lex::Warning>(category);
     return warnings_.emits(false, warning) && warnings_.is_error(false, warning);
   }
+  bool shows_warning(std::uint32_t category) const noexcept override {
+    const auto warning = static_cast<lex::Warning>(category);
+    return warnings_.emits(false, warning) && !warnings_.is_error(false, warning);
+  }
 
  private:
   engine::Tracer& next_;
