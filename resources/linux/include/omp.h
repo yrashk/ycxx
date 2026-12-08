@@ -4,8 +4,10 @@
 #ifdef __cplusplus
 extern "C" {
 #define __YCXX_OMP_NOTHROW noexcept
+#define __YCXX_OMP_ALLOCATOR_DEFAULT = omp_null_allocator
 #else
 #define __YCXX_OMP_NOTHROW
+#define __YCXX_OMP_ALLOCATOR_DEFAULT
 #endif
 
 typedef enum omp_sync_hint_t {
@@ -20,6 +22,18 @@ typedef omp_sync_hint_t omp_lock_hint_t;
 
 typedef struct __ycxx_omp_simple_lock* omp_lock_t;
 typedef struct __ycxx_omp_nest_lock* omp_nest_lock_t;
+
+typedef enum omp_allocator_handle_t {
+    omp_null_allocator = 0,
+    omp_default_mem_alloc = 1,
+    omp_large_cap_mem_alloc = 2,
+    omp_const_mem_alloc = 3,
+    omp_high_bw_mem_alloc = 4,
+    omp_low_lat_mem_alloc = 5,
+    omp_cgroup_mem_alloc = 6,
+    omp_pteam_mem_alloc = 7,
+    omp_thread_mem_alloc = 8
+} omp_allocator_handle_t;
 
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
@@ -65,6 +79,17 @@ void omp_set_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
 void omp_unset_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
 int omp_test_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
 
+void* omp_alloc(__SIZE_TYPE__ size,
+                omp_allocator_handle_t allocator __YCXX_OMP_ALLOCATOR_DEFAULT) __YCXX_OMP_NOTHROW;
+void* omp_calloc(__SIZE_TYPE__ count, __SIZE_TYPE__ size,
+                 omp_allocator_handle_t allocator __YCXX_OMP_ALLOCATOR_DEFAULT) __YCXX_OMP_NOTHROW;
+void* omp_aligned_alloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ size,
+                       omp_allocator_handle_t allocator __YCXX_OMP_ALLOCATOR_DEFAULT) __YCXX_OMP_NOTHROW;
+void* omp_aligned_calloc(__SIZE_TYPE__ alignment, __SIZE_TYPE__ count, __SIZE_TYPE__ size,
+                        omp_allocator_handle_t allocator __YCXX_OMP_ALLOCATOR_DEFAULT) __YCXX_OMP_NOTHROW;
+void omp_free(void* ptr, omp_allocator_handle_t allocator __YCXX_OMP_ALLOCATOR_DEFAULT) __YCXX_OMP_NOTHROW;
+
+#undef __YCXX_OMP_ALLOCATOR_DEFAULT
 #undef __YCXX_OMP_NOTHROW
 #ifdef __cplusplus
 }
