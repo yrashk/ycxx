@@ -2739,6 +2739,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     GCC's diagnostic in the storage fixture only after verifying it recognizes the attribute.
   - Learned on #2317.
 
+- **Floating literals use different reporting paths in code and preprocessor expressions.**
+  Check the literal type and span in both. An ordinary warning appears after the interactive
+  terminal closes. Under `-Werror`, the standalone preprocessor and a translation unit select
+  different trace events. Open enough terminal rows to inspect every reported operand.
+  - Learned on #3263.
+
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
   worked. The error was `'new' is not supported yet` in `memory_base.hpp`'s `construct_at`
