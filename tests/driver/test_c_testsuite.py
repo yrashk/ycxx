@@ -119,6 +119,7 @@ class CTestsuite(unittest.TestCase):
         compiler = StubCompiler()
         controls = (
             (Run(1, '', 'fixture.c:1:1: error: unsupported C declarator', 0), 'compile-fail'),
+            (Run(1, '', 'ycxx: error: C23 preprocessing is unavailable', 0), 'compile-fail'),
             (Run(127, '', '', 0), 'process-error'),
             (Run(None, '', '', 0), 'timeout'),
         )
@@ -134,6 +135,28 @@ class CTestsuite(unittest.TestCase):
         with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=AssertionError('compiler was called')):
             result = self.run_cases(compiler)
         self.assertEqual(result['evidence_totals']['ycxx'], {'compiler-unavailable': 1})
+
+    def test_unlocated_process_error_keeps_the_raw_failed_stage(self):
+        self.add('00002')
+        controls = (
+            ('ycxx', 'compile', "ycxx: error: unsupported option '-std=c23'"),
+            ('gcc', 'compile', "cc1: error: unrecognized command-line option '-std=c23'"),
+            ('clang', 'link', 'clang: error: linker command failed with exit code 1'),
+            ('gcc', 'compile', 'fixture.c:1:1: internal compiler error: assertion'),
+        )
+        for name, phase, stderr in controls:
+            compiler = StubCompiler()
+            compiler.name = name
+            stages = [Run(0, '', '', 0)] if phase == 'link' else []
+            stages.append(Run(1, '', stderr, 0))
+            with self.subTest(phase=phase, compiler=name, stderr=stderr):
+                with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                    result = self.run_cases(compiler)
+                self.assertEqual(result['totals']['ycxx'], {f'{phase}-fail': 1})
+                self.assertEqual(result['evidence_totals']['ycxx'], {'process-error': 1})
+                row = result['cases'][0]['compilers']['ycxx']
+                statuses = {'compile': 0, 'link': 1} if phase == 'link' else {'compile': 1}
+                self.assertEqual(row['exit_status'], statuses)
 
 
 if __name__ == '__main__':
