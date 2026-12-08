@@ -3723,11 +3723,10 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
   Ex top = e;
   while (auto parens = s_.as<ast::Paren>(top)) top = s_.conversion_operand(top, parens->operand);
   bool integer_comparison = false;
-  if (const auto binary = s_.as<ast::Binary>(top); !fold_ && binary) {
+  if (const auto binary = s_.as<ast::Binary>(top);
+      !fold_ && binary && !(binary->info.flags & ast::Binary::rewritten_three_way)) {
     const auto left = s_.conversion_operand(top, binary->lhs);
     const auto right = s_.conversion_operand(top, binary->rhs);
-    // A rewritten <=> call spans the whole source comparison and overlaps the
-    // synthesized zero. Only describe operands with distinct authored ranges.
     integer_comparison = left.end <= right.begin &&
         s_.types().is_integral(left.type()) && s_.types().is_integral(right.type());
   }

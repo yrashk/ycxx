@@ -479,7 +479,7 @@ inline constexpr u8 deferred_decay_copy = 8;  // a decay-copy still needs functi
 inline constexpr u8 type_dependent = 16;  // the producer proved dependence even without a structural type
 inline constexpr u8 dependent_integral_arithmetic = 32;  // integral arithmetic depending on value parameters
 inline constexpr u8 structural_projection = 64;  // a class parameter field in a member alias argument
-static_assert((ast::Conditional::unchecked_class_copy &
+static_assert(((ast::Conditional::unchecked_class_copy | ast::Binary::rewritten_three_way) &
                (dependent | immediate_address | unrepresented_value | deferred_decay_copy | type_dependent |
                 dependent_integral_arithmetic | structural_projection)) == 0);
 }

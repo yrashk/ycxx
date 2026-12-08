@@ -3430,6 +3430,14 @@ def evaluated_constraint_operands(env):
         assert status == 1 and not stdout, rejected
         assert b'this constraint evaluated to false\n' in rejected, rejected
         assert b'this constraint evaluated to false with' not in rejected, rejected
+    unit.write_text('struct Item { constexpr int operator<=>(int) { return -7; } };\n'
+                    'constexpr int operator<=>(long, Item) { return 1; }\n'
+                    'template<class T> requires (1 < T{}) void select() {}\n'
+                    'void use() { select<Item>(); }\n')
+    status, stdout, rejected = env.cxx(flags, scope, env.cold)
+    assert status == 1 and not stdout, rejected
+    assert b'this constraint evaluated to false\n' in rejected, rejected
+    assert b'this constraint evaluated to false with' not in rejected, rejected
 
 
 def policy_capability_rights(env):
