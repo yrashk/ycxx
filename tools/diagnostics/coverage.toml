@@ -6867,8 +6867,6 @@ commit = "7ae5ce176f92b385503003200e40396433fe1055"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',",
     "         \"this temporary cannot be the source of shared borrow 'view' during ownership checking\",",
     "         'give the result a local owner name first',",
@@ -6895,8 +6893,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -6915,8 +6912,6 @@ commit = "7ae5ce176f92b385503003200e40396433fe1055"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-conditional.cpp', '  const Permit& view = pick ? p : q;', 'pick ? p : q',",
     "         'ownership checking cannot use a conditional expression as the source of a shared borrow',",
     "         'branch first and bind the reference to the selected owner inside each branch',",
@@ -6943,8 +6938,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -6963,8 +6957,6 @@ commit = "7ae5ce176f92b385503003200e40396433fe1055"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-self.cpp', '  const Permit& view = view;', 'view',",
     "         \"shared borrow 'view' names itself in its initializer\",",
     "         'initialize the reference from a live named owner',",
@@ -6999,8 +6991,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -7019,8 +7010,6 @@ commit = "7ae5ce176f92b385503003200e40396433fe1055"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-shadow.cpp', '  const Permit& view = p;\\n  { const Permit& view = view; inspect(view); }', 'view',",
     "         \"shared borrow 'view' names itself in its initializer\",",
     "         'initialize the reference from a live named owner',",
@@ -7055,8 +7044,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -7083,8 +7071,6 @@ commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-array-index.cpp',",
     "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[pick];', 'pick',",
     "         \"ownership checking needs an integer literal to identify the array element for shared borrow 'view'\",",
@@ -7113,8 +7099,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -7133,8 +7118,6 @@ commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-array-constexpr.cpp',",
     "         '  Permit permits[2]{issue(), issue()};\\n  constexpr unsigned selected = 1;\\n'",
     "         '  const Permit& view = permits[selected];', 'selected',",
@@ -7163,8 +7146,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -7183,8 +7165,6 @@ commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-array-bounds.cpp',",
     "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[2];', '2',",
     "         \"this index is outside the array's 2 elements when binding shared borrow 'view'\",",
@@ -7212,8 +7192,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
@@ -7232,8 +7211,6 @@ commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     "if __name__ == '__main__':\n    main()",
-    "            editor.change(unit, repaired, 2)",
-    "            unit.write_text(repaired)",
     "        ('borrow-unknown-owner.cpp', '  const Permit& view = unchecked_view(p);',",
     "               'const Permit& unchecked_view(const Permit&) noexcept;\\n'",
     "         'unchecked_view(p)', \"ownership checking cannot trace the initializer of shared borrow 'view' to a named owner\",",
@@ -7261,8 +7238,7 @@ assertions = [
     "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
     "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
     "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
-    "            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []",
-    "            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
