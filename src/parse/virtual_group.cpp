@@ -272,7 +272,8 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     }
     return true;
   };
-  if (layout.primary_vcall_base != EntityId::none && !table(Subobject{}, cls)) return false;
+  if (rec.vbase_layout && rec.vbase_layout->primary_vcall_base != EntityId::none &&
+      !table(Subobject{}, cls)) return false;
   if (!nonvirtual_tables(Subobject{}, cls)) return false;
   for (EntityId v : shared_bases) {
     if (!is_dynamic(v)) continue;
