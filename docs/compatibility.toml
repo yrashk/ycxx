@@ -725,20 +725,6 @@ limits = "Whether the stack is unwound before std::terminate is implementation-d
 evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
 
 [[divergence]]
-id = "driver-pedantic-spelling"
-status = "partial"
-mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
-reference = "GCC and Clang driver pedantic options. #3666"
-probe = "Compare -pedantic and -Wpedantic with C23 and C++26 syntax, a GNU named variadic macro, -Wno-pedantic in either order, -Werror, -w, and -pedantic-errors."
-spec = "Accept -pedantic through the same warning selector as -Wpedantic. The selector currently enables no warning."
-gcc = "Accept the spelling through the same selector. The peer's extension warnings remain outside this option change."
-clang = "Accept the spelling through the same selector. The peer's extension warnings and the precedence of its separate -pedantic flag remain outside this option change."
-gcc_observed = "GCC 16.2.0 gives identical exit status and diagnostics for both spellings in all measured cases."
-clang_observed = "Clang 23.1.6 warns for a named GNU variadic macro with -Wno-pedantic -Wpedantic and is silent with -Wno-pedantic -pedantic in both languages. The other measured pairs agree."
-limits = "Option recognition only. The separate -pedantic-errors promotion and other warning controls retain their existing behavior."
-evidence = ["tests/daemon/diagnostics.py"]
-
-[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -804,6 +790,20 @@ spec = "Encode the converted pointer type before the address expression."
 gcc = "Encode the address expression without a conversion prefix."
 clang = "Same as spec."
 evidence = ["docs/design/function-template-arguments.md", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "driver-pedantic-spelling"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "GCC and Clang driver pedantic options. #3666"
+probe = "Compare -pedantic and -Wpedantic with C23 and C++26 syntax, a GNU named variadic macro, -Wno-pedantic in either order, -Werror, -w, and -pedantic-errors."
+spec = "Accept -pedantic through the same warning selector as -Wpedantic. The selector currently enables no warning."
+gcc = "Accept the spelling through the same selector. The peer's extension warnings remain outside this option change."
+clang = "Accept the spelling through the same selector. The peer's extension warnings and the precedence of its separate -pedantic flag remain outside this option change."
+gcc_observed = "GCC 16.2.0 gives identical exit status and diagnostics for both spellings in all measured cases."
+clang_observed = "Clang 23.1.6 warns for a named GNU variadic macro with -Wno-pedantic -Wpedantic and is silent with -Wno-pedantic -pedantic in both languages. The other measured pairs agree."
+limits = "Option recognition only. The separate -pedantic-errors promotion and other warning controls retain their existing behavior."
+evidence = ["tests/daemon/diagnostics.py"]
 
 [[divergence]]
 id = "multichar-warning-group"
