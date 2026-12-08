@@ -3393,6 +3393,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
 
+- **A type conflict needs the earlier declaration that supplied its type.** A first
+  declaration can omit an array's bound. Locate the earlier declaration that has
+  the bound being compared and test both spans across an include.
+  [#3446](https://github.com/yrashk/ycxx/issues/3446)
+
 - **A rule package has its own authored manifest (#2700).** Render parser spans against the
   package's workspace-relative filename and mention the rule that required the package. Check
   both an imported rule and a package used as a compiler probe when testing watch recovery.

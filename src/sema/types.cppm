@@ -443,15 +443,17 @@ public:
   }
 
   // The type as it would be written, for diagnostics.
-  std::string spell(QualType q) const { return spell(q, ""); }
-  std::string spell_declarator(QualType q, std::string name) const { return spell(q, std::move(name)); }
+  std::string spell(QualType q) const { return spell(q, "", class_name); }
+  std::string spell_with_names(QualType q, const std::function<std::string(EntityId)>& names) const { return spell(q, "", names); }
+  std::string spell_declarator(QualType q, std::string name) const { return spell(q, std::move(name), class_name); }
   // How a class is named in diagnostics; set by the world that knows the entities.
   std::function<std::string(EntityId)> class_name;
 
   Fp128 fp(QualType q) const { return ins_->fp(q); }
 
 private:
-  std::string spell(QualType q, std::string inner) const {
+  std::string spell(QualType q, std::string inner, const std::function<std::string(EntityId)>& names) const {
+    const auto nested = [&](QualType type, std::string declarator = {}) { return spell(type, std::move(declarator), names); };
     TypeRec r = rec(q);
     Cv c = cv(ins_->canonical(q));
     std::string cvs;
@@ -467,60 +469,60 @@ private:
       return cvs + "_Complex " + spell(r.inner, inner);
     case TypeKind::pointer:
     case TypeKind::member_pointer: {
-      std::string p = r.kind == TypeKind::member_pointer ? spell(r.member_owner) + "::*" : "*";
+      std::string p = r.kind == TypeKind::member_pointer ? nested(r.member_owner) + "::*" : "*";
       p += (cvs.empty() ? "" : " " + cvs.substr(0, cvs.size() - 1)) + inner;
       TypeKind k = kind(r.inner);
       if (k == TypeKind::array || k == TypeKind::function) p = "(" + p + ")";
-      return spell(r.inner, p);
+      return nested(r.inner, std::move(p));
     }
     case TypeKind::array:
-      return spell(r.inner, inner + "[" + (r.bound_value == ConstId::none ? std::string() : std::to_string(r.bound)) + "]");
+      return nested(r.inner, inner + "[" + (r.bound_value == ConstId::none ? std::string() : std::to_string(r.bound)) + "]");
     case TypeKind::function: {
       std::string ps;
-      for (std::size_t i = 0; i < r.params.size(); ++i) ps += (i ? ", " : "") + spell(r.params[i]);
+      for (std::size_t i = 0; i < r.params.size(); ++i) ps += (i ? ", " : "") + nested(r.params[i]);
       if (r.variadic) ps += r.params.empty() ? "..." : ", ...";
       std::string q = (std::to_underlying(r.fn_cv) & 1) ? " const" : "";
       if (std::to_underlying(r.fn_cv) & 2) q += " volatile";
       if (r.fn_ref != ast::RefQual::none) q += r.fn_ref == ast::RefQual::lvalue ? " &" : " &&";
       if (r.fn_noexcept) q += " noexcept";
-      return spell(r.inner, inner + "(" + ps + ")" + q);
+      return nested(r.inner, inner + "(" + ps + ")" + q);
     }
     case TypeKind::reference: {
       std::string p = std::string(r.rvalue_ref ? "&&" : "&") + inner;
       TypeKind k = kind(r.inner);
       if (k == TypeKind::array || k == TypeKind::function) p = "(" + p + ")";
-      return spell(r.inner, p);
+      return nested(r.inner, std::move(p));
     }
     case TypeKind::enum_:
     case TypeKind::class_:
-      return cvs + (class_name ? class_name(r.entity) : "<class>") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
+      return cvs + (names ? names(r.entity) : "<class>") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::dep_name:
-      return cvs + "typename " + spell(r.inner) + "::" + (r.dep_form == ast::DepNameForm::plain ? "" : "template ") +
+      return cvs + "typename " + nested(r.inner) + "::" + (r.dep_form == ast::DepNameForm::plain ? "" : "template ") +
              (dep_name_spelling ? dep_name_spelling(r.name) : "<name>") +
              (r.dep_form == ast::DepNameForm::template_id ? "<…>" : "") + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::template_param:
       // Parameters are positional in the type (ast.md §5.1).
       return cvs + std::format("type-parameter-{}-{}", r.depth, r.index) + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
-    case TypeKind::pack_expansion: return spell(r.inner) + "..." + (inner.empty() ? "" : " " + inner);
+    case TypeKind::pack_expansion: return nested(r.inner) + "..." + (inner.empty() ? "" : " " + inner);
     case TypeKind::pack_index: {
       std::string i = ins_->values.is<ast::VDepParam>(r.bound_value)
                           ? std::format("value-parameter-{}-{}", ins_->values.get<ast::VDepParam>(r.bound_value).depth,
                                         ins_->values.get<ast::VDepParam>(r.bound_value).index)
                       : ins_->values.is<ast::VInt>(r.bound_value) ? std::to_string(ast::int_bits(*ins_, r.bound_value).lo)
                                                                   : std::string("…");
-      std::string p = r.pack ? std::string("<…>") : spell(r.inner);
+      std::string p = r.pack ? std::string("<…>") : nested(r.inner);
       return cvs + p + "...[" + i + "]" + (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     }
     case TypeKind::transform:
-      return cvs + std::string(lex::type_trait_info(lex::TypeTrait(r.trait)).name) + "(" + spell(r.inner) + ")" +
+      return cvs + std::string(lex::type_trait_info(lex::TypeTrait(r.trait)).name) + "(" + nested(r.inner) + ")" +
              (inner.empty() ? "" : " " + inner);
     case TypeKind::placeholder:
-      return cvs + (r.deduced_class != EntityId::none ? (class_name ? class_name(r.deduced_class) : "<template>")
+      return cvs + (r.deduced_class != EntityId::none ? (names ? names(r.deduced_class) : "<template>")
                     : r.decltype_auto                    ? "decltype(auto)"
                                                          : "auto") +
              (inner.empty() || inner[0] == '[' ? "" : " ") + inner;
     case TypeKind::deferred_alias:
-      return cvs + (class_name ? class_name(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
+      return cvs + (names ? names(r.entity) : "<alias>") + "<…>" + (inner.empty() ? "" : " " + inner);
     case TypeKind::decltype_: return cvs + "decltype(…)" + (inner.empty() ? "" : " " + inner);
     case TypeKind::dep_spec:
     case TypeKind::builtin_spec: {

@@ -2848,8 +2848,14 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         if (a.params == c.params && a.variadic == c.variadic && a.inner == c.inner &&
             a.fn_noexcept == c.fn_noexcept)
           s_.diag(d.name_at, Diag::linkage_conflict, d.name);
-        else if (a.params == c.params && a.variadic == c.variadic)
-          s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        else if (a.params == c.params && a.variadic == c.variadic) {
+          const auto before = a.inner;
+          const auto after = c.inner;
+          if (types.canonical(before) != types.canonical(after))
+            conflicting_type(Diag::conflicting_function_return, d.name_at, d.name, p, sem.type);
+          else
+            s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        }
         else
           s_.diag(d.name_at, Diag::overload_not_supported, d.name);
         return false;
@@ -2863,7 +2869,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       if (!fn && p.type != sem.type && bound_only(p.type, sem.type)) {
         if (types.rec(sem.type).bound_value == ConstId::none) sem.type = p.type;  // the bound known before
       } else if (!fn && p.type != sem.type) {
-        s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        conflicting_type(Diag::conflicting_object_type, d.name_at, d.name, p, sem.type);
         return false;
       }
       // [dcl.stc]: a later declaration may not give internal linkage to a name with external.
