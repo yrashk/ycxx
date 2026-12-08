@@ -4416,3 +4416,59 @@ clang = "Select rank zero on a compound masked taskloop with a literal filter. C
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
 limits = "Literal filters and the supported hosted compound taskloops."
 evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
+
+[[case]]
+id = "openmp-stripe-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.9, https://www.openmp.org/spec-html/6.1/openmpse104.html, #2958"
+prior = "The hosted parser diagnosed stripe as unsupported."
+spec = "Group logical iterations by their offsets modulo the requested sizes. Traverse offsets and each offset's grid iterations in lexicographic order."
+gcc = "Execute the associated C++ statement without reshaping the iteration order."
+gcc_observed = "GCC 16.2 ignores both tested stripe forms and diagnoses the ignored pragmas when -Wunknown-pragmas is enabled."
+clang = "Use contiguous rectangular tiles for two sizes. Preserve the original iteration order for one size."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
+limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
+evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-fuse-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.4.8 and 17.5, https://www.openmp.org/spec-html/6.1/openmpse100.html, #2962"
+prior = "The hosted parser diagnosed fuse as unsupported."
+spec = "Interleave the selected depth-one loops in logical iteration order, omitting iterations after each input loop ends."
+gcc = "Execute the associated C++ compound in its source order."
+gcc_observed = "GCC 16.2 ignores both fuse forms and reports ignored pragmas with -Wunknown-pragmas."
+clang = "Interleave the selected depth-one loops as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
+limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
+evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-rectangular-flatten"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.4, https://www.openmp.org/spec-html/6.1/openmpse99.html, #2964"
+prior = "The hosted parser diagnosed flatten as unsupported."
+spec = "Flatten two rectangular loops in lexicographic order. A preceding partial unroll groups the logical flattened iterations."
+gcc = "Ignore standalone flatten and flatten immediately following a supported loop directive."
+gcc_observed = "GCC 16.2 ignores flatten in the four unchanged ARB cases and reports the ignored pragma with -Wunknown-pragmas."
+clang = "Use the native rectangular flatten semantics."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
+limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
+evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]
+
+[[case]]
+id = "openmp-nestable-lock-owner"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§35.3.2 and 35.5.2, https://www.openmp.org/spec-html/6.1/openmpsu243.html, #2967"
+prior = "The host runtime exported the simple lock API."
+spec = "Each initialized nestable lock is owned by a task. Reacquisition by that task returns the updated nesting count."
+gcc = "Use task ownership as in spec mode."
+gcc_observed = "GCC 16.2 returns zero when the child task on the owner's thread tests the lock. libgomp does not provide the hinted initialization symbol."
+clang = "An initializer compiled in this mode gives the nestable lock thread ownership."
+clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
+limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
+evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]

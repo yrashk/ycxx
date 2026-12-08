@@ -543,6 +543,7 @@ enum class OpenMpLogicalReduction : u8 { none, normalize_empty, preserve_empty }
 struct OpenMpLoopBounds {
   Child initial;
   Child bound;
+  u32 step = 1;
 };
 
 struct OpenMpCollapsedLoop {
@@ -578,8 +579,8 @@ struct OpenMpWorkshare {
   Child loop;
   Child body;
   SeqId<u32> private_locals;
-  EntityId rank;
-  EntityId threads;
+  EntityId rank;     // Absent for thread binding, which uses rank zero.
+  EntityId threads;  // Absent for thread binding, which uses one participant.
   EntityId completion = EntityId::none;
 };
 
@@ -588,6 +589,41 @@ struct OpenMpUnroll {
   Child body;
   bool full;
   u32 full_count;
+};
+
+struct OpenMpLoopSizes {
+  u32 rows;
+  u32 columns;
+  constexpr bool operator==(const OpenMpLoopSizes&) const = default;
+};
+
+struct OpenMpTile {
+  Child loops;
+  Child body;
+  SeqId<OpenMpLoopSizes> sizes;
+};
+
+struct OpenMpStripe {
+  Child loops;
+  Child body;
+  OpenMpLoopSizes sizes;
+};
+
+struct OpenMpFlatten {
+  Child loops;
+  Child body;
+  u16 unroll_factor;
+};
+
+struct OpenMpFuseLoop {
+  Child control;
+  Child body;
+};
+
+struct OpenMpFuse {
+  ChildList before;
+  ChildList loops;
+  ChildList after;
 };
 
 struct OpenMpSimd {
@@ -643,13 +679,31 @@ struct OpenMpParallel {
   u32 threads;  // Zero uses the runtime's default request.
 };
 
+struct OpenMpParallelConditionBody {
+  Child body;
+  Child condition;
+  EntityId runtime;
+};
+
+struct OpenMpTeams {
+  Child body;
+  SeqId<u32> shared;
+  SeqId<u32> private_locals;
+  EntityId worker;
+  EntityId runtime;
+  u32 teams;
+  u32 thread_limit;
+};
+
 struct OpenMpBarrier {
   EntityId runtime;
 };
 
+enum class OpenMpDependenceKind : u8 { read, write, mutex };
+
 struct OpenMpDependence {
   u32 local;
-  bool writes;
+  OpenMpDependenceKind kind;
   constexpr bool operator==(const OpenMpDependence&) const = default;
 };
 
@@ -1019,7 +1073,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpWorkshare, OpenMpUnroll, OpenMpSingle,
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
-                          OpenMpSimdData>;
+                          OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

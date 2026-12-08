@@ -7,6 +7,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **A rewrite must own the temporary file it cleans up.** A predictable sibling name can
+  already point to someone else's file. Stage the replacement in a private directory beside
+  the destination and carry the failing stage separately from its path spelling. Test missing
+  parents, existing directories, and a pre-existing symlink at the old name. Learned on #3166.
+
 - **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
   12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
   by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
@@ -1078,10 +1083,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: stop the active build before changing module edges, let CMake regenerate, and use an
     implementation partition for a helper imported only by the primary module.
   - Learned on #1255.
-- **Include `<unistd.h>` for `mkdtemp` in host tests.** The new publication test found
+- **Include `<unistd.h>` for `mkdtemp` in host code and tests.** The new publication test found
   the declaration through `<stdlib.h>` on Linux, and the macOS build required
-  `<unistd.h>`. The existing build-action test includes both.
-  - Learned on #1329.
+  `<unistd.h>`. The standalone rewrite's in-place staging needs both headers too.
+  - Learned on #1329 and #3166.
 - **A watcher test that passes at once may not test the race.** The FSEvents test of "an edit
   between the read and the new stream" passed with the replay removed: a stream created "since
   now" still saw an event `fseventsd` had not journaled yet.
@@ -2291,7 +2296,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Count the written arguments after the object, and say when deduction failed on the object itself.
   Use a second viable overload to check that trial failures stay silent. Learned on #2982.
 
+- **Keep a source range for every matching AST occurrence.** Two identical calls can share
+  one interned node. Walk with `ast::Red` and keep its item-relative range with each match.
+  Exercise the same call twice in one body to check that both locations survive.
+
+- **Fetch build configuration through the request input.** Engine query keys are structural
+  and at most 32 bytes. Key source checks by request ID and unit index, then fetch `BuildIn`
+  for the rule vector. Move a finding by editing one source and check that other units reuse
+  their findings. Learned on #3409.
+
+- **Keep catalog parsing in its own module implementation.** The planner needs only the
+  catalog's public value types and parser declaration. Importing the compiler pipeline into
+  the planner triggered a GCC 16.2 module crash while instantiating its file reader.
+  Learned on #3409.
+
+- **An out-of-class definition can supply a static member array's bound.** Class lookup finds
+  the in-class declaration, whose array type still has an unknown bound. Read the definition at
+  the point where the member is used. For a class template, reuse its static member
+  instantiation. Test `sizeof` on each side of the definition and test an element address taken
+  before it. Learned on #1773.
+
 ## Evidence and tests
+
+- **A linear function parameter has no local acquisition expression.** Keep the exit as the
+  primary span and locate the incoming owner on the function definition's signature. Test the
+  same related range in cached diagnostics, the editor, and the selected trace event. Learned
+  on #3169.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -3339,6 +3369,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Keep planner evidence when inspecting a previously resolved rule.** `ycxx show` had
+  the unknown-field error string while build and preview had the written field range and
+  spelling help. Preserve that evidence through inspection and use the same planner message
+  to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
@@ -3423,6 +3458,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
     also probes committed loop controls. Read an adopted literal through the interner and
     adopt an interned child before recursively probing it.
+- **A written cast can start before its typed conversion.** A conversion to `void` created
+  at its operand must retain that operand's relative offset when the parser attaches the
+  earlier cast spelling. A later diagnostic can then point to the allocation inside the cast.
+  - Learned on #3011.
+
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -3731,6 +3771,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the span of a selected written member call and walk across demands that lack
     spans when assembling the instantiation notes. Test edits in both the header and caller.
   - Learned on #2230.
+
+- **Retain the failed deduction in the caller and report the inner cause.** A nested
+  template definition may fail before it can deduce its return type. Keep that failure in
+  semantic analysis, then use its selected call to attach instantiation notes to the
+  original error. Preserve genuine uses before a return type is available (#3436).
 
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
@@ -4418,3 +4463,23 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   optimized build warns when submission reads the body through an optional
   guarded by a separate control node. Save the scalar while the body is present
   and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
+
+- **Exercise mutex task readiness alongside exclusion.** Give a ready sibling
+  an unrelated locator while two tasks contend for another address. Check
+  the input and output dependence edges and the undeferred task path as well
+  as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)
+
+- **Preserve reference differences when a test assumes a league size.** The
+  pinned Clang reduces the tested league under low outer worker limits. Record
+  the resulting V&V verdict by compatibility mode and keep separate checks
+  for valid team counts and limits. [#2943](https://github.com/yrashk/ycxx/issues/2943)
+
+- **Check tiled loop order as well as visits.** A stacked transform can visit
+  every element and still group tiles in the wrong order. Exercise a partial
+  outer grid, unequal tile sizes, and positive strides. [#2956](https://github.com/yrashk/ycxx/issues/2956)
+
+- **Keep new transform oracles scoped by compiler mode.** Register the
+  common rectangular flatten examples and check the additional apply forms
+  against pinned GCC. Exercise ordered visits and the unroll tail in the
+  native fixtures. Preserve the initialized unroll request when composing
+  `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)

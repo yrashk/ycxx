@@ -64,6 +64,10 @@ def ownership_control_source(statement):
             'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
 
 
+OWNERSHIP_INITIALIZATION = 'tx = begin()'
+OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
+
+
 class OwnershipExitCase(NamedTuple):
     name: str
     body: str
@@ -73,6 +77,8 @@ class OwnershipExitCase(NamedTuple):
     help: str
     repair: tuple[str, str]
     clause: str = ''
+    owner_span: str = OWNERSHIP_INITIALIZATION
+    owner_note: str = OWNERSHIP_INITIALIZATION_NOTE
 
     @property
     def source(self):
@@ -86,11 +92,9 @@ class OwnershipExitCase(NamedTuple):
 
     @property
     def owner_line(self):
-        return next(line for line in self.source.splitlines() if line.strip() == f'auto {OWNERSHIP_INITIALIZATION};')
+        return next(line for line in self.source.splitlines() if self.owner_span in line)
 
 
-OWNERSHIP_INITIALIZATION = 'tx = begin()'
-OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
 OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
 OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
 OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
@@ -105,6 +109,13 @@ void finish(bool cancel) {
 }
 ''', '  if (cancel) return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
         ('if (cancel) return;', 'if (cancel) { rollback(static_cast<Transaction&&>(tx)); return; }')),
+    OwnershipExitCase('incoming-parameter', '''\
+void finish(Transaction tx) {
+  return;
+}
+''', '  return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('  return;', '  rollback(static_cast<Transaction&&>(tx));\n  return;'),
+        owner_span='void finish(Transaction tx)', owner_note="linear resource 'tx' enters this function as a live parameter"),
     OwnershipExitCase('fallthrough', '''\
 void finish(bool success) {
   auto tx = begin();
@@ -225,6 +236,23 @@ void finish() {
 ''', '  auto p = new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
         OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  auto p = new int;', '  auto p = new int;\n  auto tx = begin();'),
         'expr.new'),
+    OwnershipExitCase('allocation-in-c-style-cast', '''\
+void finish() {
+  auto tx = begin();
+  (void)new int;
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  (void)new int;', 'new int', "ownership checking cannot verify this allocation while linear resource 'tx' is live",
+        OWNERSHIP_ALLOCATION_HELP, ('  auto tx = begin();\n  (void)new int;', '  (void)new int;\n  auto tx = begin();'), 'expr.new'),
+    OwnershipExitCase('allocation-in-named-cast', '''\
+void finish() {
+  auto tx = begin();
+  static_cast<void>(new int);
+  commit(static_cast<Transaction&&>(tx));
+}
+''', '  static_cast<void>(new int);', 'new int',
+        "ownership checking cannot verify this allocation while linear resource 'tx' is live", OWNERSHIP_ALLOCATION_HELP,
+        ('  auto tx = begin();\n  static_cast<void>(new int);', '  static_cast<void>(new int);\n  auto tx = begin();'), 'expr.new'),
     OwnershipExitCase('deallocation', '''\
 static_assert(noexcept(delete static_cast<int*>(nullptr)));
 void finish(int* p) {
@@ -405,6 +433,112 @@ def terminal(env, args, *, front='cxx', **variables):
     finally:
         os.close(slave)
         os.close(master)
+
+
+def rewrite_invocation(env):
+    scope = env.scope.resolve()
+    proposal = '-fproposal=p2688r6'
+    invalid = b'void f(int count) {\n  match (count) {\n    case 1 return;\n  }\n}\n'
+    good = b'int f(int value) { return match (value) { case _ => 0; }; }\n'
+    (scope / 'missing-arrow.cpp').write_bytes(invalid)
+    (scope / 'rewrite-valid.cpp').write_bytes(good)
+    (scope / 'rewrite-clean.cpp').write_text('int already_standard;\n')
+
+    def run(*args, input=None):
+        return subprocess.run([env.ycxx, 'rewrite', *args], cwd=scope, env=dict(env.cold, LC_ALL='C'),
+                              input=input, capture_output=True, timeout=30)
+
+    source_error = b"3:18: error: expected '=>' after the pattern of a match case"
+    for name, arguments, data in (
+        (b'missing-arrow.cpp', ('missing-arrow.cpp',), None),
+        (b'<stdin>', (), invalid),
+    ):
+        rejected = run(proposal, *arguments, input=data)
+        assert rejected.returncode == 1 and rejected.stdout == invalid, rejected
+        assert name + b':' + source_error in rejected.stderr, rejected
+        assert b'3 |     case 1 return;' in rejected.stderr and b'^' in rejected.stderr, rejected
+        assert b'see: https://wg21.link/p2688r6' in rejected.stderr, rejected
+
+    plain = run(proposal, '--check', 'missing-arrow.cpp')
+    status, ansi = terminal(env, (proposal, '--check', 'missing-arrow.cpp'), front='rewrite')
+    assert status == plain.returncode == 1 and not plain.stdout, plain
+    assert b'\x1b[1;31merror' in ansi and b'\x1b[1;31m^' in ansi, ansi
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == plain.stderr, (ansi, plain)
+
+    for arguments, headline, help_text in (
+        ((proposal, '-o'), b"'-o' requires an output file name", b"pass an output path after '-o'"),
+        (('rewrite-valid.cpp',), b'no proposal was selected to rewrite', b"'-fproposal=p2688r6'"),
+        (('-fproposal=unsupported', 'rewrite-valid.cpp'), b'unsupported', b'the supported proposal names'),
+        ((proposal, '--diff', '--check', 'rewrite-valid.cpp'), b'cannot be combined', b'choose one output mode'),
+        ((proposal, '-o', 'target.cpp', 'rewrite-valid.cpp', 'rewrite-clean.cpp'),
+         b"'-o' takes one input file", b'pass one input'),
+        ((proposal, 'rewrite-valid.cpp', 'rewrite-clean.cpp'), b'several input files require', b"'--diff'"),
+        ((proposal, '-i', '-'), b"'-i' cannot rewrite standard input", b"omit '-i'"),
+    ):
+        rejected = run(*arguments)
+        assert rejected.returncode == 2 and not rejected.stdout, rejected
+        assert b'ycxx rewrite: error:' in rejected.stderr and headline in rejected.stderr, rejected
+        assert b'help: ' in rejected.stderr and help_text in rejected.stderr, rejected
+    unknown = run(proposal, '--unknown-rewrite-option')
+    assert unknown.returncode == 2 and b'unknown option "--unknown-rewrite-option"' in unknown.stderr, unknown
+    assert b'usage: ycxx rewrite' in unknown.stderr, unknown
+
+    missing = run(proposal, 'missing-source.cpp')
+    assert missing.returncode == 1 and not missing.stdout, missing
+    assert b'cannot read source "missing-source.cpp":' in missing.stderr, missing
+    assert b'help: check the input path and whether it is readable' in missing.stderr, missing
+    directory = scope / 'rewrite-directory'
+    directory.mkdir()
+    rejected_directory = run(proposal, directory.name)
+    assert rejected_directory.returncode == 1 and not rejected_directory.stdout, rejected_directory
+    assert b'cannot read source "rewrite-directory":' in rejected_directory.stderr, rejected_directory
+    assert b'help: pass the path of a source file in this directory' in rejected_directory.stderr, rejected_directory
+
+    marker = directory / 'keep.txt'
+    marker.write_text('keep this directory\n')
+    nested = directory / 'nested'
+    nested.mkdir()
+    for destination, expected_help, staging in (
+        ('missing-parent/rewrite.cpp', b'check that the output directory exists and that you can write there', True),
+        (directory.name, b'choose an output file path, or write to a file inside this directory', False),
+        (directory.name + '//nested', b'choose an output file path, or write to a file inside this directory', False),
+    ):
+        failed_write = run(proposal, '-o', destination, 'rewrite-valid.cpp')
+        assert failed_write.returncode == 1 and not failed_write.stdout, failed_write
+        assert f'cannot write rewritten source "{destination}":'.encode() in failed_write.stderr, failed_write
+        assert b'help: ' + expected_help in failed_write.stderr, failed_write
+        assert (b'note: while preparing the temporary output' in failed_write.stderr) == staging, failed_write
+    assert not list(scope.glob('.ycxx-rewrite-*'))
+    assert marker.read_text() == 'keep this directory\n'
+    assert (scope / 'rewrite-valid.cpp').read_bytes() == good and (scope / 'missing-arrow.cpp').read_bytes() == invalid
+
+    # A privileged process can create a temporary directory here despite the restricted permissions.
+    if os.geteuid() != 0:
+        readonly = scope / 'rewrite-read-only'
+        readonly.mkdir()
+        original = readonly / 'original.cpp'
+        original.write_bytes(good)
+        readonly.chmod(0o500)
+        try:
+            unwritable = run(proposal, '-i', 'rewrite-read-only/original.cpp')
+            assert unwritable.returncode == 1 and not unwritable.stdout, unwritable
+            assert b'cannot write rewritten source "rewrite-read-only/original.cpp":' in unwritable.stderr, unwritable
+            assert b'note: while preparing the temporary output at "rewrite-read-only/.ycxx-rewrite-' in unwritable.stderr
+            assert original.read_bytes() == good and list(readonly.iterdir()) == [original]
+        finally:
+            readonly.chmod(0o700)
+
+    changed = run(proposal, '--check', 'rewrite-valid.cpp')
+    assert changed.returncode == 1 and not changed.stdout and changed.stderr == b'rewrite-valid.cpp: would be rewritten\n', changed
+    unchanged = run(proposal, '--check', 'rewrite-clean.cpp')
+    assert unchanged.returncode == 0 and not unchanged.stdout and not unchanged.stderr, unchanged
+    old_temporary_name = scope / 'successful-rewrite.cpp.ycxx-rewrite.tmp'
+    old_temporary_name.symlink_to(marker)
+    output = run(proposal, '-o', 'successful-rewrite.cpp', 'rewrite-valid.cpp')
+    assert output.returncode == 0 and not output.stdout and not output.stderr, output
+    assert b'ycxx_pm::analyze' in (scope / 'successful-rewrite.cpp').read_bytes()
+    assert old_temporary_name.readlink() == marker and marker.read_text() == 'keep this directory\n'
+    assert not list(scope.glob('.ycxx-rewrite-*'))
 
 
 def archive_invocation(env):
@@ -1127,6 +1261,164 @@ def instantiation_paths(env):
     assert nested_unevaluated.count('required here') == 2, nested_unevaluated
     assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
+    failed_return_instantiation_paths(env)
+
+
+def failed_return_instantiation_paths(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header, source = scope / 'auto-return.hpp', scope / 'auto-return.cpp'
+    templates = ('template<class T> auto parse(T value) { return value.read(); }\n'
+                 'template<class T> auto decode(T value) { return parse(value); }\n'
+                 'template<class T> auto record(T value) { return decode(value); }\n')
+    prefix = '#include "auto-return.hpp"\nstruct Device {};\n'
+    call = 'int run() { return record(Device{}); }\n'
+    header.write_text(templates)
+    source.write_text(prefix + call)
+    args = ['-ffreestanding', '-fsyntax-only', source.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': source.name, 'arguments': ['c++', *args],
+    }]))
+    cause = "no member named 'read' in 'Device'"
+    sites = ('parse(value)', 'decode(value)', 'record(Device{})')
+
+    status, stdout, raw = env.cxx(args, scope, env.cold)
+    assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw
+    report = raw.decode()
+    assert report.count(': error:') == 1 and report.count('required here') == 3 and cause in report, report
+    assert all(site in report for site in sites) and '[temp.inst]' in report, report
+    assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report
+
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
+        assert status == 1 and not stdout, trace
+        events = [json.loads(line) for line in trace.splitlines()]
+        [event] = [item for item in events if item.get('error_here')]
+        [final] = [item for item in events if 'exit_status' in item]
+        assert event['kind'] == kind and event['outcome'] == outcome, event
+        assert event['errors'] == final['diagnostics'] == report, (event, final)
+
+    status, styled = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled
+    assert styled.count(b'\x1b[1;36mnote\x1b[0m:') == 3, styled
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 300),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected_return_failure(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3
+                and all(any(site in row for row in pane) for site in sites))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, templates)
+        editor.open(source, prefix + call)
+
+        def check_notes(root_line):
+            def report_for_current_source(message):
+                if message.get('method') != 'textDocument/publishDiagnostics' or message['params']['uri'] != header.as_uri():
+                    return False
+                for diagnostic in message['params']['diagnostics']:
+                    related = diagnostic.get('relatedInformation', [])
+                    if related and related[-1]['location']['range']['start']['line'] == root_line:
+                        return True
+                return False
+
+            notification = editor.wait(report_for_current_source, 'failed deduction with the three written calls')
+            [diagnostic] = notification['params']['diagnostics']
+            assert cause in diagnostic['message'], diagnostic
+            [inner, middle, outer] = diagnostic['relatedInformation']
+            for note, file, line, column, spelling in (
+                (inner, header, 1, templates.splitlines()[1].index(sites[0]), sites[0]),
+                (middle, header, 2, templates.splitlines()[2].index(sites[1]), sites[1]),
+                (outer, source, root_line, call.index(sites[2]), sites[2]),
+            ):
+                assert note['location'] == {'uri': file.as_uri(), 'range': {
+                    'start': {'line': line, 'character': column},
+                    'end': {'line': line, 'character': column + len(spelling)},
+                }}, diagnostic
+
+        check_notes(2)
+        editor.change(source, prefix + '\n' + call, 2)
+        check_notes(3)
+    finally:
+        assert editor.finish() == 0
+
+    header.write_text(templates.replace('return parse(value)', 'return value.write() + parse(value)'))
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b': error:') == 2, report
+    assert cause.encode() in report and b"no member named 'write' in 'Device'" in report, report
+    header.write_text(templates)
+    source.write_text(prefix.replace('struct Device {};', 'struct Device { int read() { return 0; } };') + call)
+    assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    source.write_text('template<class T> auto leaf(T x) { return x.read(); }\n'
+                      'struct Device {};\n'
+                      'template<class T> auto wrapper(T x) { auto value = leaf(Device{}); return x.other(); }\n'
+                      'int run() { return wrapper(Device{}); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and cause.encode() in report and b"no member named 'other' in 'Device'" in report, report
+
+    member = ('template<class T> struct Reader { auto get(T v) { return v.read(); } };\n'
+              'struct Device {};\n')
+    for nested in (False, True):
+        if nested:
+            source.write_text(member + 'template<class T> auto wrap(T v) { return Reader<T>{}.get(v); }\n'
+                              'int run() { return wrap(Device{}); }\n')
+        else:
+            source.write_text(member + 'int run() { return Reader<Device>{}.get(Device{}); }\n')
+        status, _, report = env.cxx(args, scope, env.cold)
+        assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+        notes = [line for line in report.splitlines() if b'required here' in line]
+        assert len(notes) == 1 + nested and b'get' in notes[0], report
+        if nested:
+            assert b'Reader<T>{}.get(v)' in report and b'wrap(Device{})' in report, report
+        else:
+            assert b'Reader<Device>{}.get(Device{})' in report, report
+
+    wrapped = 'template<class T> auto wrap(T v) { return Reader<T>{}.get(v); }\n'
+    direct, indirect = 'Reader<Device>{}.get(Device{});', 'wrap(Device{});'
+    for first, second, expected in ((direct, indirect, 1), (indirect, direct, 2)):
+        source.write_text(member + wrapped + f'int run() {{\n  {first}\n  {second}\n  return 0;\n}}\n')
+        status, _, report = env.cxx(args, scope, env.cold)
+        assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+        assert report.count(b'required here') == expected and b'auto-return.cpp:5:3: note:' in report, report
+        assert b'auto-return.cpp:6:' not in report, report
+
+    static = member.replace('auto get(T v)', 'static auto get(T v)')
+    for callee in ('Reader<Device>::get', '((Reader<Device>::get))'):
+        invocation = f'{callee}(Device{{}})'
+        source.write_text(static + f'int run() {{ return {invocation}; }}\n')
+        status, _, report = env.cxx(args, scope, env.cold)
+        assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+        assert report.count(b'required here') == 1 and invocation.encode() in report, report
+        assert b'auto-return.cpp:3:20: note:' in report, report
+    source.write_text(static + 'auto address = (&Reader<Device>::get);\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+    assert b'required here' not in report, report
+
+    source.write_text('auto forward();\nint call() { return forward(); }\n'
+                      'auto recurse() { return recurse(); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b'is used before its return type is deduced') == 2, report
+    source.write_text('auto recurse(int n) { if (!n) return 0; return recurse(n - 1); }\n')
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 
 
 def member_constraint_arguments(env):
@@ -2116,17 +2408,20 @@ def policy_ownership_exit(env):
         start = case.source_range['start']
         line, column = start['line'], start['character']
         owner_line = case.source.splitlines().index(case.owner_line)
-        owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+        owner_column = case.owner_line.index(case.owner_span)
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
-        [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
+        records = [json.loads(row) for row in stderr.splitlines()]
+        [build] = [event for event in records if event.get('error_here')]
+        [summary] = [record for record in records if 'exit_status' in record]
         assert build['kind'] == 'Build' and build['outcome'] == 'executed', build
         report = build['errors']
+        assert summary == {'exit_status': 1, 'diagnostics': report}, summary
         marker = '^' + '~' * (len(case.span) - 1)
-        owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+        owner_marker = '^' + '~' * (len(case.owner_span) - 1)
         assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
         assert f'| {" " * column}{marker}\n' in report, report
-        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {case.owner_note}' in report, report
         assert f'| {" " * owner_column}{owner_marker}\n' in report and f'help: {case.help}' in report, report
         assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
         assert '\x1b' not in report, report
@@ -2134,6 +2429,12 @@ def policy_ownership_exit(env):
         assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
         assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+        status, _, encoded = env.cxx(['--trace-engine=json', *arguments], scope, env.daemon)
+        events = [json.loads(row) for row in encoded.splitlines()]
+        [reused] = [event for event in events if event.get('error_here')]
+        [final] = [record for record in events if 'exit_status' in record]
+        assert status == final['exit_status'] == 1 and reused['kind'] == 'Build' and reused['outcome'] == 'reused', events
+        assert reused['errors'] == final['diagnostics'] == report, final
 
         if index == 0:
             editor.open(unit, case.source)
@@ -2143,8 +2444,8 @@ def policy_ownership_exit(env):
         assert finding['code'] == 'policy.ownership' and case.headline in finding['message'], finding
         assert case.help in finding['message'] and finding['range'] == case.source_range, finding
         [note] = finding['relatedInformation']
-        assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
-            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, OWNERSHIP_INITIALIZATION),
+        assert note['message'] == case.owner_note and note['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, case.owner_span),
         }, note
 
         repaired = case.source.replace(*case.repair)
@@ -2734,6 +3035,7 @@ def main():
             driver_invocations(env)
             unreadable_link_inputs(env)
             archive_invocation(env)
+            rewrite_invocation(env)
             editor_snapshot(env)
             instantiation_paths(env)
             editor_quick_fix(env)
