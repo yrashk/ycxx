@@ -61,8 +61,6 @@ reviewed = [
     "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
     "src/pipeline/policy_registry.cppm:535:9 policy-declaration",
     "src/pipeline/policies.cppm:1805:30 policy-finding",
-    "efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result",
-    "efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result",
 ]
 
 [[route]]
@@ -6026,7 +6024,7 @@ assertions = [
 surfaces = ["terminal", "json", "interactive"]
 
 [[route]]
-name = "link.undefined_symbol.wasm_explicit_export"
+name = "link.undefined_symbol.wasm_explicit_export_function"
 anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
 inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
 
@@ -6069,3 +6067,23 @@ inapplicable = { lsp = "The editor checks source without invoking the final WebA
 name = "link.undefined_symbol.wasm_discarded_global_initializer"
 anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
 inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_explicit_export_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "8b6a4a7de18fb0941e8e16a53adf99d617769ed6"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "        check_wasm(env)",
+    "env.scope / 'forced-payload.cpp'",
+    "check_failure(env, ['-Wl,--export=payload', *forced_data], 'forced-payload.wasm', None, 'payload', None)",
+    "assert env.cxx(forced_data, env.scope, env.cold) == (0, b'', b'')",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]

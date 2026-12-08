@@ -146,7 +146,6 @@ def check_wasm(env):
     assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
 
 
-
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
