@@ -3197,6 +3197,141 @@ def policy_borrow_bindings(env):
         assert editor.finish() == 0
 
 
+def policy_resource_signatures(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    prelude = '#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+    cases = (
+        ('reference', 'void read(const Permit& request) noexcept', 'request', 'resource_parameter',
+         "cannot accept parameter 'request'", 'because it aliases a resource',
+         'take the resource by value if this function should own it',
+         'void read(Permit request) noexcept { inspect(request); }'),
+        ('wrapper', 'void read(Bundle input)', 'input', 'resource_parameter',
+         "cannot accept parameter 'input'", 'because its type uses a resource indirectly',
+         'pass the registered resource itself by value', 'void read(Permit input) { inspect(input); }'),
+        ('unnamed', 'void read(int, const Permit&)', 'void read(int, const Permit&)', 'resource_parameter',
+         'cannot accept parameter 2', 'because it aliases a resource',
+         'take the resource by value if this function should own it', 'void read(int, Permit) {}'),
+        ('result', 'const Permit& escape()', 'const Permit&', 'resource_return',
+         'cannot return a resource through result type', 'Permit',
+         'return a non-resource result', 'int escape() { return 42; }'),
+        ('trailing', 'auto escape() -> const Permit&', 'auto escape() -> const Permit&', 'resource_return',
+         'cannot return a resource through result type', 'Permit',
+         'return a non-resource result', 'auto escape() -> int { return 42; }'),
+        ('factory', 'Permit issue_another() noexcept', 'Permit', 'resource_return',
+         'cannot return a resource through result type', 'Permit', 'use a registered factory',
+         'Permit issue_another() noexcept { return issue(); }\n'
+         'namespace own = ycxx::ownership;\n'
+         'using IssueAnother = own::use_policy<own::creates<decltype(&issue_another), &issue_another>>;'),
+        ('callback', 'Callback get_callback()', 'Callback', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a callback signature that takes and returns non-resource types',
+         'using SafeCallback = void (*)(int);\nSafeCallback get_callback() { return nullptr; }'),
+        ('member-pointer-parameter', 'void use_member(Member method)', 'method', 'resource_parameter',
+         "cannot accept parameter 'method'", 'because its type uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nvoid use_member(int (Reader::*method)()) {}'),
+        ('member-pointer-result', 'Member get_member()', 'Member', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nusing SafeMember = int (Reader::*)();\nSafeMember get_member() { for (;;) {} }'),
+        ('conversion', 'explicit operator Permit()', 'explicit operator Permit()', 'resource_return',
+         'cannot return a resource through result type', 'Permit', 'use a registered factory',
+         'explicit operator int() { return 42; }'),
+    )
+    flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': f'signature-{name}.cpp',
+         'arguments': ['c++', *flags, f'signature-{name}.cpp']} for name, *_ in cases
+    ]))
+    guide = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+    editor = Editor(env, scope)
+    try:
+        for name, declaration, span, code, cause, evidence, help_text, repair in cases:
+            unit = scope / f'signature-{name}.cpp'
+            args = [*flags, unit.name]
+            context = {'wrapper': 'struct Bundle { Permit owner; };\n',
+                       'callback': 'using Callback = void (*)(Permit&);\n',
+                       'member-pointer-parameter': 'using Member = int (Permit::*)();\n',
+                       'member-pointer-result': 'using Member = int (Permit::*)();\n',
+                       'conversion': 'struct Maker {\n'}
+            prefix = prelude + context.get(name, '')
+            suffix = '};\n' if name == 'conversion' else ''
+            line = prefix.count('\n')
+            if name in ('factory', 'conversion'):
+                body = ' { return issue(); }'
+            elif name == 'callback':
+                body = ' { return nullptr; }'
+            elif name == 'member-pointer-result':
+                body = ' { for (;;) {} }'
+            elif code == 'resource_return':
+                body = ' { auto p = issue(); const Permit& view = p; return view; }'
+            else:
+                body = ' {}'
+            text = prefix + declaration + body + '\n' + suffix
+            unit.write_text(text)
+            column = declaration.index(span)
+            excerpt = f'{line + 1} | {declaration}{body}'
+            underline = '^' + '~' * (len(span) - 1)
+            marker = f'| {" " * column}{underline}'
+            status, out, raw = env.cxx(args, scope, env.cold)
+            report = raw.decode()
+            assert (status, out) == (1, b'') and report.count(': error:') == 1, report
+            assert f'{unit.name}:{line + 1}:{column + 1}: error: ownership checking {cause}' in report, report
+            assert evidence in report and help_text in report and f'see: {guide}' in report, report
+            assert f'{excerpt}\n    {marker}\n' in report, report
+
+            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+                status, out, trace = env.cxx(['--trace-engine=json', *args], scope, mode)
+                records = [json.loads(row) for row in trace.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [final] = [event for event in records if 'exit_status' in event]
+                assert (status, out, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin
+                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final
+            status, styled = terminal(env, args)
+            assert status == 1 and b'\x1b[1;31m' + underline.encode() in styled and b'\x1b[1;32mhelp' in styled, styled
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+
+            def selected(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('Build' in rows
+                        and any(rows[i:i + 2] == [excerpt, marker] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(rows) - 1))
+                        and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(help_text in row and '\x1b[1;32m' in row for row in pane))
+
+            tty = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(39, 350),
+                      command=['cxx', '--trace-engine=interactive', *args])
+            try:
+                assert tty.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                tty.send(b'x')
+                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())
+            finally:
+                tty.send(b'q')
+                wait_status, cooked = tty.wait()
+                os.close(tty.fd)
+            assert os.WIFEXITED(wait_status) and os.WEXITSTATUS(wait_status) == 1 and cooked, (wait_status, cooked)
+
+            editor.open(unit, text)
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    f'ownership signature in {unit.name}')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == f'policy.ownership.{code}', diagnostic
+            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': line, 'character': column},
+                                           'end': {'line': line, 'character': column + len(span)}}, diagnostic
+            repaired = prefix + repair + '\n' + suffix
+            editor.change(unit, repaired, 2)
+            assert editor.diagnostics(unit, 2, f'repaired ownership signature in {unit.name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def policy_ownership_exit(env):
     scope = env.scope.resolve()
     unit = scope / 'linear-ownership.cpp'
@@ -4594,6 +4729,8 @@ def main():
             policy_borrow_bindings(env)
         elif sys.argv[2:] == ['verified-effect-definitions']:
             policy_verified_effect_definition(env)
+        elif sys.argv[2:] == ['resource-signatures']:
+            policy_resource_signatures(env)
         elif sys.argv[2:] == ['conflicting-namespace-declarations']:
             conflicting_namespace_declarations(env)
         elif sys.argv[2:] == ['openmp-aligned']:
@@ -4628,6 +4765,7 @@ def main():
             policy_borrow_bindings(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
+            policy_resource_signatures(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
             floating_preprocessor_reports(env)

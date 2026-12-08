@@ -4691,3 +4691,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
   Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
   warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)
+
+- **Highlight the type that makes an ownership signature unsupported.** Use the written
+  parameter or return type as the primary span. For an indirect callable, explain whether
+  the parameter or return type belongs to the callback. Keep the location on the type the
+  author wrote when it is spelled through an alias. (#3640)

@@ -69,6 +69,11 @@ struct OwnershipBorrowFinding {
   std::size_t array_size;
 };
 
+struct OwnershipSignatureFinding {
+  QualType type;
+  std::optional<std::size_t> parameter{};
+};
+
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
@@ -83,6 +88,7 @@ struct OwnershipFinding {
   bool owner_parameter = false;
   std::optional<OwnershipVariantFinding> variant{};
   std::optional<OwnershipBorrowFinding> borrow{};
+  std::optional<OwnershipSignatureFinding> signature{};
 };
 
 struct OwnershipBodyCheck {
@@ -163,6 +169,7 @@ struct OwnershipFlow {
   std::vector<Step> steps;
   std::vector<EntityId> forwarded_observers;
   Point entry = exit;
+  std::optional<OwnershipSignatureFinding> signature{};
 };
 
 namespace {
@@ -206,10 +213,15 @@ class OwnershipFlowBuilder {
     const auto signature = world_.types.rec(body_.type);
     const ast::Red root(world_.ins.ast, body_.tree);
     const auto scope = capability_factory_scope(root, signature);
-    if ((mentions_owner(signature.inner) && !scope) || std::ranges::any_of(signature.params, [&](QualType param) {
-          return mentions_owner(param) && ownership(param) == Ownership::ordinary;
-        })) {
-      flow_.entry = unsupported(0, "ownership checking requires by-value resource parameters and disallows resource returns");
+    if (mentions_owner(signature.inner) && !scope) {
+      flow_.signature = OwnershipSignatureFinding{signature.inner};
+      return std::move(flow_);
+    }
+    const auto parameter = std::ranges::find_if(signature.params, [&](QualType param) {
+      return mentions_owner(param) && ownership(param) == Ownership::ordinary;
+    });
+    if (parameter != signature.params.end()) {
+      flow_.signature = OwnershipSignatureFinding{*parameter, static_cast<std::size_t>(parameter - signature.params.begin())};
       return std::move(flow_);
     }
     capability_guard_ = capability_guard(signature);
@@ -1837,6 +1849,7 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
+    if (flow.signature) co_return Value{OwnershipFinding{.offset = 0, .message = {}, .signature = flow.signature}, {}};
     co_return OwnershipAnalysis(*universe().world_for(body.target), flow).run();
   }
 };
@@ -2808,11 +2821,44 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         text += std::format(" ({})", point->where);
     return DiagnosticNote{std::move(text), std::move(source_range)};
   };
-  const auto body_message = [&](const FunctionDef& def, ast::u32 offset, ast::u32 width, std::string text) {
-    const ast::Loc loc{def.item, def.body_offset + offset};
+  const auto source_message = [&](ast::Loc loc, ast::u32 width, std::string text) {
     const auto at = locations.at(in, loc);
     return Message{.offset = at ? std::optional(at->offset) : std::nullopt, .text = std::move(text),
                    .where = at ? at->where : "", .source = range(locations, loc, width)};
+  };
+  const auto body_message = [&](const FunctionDef& def, ast::u32 offset, ast::u32 width, std::string text) {
+    return source_message({def.item, def.body_offset + offset}, width, std::move(text));
+  };
+  const auto signature_range = [&](const FunctionDef& def, bool parameter, std::string_view name) {
+    const ast::Loc body{def.item, def.body_offset};
+    const auto signature = locations.signature(in, body);
+    if (!signature) return OwnershipSpan{def.body_offset, 1};
+    const OwnershipSpan declaration{signature->first.offset, signature->tokens};
+    const auto item = std::ranges::find(items.items, in.items.fp(def.item), &items::Item::id);
+    if (item == items.items.end() || item->names.size() != 1) return declaration;
+    const auto& function = item->names.front();
+    if (!parameter) {
+      // Only a simple prefix declarator places the result type before the function name.
+      if (def.decl.has_trailing_return || item->template_depth || item->qualifier_begin != item->qualifier_end ||
+          function.offset <= declaration.offset || function.offset >= def.body_offset)
+        return declaration;
+      const auto width = function.offset - declaration.offset;
+      const auto before_name = std::span(region.tokens).subspan(item->begin + declaration.offset, width);
+      const auto name_kind = region.tokens[item->begin + function.offset].kind;
+      if (name_kind != lex::Tk::identifier ||
+          std::ranges::any_of(before_name, [](const auto& token) { return token.kind == lex::Tk::l_paren; }))
+        return declaration;
+      return OwnershipSpan{declaration.offset, width};
+    }
+    if (name.empty() || function.offset >= def.body_offset) return declaration;
+    std::optional<ast::u32> match;
+    for (auto offset = function.offset; offset != def.body_offset; ++offset) {
+      const auto token = region.tokens[item->begin + offset];
+      if (token.kind != lex::Tk::identifier || region.name(token) != name) continue;
+      if (match) return declaration;
+      match = offset;
+    }
+    return match ? OwnershipSpan{*match, 1} : declaration;
   };
   const auto borrow_declaration = [&](const FunctionDef& def, OwnershipSpan declarator, ast::NameId name) {
     const auto spelling = in.names.spelling(name);
@@ -2852,6 +2898,60 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (!found) continue;
     const auto& finding = *found;
     const auto& def = *definitions[i];
+    if (const auto& signature = finding.signature) {
+      const auto type = world.types.spell(signature->type);
+      const auto canonical = world.types.canonical(signature->type);
+      const auto record = world.types.rec(canonical);
+      const bool direct_owner = registry.ownership.ownership(canonical) != Ownership::ordinary;
+      const bool aliases_owner = (record.kind == sema::TypeKind::reference || record.kind == sema::TypeKind::pointer) &&
+                                 registry.ownership.ownership(world.types.canonical(record.inner)) != Ownership::ordinary;
+      const bool callback = record.kind == sema::TypeKind::function ||
+                            ((record.kind == sema::TypeKind::pointer || record.kind == sema::TypeKind::reference) &&
+                             world.types.kind(world.types.canonical(record.inner)) == sema::TypeKind::function);
+      std::string_view indirect_help;
+      if (record.kind == sema::TypeKind::member_pointer)
+        indirect_help = "use a member pointer whose class and member type do not refer to a checked resource";
+      else if (callback)
+        indirect_help = "use a callback signature that takes and returns non-resource types";
+      std::string cause;
+      std::string_view code, help, name;
+      if (const auto parameter = signature->parameter) {
+        const auto params = in.seqs.elements(def.decl.params);
+        // A specialization can substitute or expand a parameter pack. Use the concrete
+        // ordinal when it cannot be matched to the authored parameters one for one.
+        const auto function = world.types.rec(def.decl.type);
+        if (*parameter < params.size() && params.size() == function.params.size() &&
+            world.types.canonical(params[*parameter].type) == world.types.canonical(signature->type))
+          name = in.names.spelling(params[*parameter].name);
+        const auto subject = name.empty() ? std::format("parameter {}", *parameter + 1) :
+                                           std::format("parameter '{}'", name);
+        cause = aliases_owner ? std::format("ownership checking cannot accept {} of type '{}' because it aliases a resource",
+                                           subject, type) :
+                                std::format("ownership checking cannot accept {} of type '{}' because its type uses a resource indirectly",
+                                            subject, type);
+        code = "policy.ownership.resource_parameter";
+        if (aliases_owner) help = "take the resource by value if this function should own it, or use a registered observer to inspect it";
+        else if (!indirect_help.empty()) help = indirect_help;
+        else help = "pass the registered resource itself by value if it should enter this function";
+      } else {
+        cause = direct_owner || aliases_owner ?
+            std::format("ownership checking cannot return a resource through result type '{}'", type) :
+            std::format("ownership checking cannot use result type '{}' because it uses a resource indirectly", type);
+        code = "policy.ownership.resource_return";
+        if (aliases_owner) help = "keep the alias within this function and return a non-resource result, such as a scalar value";
+        else if (direct_owner)
+          help = "keep the resource within this function, or use a registered factory if the function issues a new resource";
+        else if (!indirect_help.empty()) help = indirect_help;
+        else help = "return a result whose type does not contain or refer to a checked resource";
+      }
+      const auto span = signature_range(def, signature->parameter.has_value(), name);
+      auto message = source_message({def.item, span.offset}, span.width, std::move(cause));
+      message.code = code;
+      message.help = help;
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      messages.push_back(std::move(message));
+      continue;
+    }
     if (const auto& borrow = finding.borrow) {
       std::string cause;
       std::string_view help;
