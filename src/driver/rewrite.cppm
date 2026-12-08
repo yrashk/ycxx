@@ -7,6 +7,7 @@ module;
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 export module ycxx.driver.rewrite;
 
 import std;
