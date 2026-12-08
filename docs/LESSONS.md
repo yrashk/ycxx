@@ -3760,6 +3760,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **A test launcher change can invalidate diagnostics proof markers.** The daemon supervisor
+  kept the original script and arguments, but CMake now resolves the Python command through
+  a variable.
+  - Do: compare the generated CTest commands, repin only the affected registration assertions,
+    and run the strict committed audit. Keep the fixture assertions and their reporting credit.
+  - Learned on #3579.
+
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
   fits the search form. A direct angle-bracket name is one preprocessing token.
