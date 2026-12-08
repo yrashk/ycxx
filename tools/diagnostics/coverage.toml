@@ -5319,7 +5319,8 @@ assertions = [
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
-    '''expected.extend(((note_headline,''',
+    '''expected.extend(((note_headline, '\x1b[1;36m'), (note_caret + '\x1b[0m', '\x1b[1;36m')))''',
+    '''if f'{note_line} | {note_excerpt}' not in visible:''',
     '''assert related == {'message': note_text, 'location': {''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -5342,7 +5343,8 @@ assertions = [
     '''assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())''',
     '''assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic''',
     '''assert editor.diagnostics(unit, 3, 'direct local handler') == []''',
-    '''expected.extend(((note_headline,''',
+    '''expected.extend(((note_headline, '\x1b[1;36m'), (note_caret + '\x1b[0m', '\x1b[1;36m')))''',
+    '''if f'{note_line} | {note_excerpt}' not in visible:''',
     '''assert related == {'message': note_text, 'location': {''',
     '''assert note_headline.encode() not in stderr, stderr''',
 ]
