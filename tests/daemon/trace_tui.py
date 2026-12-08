@@ -268,10 +268,10 @@ def compiler_warning_events(ycxx):
             else:
                 assert not final['diagnostics'] and all('errors' not in record for record in records), records
 
-        def selected_warning(output, kind):
+        def selected_warning(output, kind, outcome):
             pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
             rows = [row.strip() for row in plain_lines(pane)]
-            return (kind in rows and 'warnings' in rows and reference in rows
+            return (kind in rows and outcome in rows and 'warnings' in rows and reference in rows
                     and any(rows[i:i + 3] == [heading, excerpt, marker]
                             and '\x1b[1;33m' in pane[i] and '\x1b[1;33m' in pane[i + 2]
                             for i in range(len(rows) - 2))
@@ -280,18 +280,32 @@ def compiler_warning_events(ycxx):
         trace = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
                     command=['cxx', '--trace-engine=interactive', *args])
         try:
-            assert trace.read_until(lambda out: b'the build has ended' in out and selected_warning(out, 'Build'), timeout=15)
+            assert trace.read_until(lambda out: b'the build has ended' in out and
+                                    selected_warning(out, 'Build', '● executed'), timeout=15)
             unfolded = [row.partition('│')[0] for row in Tui.frame_of(trace.out)]
             rows = plain_lines(unfolded)
             build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
             front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
             assert front > build
             trace.send(b'\x1b[B' * (front - build))
-            assert trace.read_until(lambda out: selected_warning(out, 'TuFront'), timeout=15), plain_lines(trace.last_frame())
+            assert trace.read_until(lambda out: selected_warning(out, 'TuFront', '● executed'),
+                                    timeout=15), plain_lines(trace.last_frame())
         finally:
             trace.send(b'q')
             status, cooked = trace.wait()
             os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+        reused = Tui(ycxx, world.scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                     command=['cxx', '--trace-engine=interactive', *args])
+        try:
+            assert reused.read_until(lambda out: b'the build has ended' in out and
+                                     selected_warning(out, 'Build', '○ reused'),
+                                     timeout=15), plain_lines(reused.last_frame())
+        finally:
+            reused.send(b'q')
+            status, cooked = reused.wait()
+            os.close(reused.fd)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
 
         unit.write_text('constexpr float tiny = 0x1p-150f;\nstatic_assert(false);\n')
