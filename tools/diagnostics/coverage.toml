@@ -5026,7 +5026,7 @@ assertions = [
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "0f3f30089f4f1c03ac9f46ce60610e2179fe7dca"
+commit = "1fb77ec12045f23bf14044e9b9a5abe046a2c489"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''    failed_return_instantiation_paths(env)''',
@@ -5035,6 +5035,7 @@ assertions = [
     '''sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3''',
     '''and all(any(site in row for row in pane) for site in sites)''',
     '''assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())''',
+    '''return ('TuFront' in [row.strip() for row in plain_lines(pane)]''',
 ]
 surfaces = ["interactive"]
 
