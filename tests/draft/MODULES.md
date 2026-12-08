@@ -178,3 +178,21 @@ At the pin, 2002, 2607, 2727, 2971, 3185, 3220 and 3222 are unresolved. Use the
 pinned wording for their cases and record peer differences separately. For
 rules where the draft leaves a choice to the implementation, record the chosen
 behavior and pair it with a test of the portable guarantee.
+
+## Implementation choices and diagnostic requirements
+
+- [module.import]/5 leaves the set of importable headers implementation-defined
+  and requires it to include the importable C++ library headers. Repeated
+  imports of the same header in one translation unit share a header unit.
+  Cross-unit sharing is unspecified. #2898 records the narrower native storage
+  policy and the peer observations. #2899 tracks the pinned library coverage.
+- [cpp.include]/10 leaves translation of an importable include to an import
+  implementation-defined. #3151 tracks configuration of that choice. #3086
+  compares the header-unit and textual-include paths in an ordered example.
+- [module.global.frag]/2 leaves several declaration-reachability substitutions
+  unspecified. [module.reach]/2 similarly permits additional reachable units.
+  #2854 and #2894 track witnesses for the required dependencies and the observed
+  peer choices.
+- [module.unit]/1–3 and [module.private.frag]/1 include ill-formed cases with
+  no diagnostic required. The inventory separates those cases from required
+  diagnostics for module tokens, import cycles, and private-fragment placement.
