@@ -6248,6 +6248,8 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
 
     A virtual base's table also records the final overrider of each of its class's vcall entries.
   - A function with two final overriders is diagnosed at the class (`ambiguous_final_overrider`).
+    Class completion checks shared virtual subobjects even when their ABI layout is unavailable
+    (#3457). The nearly empty base in the sibling-dispatch example still needs layout support (#2492).
 - **Front end** (`virtual_base_model`). It evaluates the symbolic group of the class, and of each
   construction group's base, at the complete class's offsets:
   - the vbase offsets, vcall offsets, offset-to-top and entries;
