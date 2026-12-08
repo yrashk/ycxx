@@ -1042,7 +1042,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
   }
   if (assignment_notation) {
     contract_assert(children->size() == 1);
-    if (!virtual_slot) return node(ast::AssignmentCall{info, fe, children->front(), at(o, begin)}, begin, end, info);
+    if (!virtual_slot) {
+      const auto direct = ins().intern_seq(std::span<const ast::VirtualAssignmentDispatch>{});
+      return node(ast::AssignmentCall{info, fe, children->front(), at(o, begin), direct}, begin, end, info);
+    }
   }
   if (immediate_virtual) {
     if (!unevaluated &&
