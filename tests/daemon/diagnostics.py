@@ -2848,6 +2848,126 @@ def policy_ownership_control(env):
             assert b'note:' not in report, report
 
 
+def policy_borrow_bindings(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    prelude = ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+               'void borrow(bool pick) {\n  auto p = issue();\n  auto q = issue();\n')
+    cases = (
+        ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',
+         "this temporary cannot be the source of shared borrow 'view' during ownership checking",
+         'give the result a local owner name first',
+         '  auto owned = issue();\n  const Permit& view = owned;\n  inspect(view);', False),
+        ('borrow-conditional.cpp', '  const Permit& view = pick ? p : q;', 'pick ? p : q',
+         'ownership checking cannot use a conditional expression as the source of a shared borrow',
+         'branch first and bind the reference to the selected owner inside each branch',
+         '  if (pick) { const Permit& view = p; inspect(view); }\n'
+         '  else { const Permit& view = q; inspect(view); }', False),
+        ('borrow-self.cpp', '  const Permit& view = view;', 'view',
+         "shared borrow 'view' names itself in its initializer",
+         'initialize the reference from a live named owner',
+         '  const Permit& view = p;\n  const Permit& alias = view;\n  inspect(alias);', True),
+        ('borrow-shadow.cpp', '  const Permit& view = p;\n  { const Permit& view = view; inspect(view); }', 'view',
+         "shared borrow 'view' names itself in its initializer",
+         'initialize the reference from a live named owner',
+         '  const Permit& view = p;\n  { const Permit& alias = view; inspect(alias); }', True),
+    )
+    flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+    note_text = 'this declares the same reference named in the initializer'
+    guide = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+    editor = Editor(env, scope)
+    try:
+        for name, statement, expression, cause, help_text, repair, self_reference in cases:
+            unit = scope / name
+            text = prelude + statement + '\n}\n'
+            unit.write_text(text)
+            args = [*flags, name]
+            line = prelude.count('\n') + statement.count('\n')
+            written = statement.splitlines()[-1]
+            column = written.index(' = ') + len(' = ')
+            assert written[column:column + len(expression)] == expression
+            underline = '^' + '~' * (len(expression) - 1)
+            source_row = f'{line + 1} | {written}'
+            primary_row = f'| {" " * column}{underline}'
+            binding_column = written.index('view')
+            binding_row = f'| {" " * binding_column}^~~~'
+            status, stdout, raw = env.cxx(args, scope, env.cold)
+            report = raw.decode()
+            assert status == 1 and not stdout, report
+            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report
+            assert f'{source_row}\n    {primary_row}\n' in report, report
+            assert f'help: {help_text}' in report and f'see: {guide}' in report, report
+            if self_reference:
+                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report
+                assert f'{source_row}\n    {binding_row}\n' in report, report
+            else:
+                assert note_text not in report, report
+
+            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, mode)
+                records = [json.loads(row) for row in trace.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [final] = [event for event in records if 'exit_status' in event]
+                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin
+                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final
+
+            status, colored = terminal(env, args)
+            assert status == 1 and b'\x1b[1;31m' + underline.encode() in colored and b'\x1b[1;32mhelp' in colored, colored
+            assert (b'\x1b[1;36mnote' in colored) == self_reference, colored
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == raw, colored
+
+            def selected(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\x1b[1;36m' in pane[i + 1]
+                                      for i in range(len(rows) - 1))
+                note_visible = any(note_text in row and '\x1b[1;36m' in row for row in pane)
+                return ('Build' in rows
+                        and any(rows[i:i + 2] == [source_row, primary_row] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(rows) - 1))
+                        and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(help_text in row and '\x1b[1;32m' in row for row in pane)
+                        and (not self_reference or (binding_visible and note_visible)))
+
+            tty = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(39, 400),
+                      command=['cxx', '--trace-engine=interactive', *args])
+            try:
+                assert tty.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                tty.send(b'x')
+                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())
+            finally:
+                tty.send(b'q')
+                wait_status, cooked = tty.wait()
+                os.close(tty.fd)
+            assert os.WIFEXITED(wait_status) and os.WEXITSTATUS(wait_status) == 1 and cooked, (wait_status, cooked)
+
+            editor.open(unit, text)
+            result = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                 and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                 f'the checked binding in {name}')
+            [diagnostic] = result['params']['diagnostics']
+            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic
+            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': line, 'character': column},
+                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic
+            if self_reference:
+                [note] = diagnostic['relatedInformation']
+                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note
+                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},
+                                                      'end': {'line': line, 'character': binding_column + 4}}, note
+            repaired = prelude + repair + '\n}\n'
+            editor.change(unit, repaired, 2)
+            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def policy_ownership_exit(env):
     scope = env.scope.resolve()
     unit = scope / 'linear-ownership.cpp'
@@ -3755,6 +3875,8 @@ def main():
             deduction_guide_reports(env)
         elif sys.argv[2:] == ['function-deduction']:
             function_deduction_reports(env)
+        elif sys.argv[2:] == ['borrow-bindings']:
+            policy_borrow_bindings(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
@@ -3776,6 +3898,7 @@ def main():
             policy_scoped_effect_handlers(env)
             policy_scoped_handler_restrictions(env)
             policy_ownership_control(env)
+            policy_borrow_bindings(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
             editor_multicharacter_literal(env)

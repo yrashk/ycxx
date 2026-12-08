@@ -35,6 +35,12 @@ Linux or AArch64 Linux. YCXX:
   contract and contributing calls where available. If a called function supplies no finite limit,
   the diagnostic points to that declaration too.
 
+A checked shared borrow needs a stable owner. Bind a `const` reference to a live named owner or
+to a local shared reference already bound to that owner. Give a temporary result a local owner
+before borrowing it. If a condition selects the owner, put the borrow and its use inside the
+corresponding branch. A declaration like `const Permit& view = view;` names the reference being
+declared, even if an outer reference has the same name.
+
 A checked call requires a declared effect contract on the function it calls. The caller must
 permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
 call and points to the contracts that establish the obligation. When the call goes through a
