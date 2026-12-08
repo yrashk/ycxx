@@ -3040,6 +3040,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **A persisted optimization selector must survive a new engine.** The current L2 unit key can
+  contain direct-symbol operands numbered by its process. Use reference-free units for exact
+  tuning profiles. Exercise the same rule on cold and resident compiles and replace the file
+  at the same path to check that request identity follows its contents.
+  A rule shared by multiple backends needs a target-aware decision key and a separate status
+  for rule eligibility. Test an inactive rule next to an applied rule in the same profile.
+  - Learned on #3060.
+
 - **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
   request delivered the same missing-semicolon report in different positions in the trace stream.
   - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
@@ -3458,6 +3466,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
     also probes committed loop controls. Read an adopted literal through the interner and
     adopt an interned child before recursively probing it.
+- **A written cast can start before its typed conversion.** A conversion to `void` created
+  at its operand must retain that operand's relative offset when the parser attaches the
+  earlier cast spelling. A later diagnostic can then point to the allocation inside the cast.
+  - Learned on #3011.
+
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -3766,6 +3779,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: record the span of a selected written member call and walk across demands that lack
     spans when assembling the instantiation notes. Test edits in both the header and caller.
   - Learned on #2230.
+
+- **Retain the failed deduction in the caller and report the inner cause.** A nested
+  template definition may fail before it can deduce its return type. Keep that failure in
+  semantic analysis, then use its selected call to attach instantiation notes to the
+  original error. Preserve genuine uses before a return type is available (#3436).
 
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.

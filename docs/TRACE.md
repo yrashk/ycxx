@@ -117,6 +117,28 @@ as it was read.
   attached daemon, each request's start, and the end of the watch.
 - `{"note":…}` carries an informational line such as a verbose daemon reply.
 
+The `CompilerTuning` input event carries `compiler`, `target` and `profile` in its `value` when
+the target and baseline have a tuning contract or the compiler loads an explicit profile. On x86-64, `Codegen`
+shows its machine bytes as `code_hex`. Eligible units also report the typed capture as
+`tuning_graph` followed by a JSON object on the same line. The `tuning_fingerprint` line
+identifies the optimization unit for diagnostics. With a loaded profile, `tuning`
+reports the last evaluated decision's outcome, and each `tuning_rule` line identifies one of
+its candidates. `tuning_contracts=` on `CompilerTuning` lists the decision, phase, input
+encoding, and action that the exporter can use for the request's target and baseline.
+
+An active profile adds a `TuningDecision` below `Codegen`. Its visible detail names the
+outcome and rules. The `tuning_result=` line is a JSON object with `decision`, `phase`, `input`, `target`, `strategy`,
+`outcome`, `reason`, `rules`, `shadowed`, `budgetExhausted`, `fusedPairs`,
+`shortenedConstants`, `rewrittenNodes` and `savedBytes`. A unit can have multiple decisions.
+The `tuning_loads=` line at `CompilerTuning` records each supplied rule's load status.
+`ycxx tuning coverage`
+counts the decision events present in the trace, including cache hits that carry their
+values. The JSON report counts observed profile load statuses under `profileStatuses`
+and per-rule statuses under each rule's `loadStatuses`. Each rule also has a `byTarget`
+breakdown for combined traces. A reused parent query can omit its child events.
+
+[Compiler tuning guide](guide/tuning.md)
+
 The JSON is written as subtrees complete, as ever: a live trace (#939) is the browser's only.
 
 ## The interactive browser
