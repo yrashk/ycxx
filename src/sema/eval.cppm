@@ -512,11 +512,16 @@ private:
     const u32 at = expression.offset() + source.offset;
     std::optional<Sema::RuntimeArgumentCall> found;
     expression.find(at, [&](const ast::Red& leaf) {
-      for (auto cursor = &leaf; cursor && cursor->offset() == at; cursor = cursor->parent())
-        if (cursor->is<ast::Call>() && cursor->get<ast::Call>().function == function) {
-          found = Sema::RuntimeArgumentCall{function, {s_->diagnostic_location(at), cursor->width()}};
-          break;
-        }
+      std::optional<Sema::RuntimeArgumentCall> candidate;
+      for (auto cursor = &leaf; cursor; cursor = cursor->parent()) {
+        // An omitted default is pinned to the invocation, but its tokens belong
+        // to the declaration rather than the expression under review.
+        if (cursor->is<ast::DefaultArg>()) return;
+        if (!candidate && cursor->offset() == at && cursor->end() <= expression.end() &&
+            cursor->is<ast::Call>() && cursor->get<ast::Call>().function == function)
+          candidate = Sema::RuntimeArgumentCall{function, {s_->diagnostic_location(at), cursor->width()}};
+      }
+      found = candidate;
     });
     return found;
   }

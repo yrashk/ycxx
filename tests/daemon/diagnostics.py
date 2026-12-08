@@ -3816,6 +3816,15 @@ def immediate_runtime_call_diagnostics(env):
     assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
     assert cause.encode() not in fallback, fallback
 
+    with_default = source.replace('encode(int value)', 'encode(int value = read_sensor())')
+    unit.write_text(with_default.replace(enclosing, 'encode()'))
+    status, stdout, fallback = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
+    assert cause.encode() not in fallback, fallback
+    unit.write_text(with_default)
+    status, stdout, explicit = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and explicit.decode().startswith(f'{unit.name}:3:{first + 1}: error: {cause}\n'), explicit
+
     escalated = ('consteval int inner(int x) { return x; }\n'
                  'template<class T> constexpr int wrap(T x) { return inner(x); }\n'
                  'int read_sensor() { return 41; }\n'
