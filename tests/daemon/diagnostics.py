@@ -2337,7 +2337,7 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
     cases = (
         ('indirect.cpp', good.replace('  Scope handler(pure);', '  auto& target = pure;\n  Scope handler(target);'),
          '  Scope handler(target);', 'target', 'a checked scoped handler must bind directly to a named function',
-         'pass the function name directly and give that function a declared effect contract'),
+         "pass a named function of the handler's implementation type with a declared effect contract"),
         ('escape.cpp', good.replace('  return handler.perform(n);', '  auto& alias = handler;\n  return alias.perform(n);'),
          '  auto& alias = handler;', 'handler', "checked scoped handler 'handler' can only be used through a direct 'perform' call",
          "call 'perform' directly on the handler variable in this scope"),
@@ -2442,6 +2442,17 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
     status, _, stderr = env.cxx(args, scope, env.cold)
     assert status == 1 and b'a checked scoped handler cannot be const or volatile' in stderr, stderr
     qualified.write_text(unused)
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
+
+    header.write_text(wrapper.replace('  scoped_handler(const scoped_handler&)',
+                                      '  ~scoped_handler() {}\n  scoped_handler(const scoped_handler&)'))
+    cleanup = scope / 'cleanup-handler.cpp'
+    cleanup.write_text(good.replace('<ycxx/effects/handler.hpp>', '"altered-handler.hpp"'))
+    args = [*flags, cleanup.name]
+    status, _, stderr = env.cxx(args, scope, env.cold)
+    assert status == 1 and b'a checked scoped handler cannot require destructor cleanup' in stderr, stderr
+    assert b'must bind directly to a named function' not in stderr, stderr
+    cleanup.write_text(good)
     assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 
 

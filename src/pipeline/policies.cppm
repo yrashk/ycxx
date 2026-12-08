@@ -1772,7 +1772,7 @@ struct EffectBudgetDetails {
 };
 
 struct EffectHandlerSite {
-  // The implementation argument in the handler's local declaration, relative to the body.
+  // An authored handler argument or use, relative to the checked body.
   ast::u32 offset;
   ast::u32 width;
 };
@@ -1931,12 +1931,7 @@ static std::optional<EffectHandlerArgument> effect_handler_argument(const ast::R
 
 static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::World& world,
                                                                  const sema::EntityRec& handler,
-                                                                 const ast::Red& declaration,
                                                                  const EffectHandlerArgument& argument) {
-  const auto local = declaration.get<ast::LocalVar>();
-  if (local.destructor != EntityId::none || handler.args.size() != 2 ||
-      handler.args[1].kind != ast::TemplateArgKind::type || !world.types.is_function(handler.args[1].type))
-    return std::nullopt;
   const auto& expression = argument.expression;
   if (!expression.is<ast::DeclRef>()) return std::nullopt;
   const auto function = expression.get<ast::DeclRef>();
@@ -2010,10 +2005,26 @@ struct EffectCallsFor {
           result.calls.push_back({target, node.offset(), node.width(), default_at, handler});
       };
       if (node.is<ast::LocalVar>()) {
-        const auto local = node.get<ast::LocalVar>().local;
+        const auto declaration = node.get<ast::LocalVar>();
+        const auto local = declaration.local;
         if (const auto* handler = scoped_effect_handler(world, locals[local].type)) {
+          if (declaration.destructor != EntityId::none) {
+            result.unsupported = EffectFinding{
+                .offset = node.offset(), .message = "a checked scoped handler cannot require destructor cleanup",
+                .width = node.width(), .handler_restriction = EffectHandlerRestriction{
+                    "use the YCXX Policies scoped handler and perform other cleanup outside the wrapper"}};
+            return;
+          }
+          if (handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type ||
+              !world.types.is_function(handler->args[1].type)) {
+            result.unsupported = EffectFinding{
+                .offset = node.offset(), .message = "a checked scoped handler requires a function type as its implementation",
+                .width = node.width(), .handler_restriction = EffectHandlerRestriction{
+                    "use the type of a directly named function with a declared effect contract"}};
+            return;
+          }
           const auto argument = effect_handler_argument(node);
-          const auto binding = argument ? effect_handler_binding(world, *handler, node, *argument) : std::nullopt;
+          const auto binding = argument ? effect_handler_binding(world, *handler, *argument) : std::nullopt;
           if (binding && ast::cv_of(world.types.canonical(locals[local].type)) == ast::Cv::none) {
             handlers.emplace(local, *binding);
             result.handler_operations.emplace_back(binding->constructor, EffectHandlerSite{node.offset(), node.width()});
@@ -2027,7 +2038,7 @@ struct EffectCallsFor {
             result.unsupported = EffectFinding{
                 .offset = source.offset(), .message = "a checked scoped handler must bind directly to a named function",
                 .width = source.width(), .handler_restriction = EffectHandlerRestriction{
-                    "pass the function name directly and give that function a declared effect contract"}};
+                    "pass a named function of the handler's implementation type with a declared effect contract"}};
           }
           return;
         }
