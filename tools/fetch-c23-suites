@@ -129,7 +129,7 @@ def read_cache(destination, pin):
 
 
 def fetch(name, pin, cache, local_archive):
-    destination = cache / f'{name}-{pin["revision"]}'
+    destination = cache / f'{name}-{pin["revision"]}-{pin["inventory_sha256"]}'
     if local_archive is None and destination.exists():
         return destination, read_cache(destination, pin)
     with tempfile.TemporaryDirectory(prefix=f'.{name}-', dir=cache) as temporary:

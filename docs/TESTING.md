@@ -168,8 +168,9 @@ python3 -m unittest discover -s tools/c23-suites
 The pin file records each release revision, compressed archive size, archive SHA-256 and
 inventory SHA-256. Fetching verifies the compressed bytes before extracting allowlisted test
 files, supporting fixtures and license metadata. The cache records every retained path and
-source digest in `inventory.json`. Source files retain their upstream bytes and relative paths.
-Cache reads verify the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
+source digest in `inventory.json`. A cache directory is keyed by the release revision and
+inventory SHA-256. Source files retain their upstream bytes and relative paths. Cache reads verify
+the complete inventory against its pin. [Pins and allowlists](../tools/c23-suites/pins.json)
 
 | Suite | Pinned revision | Initial inventory |
 | --- | --- | --- |
@@ -177,7 +178,8 @@ Cache reads verify the complete inventory against its pin. [Pins and allowlists]
 | Clang 23.1.6 | `5b10d2d74929eae78912771222c9855af97496f4` | 321 Preprocessor, 83 Lexer, 114 Parser, 1,163 Sema, 5,770 CodeGen C files |
 | c-testsuite | `5c7275656d751de0e68b2d340a95b5681858ed07` | 220 single-executable C sources and expected-output files |
 
-The counts describe files selected by path. Multi-source inputs, auxiliary files, test options,
+The counts describe source files selected by case path. The cache retains four additional
+`gcc.dg` sources included by the C23 tests. Multi-source inputs, auxiliary files, test options,
 target prerequisites and non-C23 expectations require case classification before execution.
 GCC and Clang test files are external-only under DECISIONS §2.4. The c-testsuite harness is MIT
 licensed. Its case license notice refers to per-case origin metadata. At this pin the metadata

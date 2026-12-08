@@ -63,6 +63,20 @@ class FetchSuites(unittest.TestCase):
         self.assertFalse((destination / 'implementation').exists())
         self.assertEqual(FETCH['fetch']('suite', self.pin, self.cache, None), (destination, files))
 
+    def test_new_allowlist_keeps_existing_inventory_for_the_same_release(self):
+        input_path = self.write_archive(archive([('release/tests/case.c', self.contents),
+                                                ('release/tests/extra.c', self.contents)]))
+        data = input_path.read_bytes()
+        first = pin(data, self.files)
+        first['files'] = ['tests/case.c']
+        extended_files = {**self.files, 'tests/extra.c': self.files['tests/case.c']}
+        extended = pin(data, extended_files)
+        old_cache, _ = FETCH['fetch']('suite', first, self.cache, input_path)
+        new_cache, _ = FETCH['fetch']('suite', extended, self.cache, input_path)
+        self.assertNotEqual(old_cache, new_cache)
+        self.assertEqual(FETCH['read_cache'](old_cache, first), self.files)
+        self.assertEqual(FETCH['read_cache'](new_cache, extended), extended_files)
+
     def test_corrupt_or_truncated_archives_never_publish(self):
         for data in (self.data + b'trailing bytes', self.data[:len(self.data) // 2]):
             with self.subTest(length=len(data)):
