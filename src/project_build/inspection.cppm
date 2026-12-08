@@ -352,6 +352,13 @@ std::expected<std::string, pipeline::Message> show_project(
     return std::unexpected(inspection_error(std::move(inspected.error())));
   }
   if (format == InspectionFormat::tree) return as_tree(*inspected);
+  if (format == InspectionFormat::json || format == InspectionFormat::html) {
+    if (const auto location = invalid_utf8_location(inspected->definition)) {
+      auto diagnostic = manifest_encoding_diagnostic(inspected->definition, *location);
+      diagnostic.help = "save build.ycxx as UTF-8 before exporting the project inspection";
+      return std::unexpected(std::move(diagnostic));
+    }
+  }
 
   if (against) {
     auto before = read_snapshot(cwd / *against);

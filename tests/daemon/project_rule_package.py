@@ -354,6 +354,21 @@ def check_malformed_package(ycxx, scope, env, executable):
         assert terminal.stderr.removeprefix(expected).startswith('Build failed · app ('), terminal.stderr
         assert executable.read_bytes() == previous, 'a package typo changed the existing executable'
 
+        manifest.write_bytes(valid.replace(b'outputs =', b'"ouptuts\xff" ='))
+        summary, events = traced_build(ycxx, scope, env, 'invalid UTF-8 in an imported package field', succeeds=False)
+        [event] = [item for item in events if item.get('kind') == 'ProjectPlan']
+        [report] = summary['diagnostics']
+        assert report == event['errors'] and report.startswith(
+            f"{PACKAGE}/build.ycxx:7:5: error: unknown field 'ouptuts\\xff' for host_action\n"), report
+        assert '  7 |     "ouptuts?" = { plugin = "rules.so" }\n' in report, report
+        assert f"note: while planning rule package '{PACKAGE}/rules'" in report, report
+        assert event['span'] == {'file': f'{PACKAGE}/build.ycxx', 'line': 7, 'column': 5,
+                                 'end_line': 7, 'end_column': 15}, event
+        terminal = run_client(ycxx, scope, env, 'build', 'app')
+        assert terminal.returncode == 1 and terminal.stderr.startswith(report), terminal
+        assert executable.read_bytes() == previous
+        manifest.write_bytes(valid.replace(b'outputs =', b'ouptuts ='))
+
         watch = Watch(ycxx, scope, env)
         try:
             summary, events, watched = watch.build('watch mistyped package field', succeeds=False)

@@ -737,9 +737,27 @@ def check_invalid_manifest_field_encoding(ycxx):
                     os.close(trace.fd)
                 assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
-            manifest.write_text('cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n')
+            valid = b'cpp.executable "app" {\n    sources = ["main.cpp"]\n}\n'
+            unused = b'cpp.library "unused" { "bad\xff" = [] }\n'
+            manifest.write_bytes(valid + unused)
+            column = unused.index(b'\xff') + 1
+            encoding_error = (f'build.ycxx:4:{column}: error: invalid UTF-8 in build definition\n'
+                              '  4 | cpp.library "unused" { "bad?" = [] }\n'
+                              f'    | {" " * (column - 1)}^\n'
+                              'help: save build.ycxx as UTF-8 before exporting the project inspection\n')
+            for format_ in ('json', 'html'):
+                shown = run_client(ycxx, scope, env, 'show', 'app', f'--format={format_}')
+                assert shown.returncode == 1 and not shown.stdout, shown
+                error = json.loads(shown.stderr)['error'] if format_ == 'json' else shown.stderr
+                assert error == encoding_error, shown
+            raw = subprocess.run([ycxx, 'show', 'app', '--format=source'], cwd=scope, env=env,
+                                 capture_output=True, timeout=20)
+            assert raw.returncode == 0 and raw.stdout == valid + unused and not raw.stderr, raw
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            manifest.write_bytes(valid)
+            repaired = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert repaired.returncode == 0 and json.loads(repaired.stdout)['definition'] == valid.decode(), repaired
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
