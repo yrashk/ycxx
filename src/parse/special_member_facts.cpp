@@ -225,9 +225,7 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   };
   const auto copy_moves = [&] { return ctor_templates ? resolved(SpecialMember::move_constructor, copy) : copy; };
   selected.copy_constructor = mutable_ && ctor_templates ? resolved(SpecialMember::copy_constructor, copy) : copy;
-  if (facts.move_constructor == unknown) {
-    selected.move_constructor = unknown;
-  } else if (is_const) {
+  if (is_const) {
     selected.move_constructor = copy_moves();  // a move constructor binds no const xvalue
   } else if (move_ctor) {
     if (!moves_unqualified(*move_ctor)) selected.move_constructor = unknown;
@@ -257,9 +255,7 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   };
   selected.copy_assignment =
       mutable_ && assignment_templates ? resolved(SpecialMember::copy_assignment, copy_assignment) : copy_assignment;
-  if (facts.move_assignment == unknown) {
-    selected.move_assignment = unknown;
-  } else if (move_assign) {
+  if (move_assign) {
     const auto function = types.rec(move_assign->type);
     if (!moves_unqualified(*move_assign) || function.fn_cv != sema::Cv::none || function.fn_ref == ast::RefQual::rvalue)
       selected.move_assignment = unknown;
