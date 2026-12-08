@@ -712,6 +712,11 @@ def check_manifest_field_diagnostic(ycxx):
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
+            status, output, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output and b'\x1b[1;31m^~~~~~~\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled
+            assert '\n'.join(plain_lines(styled.decode().splitlines())).startswith(
+                expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('), styled
             for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
                 manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
                 summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
@@ -723,6 +728,9 @@ def check_manifest_field_diagnostic(ycxx):
                 assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
                 shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
                 assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+                status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')
+                assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled
+                assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
