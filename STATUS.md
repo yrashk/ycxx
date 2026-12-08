@@ -8248,8 +8248,11 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Tests: `tests/own/templates/static-member-outside-*` (9, agreeing with Clang and GCC; a PEER test
   links Clang's definitions), `member-variable-template-outside-class-template.run.cpp` (no longer
   XFAIL), `unit.darwin_static_member_definitions` and `unit.linux_static_member_definitions` (two
-  units and the oracle's, `nm`). 2 more draft examples pass ([temp.static]/1, [temp.spec.general]/7);
-  [temp.static]/2 waits on #1773 (an in-class array of unknown bound).
+  units and the oracle's, `nm`). 2 more draft examples pass ([temp.static]/1, [temp.spec.general]/7).
+- A non-inline static data member can be declared as an array of unknown bound. A later
+  definition supplies the outer bound, including after class template instantiation and when
+  an explicit specialization deduces its bound from an initializer ([class.static.data],
+  [temp.static], #1773). Tests: `tests/own/static-member-arrays/later-bound*` and [temp.static]/2.
 - `<iostream>` hello on macOS arm64: 494 → 490 errors at `2b453a7d6`. The four facet `id`s it
   reached (`numpunct`, `collate`, `num_get`, `num_put`) are defined. Eleven sites that reported this
   issue's diagnostic are member functions of `basic_ostream` and `basic_istream` whose classes fail
