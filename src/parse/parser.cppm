@@ -5925,6 +5925,14 @@ public:
     throw TooDeep{};
   }
 
+  Ex spell_discarded_cast(Ex value, u32 begin) {
+    auto conversion = s_->as<ast::ImplicitConversion>(value);
+    if (!conversion || conversion->conversion != ast::ConversionKind::to_void || value.begin <= begin) return value;
+    // The discarded conversion was built at the operand. The written cast starts before it.
+    conversion->operand.at += value.begin - begin;
+    return s_->node(*conversion, begin, pos(), value.info);
+  }
+
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
@@ -5937,7 +5945,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->c_style_cast_to(e, *t, begin);
+          Ex r = spell_discarded_cast(s_->c_style_cast_to(e, *t, begin), begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
@@ -6365,7 +6373,10 @@ public:
 
   // postfix-expression ([expr.post]).
   Ex postfix_expression() {
+    const auto before_primary = s_->diag_count();
     Ex e = primary_expression();
+    const auto after_primary = s_->diag_count();
+    const auto primary_end = pos();
     for (;;) {
       u32 at = pos();
       switch (kind()) {
@@ -6383,6 +6394,16 @@ public:
           } while (accept(Tk::comma));
         }
         if (!expect(Tk::r_paren)) return {NodeId::none, e.begin, pos()};
+        // A qualified static member can fail deduction during name lookup, before its call is
+        // parsed. Add the now-known range without changing when lookup or deduction takes place.
+        if (e.failed_callee && at == primary_end) {
+          const auto name = s_->diagnostic_location(*e.failed_callee);
+          const auto start = s_->diagnostic_location(e.begin);
+          auto diagnostics = std::span(s_->diagnostics()).subspan(before_primary, after_primary - before_primary);
+          for (auto& diagnostic : diagnostics)
+            if (diagnostic.id == sema::diag_id(Diag::auto_undeduced_dependency) && diagnostic.at == name && !diagnostic.range)
+              diagnostic.range = engine::DiagnosticRange{start, pos() - e.begin};
+        }
         if ((in_template_value_argument_ || in_integral_template_default_) && !s_->unevaluated &&
             std::ranges::all_of(args, [&](Ex argument) {
               if (!argument.ok()) return false;
@@ -7014,6 +7035,7 @@ public:
       else if (cast == Tk::kw_const_cast) r = s_->const_cast_to(e, *t, begin);
       else if (cast == Tk::kw_reinterpret_cast) r = s_->reinterpret_cast_to(e, *t, begin);
       else r = s_->static_cast_to(e, *t, begin, /*named_static_cast=*/true);
+      r = spell_discarded_cast(r, begin);
       if (writing_constraint_atom_ || (writing_pack_index_ && cast == Tk::kw_static_cast))
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
       if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
