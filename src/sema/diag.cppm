@@ -93,6 +93,25 @@ enum class Diag : std::uint32_t {
   unexpected_identifier [[=message{Severity::error, "unexpected identifier '{0:n}'"}]],
   not_supported [[=message{Severity::error, "'{0:k}' is not supported yet"}]],
   not_supported_name [[=message{Severity::error, "'{0:n}' is not supported yet"}]],
+  module_declaration_position [[=message{Severity::error, "a module declaration must start the translation unit or follow its global module fragment"}]],
+  module_repeated_declaration [[=message{Severity::error, "a translation unit can contain only one module declaration"}]],
+  module_fragment_position [[=message{Severity::error, "a global module fragment must start a module unit"}]],
+  module_global_text_gcc [[=message{Severity::warning, "global module fragment declarations should come from an included file", lex::Warning::global_module}]],
+  module_import_unsupported [[=message{Severity::error, "loading named module '{0:n}' is not supported yet"}]],
+  module_import_position [[=message{Severity::error, "a module import must appear at global namespace scope and precede other module declarations"}]],
+  module_partition_import_position [[=message{Severity::error, "a partition import must follow a named module declaration"}]],
+  module_self_import [[=message{Severity::error, "a module unit cannot import its own primary interface by name"}]],
+  module_implicit_import_unsupported [[=message{Severity::error, "a module implementation unit requires loading the primary interface of '{0:n}'"}]],
+  module_private_fragment_unsupported [[=message{Severity::error, "private module fragments are not supported yet"}]],
+  module_export_position [[=message{Severity::error, "an export declaration must appear at namespace scope in a module interface purview"}]],
+  module_export_nested [[=message{Severity::error, "an export declaration cannot appear in another export declaration"}]],
+  module_export_internal [[=message{Severity::error, "an export declaration cannot introduce a name with internal linkage"}]],
+  module_export_redeclaration [[=message{Severity::error, "cannot export '{0:n}' after a declaration with module linkage"}]],
+  module_export_after_unexported [[=message{Severity::error, "cannot export '{0:n}' after a non-exported declaration"}]],
+  module_export_using_linkage [[=message{Severity::error, "an exported using-declaration names '{0:n}' without external linkage"}]],
+  module_attachment_conflict [[=message{Severity::error, "declaration of '{0:n}' has different module attachment from its previous declaration"}]],
+  module_declaration_kind_unsupported [[=message{Severity::error, "this kind of declaration in a named module is not supported yet"}]],
+  module_main [[=message{Severity::error, "'main' cannot be attached to a named module"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
   openmp_standalone_substatement [[=message{Severity::error, "a standalone OpenMP directive cannot be an immediate substatement"}]],
   openmp_clause [[=message{Severity::error, "expected OpenMP static scheduling, order(concurrent), data sharing, num_threads, or integer reduction(+:variable)"}]],
@@ -260,6 +279,7 @@ enum class Diag : std::uint32_t {
   deduction_guide_scope [[=message{Severity::error, "a deduction guide for '{0:n}' must be declared in the scope of the class template"}]],
   deduction_guide_template [[=message{Severity::error, "'{0:n}' does not name a class template a deduction guide can be declared for"}]],
   auto_undeduced [[=message{Severity::error, "'{0:n}' is used before its return type is deduced"}]],
+  auto_undeduced_dependency [[=message{Severity::error, "instantiating '{0:n}' failed before its return type could be deduced"}]],
   decltype_auto_alone [[=message{Severity::error, "'decltype(auto)' must be the whole declared type"}]],
   auto_not_allowed [[=message{Severity::error, "a placeholder type is not allowed here"}]],
   constrained_auto_context [[=message{Severity::error, "constrained 'auto' is not supported in this declaration"}]],
@@ -597,6 +617,8 @@ enum class Diag : std::uint32_t {
   no_template_matches [[=message{Severity::error, "no template named '{0:n}' has this specialization"}]],
   explicit_instantiation_specifier [[=message{Severity::error, "an explicit instantiation cannot be '{0:k}'"}]],
   explicit_instantiation_body [[=message{Severity::error, "an explicit instantiation cannot define its function"}]],
+  explicit_instantiation_namespace [[=message{Severity::error, "explicit instantiation of '{0:n}' is outside a namespace enclosing it"}]],
+  explicit_instantiation_class_template_id [[=message{Severity::error, "an explicit class instantiation needs a template-id"}]],
   ambiguous_specialization [[=message{Severity::error, "the specialization of '{0:n}' is ambiguous"}]],
   specialized_after_use [[=message{Severity::error, "'{0:n}' is explicitly specialized after its first use"}]],
   partial_same_as_primary [[=message{Severity::error, "the partial specialization of '{0:n}' has the primary template's own arguments"}]],
@@ -804,10 +826,46 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+  template_argument_head_missing [[=message{Severity::error, "template '{0:n}' needs an argument for parameter {1}, but the receiving parameter does not supply one"}]],
+  template_argument_head_extra [[=message{Severity::error, "template '{0:n}' has no parameter for argument {1} supplied by the receiving parameter"}]],
+  template_argument_head_kind [[=message{Severity::error, "template '{0:n}' takes {2:n} at parameter {1}, but the receiving parameter supplies {3:n}"}]],
+  template_argument_head_help [[=message{Severity::error, "supply a template that accepts the argument list declared in '{0:n}'"}]],
+  conflicting_object_type [[=message{Severity::error, "'{0:n}' has type '{1:n}' here and type '{2:n}' in its earlier declaration"}]],
+  conflicting_function_return [[=message{Severity::error, "'{0:n}' returns '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_alias_type [[=message{Severity::error, "'{0:n}' aliases '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_object_type_unspelled [[=message{Severity::error, "'{0:n}' has a different type from its earlier declaration"}]],
+  conflicting_function_return_unspelled [[=message{Severity::error, "'{0:n}' has a different return type from its earlier declaration"}]],
+  conflicting_alias_type_unspelled [[=message{Severity::error, "'{0:n}' names a different type from its earlier declaration"}]],
+  earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
+  conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
+  conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
+  openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::module_declaration_position: return {"module.declaration_position", "module.unit"};
+    case Diag::module_repeated_declaration: return {"module.repeated_declaration", "module.unit"};
+    case Diag::module_fragment_position: return {"module.fragment_position", "module.global.frag"};
+    case Diag::module_global_text_gcc: return {"pp.global_module_text", "cpp.pre"};
+    case Diag::module_import_unsupported: return {"module.import_unsupported", "module.import"};
+    case Diag::module_import_position: return {"module.import_position", "module.import"};
+    case Diag::module_partition_import_position: return {"module.partition_import_position", "module.import"};
+    case Diag::module_self_import: return {"module.self_import", "module.import"};
+    case Diag::module_implicit_import_unsupported: return {"module.implicit_import_unsupported", "module.unit"};
+    case Diag::module_private_fragment_unsupported: return {"module.private_fragment_unsupported", "module.private.frag"};
+    case Diag::module_export_position: return {"module.export_position", "module.interface"};
+    case Diag::module_export_nested: return {"module.nested_export", "module.interface"};
+    case Diag::module_export_internal: return {"module.export_internal", "module.interface"};
+    case Diag::module_export_redeclaration: return {"module.export_redeclaration", "module.interface"};
+    case Diag::module_export_after_unexported: return {"module.export_after_unexported", "module.interface"};
+    case Diag::module_export_using_linkage: return {"module.export_using_linkage", "module.interface"};
+    case Diag::module_attachment_conflict: return {"module.attachment_conflict", "basic.link"};
+    case Diag::module_declaration_kind_unsupported: return {"module.declaration_kind_unsupported", "module.unit"};
+    case Diag::module_main: return {"module.main", "basic.start.main"};
+    case Diag::openmp_flush_extra_tokens:
+    case Diag::openmp_taskyield_extra_tokens:
+    case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};
     case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
@@ -822,7 +880,10 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::template_argument_needs_type: return {"template.argument_kind", "temp.arg.type"};
     case Diag::template_argument_needs_value: return {"template.argument_kind", "temp.arg.nontype"};
     case Diag::template_argument_needs_template: return {"template.argument_kind", "temp.arg.template"};
-    case Diag::template_argument_head: return {"template.argument_compatibility", "temp.arg.template"};
+    case Diag::template_argument_head:
+    case Diag::template_argument_head_missing:
+    case Diag::template_argument_head_extra:
+    case Diag::template_argument_head_kind: return {"template.argument_compatibility", "temp.arg.template"};
     case Diag::template_argument_value:
     case Diag::template_argument_conversion: return {"template.argument_conversion", "temp.arg.nontype"};
     case Diag::class_deduction_failed: return {"ctad.no_viable_guide", "over.match.class.deduct"};
@@ -833,6 +894,12 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
+    case Diag::conflicting_object_type:
+    case Diag::conflicting_object_type_unspelled: return {"sema.conflicting_object_type", "basic.link"};
+    case Diag::conflicting_function_return:
+    case Diag::conflicting_function_return_unspelled: return {"sema.conflicting_function_return", "over.load"};
+    case Diag::conflicting_alias_type:
+    case Diag::conflicting_alias_type_unspelled: return {"sema.conflicting_alias_type", "dcl.typedef"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;

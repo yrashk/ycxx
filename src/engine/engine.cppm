@@ -204,10 +204,18 @@ DiagArg diag_arg(const A& a) {
   else return {static_cast<std::uint64_t>(a), fingerprint(a)};
 }
 
+// A range in the spelling of a compound token, indexed by its constituent tokens.
+struct DiagnosticTokenSlice {
+  std::uint32_t first;
+  std::uint32_t count;
+  bool operator==(const DiagnosticTokenSlice&) const = default;
+};
+
 // The inclusive first and last tokens of a source range. Both belong to the same item.
 struct DiagnosticRange {
   Loc first;
   std::uint32_t tokens = 1;
+  std::optional<DiagnosticTokenSlice> subtokens = std::nullopt;
   bool operator==(const DiagnosticRange&) const = default;
 };
 

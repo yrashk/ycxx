@@ -35,6 +35,57 @@ gcc = "GCC 16.2 for the behavior recorded here."
 clang = "Upstream Clang 23.1 for the behavior recorded here."
 
 [[divergence]]
+id = "global-module-fragment-text"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.pre], [module.global.frag], #319"
+prior = "The native front end rejected the module declaration."
+spec = "Reject text lines and imports in the global module fragment before macro expansion."
+gcc = "Allow declarations written in the fragment and warn under -Wglobal-module."
+clang = "Allow declarations written in the fragment without a warning."
+evidence = ["tests/daemon/compatibility.py"]
+example = '''
+module;
+int visible();
+export module example;
+export int value();
+'''
+
+[[divergence]]
+id = "module-export-after-unexported"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.interface]/6, CWG 2990, #3437"
+spec = "Reject exporting an ordinary namespace redeclaration whose introducing declaration was not exported."
+gcc = "Accept the covered explicit C++ linkage definitions following a global-fragment declaration."
+clang = "Same as gcc for these definitions."
+limits = "Covered for ordinary namespace declarations in the same translation unit."
+evidence = ["tests/unit/pipeline/named_module_interface.py"]
+example = '''
+export module example;
+extern "C++" int value();
+export extern "C++" int value() { return 42; }
+'''
+
+[[divergence]]
+id = "named-module-private-fragment"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.private.frag], #319"
+prior = "Named module declarations failed before semantic analysis."
+spec = "A primary interface unit may end with a private module fragment."
+gcc = "GCC 16.2 reports the private fragment as unimplemented."
+clang = "Clang 23.1 accepts the private fragment."
+limits = "The native interface slice diagnoses a private fragment as unsupported in every mode. Exported declarations, importer reachability, and definition rules for private fragments are tracked in #319."
+evidence = ["https://github.com/yrashk/ycxx/issues/319"]
+example = '''
+export module example;
+export int value();
+module : private;
+int value() { return 42; }
+'''
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
@@ -113,9 +164,9 @@ reference = "Itanium C++ ABI §1.1 and §2.4, #308"
 prior = "Used the modern trivial and standard-layout approximation on both targets."
 spec = "Use the ABI's C++03 POD rule for supported record layouts. An all-private or all-protected data layout allows reuse of base tail padding."
 gcc = "Same as spec."
-clang = "Use the C++03 rule on x86-64 Linux and the modern rule on arm64 Darwin. The private-base probe reserves the padding on Darwin."
-limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
-evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp"]
+clang = "Use the C++03 rule on x86-64 Linux and the C++11 POD-for-layout rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
+limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, non-default user constructors with defaulted default constructors, first-member-same-as-base, ancestor-hierarchy and multiple-base NSDM rules, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp", "tests/own/targets/wasm-pod-layout.accept.cpp"]
 
 [[divergence]]
 id = "class-tail-padding-ineligible-assignment"
@@ -137,10 +188,10 @@ reference = "[class.bit], Itanium C++ ABI §1.1 and §2.4"
 prior = "Limit named int and unsigned int bit-fields to the declared type's width."
 spec = "Allocate the written width with the alignment of the largest integral POD allocation unit that fits. The low bits of the declared type represent the value. Preserve the final aligned size in an otherwise POD base."
 gcc = "For a 128-bit wide field of type unsigned long long, GCC 16.2 uses 16-byte alignment and a 32-byte base on x86-64 Linux and arm64 Darwin. The derived tail begins at offset 32."
-clang = "Uses an 8-byte allocation unit on x86-64 Linux, giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
-limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on both targets. The warning controls are tracked separately."
+clang = "Uses an 8-byte allocation unit on x86-64 Linux and WebAssembly (wasm32, wasm64), giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
+limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on x86-64 Linux and arm64 Darwin; syntax-only checks cover wasm32 and wasm64. The warning controls are tracked separately."
 probe = 'struct Base { unsigned long long field : 128; char byte; }; struct Derived : Base { char last; };'
-evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6 x86-64 Linux and arm64 Darwin layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
+evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6/23.1.8 x86-64 Linux, arm64 Darwin, wasm32, and wasm64 layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
 
 [[divergence]]
 id = "over-width-bit-field-diagnostic"
@@ -606,13 +657,13 @@ status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
 prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
-spec = "Predefine _GNU_SOURCE as 1 for Linux targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc and libycxx need the macro."
+spec = "Predefine _GNU_SOURCE as 1 for Linux and WebAssembly targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the macro."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
-clang_observed = "Clang 23.1.5 with --target=x86_64-pc-linux-gnu or aarch64-linux-gnu defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
+clang_observed = "Clang 23.1 with --target=x86_64-pc-linux-gnu, aarch64-linux-gnu, wasm32-unknown-unknown, wasm32-wasip1, wasm64-unknown-unknown, or wasm64-wasip1 defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
 probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
-evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
 id = "gnu-named-variadic-macro"
@@ -1267,10 +1318,10 @@ evidence = ["tests/own/virtual-bases/virtual-base-of-virtual-ancestor.accept.cpp
 id = "virtual-base-construction-tables"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489"
+reference = "Itanium C++ ABI §2.6.2-§2.6.4, [class.cdtor]/4, #1780, #2489, #2492"
 prior = "Classes with polymorphic virtual bases were not constructed natively."
-spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. The VTT points into that shape."
-gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. `construction_shape` in src/pipeline/front.cppm selects it."
+spec = "A construction table group (_ZTC) has Clang's shape. In a group for a virtual base of the complete class, the primary table has that base's vcall offsets. Destructor entries name D1 and D0 and their thunks. A displaced nearly empty primary has zero words for inherited slots in the construction table. The VTT points into that shape."
+gcc = "GCC 16.2's shape (#2489): that primary table has no vcall offsets, so the VTT points that many words earlier into such a group, and every destructor entry of a construction table, direct or a thunk, is a null word. GCC keeps the direct function entries for inherited slots on a displaced nearly empty primary in its construction table. `construction_shape` in src/pipeline/front.cppm selects it."
 clang = "Same as spec."
 limits = "Mixing is link-safe. Each compiler's VTT points into its own construction groups, which have no external layout dependence, and every unit that emits a class's VTT emits all its construction groups (§2.6.2: constructors use the VTT rather than assuming a construction table exists). The design check for #1780 step 3 (Fable) found the difference."
 probe = '''
@@ -1280,7 +1331,7 @@ struct V : X, virtual A { int f() override; int v; };
 struct W : virtual A, virtual V { int f() override; int w; W(); };
 int X::x() { return 0; } int A::f() { return 0; } int V::f() { return 1; } int W::f() { return 2; } W::W() {}
 '''
-evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
+evidence = ["tests/daemon/compatibility.py (mixed_virtual_base_tables)", "tests/own/virtual-bases/vcall-peer.run.cpp", "tests/own/virtual-bases/polymorphic.run.cpp", "tests/own/virtual-bases/shared-primary.run.cpp", "https://github.com/yrashk/ycxx/issues/2492", "https://github.com/yrashk/ycxx/issues/2489", "GCC 16.2 and Clang 23 table dumps of _ZTC1W32_1V and _ZTT1W"]
 
 [[divergence]]
 id = "vcall-offset-order"
@@ -3571,6 +3622,23 @@ probe = 'template <class C> int get(C c) { return int(c); } extern template stat
 evidence = ["tests/own/explicit-instantiation/storage-class.reject.cpp"]
 
 [[divergence]]
+id = "explicit-instantiation-outer-array-bound"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.explicit]/6, [basic.link], #315"
+spec = "Allow an omitted outer array bound in an explicit variable instantiation when the specialization has a known bound. Diagnose an unrelated written type."
+gcc = "Use the draft rule."
+gcc_observed = "GCC 16.2 accepts the omitted outer bound and also accepts the mismatched pointer declaration in the pinned example."
+clang = "Use the draft rule."
+clang_observed = "Clang 23.1.6 diagnoses the omitted outer bound and the mismatched pointer declaration."
+probe = """
+template<class T> T var = {};
+template int var<int[16]>[];
+template int* var<int>;
+"""
+evidence = ["tests/draft/temp/temp.explicit-2.reject.cpp", "tests/draft/DISAGREEMENTS.md"]
+
+[[divergence]]
 id = "numeric-literal-operator-conflict"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -3623,9 +3691,22 @@ spec = "Name the inheriting constructor `CI1 <base class type>`, for the class t
 gcc = "Same as spec."
 gcc_observed = "GCC 16.2 emits CI1 and CI2 and makes the base type and the template prefix candidates: `_ZN1DCI11BEPS0_i`, `_ZN1DCI11BIiEEPT_S2_PS0_`. It refuses to pass arguments to an inherited constructor's ellipsis ('sorry, unimplemented')."
 clang = "Make neither the base type nor the constructor template's prefix a candidate, but keep the candidates within the base type, such as its template-name and namespace: `_ZN1DCI11BEP1Bi`, `_ZN1DCI11BIiEEPT_S0_P1B`, `_ZN1XCI11WIiEIlEET_PS0_IiE`, `_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_`."
-clang_observed = "Clang 23 emits only CI2, which complete-object calls use, with the same encoding after the entry. It passes arguments to an inherited constructor's ellipsis."
-limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors, virtual bases and by-value class parameters (moved once more than GCC and Clang do) are #2690."
+clang_observed = "Clang 23 uses CI2 for complete-object calls in the nonvirtual probes, with the same encoding after the entry. The virtual-base probe emits CI1 and CI2. Clang passes arguments to an inherited constructor's ellipsis."
+limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors and by-value class parameters (moved once more than GCC and Clang do) are #2690."
 evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/through-bases.run.cpp", "tests/own/inherited-constructors/template-constructor.run.cpp"]
+
+[[divergence]]
+id = "inherited-virtual-constructor-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.inhctor.init]/1, Itanium C++ ABI §3.3.2, #2690"
+prior = "The inherited constructor of a virtual base could not be called."
+spec = "The most derived entry initializes the virtual base. Base-object entries that leave this initialization to the most derived entry omit evaluation of the inherited arguments and have no user parameters."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux skips the argument expression in a written base initializer when the virtual base has already been initialized."
+clang = "Evaluate the written inherited arguments for their effects when calling a base-object entry that leaves the virtual base to the most derived entry. The base-object entry takes no user parameters."
+clang_observed = "Clang 23 on x86-64 Linux evaluates the argument expression between construction of the virtual base and the other base subobjects, even though it omits the inherited constructor call."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/virtual-base-initialization.run.cpp", "tests/own/inherited-constructors/virtual-base-skipped-arguments.run.cpp", "tests/own/inherited-constructors/virtual-base-distinct-subobjects.reject.cpp"]
 
 [[divergence]]
 id = "qualified-friend-template-adl"

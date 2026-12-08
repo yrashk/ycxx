@@ -51,8 +51,6 @@ basic.lookup.unqual-2	143926c8ebe65304	clang	1	23: friend declaration of 'f' doe
 basic.lookup.unqual-2	143926c8ebe65304	gcc	1	28: no declaration matches 'void W::X::g()'
 basic.lval-1	86b9eabaf5089780	clang	0	
 basic.lval-1	86b9eabaf5089780	gcc	0	
-basic.namespace.general-1	23f22c8afe15fa93	clang	0	
-basic.namespace.general-1	23f22c8afe15fa93	gcc	1	1: 'module' does not name a type
 basic.scope.class-1	6318d2d5ee5b2960	clang	1	3: no type named 'type' in 'C'
 basic.scope.class-1	6318d2d5ee5b2960	gcc	1	3: invalid use of incomplete type 'struct C'
 basic.scope.namespace-1	305d0a9decb527bf	clang	0	
@@ -81,8 +79,6 @@ class.abstract-1	355dd62e947403ee	clang	0
 class.abstract-1	355dd62e947403ee	gcc	0	
 class.abstract-2	66b3c4c337765865	clang	1	2: initializer on function does not look like a pure-specifier ;; 2: expected ';' at end of declaration list
 class.abstract-2	66b3c4c337765865	gcc	1	2: pure-specifier on function-definition
-class.abstract-3	3572fb95c717e4fd	clang	1	1: expected class name ;; 8: expected class name
-class.abstract-3	3572fb95c717e4fd	gcc	1	1: expected class-name before '{' token ;; 8: expected class-name before '{' token
 class.access.base-1	254007e1f04e3fcd	clang	0	
 class.access.base-1	254007e1f04e3fcd	gcc	0	
 class.access.base-2	eb3735096b0d9208	clang	1	13: 'mi' is a private member of 'B' ;; 14: 'si' is a private member of 'B' ;; 19: cannot cast 'DD' to its private base class '::B'
@@ -319,8 +315,6 @@ class.virtual-7	d710cb521fa11147	clang	1	23: member 'f' found in multiple base c
 class.virtual-7	d710cb521fa11147	gcc	1	23: request for member 'f' is ambiguous
 class.virtual-8	8a45bb8da48e5e12	clang	1	13: virtual function 'A::f' has more than one final overrider in 'Error'
 class.virtual-8	8a45bb8da48e5e12	gcc	1	13: no unique final overrider for 'virtual void A::f()' in 'Error'
-class.virtual-9	d9e1d827f01fb4f2	clang	1	1: expected class name ;; 4: expected class name ;; 9: no member named 'f' in 'VB1a'
-class.virtual-9	d9e1d827f01fb4f2	gcc	1	1: expected class-name before '{' token ;; 4: expected class-name before '{' token ;; 9: 'struct VB1a' has no member named 'f'
 conv.fctptr-1	88ac6ab58c3e1865	clang	1	2: cannot initialize a variable of type 'void (**)() noexcept' with an rvalue of type 'void (**)()' ;; 5: no viable conversion from 'S' to 'void (*)() noexcept'
 conv.fctptr-1	88ac6ab58c3e1865	gcc	1	2: invalid conversion from 'void (**)()' to 'void (**)() noexcept' [-fpermissive] ;; 5: invalid user-defined conversion from 'S' to 'void (*)() noexcept' [-fpermissive]
 conv.lval-1	aa1fa481d333a936	clang	0	
@@ -333,8 +327,6 @@ cpp.cond-2	66c48ff3237e8a50	clang	0
 cpp.cond-2	66c48ff3237e8a50	gcc	0	
 cpp.pragma.op-1	41064bec28e97fd8	clang	0	
 cpp.pragma.op-1	41064bec28e97fd8	gcc	0	
-cpp.pre-2	5129173b3114c1b6	clang	1	2: module declaration must occur at the start of the translation unit ;; 2: module 'i' not found
-cpp.pre-2	5129173b3114c1b6	gcc	0	
 cpp.replace.general-2	520dab745f5a7f87	clang	0	
 cpp.replace.general-2	520dab745f5a7f87	gcc	0	
 cpp.replace.general-3	299d0032b12c13f5	clang	0	
@@ -811,8 +803,6 @@ module.interface-3	98f0bc3b301acf62	clang	0
 module.interface-3	98f0bc3b301acf62	gcc	1	1: 'module' does not name a type
 module.interface-4	f7afebc8a1f15c11	clang	1	5: cannot export redeclaration 'S' here since the previous declaration has module linkage
 module.interface-4	f7afebc8a1f15c11	gcc	1	1: 'module' does not name a type
-module.interface-6	188ba7ce97f8dd5e	clang	1	5: using declaration referring to 'g' with module linkage cannot be exported
-module.interface-6	188ba7ce97f8dd5e	gcc	1	1: 'module' does not name a type
 module.private.frag-1	961a8212fd8900e3	clang	1	2: inline function not defined before the private module fragment ;; 4: inline function not defined before the private module fragment
 module.private.frag-1	961a8212fd8900e3	gcc	1	1: 'module' does not name a type ;; 12: 'module' does not name a type
 module.reach-1	d26d6cc2d863bbea	clang	1	1: 'meta' file not found
@@ -1115,8 +1105,6 @@ temp.expl.spec-8	46d66c93a6fd33da	clang	0
 temp.expl.spec-8	46d66c93a6fd33da	gcc	0	
 temp.expl.spec-9	aa4f7ea2a7ad72ed	clang	1	14: nested name specifier 'A<Y>::B<double>' for declaration does not refer into a class, class template or class template partial specialization
 temp.expl.spec-9	aa4f7ea2a7ad72ed	gcc	1	13: invalid explicit specialization before '>' token ;; 13: enclosing class templates are not explicitly specialized ;; 14: invalid use of incomplete type 'class A<T1>::B<double>'
-temp.explicit-1	f20a54c7d132c403	clang	1	3: explicit instantiation of undefined member function 'mf' of class template 'Array<int>'
-temp.explicit-1	f20a54c7d132c403	gcc	1	3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive] ;; 3: explicit instantiation of 'void Array<T>::mf() [with T = int]' but no definition available [-fpermissive]
 temp.explicit-2	e5d078f0d741e6f0	clang	1	3: type 'int[]' of explicit instantiation of 'var' does not match expected type 'int[16]' ;; 4: type 'int *' of explicit instantiation of 'var' does not match expected type 'int' ;; 10: explicit instantiation of 'f' does not refer to a function template, variable template, member function, member class, or static data member
 temp.explicit-2	e5d078f0d741e6f0	gcc	1	10: template-id 'f<int>' for 'void f()' does not match any template declaration
 temp.explicit-3	c7dd35ec06b6f5ff	clang	0	
@@ -1229,8 +1217,6 @@ temp.param-5	5291734f1129fd9f	clang	1	1: non-type template parameter has incompl
 temp.param-5	5291734f1129fd9f	gcc	1	1: 'void' is not a valid type for a template non-type parameter
 temp.param-6	df78ffd3f0c4f574	clang	0	
 temp.param-6	df78ffd3f0c4f574	gcc	0	
-temp.param-7	2c436337086e2cae	clang	1	4: template parameter redefines default argument ;; 4: template parameter redefines default argument
-temp.param-7	2c436337086e2cae	gcc	1	4: redefinition of default argument for 'class T1'
 temp.param-8	0e133a60982c1195	clang	1	1: template parameter missing a default argument
 temp.param-8	0e133a60982c1195	gcc	1	1: no default argument for 'T2'
 temp.param-9	97c69768f6a02e54	clang	1	1: expected unqualified-id

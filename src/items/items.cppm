@@ -84,6 +84,7 @@ enum class ItemKind : u8 {
   namespace_def,   // `namespace N { … }`, members nested
   linkage_block,   // `extern "C" { … }`, members nested
   export_block,    // `export { … }`, members nested
+  module_directive, // a phase-4 module or import directive
   access_spec,     // `public:` in a class
   consteval_block, // `consteval { … }` ([dcl.pre]); the compound statement is its body
   stray,           // tokens that start no item (an unmatched `}`)
@@ -113,6 +114,17 @@ struct DeclName {
 };
 
 inline constexpr u32 none = 0xffffffffu;
+
+enum class ModuleDirectiveKind { declaration, import, global_fragment, private_fragment };
+
+struct ModuleDirectiveSyntax {
+  ModuleDirectiveKind kind;
+  bool exported;
+  std::string name;
+  u32 end;
+};
+
+std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, u32 begin);
 
 struct Item {
   ItemKind kind = ItemKind::declaration;
@@ -500,6 +512,11 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
   while (kind(j) == Tk::kw___extension__) ++j;
   at(k).gnu_extension_tokens = j - i_;
+  if (auto directive = module_directive(r_, j)) {
+    at(k).kind = ItemKind::module_directive;
+    at(k).end = i_ = directive->end;
+    return k;
+  }
   if (kind(j) == Tk::semi || (kind(j) == Tk::omp_directive &&
       r_.openmp_directives[r_.tokens[j].payload].name() == "requires")) {
     at(k).kind = ItemKind::empty;
@@ -513,6 +530,11 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     else break;
   }
   if (kind(j) == Tk::kw_export) {
+    if (kind(j + 1) == Tk::semi) {
+      at(k).kind = ItemKind::empty;
+      at(k).end = i_ = j + 2;
+      return k;
+    }
     if (kind(j + 1) == Tk::l_brace) {
       at(k).kind = ItemKind::export_block;
       at(k).end = nested(k, j + 1, scope);
@@ -763,8 +785,8 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           prev != Tk::kw_sizeof && prev != Tk::kw_alignof && prev != Tk::kw_explicit && prev != Tk::kw_typeid &&
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
-          // a GNU attribute or asm label, or a type-transforming built-in (docs/EXTENSIONS.md)
-          !(j > at(k).begin && (is_name(j - 1, "__attribute__") ||
+          // a GNU attribute or asm label, _BitInt(N), or a type-transforming built-in (docs/EXTENSIONS.md)
+          !(j > at(k).begin && (is_name(j - 1, "__attribute__") || is_name(j - 1, "_BitInt") ||
                                 transform_trait(j - 1)))) {
         params = true;
       }
@@ -1343,8 +1365,10 @@ private:
       } else if (((t == Tk::kw_decltype || t == Tk::kw___typeof || t == Tk::kw_alignas || t == Tk::kw_noexcept ||
                    t == Tk::kw_explicit || t == Tk::kw_sizeof) &&
                   kind(n + 1) == Tk::l_paren) ||
-                 gnu_extension(n) || (transform_trait(n) && kind(n + 1) == Tk::l_paren)) {
-        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n);
+                 gnu_extension(n) ||
+                 ((transform_trait(n) || is_name(n, "_BitInt")) && kind(n + 1) == Tk::l_paren)) {
+        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n) ||
+                   is_name(n, "_BitInt");
         n = match(n + 1);
       } else if (t == Tk::identifier && kind(n + 1) == Tk::ellipsis && kind(n + 2) == Tk::l_square) {
         // A pack-index-specifier `T...[I]` ([dcl.type.pack.index]) spells a type, not a name.
@@ -1409,14 +1433,21 @@ private:
           spelled.clear();
           has_type = true;
         }
-        if (cand != none && n == cand_end && (!ptr || typed_name)) {
+        const u32 close = match(n);
+        const bool array_after = kind(close) == Tk::l_square && kind(close + 1) != Tk::l_square;
+        const bool grouped_after_type =
+            cand != none && n == cand_end && !typed_name && !ptr &&
+            kind(cand) != Tk::tilde && kind(cand) != Tk::kw_operator &&
+            (f.type || kind(close) == Tk::l_paren || array_after);
+        if (cand != none && n == cand_end && (!ptr || typed_name) && !grouped_after_type) {
           function = true;
           break;
         }
-        // A grouping parenthesis: `(*fp)(int)`.
-        u32 close = match(n);
+        // A grouping parenthesis: `(*fp)(int)`, `T (fn)(int)`, `T (arr)[N]`, or `typedef T (fn)(int)`.
+        Flags inner_f = f;
+        if (!ptr && kind(close) == Tk::l_paren) inner_f.definition = f.definition && out_.items[k].has_body();
         u32 before = static_cast<u32>(out_.items[k].names.size());
-        declarator(k, n + 1, close - 1, f, first);
+        declarator(k, n + 1, close - 1, inner_f, first);
         if (out_.items[k].names.size() > before) return;
         n = close;
       } else if (t == Tk::l_square || t == Tk::equal || t == Tk::l_brace || t == Tk::colon || t == Tk::semi) {
@@ -1516,7 +1547,7 @@ export namespace ycxx::items {
 
 void hash_token(Hasher& h, const pp::Region& r, Tok t) {
   h.uint(static_cast<std::uint8_t>(t.kind));
-  h.uint(static_cast<std::uint8_t>(t.flags & tok_flag::continued));
+  h.uint(static_cast<std::uint8_t>(t.flags & (tok_flag::continued | tok_flag::directive)));
   if (t.kind == Tk::identifier || lex::is_literal(t.kind)) {
     std::string_view s = r.spelling(t);
     h.uint(static_cast<std::uint64_t>(s.size()));

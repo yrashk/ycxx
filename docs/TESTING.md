@@ -21,6 +21,10 @@ tools/test --daemon core          # run ycxx tests through a private ephemeral d
 tools/test --list --shard 2/4     # what shard 2 of 4 would run, with recorded durations
 tools/test --target aarch64-unknown-linux-gnu --sysroot DIR \
   --emulator 'qemu-aarch64 -L DIR' core   # the suites for AArch64 Linux from another host
+tools/test --target wasm32-wasip1 --sysroot DIR \
+  --emulator wasmtime own/smoke           # hosted wasm32 WASI programs under wasmtime
+tools/test --target wasm64-wasip1 \
+  --emulator wasmtime own/smoke           # hosted wasm64 WASI programs under wasmtime
 tools/test --help                 # every option
 ```
 
@@ -85,6 +89,16 @@ After verifying a test's failure, run `tools/update-xfail-diagnostics build/test
 to record its diagnostic in an existing row. Pass exact test IDs, such as
 `draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
 diagnostic on every supported host before updating a shared row.
+
+On Linux, `tools/test` and daemon CTests run under a child subreaper to clean up detached
+test processes after a run. `YCXX_TEST_DAEMON=1` leaves the user's daemon under their control.
+When running a daemon test script directly, put
+`python3 tests/daemon/supervise.py` before the test command.
+
+Detached daemon tests can exhaust process slots when PID 1 leaves exited children
+unreaped. If unrelated compiler and daemon jobs fail with `EAGAIN`, check for zombies
+under PID 1. The supervisor checks child ownership with `waitid` and reaps during the
+run so incremental tests can observe each daemon PID disappear (#1079).
 
 ### Published OpenMP examples
 
@@ -154,21 +168,27 @@ tools/test --openmp-arb /path/to/Examples --require-oracles \
 
 ### Another target
 
-The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`) are those of the machine ycxx
-compiles for, which is the host unless `--target` names another (#1991). `--target TRIPLE`
+The host names (`darwin-arm64`, `linux-x86_64`, `linux-arm64`, `wasm32-wasip1`, `wasm64-wasip1`,
+`wasm32-unknown`, `wasm64-unknown`) are those of the machine ycxx
+compiles for, which is the host unless `--target` names another (#1991, #2548). `--target TRIPLE`
 gives ycxx and Clang `--target=TRIPLE`, and `--sysroot DIR` gives them `--sysroot=DIR`. The
-features, the `@host` rows of `ycxx.xfail`, `XFAIL: ycxx@host` and `REQUIRES: linux` are then
-the target's: `aarch64-unknown-linux-gnu` is `linux-arm64`. A run test's program runs through
-`--emulator CMD` (split as a shell would; `qemu-aarch64 -L DIR` runs a dynamically linked
-program against DIR's loader and C library). A cross run without an emulator has no `run`, and
-none has a GCC oracle, since GCC has no `--target`. Its state is `build/test-state-<host>` and its
-work directory `build/test-work/<compiler>-<host>`, so the host's are left alone. The options
-default to `$YCXX_TEST_TARGET`, `$YCXX_TEST_SYSROOT` and `$YCXX_TEST_EMULATOR`.
+features, the `@host` rows of `ycxx.xfail`, `XFAIL: ycxx@host` and `REQUIRES: linux` / `wasm` /
+`wasi` are then the target's: `aarch64-unknown-linux-gnu` is `linux-arm64`, and `wasm32-wasi` is
+`wasm32-wasip1`. A run test's program runs through `--emulator CMD` (split as a shell would;
+`qemu-aarch64 -L DIR` runs a dynamically linked AArch64 program against DIR's loader and C library,
+and `wasmtime` runs WASI modules with `--dir=.`, `-W memory64=y` on `wasm64-wasip1`, and `--`
+added automatically unless overridden). Freestanding WebAssembly targets (`wasm32-unknown-unknown`,
+`wasm64-unknown-unknown`) run syntax and preprocessing tests only (`run` is gated off). A cross run
+without an emulator has no `run`, and none has a GCC oracle, since GCC has no `--target`. Its state
+is `build/test-state-<host>` and its work directory `build/test-work/<compiler>-<host>`, so the
+host's are left alone. The options default to `$YCXX_TEST_TARGET`, `$YCXX_TEST_SYSROOT` and
+`$YCXX_TEST_EMULATOR`.
 
 An x86-64 ycxx links hosted AArch64 programs only with libycxx's runtime for the target in
 `build/lib/ycxx/aarch64-unknown-linux-gnu/`, which an arm64 build makes (STATUS, AArch64 Linux).
-On an arm64 Linux host, ycxx's default target is already `linux-arm64` and no option is needed:
-CI's `linux-arm64` job runs the suites there natively.
+Hosted WASI runs similarly locate `lib/ycxx/wasm32-wasip1/` and `lib/ycxx/wasm64-wasip1/` beside
+`bin/ycxx`. On an arm64 Linux host, ycxx's default target is already `linux-arm64` and no option is
+needed: CI's `linux-arm64` job runs the suites there natively.
 
 ## Stages and fail-fast (DECISIONS §9)
 

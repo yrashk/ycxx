@@ -341,8 +341,8 @@ struct Region {
   }
   // Where a token was written for a reader: its spelling, or, for a token a macro produced, the
   // outermost expansion's site (ast.md §8.4).
-  TokLoc site(std::size_t tok) const {
-    TokLoc l = locs[tok];
+  TokLoc site(std::size_t tok) const { return site(locs[tok]); }
+  TokLoc site(TokLoc l) const {
     while (l.expansion != 0) {
       const Expansion& e = expansions[l.expansion];
       l = TokLoc{e.site_file, e.parent, e.site_offset};

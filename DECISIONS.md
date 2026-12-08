@@ -29,6 +29,12 @@ reasoning; do not leave decisions only in issue threads.
      is complete, because ycxx.org's playground (#1990) runs Linux arm64 binaries in the browser.
      It proceeds in slices (#1991): the host and the front-end target, then freestanding static
      executables, then hosted links. Work on x86-64 ELF continues alongside.
+   - *Exception (2026-12-05, the maintainer's decision):* [WebAssembly targets](docs/design/wasm-target.md)
+     (`wasm32-unknown-unknown`, `wasm32-wasip1` / `wasm32-wasi`, `wasm64-unknown-unknown`, and
+     `wasm64-wasip1` / `wasm64-wasi`, #2548) proceed in four slices alongside native ELF and
+     Mach-O work: design and front-end targets (#2549), the standard relocatable object format
+     and native static linker, L2 pointer-width generalization and freestanding code generation,
+     and hosted WASI integration with libycxx.
    - The first Linux x86-64 [dynamic link](docs/design/linux-dynamic-executable.md) uses
      explicit shared objects, the target interpreter and a fixed-address executable. Native
      direct function imports use eager GOT relocations. Provider discovery uses GNU hash when
