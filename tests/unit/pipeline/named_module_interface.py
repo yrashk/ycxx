@@ -111,7 +111,7 @@ def main():
                     ("interface.cppm", {"_ZGIW6sampleW4core", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
                                         "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
-                                        "_ZN4demoL6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
+                                        "_ZN4demo6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
                                         "_Z9publishedv", "bridge", "c_linked"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
