@@ -4304,3 +4304,171 @@ clang = "Use the same permitted allocation as spec mode."
 clang_observed = "Clang 23.1.7 with -fopenmp-version=61 reuses accumulators across tasks and uses the original in the tested one-worker case."
 limits = "One signed int addition reduction on the supported hosted taskloop."
 evidence = ["tests/own/openmp/taskloop-reduction-add.run.cpp", "tests/own/openmp/taskloop-reduction-conflict.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-lastprivate-index-empty"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §7.3.4 and §20.2, https://www.openmp.org/spec-html/6.1/openmpsu61.html, #2917"
+prior = "Taskloop supported only an induction declaration in the associated for."
+spec = "Copy the value a sequential canonical loop would assign to a listed predeclared index. For an empty loop that value is its initializer."
+gcc = "Copy the post-loop index for nonempty work. Preserve the original on an empty range."
+gcc_observed = "GCC 16.2 copies back the sequential post-loop index for nonempty work and preserves the original index for zero trips, with worker limits 1, 2, and 8."
+clang = "Use the same copyout as GCC mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 produces the same results at all three tested worker limits."
+limits = "One predeclared automatic int index in the supported canonical taskloop."
+evidence = ["tests/own/openmp/taskloop-predeclared-index-spec.run.cpp", "tests/own/openmp/taskloop-predeclared-index-gcc.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clang.run.cpp", "tests/own/openmp/taskloop-predeclared-index-clauses.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-relaxed-modifier"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "Taskloop accepted a literal num_tasks without a granularity modifier."
+spec = "Accept strict and relaxed on grainsize and num_tasks. Use the default relaxed rules when neither is written."
+gcc = "Accept strict and diagnose an explicit relaxed modifier."
+gcc_observed = "GCC 16.2 accepts both tested strict clauses and rejects their relaxed counterparts."
+clang = "Accept strict and diagnose an explicit relaxed modifier."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts both tested strict clauses and rejects their relaxed counterparts."
+limits = "Literal clause arguments on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-spec.run.cpp", "tests/own/openmp/taskloop-granularity-relaxed-gcc.reject.cpp", "tests/own/openmp/taskloop-granularity-relaxed-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-granularity-nonpositive-literal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2.1 and §20.2.2, https://www.openmp.org/spec-html/6.1/openmpsu130.html, #2918"
+prior = "Taskloop accepted only a positive literal num_tasks."
+spec = "Diagnose a nonpositive grainsize or num_tasks argument."
+gcc = "Warn and recover with one for a nonpositive argument."
+gcc_observed = "GCC 16.2 warns and executes the tested zero grainsize and negative num_tasks as if their argument were one."
+clang = "Diagnose a nonpositive argument as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects the tested zero grainsize and negative num_tasks."
+limits = "Decimal literal arguments within the supported int range."
+evidence = ["tests/own/openmp/taskloop-granularity-clamp-gcc.accept.cpp", "tests/own/openmp/taskloop-granularity-clamp-gcc.run.cpp", "tests/own/openmp/taskloop-granularity-invalid.reject.cpp", "tests/own/openmp/taskloop-granularity-nonpositive-clang.reject.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-grainsize-empty-range"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §20.2.1, https://www.openmp.org/spec-html/6.1/openmpsu129.html, #2918"
+prior = "The hosted taskloop did not accept grainsize."
+spec = "An empty iteration space produces no tasks and preserves the reduction's original value."
+gcc = "Use the same empty-range behavior as spec mode."
+gcc_observed = "GCC 16.2 completes the tested ascending strict-grainsize loop whose lower bound exceeds its upper bound, including the addition reduction case."
+clang = "Use the same empty-range behavior as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 aborts in the tested reversed-bound case with and without reduction. It completes the strict-grainsize control with equal bounds."
+limits = "An ascending canonical int loop with strict grainsize and literal bounds."
+evidence = ["tests/own/openmp/taskloop-granularity.run.cpp", "tests/own/openmp/taskloop-granularity-empty-reduction.run.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-nogroup-extra-parentheses"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §20.2 and §23.7, https://www.openmp.org/spec-html/6.1/openmpse150.html, #2919"
+prior = "The hosted taskloop did not recognize nogroup."
+spec = "Accept bare nogroup and diagnose a following argument list."
+gcc = "Require bare nogroup as in spec mode."
+gcc_observed = "GCC 16.2 rejects nogroup followed by an opening parenthesis."
+clang = "When an opening parenthesis follows nogroup, warn and ignore the rest of the directive."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about extra tokens after nogroup. When these tokens begin with a parenthesis, it discards them and every subsequent tested clause."
+limits = "Extra parenthesized tokens after nogroup on a hosted taskloop."
+evidence = ["tests/own/openmp/taskloop-nogroup-extra-spec.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-gcc.reject.cpp", "tests/own/openmp/taskloop-nogroup-extra-clang.accept.cpp"]
+
+[[divergence]]
+id = "openmp-taskloop-global-reduction-helper-descendants"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §8.12 and §20.2, https://www.openmp.org/spec-html/6.1/openmpse50.html, #2922"
+prior = "Task reductions accepted automatic locals and references to their storage."
+spec = "A task generated in a helper can participate using the namespace-scope storage identity. The implicit taskgroup joins its completion."
+gcc = "Use the same taskgroup and storage semantics as spec mode."
+gcc_observed = "GCC 16.2 passes the published dynamic enclosure case and the independent helper with taskwait at worker caps 1, 2, and 8. Its runtime segfaults on the separate helper without taskwait in the tested initial-thread taskloop."
+clang = "Use the same taskgroup and storage semantics as spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 passes the published case and both independent helpers at all three worker caps."
+limits = "One namespace-scope int under taskgroup task_reduction or the implicit group of taskloop reduction."
+evidence = ["tests/own/openmp/taskgroup-reduction-global.run.cpp", "tests/own/openmp/taskgroup-reduction-global-descendant.run.cpp"]
+
+[[divergence]]
+id = "openmp-legacy-master-compound-spelling"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6 and Appendix D, https://www.openmp.org/spec-html/6.1/openmpap4.html, #2927"
+prior = "The hosted parser accepted standalone masked and did not recognize master or the compound masked forms."
+spec = "Accept the supported masked forms and diagnose the legacy master spelling."
+gcc = "Accept master as masked without filter, with a deprecation warning."
+gcc_observed = "GCC 16.2 accepts the tested master forms with a deprecation warning and rejects a filter on them."
+clang = "Accept master as masked without filter."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 accepts the tested master forms without a deprecation warning and diagnoses a filter."
+limits = "Standalone master and the supported parallel and taskloop compound forms."
+evidence = ["tests/own/openmp/masked-master-spec.reject.cpp", "tests/own/openmp/masked-master-gcc.run.cpp", "tests/own/openmp/masked-master-clang.run.cpp", "tests/own/openmp/masked-master-filter-gcc.reject.cpp"]
+
+[[divergence]]
+id = "openmp-compound-masked-taskloop-filter"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.6.1 and §25.2, https://www.openmp.org/spec-html/6.1/openmpsu122.html, #2927"
+prior = "The hosted parser did not recognize masked taskloop or parallel masked taskloop."
+spec = "The literal filter selects the thread that generates the tasks."
+gcc = "Use the literal filter as in spec mode."
+gcc_observed = "GCC 16.2 uses the literal rank in both taskloop forms, with no encounterer when the rank is outside the team."
+clang = "Select rank zero on a compound masked taskloop with a literal filter. Continue to honor the literal on parallel masked."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 selects rank zero for both tested taskloop forms even with a nonzero or negative literal filter. Bare masked and parallel masked honor those literals."
+limits = "Literal filters and the supported hosted compound taskloops."
+evidence = ["tests/own/openmp/masked-combinations-filter-spec.run.cpp", "tests/own/openmp/masked-combinations-filter-gcc.run.cpp", "tests/own/openmp/masked-combinations-filter-clang.run.cpp"]
+
+[[case]]
+id = "openmp-stripe-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.9, https://www.openmp.org/spec-html/6.1/openmpse104.html, #2958"
+prior = "The hosted parser diagnosed stripe as unsupported."
+spec = "Group logical iterations by their offsets modulo the requested sizes. Traverse offsets and each offset's grid iterations in lexicographic order."
+gcc = "Execute the associated C++ statement without reshaping the iteration order."
+gcc_observed = "GCC 16.2 ignores both tested stripe forms and diagnoses the ignored pragmas when -Wunknown-pragmas is enabled."
+clang = "Use contiguous rectangular tiles for two sizes. Preserve the original iteration order for one size."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 compiles both unchanged examples and traverses the independent two-dimensional case in contiguous tiles. The one-dimensional strided case preserves the source order."
+limits = "Standalone stripe with one or two positive literal sizes and declared signed-int indices."
+evidence = ["tests/own/openmp/host-stripe.run.cpp", "tests/own/openmp/host-stripe-gcc.run.cpp", "tests/own/openmp/host-stripe-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-fuse-traversal"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§6.4.8 and 17.5, https://www.openmp.org/spec-html/6.1/openmpse100.html, #2962"
+prior = "The hosted parser diagnosed fuse as unsupported."
+spec = "Interleave the selected depth-one loops in logical iteration order, omitting iterations after each input loop ends."
+gcc = "Execute the associated C++ compound in its source order."
+gcc_observed = "GCC 16.2 ignores both fuse forms and reports ignored pragmas with -Wunknown-pragmas."
+clang = "Interleave the selected depth-one loops as in spec mode."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 interleaves the unequal-length loops and applies the tested looprange. It warns and ignores the depth token on the separate two-dimensional ARB case."
+limits = "Standalone depth-one fusion with declared signed-int indices and a literal looprange."
+evidence = ["tests/own/openmp/host-fuse.run.cpp", "tests/own/openmp/host-fuse-gcc.run.cpp", "tests/own/openmp/host-fuse-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-rectangular-flatten"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §17.4, https://www.openmp.org/spec-html/6.1/openmpse99.html, #2964"
+prior = "The hosted parser diagnosed flatten as unsupported."
+spec = "Flatten two rectangular loops in lexicographic order. A preceding partial unroll groups the logical flattened iterations."
+gcc = "Ignore standalone flatten and flatten immediately following a supported loop directive."
+gcc_observed = "GCC 16.2 ignores flatten in the four unchanged ARB cases and reports the ignored pragma with -Wunknown-pragmas."
+clang = "Use the native rectangular flatten semantics."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 warns about the depth clause and fails during compilation of the four unchanged ARB cases."
+limits = "Standalone two-dimensional rectangular signed-int flatten and a preceding partial unroll. Native nonrectangular flatten is pending."
+evidence = ["tests/own/openmp/host-flatten.run.cpp", "tests/own/openmp/host-flatten-gcc.run.cpp"]
+
+[[case]]
+id = "openmp-nestable-lock-owner"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§35.3.2 and 35.5.2, https://www.openmp.org/spec-html/6.1/openmpsu243.html, #2967"
+prior = "The host runtime exported the simple lock API."
+spec = "Each initialized nestable lock is owned by a task. Reacquisition by that task returns the updated nesting count."
+gcc = "Use task ownership as in spec mode."
+gcc_observed = "GCC 16.2 returns zero when the child task on the owner's thread tests the lock. libgomp does not provide the hinted initialization symbol."
+clang = "An initializer compiled in this mode gives the nestable lock thread ownership."
+clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
+limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
+evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]

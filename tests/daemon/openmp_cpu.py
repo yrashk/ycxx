@@ -818,6 +818,31 @@ def check_atomic_default_edit(world):
         assert cold.read_bytes() == resident.read_bytes(), default_order
 
 
+def check_taskloop_nogroup_edit(world):
+    (world.scope / 'taskloop-nogroup.cpp').write_text('''\
+#include "taskloop-nogroup.h"
+
+void run_taskloop(int* values) {
+#pragma omp taskloop num_tasks(2) shared(values) GROUP_CLAUSE
+    for (int i = 0; i < 4; ++i) ++values[i];
+}
+''')
+    header = world.scope / 'taskloop-nogroup.h'
+    group_symbols = (b'__ycxx_omp_taskgroup_begin_v1\0', b'__ycxx_omp_taskgroup_end_v1\0')
+    for clause in ('', 'nogroup', ''):
+        header.write_text(f'#define GROUP_CLAUSE {clause}\n')
+        objects = []
+        for env, lane in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            output = f'taskloop-nogroup-{lane}.o'
+            build(world, env, OPENMP, '-c', 'taskloop-nogroup.cpp', '-o', output)
+            content = (world.scope / output).read_bytes()
+            assert b'__ycxx_omp_task_submit_v1\0' in content, (clause, lane)
+            for symbol in group_symbols:
+                assert (symbol in content) == (clause == ''), (clause, lane, symbol)
+            objects.append(content)
+        assert objects[0] == objects[1], clause
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -837,6 +862,7 @@ def main(ycxx, host):
         check_schedule_edit(world)
         check_ordinary_call_link(world)
         check_atomic_default_edit(world)
+        check_taskloop_nogroup_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

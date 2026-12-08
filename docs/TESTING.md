@@ -76,6 +76,16 @@ the test files because most are generated. A row can use `<test id>@<host> <reas
 one host, with the same host names as `ycxx.txt`. An XPASS fails the run, so remove the row when
 ycxx passes the test on the specified host. A crash is never expected.
 
+Add a tab followed by `first-error: <message>` to record the exact first primary compiler
+diagnostic for a row. The driver checks the message without the source location. A different
+message or a failure without a compiler error is reported as FAIL. The JSON report records the
+observed message in `first_error`.
+
+After verifying a test's failure, run `tools/update-xfail-diagnostics build/test-logs/report.json TEST`
+to record its diagnostic in an existing row. Pass exact test IDs, such as
+`draft/dcl/dcl.link-5.reject.cpp`. A host-qualified row applies to that host. Check the
+diagnostic on every supported host before updating a shared row.
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus
