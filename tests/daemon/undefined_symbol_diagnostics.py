@@ -35,10 +35,10 @@ def check_selected(env, args, report, execution, owner, outcome):
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
 
-def check_failure(env, args, output, linker_name):
-    report = (f"ycxx: error: undefined symbol 'load_config(int)' (linker name {linker_name}): "
+def check_failure(env, args, output, linker_name, symbol='load_config(int)', referencing='main.o'):
+    report = (f"ycxx: error: undefined symbol '{symbol}' (linker name {linker_name}): "
               'no linked input provides a matching definition\n'
-              f"note: 'main.o' references this symbol while linking '{output}'\n"
+              f"note: '{referencing}' references this symbol while linking '{output}'\n"
               'help: Add the source or object file that defines this symbol. If you already linked its definition, '
               "check that its signature and language linkage match the declaration.\n")
     cold = dict(env.cold, LC_ALL='C')
@@ -100,6 +100,40 @@ def check_explicit_dynamic(env):
         assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
 
 
+def check_wasm(env):
+    publish = env.scope / 'publish.cpp'
+    publish.write_text('int publish(int);\nextern "C" int run(int v) { return publish(v); }\n')
+    (env.scope / 'unused.cpp').write_text('int publish(int);\nint unused() { return publish(0); }\n')
+    definition = env.scope / 'provider.cpp'
+    for architecture in ('wasm32', 'wasm64'):
+        flags = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-fno-exceptions', '-fno-rtti',
+                 '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run']
+        output = f'{architecture}-publish.wasm'
+        definition.write_text('int publish(long v) { return static_cast<int>(v); }\n')
+        args = [*flags, 'unused.cpp', publish.name, definition.name, '-o', output]
+        check_failure(env, args, output, "'_Z7publishi'", 'publish(int)', 'publish.o')
+
+        allowed = [*flags, '-Wl,--allow-undefined', publish.name, '-o', output]
+        assert env.cxx(allowed, env.scope, env.cold) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+        definition.write_text('int publish(int v) { return v; }\n')
+        assert env.cxx(args, env.scope, env.daemon) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+    data = env.scope / 'data-user.cpp'
+    data.write_text('extern int payload;\nextern "C" int run() { return payload; }\n')
+    args = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+            data.name, '-o', 'payload.wasm']
+    status, stdout, stderr = env.cxx(args, env.scope, env.cold)
+    assert (status, stdout) == (1, b''), stderr
+    assert b"undefined symbol 'payload': no linked input provides a matching definition" in stderr, stderr
+    assert b"'data-user.o' references this symbol while linking 'payload.wasm'" in stderr, stderr
+    data.write_text('int payload = 1;\nextern "C" int run() { return payload; }\n')
+    assert env.cxx(args, env.scope, env.cold) == (0, b'', b'')
+    assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
+
+
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
@@ -121,6 +155,7 @@ def main(compiler):
             corrected = env.cxx(args, env.scope, env.daemon)
             assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
         check_explicit_dynamic(env)
+        check_wasm(env)
         check_project_order(env)
     finally:
         env.close()

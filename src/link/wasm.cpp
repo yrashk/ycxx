@@ -896,6 +896,7 @@ struct global_symbol {
 
   // Live & output mapping.
   bool live = false;
+  std::uint32_t referencing_obj = none_idx;  // first object with a live use
   bool is_host_import = false;
   bool needs_weak_undef_stub = false;
   std::uint32_t out_index = none_idx;
@@ -1169,6 +1170,12 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
 }
 
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::object> objects, const options& opts) {
+  return link_with_diagnostics(objects, opts).transform_error(
+      [](ycxx::link::error failure) { return std::move(failure.message); });
+}
+
+std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostics(
+    std::span<const obj::object> objects, const options& opts) {
   if (objects.empty()) return std::unexpected("no WebAssembly input objects");
   if (!obj::is_wasm(objects.front().arch)) return obj_err(objects.front(), "expected a WebAssembly object");
   const bool is_64 = objects.front().arch == obj::target::wasm64;
@@ -1933,6 +1940,12 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
     return {};
   };
 
+  const auto mark_reference = [&](std::uint32_t gid, std::uint32_t oi) {
+    auto& symbol = global_syms[gid];
+    if (symbol.state == sym_state::undef_strong && symbol.referencing_obj == none_idx) symbol.referencing_obj = oi;
+    return mark_global(gid);
+  };
+
   auto visit_relocs = [&](std::uint32_t oi, std::span<const mapped_reloc> relocs) -> std::expected<void, std::string> {
     const input_object& in = inputs[oi];
     for (const auto& mr : relocs) {
@@ -1950,7 +1963,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         if (sk == ow::symbol_kind::function) need_indirect_table = true;
       }
       if (gid != none_idx) {
-        if (auto res = mark_global(gid); !res) return res;
+        if (auto res = mark_reference(gid, oi); !res) return res;
         if ((r.type == ow::reloc_type::function_index_leb || r.type == ow::reloc_type::function_index_i32) &&
             global_syms[gid].kind == ow::symbol_kind::function &&
             global_syms[gid].state == sym_state::undef_weak && global_syms[gid].synth == synth_kind::none) {
@@ -1971,7 +1984,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
           if (gidx < in.ic.globals.size()) {
             const std::uint32_t si = in.imp_global_to_sym[gidx];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
-              if (auto r = mark_global(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = mark_reference(in.sym_to_global[si], oi); !r) return std::unexpected(std::move(r.error()));
             }
           } else {
             const std::uint32_t def = gidx - static_cast<std::uint32_t>(in.ic.globals.size());
@@ -1990,7 +2003,7 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
         },
         [&](std::uint32_t fidx) -> std::expected<std::uint32_t, std::string> {
           auto mark_func_gid = [&](std::uint32_t gid) -> std::expected<void, std::string> {
-            if (auto r = mark_global(gid); !r) return r;
+            if (auto r = mark_reference(gid, oi); !r) return r;
             if (global_syms[gid].kind == ow::symbol_kind::function &&
                 global_syms[gid].state == sym_state::undef_weak && global_syms[gid].synth == synth_kind::none) {
               global_syms[gid].needs_weak_undef_stub = true;
@@ -2216,6 +2229,11 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
   // Phase 6: Check unresolved strong undefined symbols and classify live host imports.
   std::set<std::string_view> allow_undef_set;
   for (const auto& s : opts.allow_undefined_symbols) allow_undef_set.insert(s);
+  const auto undefined = [&](const global_symbol& symbol) {
+    const std::string object = symbol.referencing_obj == none_idx ? std::string{} : inputs[symbol.referencing_obj].obj->name;
+    return std::unexpected(ycxx::link::error{std::format("undefined symbol: '{}'", symbol.name),
+                                            ycxx::link::undefined_symbol{symbol.name, object, objects.front().arch}});
+  };
 
   for (auto& gs : global_syms) {
     if (!gs.live) continue;
@@ -2224,13 +2242,13 @@ std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::
 
     // Live strong undefined non-synthesized symbol.
     if (gs.kind == ow::symbol_kind::data)
-      return std::unexpected(std::format("undefined symbol: '{}'", gs.name));
+      return undefined(gs);
 
     const bool allow_host_import =
         (gs.has_import_info && (gs.import_module != "env" || gs.has_explicit_name)) || opts.allow_undefined ||
         allow_undef_set.contains(gs.name);
     if (!allow_host_import)
-      return std::unexpected(std::format("undefined symbol: '{}'", gs.name));
+      return undefined(gs);
     gs.is_host_import = true;
   }
 

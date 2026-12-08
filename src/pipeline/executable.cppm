@@ -631,8 +631,8 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
     if (!darwin_dylibs.empty())
       return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
-    return link::wasm::link(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
-        [](std::string message) { return std::vector<link::error>{{std::move(message)}}; });
+    return link::wasm::link_with_diagnostics(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
+        [](link::error failure) { return std::vector<link::error>{std::move(failure)}; });
   }
   if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
@@ -718,16 +718,19 @@ Message describe_link_error(link::error error, std::string_view output) {
   if (!error.missing_definition)
     return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
   const auto& symbol = *error.missing_definition;
-  const auto format = obj::is_elf(symbol.architecture) ? diagnostics::CxxSymbolFormat::elf
-                                                       : diagnostics::CxxSymbolFormat::macho;
+  const auto format = symbol.architecture == obj::target::aarch64_macos ? diagnostics::CxxSymbolFormat::macho
+                                                                      : diagnostics::CxxSymbolFormat::elf;
   const auto input = symbol.object.empty() ? "an unnamed object"
                                           : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
   const auto output_name = diagnostics::display_diagnostic_text(output);
+  const auto context = symbol.object.empty() && obj::is_wasm(symbol.architecture)
+                           ? std::format("the symbol is required while linking '{}'", output_name)
+                           : std::format("{} references this symbol while linking '{}'", input, output_name);
   return {.offset = std::nullopt,
           .text = std::format("undefined symbol {}: no linked input provides a matching definition",
                               diagnostics::linker_symbol_text(symbol.name, format)),
           .where = {},
-          .notes = {{std::format("{} references this symbol while linking '{}'", input, output_name)}},
+          .notes = {{context}},
           .code = "link.undefined_symbol",
           .help = "Add the source or object file that defines this symbol. If you already linked its definition, "
                   "check that its signature and language linkage match the declaration."};
