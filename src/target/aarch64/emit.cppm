@@ -314,6 +314,22 @@ class Expander {
       case Form::STRfi:
         frame_access(in.form == Form::LDRfi, R(op(0).v), frame_address(op(1)) + std::uint64_t(op(2).v), in.access);
         return;
+      case Form::ZEROp: {
+        const auto address = enc(cc_.ip0), count = enc(R::x17);
+        const auto bytes = std::uint64_t(op(1).v), width = std::uint64_t(op(2).v);
+        put(Form::ORRrr, true, {address, enc(R::zr), reg(op(0))});
+        if (bytes >= width) {
+          mov_imm(count, std::int64_t(bytes / width), true);
+          const auto loop = std::int64_t(code.size());
+          put(Form::STRui, true, {enc(R::zr), address, 0}, std::uint8_t(std::countr_zero(width)));
+          put(Form::ADDri, true, {address, address, std::int64_t(width)});
+          put(Form::SUBSri, true, {count, count, 1});
+          put(Form::Bcc, true, {std::to_underlying(Cond::ne), (loop - std::int64_t(code.size())) * 4});
+        }
+        for (std::uint64_t i = 0; i < bytes % width; ++i)
+          put(Form::STRui, true, {enc(R::zr), address, std::int64_t(i)}, 0);
+        return;
+      }
       case Form::RETp:
       case Form::TAILp:
         put(Form::ADDri, true, {enc(R::sp), enc(R::fp), 0});

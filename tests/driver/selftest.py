@@ -136,20 +136,27 @@ class OpenMpExternalOracles(unittest.TestCase):
             self.assertEqual(enabled, disabled | {host: ''})
             self.assertEqual(openmp_oracles.environment(cases[0])['OMP_PLACES'], 'numa_domains')
 
-    def test_vv_taskloop_scheduling_policy_is_limited_to_the_reviewed_source(self):
-        path = openmp_oracles.VV_TASKLOOP_IF
+    def test_vv_scheduling_policy_is_limited_to_the_reviewed_sources(self):
         text = 'int main() {}'
-        digest = openmp_oracles.VV_TASKLOOP_IF_DIGEST
-        sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
-        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
-            matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
-        self.assertTrue(matched.scheduler_dependent)
-        self.assertFalse(other_digest.scheduler_dependent)
-        self.assertFalse(other_path.scheduler_dependent)
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_THREAD_LIMIT'], '8')
-        self.assertEqual(openmp_oracles.environment(matched)['OMP_DYNAMIC'], 'FALSE')
+        for path, digest, expected_env in (
+                (openmp_oracles.VV_TASKLOOP_IF, openmp_oracles.VV_TASKLOOP_IF_DIGEST,
+                 ('OMP_THREAD_LIMIT=8', 'OMP_DYNAMIC=FALSE')),
+                (openmp_oracles.VV_TRANSPARENT_IMPEX, openmp_oracles.VV_TRANSPARENT_IMPEX_DIGEST, ()),
+                (openmp_oracles.VV_TRANSPARENT_EXPORT, openmp_oracles.VV_TRANSPARENT_EXPORT_DIGEST, ())):
+            sources = [(path, digest, text), (path, 'other bytes', text), (path.with_name('other.c'), digest, text)]
+            with self.subTest(path=path), mock.patch.object(openmp_oracles, 'checked_sources', return_value=sources):
+                matched, other_digest, other_path = openmp_oracles.vv_cases(Path('.'))
+                self.assertTrue(matched.scheduler_dependent)
+                self.assertFalse(other_digest.scheduler_dependent)
+                self.assertFalse(other_path.scheduler_dependent)
+                self.assertEqual(matched.env, expected_env)
+        importing_case = Path('tests/6.0/task/test_task_transparent_import.c')
+        importing_digest = '06039c656a4db748e32f23eec773ac6ce5e3af973fdd74aa08770c47ddfb7431'
+        with mock.patch.object(openmp_oracles, 'checked_sources', return_value=[(importing_case, importing_digest, text)]):
+            (case,) = openmp_oracles.vv_cases(Path('.'))
+        self.assertFalse(case.scheduler_dependent)
 
-    def test_vv_taskloop_replays_keep_raw_exit_statuses_and_process_errors(self):
+    def test_vv_scheduler_replays_keep_raw_exit_statuses_and_process_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'example.c'
@@ -812,6 +819,41 @@ endif()
                 code, output, _ = kinds.execute(test, kinds.Ctx(REPO, cut, {}, 'clang', d / 'work', 120))
                 self.assertEqual(code, want, output)
 
+    def test_xfail_checks_the_first_compiler_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'own').mkdir()
+            (d / 'own' / 'a.accept.cpp').write_text('int x;\n')
+            test = discover.discover(d)[0]
+            compiler = d / 'fake-ycxx'
+            cut = toolchain.Compiler('ycxx', str(compiler), {'syntax'},
+                                     {test.id: 'known gap\tfirst-error: known diagnostic'})
+            ctx = kinds.Ctx(REPO, cut, {}, 'clang', d / 'work', 120)
+            for status, first, want in ((1, 'known diagnostic', 'XFAIL'),
+                                        (1, 'another diagnostic', 'FAIL'),
+                                        (1, None, 'FAIL'), (0, None, 'XPASS'),
+                                        (134, 'known diagnostic', 'FAIL')):
+                with self.subTest(status=status, first=first):
+                    script = '#!/bin/sh\n'
+                    if first:
+                        script += ('echo "$3:1:1: warning: before the error" >&2\n'
+                                   f'echo "$3:1:1: error: {first}" >&2\n'
+                                   'echo "$3:2:1: error: known diagnostic" >&2\n')
+                    compiler.write_text(script + f'exit {status}\n')
+                    compiler.chmod(0o755)
+                    details = {}
+                    code, output, _ = kinds.execute(test, ctx, report_details=details)
+                    self.assertEqual(code, want, output)
+                    if status == 1:
+                        self.assertEqual(details.get('first_error'), first)
+                    if status == 1 and want == 'FAIL':
+                        self.assertIn("failed for another reason: expected first error 'known diagnostic'", output)
+
+    def test_runtime_output_is_not_a_compiler_error(self):
+        transcript = Transcript('/path/to/ycxx')
+        transcript.run('run', ['sh', '-c', 'echo "x.cpp:1:1: error: a program message" >&2; exit 1'])
+        self.assertIsNone(transcript.first_error)
+
     def test_features_limited_to_hosts(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -875,6 +917,8 @@ endif()
         self.assertEqual(check({'tests/own/a.accept.cpp': '// REQUIRES: syntax\n'})[0], 0)
         self.assertEqual(check({'tests/own/a.accept.cpp': gated.replace('linux', 'linux-x86_64')})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why\n'})[0], 1)
+        self.assertEqual(check({'tests/features/ycxx.xfail':
+                                'own/a.accept.cpp@linux-x86_64 why\tfirst-error: found #42\n'})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.xfail': 'own/a.accept.cpp@linux-x86_64 why (#3)\nown/b.accept.cpp no host\n'})[0], 0)
         self.assertEqual(check({'tests/features/ycxx.txt': 'syntax\nrun darwin-arm64\n'})[0], 1)
         self.assertEqual(check({'tests/features/ycxx.txt': '# hosted Linux is #9\nrun darwin-arm64\n'})[0], 0)
@@ -894,8 +938,33 @@ endif()
             d = Path(d)
             (d / 'tests' / 'features').mkdir(parents=True)
             (d / 'tests' / 'features' / 'ycxx.xfail').write_text(
-                '# a comment\nown/a.accept.cpp needs x (#12)\nown/b.accept.cpp needs y #34  # trailing comment\n')
-            self.assertEqual(toolchain.ycxx_xfails(d), {'own/a.accept.cpp': 'needs x (#12)', 'own/b.accept.cpp': 'needs y #34'})
+                '# a comment\nown/a.accept.cpp needs x (#12)\nown/b.accept.cpp needs y #34  # trailing comment\n'
+                'own/c.accept.cpp needs z (#56)\tfirst-error: unexpected # in a directive\n')
+            self.assertEqual(toolchain.ycxx_xfails(d), {
+                'own/a.accept.cpp': 'needs x (#12)', 'own/b.accept.cpp': 'needs y #34',
+                'own/c.accept.cpp': 'needs z (#56)\tfirst-error: unexpected # in a directive',
+            })
+
+    def test_update_xfail_diagnostics_selects_requested_host_rows(self):
+        refresh = runpy.run_path(str(REPO / 'tools' / 'update-xfail-diagnostics'))['refresh']
+        first = 'own/a.accept.cpp'
+        second = 'own/b.accept.cpp'
+        text = (f'# keep this comment\n{first}@linux-arm64 missing support (#21)\n'
+                f'{first}@darwin-arm64 another cause (#22)\tfirst-error: older error\n'
+                f'{second} another case\n')
+        meta = {'compiler under test': 'ycxx', 'target host': 'darwin-arm64'}
+        report = {'meta': meta, 'tests': [
+            {'name': first, 'code': 'FAIL', 'first_error': 'unexpected # in a directive'},
+            {'name': second, 'code': 'XFAIL', 'first_error': 'not selected'},
+        ]}
+        self.assertEqual(refresh(text, report, {first}),
+                         text.replace('older error', 'unexpected # in a directive'))
+        with self.assertRaisesRegex(ValueError, 'no expected-failure row'):
+            refresh(text, {'meta': {**meta, 'target host': 'linux-x86_64'}, 'tests': report['tests']}, {first})
+        with self.assertRaisesRegex(ValueError, 'more than one result'):
+            refresh(text, {'meta': meta, 'tests': [report['tests'][0]] * 2}, {first})
+        with self.assertRaisesRegex(ValueError, 'recorded compiler error'):
+            refresh(text, {'meta': meta, 'tests': [{'name': first, 'code': 'PASS'}]}, {first})
 
     def test_xfail_directive_hosts(self):
         t = discover.Test('own/a.accept.cpp', Path('a.accept.cpp'), 'own', 'accept',

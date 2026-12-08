@@ -5922,13 +5922,40 @@ static_assert(Scale<int>::value() == 8);
                 assert b'a default argument is not allowed here' in warm[2], (mode, target, warm)
 
 
-def general_core_tests(world, _gxx):
+def throwing_return_cleanup_modes(world, gxx):
+    fixtures = Path(__file__).resolve().parents[1] / 'own'
+    fixture_dir = Path('block-try-catch')
+    source = fixture_dir / 'returned-object-cleanup.run.cpp'
+    (world.scope / fixture_dir).mkdir()
+    for path in (source, fixture_dir / 'returned-object-cleanup.hpp', Path('coverage-checks.h')):
+        shutil.copyfile(fixtures / path, world.scope / path)
+    definitions = {'spec': [], 'gcc': ['-DTEST_GCC_COMPATIBILITY'], 'clang': ['-DTEST_CLANG_COMPATIBILITY']}
+    executable = world.scope / 'returned-object-cleanup'
+    # PARITY: #72. Use the system linker where ycxx cannot yet carry a handler LSDA.
+    use_system_linker = sys.platform == 'darwin'
+    output = executable.with_suffix('.o') if use_system_linker else executable
+    compile_only = ['-c'] if use_system_linker else []
+    for mode in (*MODES, 'spec'):
+        args = ['-fcompat=' + mode, *definitions[mode], *compile_only, str(source), '-o', str(output)]
+        for env in (world.cold, world.daemon):
+            result = world.cxx(args, world.scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            if use_system_linker:
+                linked = subprocess.run([gxx, output, '-o', executable], cwd=world.scope,
+                                        capture_output=True, timeout=40)
+                assert linked.returncode == 0, (mode, linked.stderr)
+            run = subprocess.run([executable], cwd=world.scope, capture_output=True, timeout=20)
+            assert run.returncode == 0, (mode, run.returncode, run.stderr)
+
+
+def general_core_tests(world, gxx):
     pid = preprocess_and_syntax(world)
     mangling(world)
     floating_underflow_warnings(world)
     over_width_bit_field_diagnostics(world)
     unnamed_bit_fields(world)
     compile_database(world)
+    throwing_return_cleanup_modes(world, gxx)
     world.same_daemon('compatibility general core modes', pid)
 
 
@@ -6020,6 +6047,7 @@ def general_mode_tests(world, gxx):
     reference_member_temporaries(world)
     explicit_class_specialization_member_default(world)
     compile_database(world)
+    throwing_return_cleanup_modes(world, gxx)
     world.same_daemon('compatibility modes', pid)
 
 

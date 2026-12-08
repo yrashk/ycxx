@@ -376,7 +376,7 @@ dcl.fct.def.delete-4	dcl.fct.def.delete	4	source/declarations.tex:7423	reject
 dcl.fct.def.coroutine-1	dcl.fct.def.coroutine	2	source/declarations.tex:7446	reject	Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression.
 dcl.fct.def.coroutine-2	dcl.fct.def.coroutine	10	source/declarations.tex:7631	run	Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails.
 dcl.struct.bind-1	dcl.struct.bind	3	source/declarations.tex:7861	reject	
-dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	skip	fragment: both oracles report errors an incomplete example produces (line 7: unknown type name 'size_t')
+dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	accept	Supply the omitted size_t alias and keep the namespace-scope and pack bindings.
 dcl.struct.bind-3	dcl.struct.bind	8	source/declarations.tex:7985	accept	
 dcl.enum-1	dcl.enum	1	source/declarations.tex:8073	reject	
 dcl.enum-2	dcl.enum	2	source/declarations.tex:8117	accept	
@@ -852,7 +852,7 @@ except.pre-2	except.pre	3	source/exceptions.tex:114	run	Check destruction order 
 except.pre-3	except.pre	4	source/exceptions.tex:166	accept	
 except.throw-1	except.throw	1	source/exceptions.tex:206	run	Connect each throw to its illustrated handler in a function and check that both handlers run.
 except.throw-2	except.throw	9	source/exceptions.tex:357	accept	
-except.ctor-1	except.ctor	2	source/exceptions.tex:403	accept	
+except.ctor-1	except.ctor	2	source/exceptions.tex:403	run	Observe the returned object's destruction relative to both locals and verify that the handler constructs a second result.
 except.handle-1	except.handle	3	source/exceptions.tex:581	run	Define the example's throwing function and check handler selection for each of the four exception types.
 except.handle-2	except.handle	7	source/exceptions.tex:650	accept	
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
