@@ -64,6 +64,10 @@ def ownership_control_source(statement):
             'void run(int n) {\n  auto p = issue();\n  ' + statement + '\n  inspect(p);\n}\n')
 
 
+OWNERSHIP_INITIALIZATION = 'tx = begin()'
+OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
+
+
 class OwnershipExitCase(NamedTuple):
     name: str
     body: str
@@ -73,6 +77,8 @@ class OwnershipExitCase(NamedTuple):
     help: str
     repair: tuple[str, str]
     clause: str = ''
+    owner_span: str = OWNERSHIP_INITIALIZATION
+    owner_note: str = OWNERSHIP_INITIALIZATION_NOTE
 
     @property
     def source(self):
@@ -86,11 +92,9 @@ class OwnershipExitCase(NamedTuple):
 
     @property
     def owner_line(self):
-        return next(line for line in self.source.splitlines() if line.strip() == f'auto {OWNERSHIP_INITIALIZATION};')
+        return next(line for line in self.source.splitlines() if self.owner_span in line)
 
 
-OWNERSHIP_INITIALIZATION = 'tx = begin()'
-OWNERSHIP_INITIALIZATION_NOTE = "linear resource 'tx' is initialized here"
 OWNERSHIP_SCOPE_HEADLINE = "linear resource 'tx' may leave its scope without being consumed or transferred"
 OWNERSHIP_SCOPE_HELP = 'consume the resource or transfer its obligation to a surviving owner on every path that leaves this scope'
 OWNERSHIP_DESTRUCTOR_HELP = ("end the object's lifetime before acquiring or after consuming the resource, "
@@ -105,6 +109,13 @@ void finish(bool cancel) {
 }
 ''', '  if (cancel) return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
         ('if (cancel) return;', 'if (cancel) { rollback(static_cast<Transaction&&>(tx)); return; }')),
+    OwnershipExitCase('incoming-parameter', '''\
+void finish(Transaction tx) {
+  return;
+}
+''', '  return;', 'return', OWNERSHIP_SCOPE_HEADLINE, OWNERSHIP_SCOPE_HELP,
+        ('  return;', '  rollback(static_cast<Transaction&&>(tx));\n  return;'),
+        owner_span='void finish(Transaction tx)', owner_note="linear resource 'tx' enters this function as a live parameter"),
     OwnershipExitCase('fallthrough', '''\
 void finish(bool success) {
   auto tx = begin();
@@ -2273,17 +2284,20 @@ def policy_ownership_exit(env):
         start = case.source_range['start']
         line, column = start['line'], start['character']
         owner_line = case.source.splitlines().index(case.owner_line)
-        owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+        owner_column = case.owner_line.index(case.owner_span)
         status, _, stderr = env.cxx(['--trace-engine=json', *arguments], scope, env.cold)
         assert status == 1, stderr
-        [build] = [event for event in map(json.loads, stderr.splitlines()) if event.get('error_here')]
+        records = [json.loads(row) for row in stderr.splitlines()]
+        [build] = [event for event in records if event.get('error_here')]
+        [summary] = [record for record in records if 'exit_status' in record]
         assert build['kind'] == 'Build' and build['outcome'] == 'executed', build
         report = build['errors']
+        assert summary == {'exit_status': 1, 'diagnostics': report}, summary
         marker = '^' + '~' * (len(case.span) - 1)
-        owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
+        owner_marker = '^' + '~' * (len(case.owner_span) - 1)
         assert f'{unit.name}:{line + 1}:{column + 1}: error: {case.headline}' in report, report
         assert f'| {" " * column}{marker}\n' in report, report
-        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {OWNERSHIP_INITIALIZATION_NOTE}' in report, report
+        assert f'{unit.name}:{owner_line + 1}:{owner_column + 1}: note: {case.owner_note}' in report, report
         assert f'| {" " * owner_column}{owner_marker}\n' in report and f'help: {case.help}' in report, report
         assert not case.clause or f'https://eel.is/c++draft/{case.clause}' in report, report
         assert '\x1b' not in report, report
@@ -2291,6 +2305,12 @@ def policy_ownership_exit(env):
         assert status == 1 and f'\x1b[1;31m{marker}'.encode() in colored, colored
         assert b'\x1b[1;36mnote' in colored and b'\x1b[1;32mhelp' in colored, colored
         assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored).decode() == report, (colored, report)
+        status, _, encoded = env.cxx(['--trace-engine=json', *arguments], scope, env.daemon)
+        events = [json.loads(row) for row in encoded.splitlines()]
+        [reused] = [event for event in events if event.get('error_here')]
+        [final] = [record for record in events if 'exit_status' in record]
+        assert status == final['exit_status'] == 1 and reused['kind'] == 'Build' and reused['outcome'] == 'reused', events
+        assert reused['errors'] == final['diagnostics'] == report, final
 
         if index == 0:
             editor.open(unit, case.source)
@@ -2300,8 +2320,8 @@ def policy_ownership_exit(env):
         assert finding['code'] == 'policy.ownership' and case.headline in finding['message'], finding
         assert case.help in finding['message'] and finding['range'] == case.source_range, finding
         [note] = finding['relatedInformation']
-        assert note['message'] == OWNERSHIP_INITIALIZATION_NOTE and note['location'] == {
-            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, OWNERSHIP_INITIALIZATION),
+        assert note['message'] == case.owner_note and note['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(owner_line, owner_column, case.owner_span),
         }, note
 
         repaired = case.source.replace(*case.repair)
