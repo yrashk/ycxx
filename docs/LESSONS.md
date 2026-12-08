@@ -1677,6 +1677,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     two entities of the kind that differ only in the field you rely on (two constructors).
   - Learned on #1780.
 
+- **A base-object inheriting constructor can have fewer ABI parameters than its name encodes.**
+  When the inherited constructor initializes a virtual subobject, preserve the original parameter
+  types in the `CI2` symbol. Emit the entry with `this` and its VTT. Verify the change with a
+  complete-object call that evaluates a side effect and a written base initializer that leaves
+  the virtual subobject to its most derived class. Learned on #2690.
+
 - **Code behind a refusal is untested, however old.** Sema had built the constructor bodies of
   classes with virtual bases since #1796, but the back end refused to emit them. When #1780
   lifted the refusal, `struct B : X, virtual A` constructed `X` before `A` and destroyed `A`
@@ -2317,6 +2323,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   before it. Learned on #1773.
 
 ## Evidence and tests
+
+- **Trace metadata can push a related span below a short test viewport.** Give a fixture that
+  checks both source excerpts room for the metadata and the full report. Keep the assertions
+  on the selected event and both colored underlines. Learned on #3472.
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
