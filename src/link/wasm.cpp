@@ -1838,6 +1838,14 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
   };
 
   std::function<std::expected<void, std::string>(std::uint32_t)> mark_global;
+  const auto mark_reference = [&](std::uint32_t gid, std::uint32_t oi, std::uint32_t si) {
+    auto& symbol = global_syms[gid];
+    if (symbol.state == sym_state::undef_strong && symbol.referencing_obj == none_idx &&
+        !inputs[oi].mod->linking->symbols[si].is_weak())
+      symbol.referencing_obj = oi;
+    return mark_global(gid);
+  };
+
   auto enqueue_retained_for_live = [&]() -> std::expected<void, std::string> {
     for (std::uint32_t oi = 0; oi < inputs.size(); ++oi) {
       input_object& in = inputs[oi];
@@ -1876,7 +1884,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
         if (in.sym_comdat_discarded[init.symbol_index]) continue;
         const std::uint32_t gid = in.sym_to_global[init.symbol_index];
         if (gid != none_idx) {
-          if (auto r = mark_global(gid); !r) return r;
+          if (auto r = mark_reference(gid, oi, init.symbol_index); !r) return r;
         } else {
           if (auto r = mark_local_sym(oi, init.symbol_index); !r) return r;
         }
@@ -1940,12 +1948,6 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
     return {};
   };
 
-  const auto mark_reference = [&](std::uint32_t gid, std::uint32_t oi) {
-    auto& symbol = global_syms[gid];
-    if (symbol.state == sym_state::undef_strong && symbol.referencing_obj == none_idx) symbol.referencing_obj = oi;
-    return mark_global(gid);
-  };
-
   auto visit_relocs = [&](std::uint32_t oi, std::span<const mapped_reloc> relocs) -> std::expected<void, std::string> {
     const input_object& in = inputs[oi];
     for (const auto& mr : relocs) {
@@ -1963,7 +1965,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
         if (sk == ow::symbol_kind::function) need_indirect_table = true;
       }
       if (gid != none_idx) {
-        if (auto res = mark_reference(gid, oi); !res) return res;
+        if (auto res = mark_reference(gid, oi, r.index); !res) return res;
         if ((r.type == ow::reloc_type::function_index_leb || r.type == ow::reloc_type::function_index_i32) &&
             global_syms[gid].kind == ow::symbol_kind::function &&
             global_syms[gid].state == sym_state::undef_weak && global_syms[gid].synth == synth_kind::none) {
@@ -1984,7 +1986,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
           if (gidx < in.ic.globals.size()) {
             const std::uint32_t si = in.imp_global_to_sym[gidx];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
-              if (auto r = mark_reference(in.sym_to_global[si], oi); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = mark_reference(in.sym_to_global[si], oi, si); !r) return std::unexpected(std::move(r.error()));
             }
           } else {
             const std::uint32_t def = gidx - static_cast<std::uint32_t>(in.ic.globals.size());
@@ -2002,8 +2004,8 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
           return 0u;
         },
         [&](std::uint32_t fidx) -> std::expected<std::uint32_t, std::string> {
-          auto mark_func_gid = [&](std::uint32_t gid) -> std::expected<void, std::string> {
-            if (auto r = mark_reference(gid, oi); !r) return r;
+          auto mark_func_gid = [&](std::uint32_t gid, std::uint32_t si) -> std::expected<void, std::string> {
+            if (auto r = mark_reference(gid, oi, si); !r) return r;
             if (global_syms[gid].kind == ow::symbol_kind::function &&
                 global_syms[gid].state == sym_state::undef_weak && global_syms[gid].synth == synth_kind::none) {
               global_syms[gid].needs_weak_undef_stub = true;
@@ -2013,7 +2015,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
           if (fidx < in.ic.funcs.size()) {
             const std::uint32_t si = in.imp_func_to_sym[fidx];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
-              if (auto r = mark_func_gid(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = mark_func_gid(in.sym_to_global[si], si); !r) return std::unexpected(std::move(r.error()));
             }
           } else {
             const std::uint32_t def = fidx - static_cast<std::uint32_t>(in.ic.funcs.size());
@@ -2021,7 +2023,7 @@ std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostic
               return std::unexpected("ref.func index out of range in init expression");
             const std::uint32_t si = in.def_func_to_sym[def];
             if (si != none_idx && in.sym_to_global[si] != none_idx) {
-              if (auto r = mark_func_gid(in.sym_to_global[si]); !r) return std::unexpected(std::move(r.error()));
+              if (auto r = mark_func_gid(in.sym_to_global[si], si); !r) return std::unexpected(std::move(r.error()));
             } else {
               if (in.comdat_discarded.func[def])
                 return std::unexpected("live init_expr ref.func references discarded COMDAT function");

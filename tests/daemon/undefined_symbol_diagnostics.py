@@ -36,9 +36,11 @@ def check_selected(env, args, report, execution, owner, outcome):
 
 
 def check_failure(env, args, output, linker_name, symbol='load_config(int)', referencing='main.o'):
+    note = (f"'{referencing}' references this symbol while linking '{output}'" if referencing is not None
+            else f"the symbol is required while linking '{output}'")
     report = (f"ycxx: error: undefined symbol '{symbol}' (linker name {linker_name}): "
               'no linked input provides a matching definition\n'
-              f"note: '{referencing}' references this symbol while linking '{output}'\n"
+              f'note: {note}\n'
               'help: Add the source or object file that defines this symbol. If you already linked its definition, '
               "check that its signature and language linkage match the declaration.\n")
     cold = dict(env.cold, LC_ALL='C')
@@ -120,6 +122,11 @@ def check_wasm(env):
         definition.write_text('int publish(int v) { return v; }\n')
         assert env.cxx(args, env.scope, env.daemon) == (0, b'', b'')
         assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+    (env.scope / 'root.cpp').write_text('extern "C" int run() { return 0; }\n')
+    forced = ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=run',
+              '-Wl,--undefined=_Z7publishi', 'unused.cpp', 'root.cpp', '-o', 'forced.wasm']
+    check_failure(env, forced, 'forced.wasm', "'_Z7publishi'", 'publish(int)', None)
 
     data = env.scope / 'data-user.cpp'
     data.write_text('extern int payload;\nextern "C" int run() { return payload; }\n')
