@@ -3760,6 +3760,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     and the terminal trace. Capture source evidence before caching the query value.
   - Learned on #2568.
 
+- **An unclassified hosted link input can still be a binary file.** A short ELF header can
+  prevent the linker from identifying the object kind even though the format signature is
+  present.
+  - Do: keep the input in binary diagnosis and preserve the reader's reason. Verify that text
+    linker scripts still resolve their inputs and that recompiling the bad object repairs the link.
+  - Learned on #3581.
+
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
   fits the search form. A direct angle-bracket name is one preprocessing token.
