@@ -323,7 +323,26 @@ void test_symbol_resolution() {
           "weak+weak selects first definition");
 
     auto r_ss = lw::link(std::array{strong1, strong2}, opts);
-    check(!r_ss.has_value(), "duplicate strong symbol rejected");
+    check(!r_ss && r_ss.error() == "duplicate symbol: 'foo' (defined in 's1.o' and 's2.o')",
+          "duplicate strong symbol preserves the legacy error");
+    auto duplicate = lw::link_with_diagnostics(std::array{weak1, strong1, strong2}, opts);
+    check(!duplicate && duplicate.error().competing_definitions ==
+                            ycxx::link::duplicate_symbol{"foo", {"s1.o", 1}, {"s2.o", 2}, ycxx::obj::target::wasm32},
+          "duplicate strong symbol reports both defining objects rather than the earlier weak input");
+
+    strong2.name = strong1.name;
+    auto same_name = lw::link_with_diagnostics(std::array{strong1, strong2}, opts);
+    check(!same_name && same_name.error().competing_definitions ==
+                            ycxx::link::duplicate_symbol{"foo", {"s1.o", 0}, {"s1.o", 1}, ycxx::obj::target::wasm32},
+          "two inputs with the same object name have distinct identities");
+
+    auto& symbols = strong1.wasm->linking->symbols;
+    auto repeated = symbols.front();
+    symbols.push_back(std::move(repeated));
+    auto one_input = lw::link_with_diagnostics(std::array{strong1}, opts);
+    check(!one_input && one_input.error().competing_definitions ==
+                            ycxx::link::duplicate_symbol{"foo", {"s1.o", 0}, {"s1.o", 0}, ycxx::obj::target::wasm32},
+          "a single input with two definitions of the same name retains one input identity");
   }
 
   // Local isolation + local WASM_SYM_EXPORTED.

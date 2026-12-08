@@ -50,7 +50,7 @@ std::expected<std::vector<obj::object>, std::string> select_archive_members(
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const obj::object> objects,
                                                            const options& opts = {});
 
-// Preserve a live undefined symbol and its referencing object for the shared link report.
+// Preserve symbol names and their input objects for the shared link report.
 std::expected<std::vector<std::uint8_t>, ycxx::link::error> link_with_diagnostics(
     std::span<const obj::object> objects, const options& opts = {});
 

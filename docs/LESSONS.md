@@ -4557,6 +4557,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   native fixtures. Preserve the initialized unroll request when composing
   `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)
 
+- **Distinguish a generated directive from expanded operands.** A written pragma
+  may contain macros that supply its ignored suffix. Project those tokens onto
+  the invocation inside the directive, and keep the resulting span non-editable.
+  For `_Pragma`, the decoded tokens may only identify the operator or the macro
+  that generated it. [#3497](https://github.com/yrashk/ycxx/issues/3497)
 - **State the role of each checked object in a contract conflict.** A verified effect record
   can provide a checked definition or record a caller's requirement. Explain each role and tell
   the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)

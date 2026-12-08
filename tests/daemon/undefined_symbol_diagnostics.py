@@ -1,4 +1,4 @@
-"""Explain unresolved native-link symbols and keep the explanation when reusing the failure."""
+"""Explain linker symbol failures and keep the explanation when reusing the failure."""
 
 import json
 import os
@@ -11,18 +11,26 @@ from project_build import traced_build
 from trace_tui import Tui, plain_lines
 
 
+REPORT_STYLES = {'ycxx:': ('31', 'error'), 'note:': ('36', 'note'), 'help:': ('32', 'help')}
+
+
 def check_selected(env, args, report, execution, owner, outcome):
     # Fit each report line in the detail pane, which starts at 60% of the terminal width.
-    columns = 3 * (len(max(report.splitlines(), key=len)) + 4)
+    report_lines = report.splitlines()
+    columns = 3 * (len(max(report_lines, key=len)) + 4)
+    expected = [re.compile(rf'\x1b\[1;{REPORT_STYLES[line.partition(" ")[0]][0]}m[^\x1b]*' + re.escape(line))
+                for line in report_lines]
     ui = Tui(env.ycxx, env.scope, dict(execution, LC_ALL='C', TERM='xterm-256color'), size=(36, columns),
              command=['cxx', '--trace-engine=interactive', *args])
 
     def selected(out):
         pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
         lines = [line.strip() for line in plain_lines(pane)]
-        return (owner in lines and outcome in lines
-                and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(line), row) for row in pane)
-                        for color, line in zip(('31', '36', '32'), report.splitlines(), strict=True)))
+        if owner not in lines or outcome not in lines:
+            return False
+        return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],
+                                                                   strict=True))
+                   for start in range(len(pane) - len(expected) + 1))
 
     try:
         assert ui.read_until(lambda out: b'the build has ended' in out, timeout=15)
@@ -43,6 +51,10 @@ def check_failure(env, args, output, linker_name, symbol='load_config(int)', ref
               f'note: {note}\n'
               'help: Add the source or object file that defines this symbol. If you already linked its definition, '
               "check that its signature and language linkage match the declaration.\n")
+    check_link_report(env, args, output, report)
+
+
+def check_link_report(env, args, output, report):
     cold = dict(env.cold, LC_ALL='C')
     resident = dict(env.daemon, LC_ALL='C')
     for execution, owner, outcome in ((cold, 'Link', 'executed'), (resident, 'Link', 'executed'),
@@ -59,9 +71,11 @@ def check_failure(env, args, output, linker_name, symbol='load_config(int)', ref
     for execution in (cold, resident):
         assert env.cxx(args, env.scope, execution) == (1, b'', report.encode())
     status, colored = terminal(env, args, LC_ALL='C')
-    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
-    assert b'\x1b[1;32mhelp' in colored, colored
+    assert status == 1, colored
     assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report.encode(), colored
+    for plain, styled in zip(report.splitlines(), colored.splitlines(), strict=True):
+        color, label = REPORT_STYLES[plain.partition(' ')[0]]
+        assert f'\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)
     check_selected(env, args, report, cold, 'Link', '● executed')
     check_selected(env, args, report, resident, 'Build', '○ reused')
     assert not (env.scope / output).exists()
@@ -146,6 +160,48 @@ def check_wasm(env):
     assert (env.scope / 'payload.wasm').read_bytes().startswith(b'\0asm')
 
 
+def check_wasm_duplicate_definitions(env):
+    def duplicate_report(symbol, first_input, second_input):
+        return (
+            f'ycxx: error: duplicate symbol {symbol}: two linked inputs define this symbol\n'
+            f'note: the first definition is in {first_input}\n'
+            f'note: the second definition is in {second_input}\n'
+            'help: Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are '
+            'needed, give them distinct names or internal linkage where appropriate.\n'
+        )
+
+    first = env.scope / 'first.cpp'
+    second = env.scope / 'second.cpp'
+    cases = (
+        ('wasm32', 'int publish(int n) { return n; }\nextern "C" int run() { return publish(1); }\n',
+         'int publish(int n) { return n + 1; }\n', "'publish(int)' (linker name '_Z7publishi')"),
+        ('wasm64', 'int payload = 1;\nextern "C" int run() { return payload; }\n',
+         'int payload = 2;\n', "'payload'"),
+    )
+    for architecture, caller, competing_definition, symbol in cases:
+        first.write_text(caller)
+        second.write_text(competing_definition)
+        output = f'{architecture}-duplicate.wasm'
+        flags = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-nostdlib',
+                 '-Wl,--no-entry', '-Wl,--export=run', first.name]
+        report = duplicate_report(symbol, "'first.o'", "'second.o'")
+        check_link_report(env, [*flags, second.name, '-o', output], output, report)
+        assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')
+        assert (env.scope / output).read_bytes().startswith(b'\0asm'), output
+
+    architecture, caller, competing_definition, symbol = cases[0]
+    left = env.scope / 'left'
+    right = env.scope / 'right'
+    left.mkdir()
+    right.mkdir()
+    (left / 'shared.cpp').write_text(caller)
+    (right / 'shared.cpp').write_text(competing_definition)
+    args = [f'--target={architecture}-unknown-unknown', '-ffreestanding', '-nostdlib', '-Wl,--no-entry',
+            '-Wl,--export=run', 'left/shared.cpp', 'right/shared.cpp', '-o', 'same-name.wasm']
+    report = duplicate_report(symbol, "'shared.o' (input #1)", "'shared.o' (input #2)")
+    check_link_report(env, args, 'same-name.wasm', report)
+
+
 def main(compiler):
     env = Env(os.path.abspath(compiler))
     try:
@@ -168,6 +224,7 @@ def main(compiler):
             assert corrected == (0, b'', b'') and (env.scope / output).stat().st_size > 0, corrected
         check_explicit_dynamic(env)
         check_wasm(env)
+        check_wasm_duplicate_definitions(env)
         check_project_order(env)
     finally:
         env.close()

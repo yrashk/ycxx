@@ -147,6 +147,17 @@ std::optional<DiagnosticSource> SourceLocations::range(pp::TokLoc first, pp::Tok
   return file->range(first.offset, end, written);
 }
 
+static pp::TokLoc through_macro_arguments(const pp::Region& region, pp::TokLoc token, pp::TokLoc site) {
+  // The closing offset is in the invocation's physical file, including a call whose name
+  // came from another macro's replacement list.
+  for (auto id = token.expansion; id != 0; id = region.expansions[id].parent) {
+    const auto& expansion = region.expansions[id];
+    if (expansion.kind == pp::ExpansionKind::function && expansion.operand_a != 0)
+      site.offset = std::max(site.offset, expansion.operand_a - 1);
+  }
+  return site;
+}
+
 std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::size_t last) {
   if (first >= region_.locs.size() || last >= region_.locs.size() || last < first) return std::nullopt;
   auto a = region_.site(first);
@@ -162,13 +173,7 @@ std::optional<DiagnosticSource> SourceLocations::tokens(std::size_t first, std::
       if (site.file != a.file || site.offset < previous || site.offset > b.offset) return range(a, a, false);
       previous = site.offset;
     }
-    // Expansion closing offsets are in the invocation's physical file, including a call
-    // whose macro name came from another macro's replacement list.
-    for (auto id = region_.locs[last].expansion; id != 0; id = region_.expansions[id].parent) {
-      const auto& expansion = region_.expansions[id];
-      if (expansion.kind == pp::ExpansionKind::function && expansion.operand_a != 0)
-        b.offset = std::max(b.offset, expansion.operand_a - 1);
-    }
+    b = through_macro_arguments(region_, region_.locs[last], b);
   }
   return range(a, b, written);
 }
@@ -184,15 +189,23 @@ std::optional<DiagnosticSource> SourceLocations::tokens(ast::Interners& in, engi
       const auto& locations = region_.openmp_locs[token.payload];
       const auto [begin, count] = *range.subtokens;
       if (!count || begin >= locations.size() || count > locations.size() - begin) return tokens(first, last);
-      const auto written = std::span(locations).subspan(begin, count);
+      const auto operands = std::span(locations).subspan(begin, count);
       const auto directive = region_.site(first);
-      auto previous = directive.offset;
-      for (const auto part : written) {
-        if (part.expansion || part.file != directive.file || part.offset <= previous) return tokens(first, last);
-        previous = part.offset;
+      const auto start = region_.site(operands.front());
+      auto end = directive;
+      bool written = true;
+      for (const auto operand : operands) {
+        const auto site = region_.site(operand);
+        // A written pragma can contain expanded operands. A direct _Pragma's decoded tokens
+        // instead share the operator's physical site, so keep the existing whole-token fallback.
+        if (site.file != directive.file || site.offset <= directive.offset || site.offset < end.offset ||
+            (site.offset == end.offset && !operand.expansion))
+          return tokens(first, last);
+        end = site;
+        written &= operand.expansion == 0;
       }
-      if (auto source = this->range(written.front(), written.back(), true)) {
-        if (origin) *origin = written.front();
+      if (auto source = this->range(start, through_macro_arguments(region_, operands.back(), end), written)) {
+        if (origin) *origin = start;
         return source;
       }
     }
