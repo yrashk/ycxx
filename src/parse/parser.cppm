@@ -9302,7 +9302,8 @@ public:
     std::optional<u32> inner_induction = std::nullopt;
   };
   enum class OpenMpRegion {
-    ordinary, single, sections, masked, task, combined_loop, concurrent_loop, unroll, simd, concurrent_simd, teams
+    ordinary, parallel, single, sections, scope, masked, task, combined_loop, ordered_loop, ordered,
+    concurrent_loop, unroll, simd, concurrent_simd, teams
   };
   enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
@@ -9354,8 +9355,8 @@ public:
     std::optional<bool> parallel_warning;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
-    std::optional<ast::OpenMpTaskReductionItem> taskloop_reduction;
-    std::optional<ast::OpenMpTaskReductionItem> task_in_reduction;
+    std::optional<ast::OpenMpReductionItem> taskloop_reduction;
+    std::optional<ast::OpenMpReductionItem> task_in_reduction;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
@@ -9377,7 +9378,8 @@ public:
                               std::vector<ast::OpenMpDependence>& dependences, bool allow_mutex = false);
   bool openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
-  std::optional<ast::OpenMpTaskReductionItem> openmp_task_reduction_item(
+  std::optional<ast::OpenMpReductionItem> openmp_reduction_storage(Ex expression);
+  std::optional<ast::OpenMpReductionItem> openmp_task_reduction_item(
       u32 begin, std::span<const pp::OpenMpToken>& tokens);
   bool openmp_task_shared(u32 local) const;
   bool openmp_task_value_type(QualType type) const;
@@ -9426,6 +9428,7 @@ public:
       std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension);
   Ex openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_scope_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor = 1);
   Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                            OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
@@ -9434,7 +9437,7 @@ public:
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);
   Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
-  Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTaskReductionItem> reduction = std::nullopt);
+  Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpReductionItem> reduction = std::nullopt);
   Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
   Ex openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
@@ -9448,6 +9451,7 @@ public:
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
   Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_ordered_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
   Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt,
@@ -10127,7 +10131,6 @@ public:
         return {NodeId::none, begin, pos()};
       }
       if (e && s_->types().is_void(rt)) value = *e;
-      else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
       return finish();
     }

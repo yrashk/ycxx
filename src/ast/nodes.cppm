@@ -550,6 +550,7 @@ struct OpenMpLoopBounds {
   Child initial;
   Child bound;
   u32 step = 1;
+  Child stride{};
 };
 
 struct OpenMpCollapsedLoop {
@@ -557,7 +558,7 @@ struct OpenMpCollapsedLoop {
   Child inner;
 };
 
-// The checked loop bounds, private local indices, and optional static chunk.
+// The checked loop bounds, private local indices, and schedule.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
   Child bounds;
@@ -569,6 +570,7 @@ struct OpenMpLoop {
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
   OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
+  bool dynamic = false;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -579,6 +581,20 @@ struct OpenMpFor {
   SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpOrdered {
+  Child body;
+  EntityId enter;
+  EntityId leave;
+};
+
+struct OpenMpOrderedLoop {
+  Child body;
+  EntityId create;
+  EntityId destroy;
+  EntityId iteration;
+  EntityId finish;
 };
 
 struct OpenMpWorkshare {
@@ -653,6 +669,8 @@ struct OpenMpSingle {
   Child body;
   EntityId rank;
   EntityId barrier = EntityId::none;
+  SeqId<u32> copyprivate_locals;
+  EntityId publish = EntityId::none;
 };
 
 struct OpenMpSections {
@@ -727,14 +745,28 @@ struct OpenMpTask {
   EntityId submit;
 };
 
-struct OpenMpTaskReductionItem {
+struct OpenMpReductionItem {
   u32 local = OpenMpLoop::no_reduction;
   EntityId global = EntityId::none;
+  constexpr bool operator==(const OpenMpReductionItem&) const = default;
+};
+
+struct OpenMpScopeReduction {
+  OpenMpReductionItem item;
+  QualType type;
+  EntityId combine;
+  constexpr bool operator==(const OpenMpScopeReduction&) const = default;
+};
+
+struct OpenMpScope {
+  Child body;
+  SeqId<OpenMpScopeReduction> reductions;
+  EntityId completion;
 };
 
 struct OpenMpTaskReductionBody {
   Child body;
-  OpenMpTaskReductionItem item;
+  OpenMpReductionItem item;
   EntityId find;
   EntityId bind;
 };
@@ -774,7 +806,7 @@ struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
-  OpenMpTaskReductionItem reduction;
+  OpenMpReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -1084,7 +1116,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
-                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

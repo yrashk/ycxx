@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,6 +114,7 @@ struct Team {
   ContentionGroup* group;
   const LeagueTeam* league;
   Participant* participants = nullptr;
+  void* copyprivate_source = nullptr;
   pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
   Task* first_task = nullptr;
@@ -124,6 +126,11 @@ struct Team {
   bool cancelled = false;
 };
 
+struct OrderedLoop {
+  ptrdiff_t count;
+  ptrdiff_t next;
+};
+
 struct Participant {
   pthread_t thread;
   Team* team;
@@ -131,6 +138,9 @@ struct Participant {
   int partial;
   void* reduction_original;
   Task implicit_task;
+  OrderedLoop* ordered_loop;
+  ptrdiff_t ordered_iteration;
+  bool ordered_complete;
 };
 
 thread_local Participant* current_participant;
@@ -632,6 +642,16 @@ extern "C" int omp_get_max_active_levels() noexcept {
   return current_controls().max_active_level;
 }
 
+extern "C" void __ycxx_omp_set_nested_gcc_v1(int nested) noexcept {
+  omp_set_max_active_levels(nested ? 255 : 1);
+}
+
+extern "C" void __ycxx_omp_set_nested_clang_v1(int nested) noexcept {
+  fputs("ycxx OpenMP: omp_set_nested is deprecated, use omp_set_max_active_levels instead.\n", stderr);
+  if (!nested) omp_set_max_active_levels(1);
+  else if (omp_get_max_active_levels() <= 1) omp_set_max_active_levels(omp_get_supported_active_levels());
+}
+
 extern "C" int omp_get_supported_active_levels() noexcept {
   return INT_MAX;
 }
@@ -740,6 +760,76 @@ extern "C" int omp_test_nest_lock(omp_nest_lock_t* lock) noexcept {
 
 extern "C" void __ycxx_omp_barrier_v1() noexcept {
   if (current_participant) wait_at_barrier(*current_participant->team);
+}
+
+extern "C" void* __ycxx_omp_copyprivate_publish_v1(void* sources) noexcept {
+  if (!current_participant) return sources;
+  auto& team = *current_participant->team;
+  if (current_participant->rank == 0) team.copyprivate_source = sources;
+  wait_at_barrier(team);
+  return team.copyprivate_source;
+}
+
+namespace {
+
+Participant& ordered_participant() noexcept {
+  if (!current_participant || !current_participant->ordered_loop) fail("finding the binding OpenMP ordered loop");
+  return *current_participant;
+}
+
+void complete_ordered_iteration(Participant& participant) noexcept {
+  auto& loop = *participant.ordered_loop;
+  auto& team = *participant.team;
+  auto* finished = reinterpret_cast<unsigned char*>(&loop + 1);
+  const auto i = participant.ordered_iteration;
+  check(pthread_mutex_lock(&team.mutex), "locking the OpenMP ordered loop");
+  finished[i / 8] |= static_cast<unsigned char>(1u << (i % 8));
+  const auto prior = loop.next;
+  while (loop.next < loop.count && (finished[loop.next / 8] & (1u << (loop.next % 8)))) ++loop.next;
+  if (loop.next != prior) check(pthread_cond_broadcast(&team.changed), "waking OpenMP ordered iterations");
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the OpenMP ordered loop");
+  participant.ordered_complete = true;
+}
+
+}  // namespace
+
+extern "C" void* __ycxx_omp_ordered_create_v1(ptrdiff_t count) noexcept {
+  const auto bytes = static_cast<size_t>(count / 8 + (count % 8 != 0));
+  auto* loop = static_cast<OrderedLoop*>(calloc(1, sizeof(OrderedLoop) + bytes));
+  if (!loop) fail("allocating OpenMP ordered loop state");
+  loop->count = count;
+  return loop;
+}
+
+extern "C" void __ycxx_omp_ordered_destroy_v1(void* loop) noexcept {
+  free(loop);
+}
+
+extern "C" void __ycxx_omp_ordered_iteration_v1(void* loop, ptrdiff_t iteration) noexcept {
+  auto& participant = *current_participant;
+  participant.ordered_loop = static_cast<OrderedLoop*>(loop);
+  participant.ordered_iteration = iteration;
+  participant.ordered_complete = false;
+}
+
+extern "C" void __ycxx_omp_ordered_finish_v1() noexcept {
+  auto& participant = ordered_participant();
+  if (!participant.ordered_complete) complete_ordered_iteration(participant);
+  participant.ordered_loop = nullptr;
+}
+
+extern "C" void __ycxx_omp_ordered_enter_v1() noexcept {
+  auto& participant = ordered_participant();
+  if (participant.ordered_complete) fail("reentering an OpenMP ordered iteration");
+  auto& team = *participant.team;
+  check(pthread_mutex_lock(&team.mutex), "locking the OpenMP ordered loop");
+  while (participant.ordered_loop->next != participant.ordered_iteration)
+    check(pthread_cond_wait(&team.changed, &team.mutex), "waiting for the OpenMP ordered iteration");
+  check(pthread_mutex_unlock(&team.mutex), "unlocking the OpenMP ordered loop");
+}
+
+extern "C" void __ycxx_omp_ordered_leave_v1() noexcept {
+  complete_ordered_iteration(ordered_participant());
 }
 
 namespace {
@@ -970,6 +1060,19 @@ void finish_worksharing_reduction(T* original, T partial, T (*combine)(T, T) noe
 }
 
 }  // namespace
+
+extern "C" void __ycxx_omp_scope_add_int_v1(int* original, int partial) noexcept {
+  __atomic_fetch_add(original, partial, __ATOMIC_RELAXED);
+}
+
+extern "C" void __ycxx_omp_scope_add_float_v1(float* original, float partial) noexcept {
+  float observed;
+  __atomic_load(original, &observed, __ATOMIC_RELAXED);
+  float next;
+  do {
+    next = observed + partial;
+  } while (!__atomic_compare_exchange(original, &observed, &next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
 
 extern "C" void __ycxx_omp_for_reduce_add_int_v1(int* original, int partial) noexcept {
   finish_worksharing_reduction<int>(original, partial, [](int left, int right) noexcept { return left + right; });

@@ -56,6 +56,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   `num_threads` literal. Both forms use native outlined workers and POSIX thread teams.
 - `schedule(static, chunk)` on the combined loop assigns contiguous chunks cyclically. The
   chunk is a positive decimal `int` literal. [#2746](https://github.com/yrashk/ycxx/issues/2746)
+- Combined loops can claim chunks with `schedule(dynamic)` and use an invariant signed `int`
+  stride. Block-associated `ordered` regions run in logical iteration order, including in
+  called functions. [#2983](https://github.com/yrashk/ycxx/issues/2983) · [#2984](https://github.com/yrashk/ycxx/issues/2984) · [#2985](https://github.com/yrashk/ycxx/issues/2985)
 - Standalone and combined loops accept invariant `int` upper bounds with addition, subtraction,
   and parentheses, such as `n - 1`. [#2804](https://github.com/yrashk/ycxx/issues/2804)
 - `<omp.h>` provides team and region inquiries, plus task-local control of the requested team
@@ -91,6 +94,9 @@ What is true of the code today. Work in progress and its owners are tracked in
   `noexcept`, including functions in separately compiled objects. [#2757](https://github.com/yrashk/ycxx/issues/2757)
 - Standalone `parallel` accepts `default(shared)` alongside its explicit private and shared lists.
   [#2759](https://github.com/yrashk/ycxx/issues/2759)
+- Host regions support mixed scalar `scope` reductions, `single copyprivate` broadcasts of
+  scalar and pointer values, and lexically nested standalone `parallel` constructs.
+  [#2977](https://github.com/yrashk/ycxx/issues/2977) · [#2979](https://github.com/yrashk/ycxx/issues/2979) · [#2981](https://github.com/yrashk/ycxx/issues/2981)
 - The [host coverage inventory](docs/design/openmp-host-coverage.md) records the subset, its
   implementation choices, and the remaining OpenMP 6.1 work under #2723.
 
