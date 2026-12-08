@@ -2313,6 +2313,138 @@ using Scope = fx::scoped_handler<net::Read, decltype(publish)>;
         assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_scoped_handler_restrictions(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'altered-handler.hpp'
+    wrapper = (POLICIES_INCLUDE / 'ycxx/effects/handler.hpp').read_text()
+    altered = wrapper.replace('namespace ycxx::effects {', 'void extra() noexcept;\nnamespace ycxx::effects {')
+    altered = altered.replace('    return implementation_', '    extra();\n    return implementation_')
+    header.write_text(altered)
+    good = '''#include <ycxx/effects.hpp>
+#include <ycxx/effects/handler.hpp>
+namespace fx = ycxx::effects;
+struct Read;
+using Empty = fx::set<>;
+[[=fx::trusted_contract<Empty>{}]] int pure(int n) noexcept { return n; }
+using Scope = fx::scoped_handler<Read, decltype(pure)>;
+[[=fx::contract<Empty>{}]] int check(int n) {
+  Scope handler(pure);
+  return handler.perform(n);
+}
+'''
+    cases = (
+        ('indirect.cpp', good.replace('  Scope handler(pure);', '  auto& target = pure;\n  Scope handler(target);'),
+         '  Scope handler(target);', 'target', 'a checked scoped handler must bind directly to a named function',
+         'pass the function name directly and give that function a declared effect contract'),
+        ('escape.cpp', good.replace('  return handler.perform(n);', '  auto& alias = handler;\n  return alias.perform(n);'),
+         '  auto& alias = handler;', 'handler', "checked scoped handler 'handler' can only be used through a direct 'perform' call",
+         "call 'perform' directly on the handler variable in this scope"),
+        ('wrapper.cpp', good.replace('<ycxx/effects/handler.hpp>', '"altered-handler.hpp"'),
+         '  return handler.perform(n);', 'handler.perform(n)',
+         'scoped handler wrapper must bind and forward to its function without other operations',
+         'use the YCXX Policies scoped handler, or keep other operations outside the wrapper'),
+    )
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+    binding_note = 'this argument binds the local handler to its implementation'
+    wrapper_note = 'the checker could not verify this wrapper definition'
+
+    for name, source, excerpt, span, cause, help_text in cases:
+        unit = scope / name
+        unit.write_text(source)
+        args = [*flags, name]
+        line = source.splitlines().index(excerpt) + 1
+        column = excerpt.index(span) + 1
+        help_line = 'help: ' + help_text
+        headline = f'{name}:{line}:{column}: error: {cause}'
+        caret = '^' + '~' * (len(span) - 1)
+        status, stdout, stderr = env.cxx(args, scope, env.cold)
+        report = stderr.decode()
+        assert status == 1 and not stdout and report.count('error:') == 1, report
+        assert f'{headline}\n  {line:>2} | {excerpt}\n     | {" " * (column - 1)}{caret}\n' in report, report
+        assert help_line in report and f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
+        if name == 'escape.cpp':
+            assert f'escape.cpp:9:17: note: {binding_note}' in report, report
+            assert ('Scope handler(pure);\n    | ' + ' ' * 16 + '^~~~') in report, report
+        if name == 'wrapper.cpp':
+            assert f'altered-handler.hpp:' in report and f'note: {wrapper_note}' in report, report
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+            status, _, encoded = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(row) for row in encoded.splitlines()]
+            [origin] = [record for record in records if record.get('error_here')]
+            [result] = [record for record in records if 'exit_status' in record]
+            assert status == result['exit_status'] == 1 and result['diagnostics'] == report, result
+            assert (origin['kind'], origin['outcome'], origin['errors']) == ('Build', outcome, report), origin
+
+        status, ansi = terminal(env, args)
+        assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == stderr, ansi
+        assert b'\x1b[1;31m' + caret.encode() in ansi and b'\x1b[1;32mhelp' in ansi, ansi
+        note = {'escape.cpp': binding_note, 'wrapper.cpp': wrapper_note}.get(name)
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 420),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            expected = [(headline, '\x1b[1;31m'), (caret + '\x1b[0m', '\x1b[1;31m'), (help_line, '\x1b[1;32m')]
+            if note:
+                expected.append((note, '\x1b[1;36m'))
+            return ('Build' in [row.strip() for row in plain_lines(pane)]
+                    and all(any(text in row and color in row for row in pane) for text, color in expected))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        editor = Editor(env, scope)
+        try:
+            editor.open(unit, source)
+            for version, shift in ((1, 0), (2, 1)):
+                if shift:
+                    editor.change(unit, '\n' + source, version)
+                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                        and item['params']['uri'] == unit.as_uri()
+                                        and item['params'].get('version') == version, cause)
+                assert published is not None
+                [diagnostic] = published['params']['diagnostics']
+                assert diagnostic['code'] == 'policy.effect_handler' and diagnostic['severity'] == 1, diagnostic
+                assert diagnostic['codeDescription'] == {'href': POLICY_EFFECT_CALL_GUIDE}, diagnostic
+                assert diagnostic['range'] == ownership_source_range(line - 1 + shift, column - 1, span), diagnostic
+                assert cause in diagnostic['message'] and help_line in diagnostic['message'], diagnostic
+                if note:
+                    [related] = diagnostic['relatedInformation']
+                    assert related['message'] == note, related
+                    if name == 'escape.cpp':
+                        assert related['location'] == {'uri': unit.as_uri(),
+                            'range': ownership_source_range(8 + shift, 16, 'pure')}, related
+                    else:
+                        assert related['location']['uri'] == header.as_uri(), related
+            editor.change(unit, good, 3)
+            assert editor.diagnostics(unit, 3, 'direct local handler') == []
+        finally:
+            assert editor.finish() == 0
+        unit.write_text(good)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    qualified = scope / 'qualified-handler.cpp'
+    unused = good.replace('return handler.perform(n);', 'return n;')
+    qualified.write_text(unused.replace('  Scope handler', '  const Scope handler'))
+    args = [*flags, qualified.name]
+    status, _, stderr = env.cxx(args, scope, env.cold)
+    assert status == 1 and b'a checked scoped handler cannot be const or volatile' in stderr, stderr
+    qualified.write_text(unused)
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
+
+
 def policy_ownership_control(env):
     scope = env.scope.resolve()
     unit = scope / 'ownership-control.cpp'
@@ -3043,6 +3175,7 @@ def main():
             policy_budget(env)
             policy_effect_call_contracts(env)
             policy_scoped_effect_handlers(env)
+            policy_scoped_handler_restrictions(env)
             policy_ownership_control(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
