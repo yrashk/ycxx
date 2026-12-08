@@ -365,21 +365,29 @@ def compiler_warning_events(ycxx):
 
 
 def incremental_warning_events(ycxx):
-    from diagnostics import terminal
+    from diagnostics import Editor, terminal
 
     syntax = ('-fsyntax-only',)
     object_file = ('-c', '-o', 'tiny.o')
+    labels = {'executed': '● executed', 'reused': '○ reused', 'cutoff': '◐ cutoff',
+              'verified': '✓ verified', 'durable': '◇ durable'}
     for kind, outcome, build_flags, fails in (('TuFront', 'reused', object_file, False),
                                               ('TuFront', 'reused', object_file, True),
                                               ('Build', 'reused', syntax, True),
                                               ('TuFront', 'cutoff', syntax, False),
-                                              ('TuFront', 'cutoff', syntax, True)):
-        parent_outcome = 'cutoff' if outcome == 'cutoff' else 'executed'
-        outcome_label = '◐ cutoff' if outcome == 'cutoff' else '○ reused'
+                                              ('TuFront', 'cutoff', syntax, True),
+                                              ('TuFront', 'verified', syntax, False),
+                                              ('TuFront', 'verified', syntax, True),
+                                              ('TuFront', 'durable', object_file, False),
+                                              ('TuFront', 'durable', object_file, True),
+                                              ('Build', 'durable', syntax, False),
+                                              ('Build', 'durable', syntax, True)):
+        parent_outcome = outcome if build_flags == syntax else 'executed'
         for surface in ('json', 'stream', 'interactive'):
             # Use a fresh daemon for each surface. A second object request reuses Build
             # and would no longer reach the cached frontend event.
             world = Env(ycxx)
+            editor = None
             try:
                 unit = world.scope / 'tiny.cpp'
                 source = 'constexpr float tiny = 0x1p-150f;\n'
@@ -392,6 +400,19 @@ def incremental_warning_events(ycxx):
                 assert status == int(fails) and not out and b'rounds to zero' in plain, plain
                 if outcome == 'cutoff':
                     unit.write_text(source + '\n')
+                elif outcome == 'verified':
+                    other = world.scope / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    control = ('-fcompat=gcc', '-ffreestanding', *syntax, other.name)
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                    other.write_text('int unrelated = 2;\n')
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                elif outcome == 'durable':
+                    other = world.scope.resolve() / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    editor = Editor(world, world.scope)
+                    editor.open(other, 'int unrelated = 2;\n')
+                    assert editor.diagnostics(other, 1, 'unrelated editor revision') == []
                 if surface == 'json':
                     status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, world.daemon)
                     records = [json.loads(line) for line in stream.splitlines()]
@@ -434,24 +455,29 @@ def incremental_warning_events(ycxx):
                     try:
                         assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
                         if kind == 'TuFront':
-                            label = '◐ cutoff' if parent_outcome == 'cutoff' else '● executed'
-                            assert trace.read_until(lambda out: selected(out, 'Build', label), timeout=15), plain_lines(trace.last_frame())
+                            assert trace.read_until(lambda out: selected(out, 'Build', labels[parent_outcome]),
+                                                    timeout=15), plain_lines(trace.last_frame())
                         if fails:
                             trace.send(b'x')
-                        else:
+                        elif kind == 'TuFront':
                             rows = plain_lines([row.partition('│')[0] for row in Tui.frame_of(trace.out)])
                             build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
                             front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
                             assert front > build
                             trace.send(b'\x1b[B' * (front - build))
-                        assert trace.read_until(lambda out: selected(out, kind, outcome_label), timeout=15), plain_lines(trace.last_frame())
+                        assert trace.read_until(lambda out: selected(out, kind, labels[outcome]),
+                                                timeout=15), plain_lines(trace.last_frame())
                     finally:
                         trace.send(b'q')
                         status, cooked = trace.wait()
                         os.close(trace.fd)
                     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(fails) and cooked, (status, cooked)
             finally:
-                world.close()
+                try:
+                    if editor is not None:
+                        assert editor.finish() == 0
+                finally:
+                    world.close()
 
 
 def main(ycxx):
