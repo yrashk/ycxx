@@ -5,10 +5,6 @@
 #include "shared-primary-peer.h"
 
 // [class.virtual], [class.cdtor], Itanium C++ ABI §2.4 and §2.6.
-int Root::first() { return 1; }
-int Root::second() { return 2; }
-int Left::first() { return left; }
-
 int own_calls(Left& left, Right& right) { return 100 * right.first() + left.second(); }
 
 int main() {

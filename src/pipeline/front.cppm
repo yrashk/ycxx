@@ -747,10 +747,12 @@ struct ConstructionShape {
   bool virtual_root_vcalls = true;
   // GCC: a construction table's destructor entries, direct or thunks, are null words.
   bool null_destructors = false;
+  // GCC retains inherited slots in a construction table whose primary virtual base is elsewhere.
+  bool retain_displaced_primary_entries = false;
 };
 
 constexpr ConstructionShape construction_shape(ast::Compatibility mode) {
-  return mode == ast::Compatibility::gcc ? ConstructionShape{false, true} : ConstructionShape{};
+  return mode == ast::Compatibility::gcc ? ConstructionShape{false, true, true} : ConstructionShape{};
 }
 
 std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, const sema::Classes& classes, EntityId c,
@@ -827,8 +829,12 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
         for (const sema::Subobject& overrider : overriders)
           t.offsets.push_back(std::int64_t(at(overrider)) - std::int64_t(pos));
       };
+      const auto& klass = classes.rec(k);
+      const auto& layout = klass.vbase_layout;
+      const EntityId virtual_primary = layout ? layout->primary_vcall_base : EntityId::none;
+      const bool displaced_primary = virtual_primary != EntityId::none && vpos(virtual_primary) != pos;
       if (symbolic) add_vcall_offsets(symbolic->primary_vcall_overriders);
-      if (const auto& layout = classes.rec(k).vbase_layout)
+      if (layout)
         for (EntityId v : layout->vbase_offsets) t.offsets.push_back(std::int64_t(vpos(v)) - std::int64_t(pos));
       // A virtual base's table has its vcall offsets; so has, in Clang's shape, the primary table
       // of a construction group for a virtual base.
@@ -836,9 +842,19 @@ std::optional<VirtualBaseModel> virtual_base_model(parse::Program& program, cons
       if (root && virtual_root && d && shape.virtual_root_vcalls) vcalls = &d->vcall_overriders;
       if (vcalls) add_vcall_offsets(*vcalls);
       if (symbolic) {
+        const auto primary_slots = virtual_primary == EntityId::none ? std::span<const sema::VirtualSlot>{}
+            : std::span<const sema::VirtualSlot>(classes.rec(virtual_primary).dynamic->slots);
         for (std::size_t i = 0; i < symbolic->slots.size(); ++i) {
           VirtualBaseModel::Entry e{symbolic->slots[i]};
-          if (const auto vcall = symbolic->vcalls[i]) {
+          if (displaced_primary) {
+            if (i < primary_slots.size() && klass.dynamic->slots[i].function == primary_slots[i].function) {
+              // Calls to this inherited function use the displaced virtual base's own vptr.
+              e.slot = construction && shape.retain_displaced_primary_entries
+                  ? primary_slots[i] : sema::VirtualSlot{EntityId::none, e.slot.kind};
+            } else {
+              e.adjustment = std::int64_t(at(symbolic->overriders[i])) - std::int64_t(pos);
+            }
+          } else if (const auto vcall = symbolic->vcalls[i]) {
             if (!symbolic->primary_vcall_overriders.empty()) {
               e.vcall = std::uint32_t(word * (3 + *vcall));
             } else {

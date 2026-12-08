@@ -1,17 +1,17 @@
 struct Root {
-  virtual int first();
-  virtual int second();
+  virtual int first() { return 1; }
+  virtual int second() { return 2; }
 };
 
 struct Left : virtual Root {
   int left = 23;
-  int first() override;
+  int first() override { return left; }
 };
 
 struct Right : virtual Root {
   int right;
   Right();
-  int second() override;
+  int second() override { return right; }
 };
 
 struct Diamond : Left, Right {};
