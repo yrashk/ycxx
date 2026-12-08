@@ -2712,7 +2712,7 @@ public:
 
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every
   // parameter must have an argument.
-  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema&, std::span<const ast::TemplateParamSema> params,
+  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema& tmpl, std::span<const ast::TemplateParamSema> params,
                                                     std::vector<std::optional<TemplateArg>> out,
                                                     std::optional<TemplateArgumentFailure>* failure = nullptr) {
     if (params.empty()) return std::vector<TemplateArg>{};
@@ -2746,16 +2746,22 @@ public:
         if (!s) return std::nullopt;
         d = *s;
       } else if (ins().values.is<ast::VDepParam>(d.value)) {
-        // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
         auto p = ins().values.get<ast::VDepParam>(d.value);
-        auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
-        auto pt = substitute(params[i].type, bindings(depth, out));
-        auto v = !a                                                 ? std::nullopt
-                 : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
-                 : pt                                               ? converted_value(*a, *pt)
-                                                                    : std::nullopt;
-        if (!v) return std::nullopt;
-        d = *v;
+        if (p.depth == dependent_depth && lambda_value_default) {
+          auto value = lambda_value_default(tmpl.entity, params[i], bindings(depth, out));
+          if (!value) return std::nullopt;
+          d = *value;
+        } else {
+          // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
+          auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
+          auto pt = substitute(params[i].type, bindings(depth, out));
+          auto v = !a                                                 ? std::nullopt
+                   : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
+                   : pt                                               ? converted_value(*a, *pt)
+                                                                      : std::nullopt;
+          if (!v) return std::nullopt;
+          d = *v;
+        }
       } else if (params[i].placeholder == ast::Placeholder::none && types().is_dependent(params[i].type)) {
         // A concrete default of a parameter whose type depends on earlier ones (`T N = 0`,
         // `enable_if_t<C<T>, int> = 0`): converted to the substituted type, whose failure is
@@ -3444,6 +3450,7 @@ public:
   // A function template specialization's type `type` with its trailing return type read again
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
+  std::function<std::optional<TemplateArg>(EntityId, const ast::TemplateParamSema&, const Bindings&)> lambda_value_default;
   std::function<void(EntityId, QualType)> demand_variable;
   // Whether a substituted normal form is satisfied (`Questions::satisfied`), for
   // `substitute_for_satisfaction`.

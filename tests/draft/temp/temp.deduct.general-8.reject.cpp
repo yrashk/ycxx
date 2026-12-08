@@ -11,7 +11,7 @@ void check_f() { f(0); }               // error: invalid expression not part of 
 
 template <class T, std::size_t = sizeof([]() { T::invalid; })> //! error
   void g(T);
-void g(...);
+Fallback g(...);
 void check_g() { g(0); }               // error: invalid expression not part of the immediate context
 
 template <class T>
@@ -28,3 +28,5 @@ template <class T>
   auto j(T t) -> decltype([](auto x) -> decltype(x.invalid) { } (t));
 Fallback j(...);
 static_assert(__is_same(decltype(j(0)), Fallback));               // OK, calls j(...)
+struct ValidLambdaBody { static constexpr int invalid = 0; };
+static_assert(__is_same(decltype(g(ValidLambdaBody{})), void));

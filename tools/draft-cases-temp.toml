@@ -430,6 +430,7 @@ prepend = "struct Fallback {};\n"
 replace = [
   {from = 'f(0);', to = 'void check_f() { f(0); }'},
   {from = 'g(0);', to = 'void check_g() { g(0); }'},
+  {from = 'void g(...);', to = 'Fallback g(...);'},
   {from = 'void h(...);', to = 'Fallback h(...);'},
   {from = 'void i(...);', to = 'Fallback i(...);'},
   {from = 'void j(...);', to = 'Fallback j(...);'},
@@ -437,6 +438,10 @@ replace = [
   {from = 'i(0);', to = 'static_assert(__is_same(decltype(i(0)), Fallback));'},
   {from = 'j(0);', to = 'static_assert(__is_same(decltype(j(0)), Fallback));'},
 ]
+append = '''
+struct ValidLambdaBody { static constexpr int invalid = 0; };
+static_assert(__is_same(decltype(g(ValidLambdaBody{})), void));
+'''
 errors = [4, 8]
 xfail = "#2349: Lambda body errors during deduction and lambdas in non-type template parameter defaults."
 

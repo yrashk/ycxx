@@ -271,6 +271,8 @@ public:
                                                          QualType type) {
     return type;
   }
+  virtual std::optional<TemplateArg> replay_lambda_value_default(Sema&, EntityId, const ast::TemplateParamSema&,
+                                                                const Bindings&) { return std::nullopt; }
   // Whether function (or function template) `f` has a noexcept condition kept for its
   // specializations' replays.
   virtual bool deferred_exception(EntityId) { return false; }
