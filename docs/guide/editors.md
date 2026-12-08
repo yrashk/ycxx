@@ -39,6 +39,9 @@ A checked call requires a declared effect contract on the function it calls. The
 permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
 call and points to the contracts that establish the obligation. When the call goes through a
 scoped handler, it also points to the argument that selected the handler's implementation.
+In checked code, construct the local handler with a directly named function and call
+`handler.perform(...)` on that variable. The checker needs the named function's effect contract.
+If a handler is used through an alias, the diagnostic shows both the use and the original binding.
 
 For a checked link, compile each explicit object with `-fcheck-policies` as well.
 If verification fails, the diagnostic names the object with missing or invalid evidence,
