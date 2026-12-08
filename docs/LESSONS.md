@@ -2326,6 +2326,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   binding argument for an invalid construction and retain the original successful binding
   when a later use aliases the handler. If verification rejects the wrapper itself, show its
   definition when the compiler has one. Learned on #3464.
+- **A generic lambda body can already own the return deduction failure.** Keep the call site
+  that required the body and attach it to the original error. An unevaluated call to a lambda
+  with a written return type may use the signature without needing the body. Learned on #3450.
 
 ## Evidence and tests
 

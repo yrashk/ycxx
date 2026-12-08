@@ -12514,7 +12514,8 @@ sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema:
   const sema::EntityRec sr = w_->entities.rec(spec);
   if (auto it = instance_index_.find(key); it != instance_index_.end()) {
     const Instance& in = instances_[it->second];
-    if (in.failed || !in.body.value.deduced) return {std::nullopt, true};
+    if (in.failed || !in.body.value.deduced)
+      return {.type = std::nullopt, .diagnosed = true, .diagnosed_instance = !sema::no_errors(in.body.diags)};
     return {in.body.value.deduced_type};
   }
   // Called in its own body: known if its return type is declared, not deduced.
@@ -12646,7 +12647,10 @@ sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema:
   instances_.push_back(std::move(in));
   instance_order_.push_back(&instances_.back());
   const Instance& r = instances_.back();
-  if (r.failed) return {std::nullopt, !sema::no_errors(r.body.diags)};
+  if (r.failed) {
+    const bool diagnosed = !sema::no_errors(r.body.diags);
+    return {.type = std::nullopt, .diagnosed = diagnosed, .diagnosed_instance = diagnosed};
+  }
   return {r.body.value.deduced_type};
 }
 

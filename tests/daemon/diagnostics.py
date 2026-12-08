@@ -1262,6 +1262,104 @@ def instantiation_paths(env):
     assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
     failed_return_instantiation_paths(env)
+    generic_lambda_return_instantiation_path(env)
+
+
+def generic_lambda_return_instantiation_path(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'generic-lambda.cpp'
+    source = ('struct Device {};\n'
+              'template<class T> auto wrap(T value) {\n'
+              '  auto read = [](auto x) { return x.read(); };\n'
+              '  return read(value);\n'
+              '}\n'
+              'int run() { return wrap(Device{}); }\n')
+    unit.write_text(source)
+    args = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args],
+    }]))
+    cause = b"generic-lambda.cpp:3:37: error: no member named 'read' in 'Device'"
+    sites = (b'generic-lambda.cpp:4:10: note:', b'generic-lambda.cpp:6:20: note:')
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert (status, stdout, report) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, report
+    assert report.count(b': error:') == 1 and report.startswith(cause), report
+    assert report.count(b'required here') == 2 and 0 < report.index(sites[0]) < report.index(sites[1]), report
+    assert b'return read(value);' in report and b'return wrap(Device{});' in report and b'[temp.inst]' in report, report
+
+    for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+        status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
+        entries = [json.loads(line) for line in trace.splitlines()]
+        [origin] = [entry for entry in entries if entry.get('error_here')]
+        [final] = [entry for entry in entries if 'exit_status' in entry]
+        assert status == 1 and not stdout and origin['outcome'] == outcome, (origin, final)
+        assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)
+
+    status, styled = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled and styled.count(b'\x1b[1;36mnote\x1b[0m:') == 2, styled
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 290),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause.decode() in row and '\x1b[1;31m' in row for row in pane)
+                and all(any(site.decode() in row and '\x1b[1;36m' in row for row in pane) for site in sites))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    repaired = source.replace('struct Device {};', 'struct Device { int read() { return 0; } };')
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        for version, shift in ((1, 0), (2, 1)):
+            if shift:
+                editor.change(unit, '\n' + source, version)
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri()
+                                    and item['params'].get('version') == version, 'single generic lambda failure')
+            assert published is not None
+            [diagnostic] = published['params']['diagnostics']
+            assert "no member named 'read' in 'Device'" in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == ownership_source_range(2 + shift, 36, 'read'), diagnostic
+            inner, outer = diagnostic['relatedInformation']
+            for note, line, column, call in ((inner, 3, 9, 'read(value)'), (outer, 5, 19, 'wrap(Device{})')):
+                assert 'required here' in note['message'], note
+                assert note['location'] == {'uri': unit.as_uri(),
+                                           'range': ownership_source_range(line + shift, column, call)}, note
+        editor.change(unit, repaired, 3)
+        assert editor.diagnostics(unit, 3, 'add Device::read') == []
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(repaired)
+    assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    unit.write_text('template<class T> auto late(T);\nint run() { return late(0); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and b"'late' is used before its return type is deduced" in report, report
+
+    unit.write_text('struct Device {};\n'
+                    'auto read = [](auto x) -> int { return x.missing(); };\n'
+                    'using Result = decltype(read(Device{}));\n'
+                    'int run() { return read(Device{}); }\n')
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert (status, stdout, report) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, report
+    assert report.count(b': error:') == 1 and report.count(b'required here') == 1, report
+    assert b"no member named 'missing' in 'Device'" in report and b'generic-lambda.cpp:4:20: note:' in report, report
+    assert b'generic-lambda.cpp:3:' not in report, report
 
 
 def failed_return_instantiation_paths(env):
