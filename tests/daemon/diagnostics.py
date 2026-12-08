@@ -4005,8 +4005,8 @@ def policy_verified_effect_definition(env):
     inline = 'inline ' + body
     header.write_text(prefix)
     for name, contents, reason, advice in (
-        ('missing', caller, 'no definition was provided in the checked source inputs',
-         'include the source file that defines this function in the checked invocation'),
+        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),
         ('inline', caller + inline, 'its externally linked definition is inline',
          'keep the effect contract on the declaration and provide one non-inline definition in a checked source file'),
     ):

@@ -2672,9 +2672,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         const auto spelling = world.ins.names.spelling(world.entities.rec(operation.first).name);
         problems.push_back({
             .origin = origin,
-            .message = std::format("cannot verify the effect contract for '{}' because no definition was provided in the checked source inputs", spelling),
+            .message = std::format("cannot verify the effect contract for '{}' because the checked inputs have no supported definition", spelling),
             .code = "policy.effect_definition",
-            .help = "include the source file that defines this function in the checked invocation",
+            .help = "if its definition is in another source file, include that file in the checked invocation",
             .documentation_url = verified_effect_definition_guide,
         });
       }
