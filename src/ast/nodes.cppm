@@ -623,12 +623,14 @@ struct OpenMpFlatten {
 struct OpenMpFuseLoop {
   Child control;
   Child body;
+  bool predeclared;
 };
 
 struct OpenMpFuse {
   ChildList before;
   ChildList loops;
   ChildList after;
+  bool update_external_index;
 };
 
 struct OpenMpSimd {
@@ -688,6 +690,8 @@ struct OpenMpParallelConditionBody {
   Child body;
   Child condition;
   EntityId runtime;
+  Child message;
+  bool warning = false;
 };
 
 struct OpenMpTeams {

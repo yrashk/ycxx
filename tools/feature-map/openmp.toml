@@ -28,8 +28,8 @@ id = "parallel"
 name = "Parallel regions and teams"
 group = "execution"
 status = "partial"
-note = "Native host workers, conditional parallel regions, nested limits, and host teams leagues."
-issues = [2739, 2741, 2943, 2948]
+note = "Host leagues and parallel regions, including conditional teams and strict thread diagnostics."
+issues = [2739, 2741, 2943, 2948, 2972, 2974, 3402]
 coverage_tests = [
     "own/openmp/ordinary-calls.run.cpp",
     "own/openmp/parallel-nesting.run.cpp",
@@ -40,6 +40,11 @@ coverage_tests = [
     "own/openmp/host-teams-clang.run.cpp",
     "own/openmp/parallel-if.run.cpp",
     "own/openmp/parallel-if-clang.run.cpp",
+    "own/openmp/parallel-strict.run.cpp",
+    "own/openmp/parallel-strict-clang.run.cpp",
+    "own/openmp/parallel-message.run.cpp",
+    "own/openmp/parallel-message-clang.run.cpp",
+    "own/openmp/parallel-strict-active-cap-clang.run.cpp",
 ]
 
 [[feature]]
@@ -112,8 +117,8 @@ id = "simd"
 name = "SIMD and declare simd"
 group = "execution"
 status = "partial"
-note = "One-lane SIMD loops with supported scheduling, scalar private and lastprivate, and addition reductions."
-issues = [2723, 2931, 2933, 2936, 3131, 3136]
+note = "One-lane SIMD with supported scheduling, data clauses, addition reductions, and alignment clauses."
+issues = [2723, 2931, 2933, 2936, 2970, 3131, 3136]
 coverage_tests = [
     "own/openmp/simd.run.cpp",
     "own/openmp/simd-concurrent-safelen-clang.run.cpp",
@@ -126,6 +131,7 @@ coverage_tests = [
     "own/openmp/simd-data-private-index-clang.run.cpp",
     "own/openmp/simd-data-private-index-gcc.run.cpp",
     "own/openmp/simd-data-private-index-spec.run.cpp",
+    "own/openmp/simd-aligned.run.cpp",
 ]
 
 [[feature]]
@@ -134,7 +140,7 @@ name = "Loop transforms"
 group = "execution"
 status = "partial"
 note = "Unroll and rectangular tiling, plus supported host stripe, fuse, and flatten transformations."
-issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964]
+issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964, 2969]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
@@ -152,6 +158,9 @@ coverage_tests = [
     "own/openmp/host-fuse-clang.run.cpp",
     "own/openmp/host-flatten.run.cpp",
     "own/openmp/host-flatten-gcc.run.cpp",
+    "own/openmp/fuse-index.run.cpp",
+    "own/openmp/fuse-index-gcc.run.cpp",
+    "own/openmp/fuse-index-clang.run.cpp",
 ]
 
 [[feature]]
@@ -214,9 +223,10 @@ coverage_tests = [
 id = "allocators"
 name = "Allocators and memory placement"
 group = "data"
-status = "missing"
-note = "Track allocator routines and allocation clauses for private data."
-issues = [2723, 3080]
+status = "partial"
+note = "Default host allocation and deallocation, including aligned and zeroed requests."
+issues = [2723, 2971, 3080]
+coverage_tests = ["own/openmp/host-alloc.run.cpp", "own/openmp/host-alloc-overflow.run.cpp"]
 
 [[feature]]
 id = "barriers"

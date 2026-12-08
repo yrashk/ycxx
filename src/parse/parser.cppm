@@ -9349,6 +9349,9 @@ public:
     bool taskloop_nogroup = false;
     std::optional<bool> task_condition;
     std::optional<Ex> parallel_condition;
+    bool strict_threads = false;
+    std::optional<Ex> parallel_message;
+    std::optional<bool> parallel_warning;
     std::optional<Ex> taskloop_immediate;
     std::optional<Ex> task_final;
     std::optional<ast::OpenMpTaskReductionItem> taskloop_reduction;
@@ -9426,6 +9429,7 @@ public:
   Ex openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor = 1);
   Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                            OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
+  bool openmp_aligned_items(u32 begin, std::span<const pp::OpenMpToken> operands, std::set<NameId>& aligned);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);

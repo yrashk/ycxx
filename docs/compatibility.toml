@@ -4553,3 +4553,45 @@ clang = "An initializer compiled in this mode gives the nestable lock thread own
 clang_observed = "Clang 23.1.7 returns nesting count two when the child task on the owner's thread tests the lock. The result also holds after hinted initialization."
 limits = "Supported hosted lock API. Hint values do not affect the locking algorithm."
 evidence = ["tests/own/openmp/nest-lock.run.cpp", "tests/own/openmp/nest-lock-clang.run.cpp", "tests/own/openmp/nest-lock-hint-clang.run.cpp"]
+
+[[case]]
+id = "openmp-fuse-predeclared-indices-and-apply"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 Chapter 17, https://www.openmp.org/spec-html/6.1/openmpch17.html, #2969"
+prior = "The first hosted fuse slice required declared indices and accepted looprange alone."
+spec = "Restore each predeclared index to its value without transformation, in source loop order. Accept a bare unroll on the fused output through apply."
+gcc = "Keep the ordinary source loops and their post-loop index values."
+gcc_observed = "GCC 16.2 ignores the tested pragma and evaluates the untransformed loops."
+clang = "Initialize the source indices and assign them as the fused iterations execute. Ignore apply and all trailing clauses."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 leaves the final value written by an executed logical iteration. Its warning for apply says that the remaining tokens are ignored."
+limits = "Invariant signed-int controls. The recognized apply form is apply(fused: unroll)."
+evidence = ["tests/own/openmp/fuse-index.run.cpp", "tests/own/openmp/fuse-index-gcc.run.cpp", "tests/own/openmp/fuse-index-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-parallel-prescriptiveness"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §18.1.2, https://www.openmp.org/spec-html/6.1/openmpsu114.html, #2972"
+prior = "Hosted num_threads accepted a positive literal without a prescriptiveness modifier."
+spec = "A strict request that cannot be met produces the default fatal error action unless the parallel condition is false. A relaxed request uses the available team size."
+gcc = "Diagnose both explicitly written prescriptiveness modifiers."
+gcc_observed = "GCC 16.2 rejects both strict and relaxed."
+clang = "Accept strict, diagnose relaxed, and report strict shortfalls for an active team. A cap or active-level limit that serializes the region suppresses that diagnostic. Diagnose an explicit false parallel condition when the strict request exceeds one."
+clang_observed = "Clang 23.1.7 with -fopenmp-version=61 rejects relaxed, accepts single-worker serialization, and aborts active teams that fall short of a strict request. The false-if probe aborts with a strict request greater than one. See #3402."
+limits = "Literal one-dimensional standalone parallel requests. Message and severity clauses are tracked separately."
+evidence = ["tests/own/openmp/parallel-strict.run.cpp", "tests/own/openmp/parallel-strict-clang.run.cpp", "tests/own/openmp/parallel-strict-gcc.reject.cpp", "tests/own/openmp/parallel-strict-relaxed-clang.reject.cpp", "tests/own/openmp/parallel-strict-active-cap-clang.run.cpp"]
+
+[[case]]
+id = "openmp-host-parallel-error-action"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "OpenMP 6.1 §§16.3–16.4 and 18.1.2, https://www.openmp.org/spec-html/6.1/openmpse91.html, #2974"
+prior = "The hosted parallel parser did not accept message or severity."
+spec = "Emit a diagnostic on a failed strict thread request, include the requested message, and select warning or fatal action."
+gcc = "Reject the message and severity clauses on parallel."
+gcc_observed = "GCC 16.2 rejects both clauses."
+clang = "Use the supplied message and severity for an active shortfall or the strict false-condition diagnostic. Suppress the supplied diagnostic when worker limits serialize an enabled request."
+clang_observed = "Clang 23.1.7 reports the supplied warning on strict false-condition requests and active shortfalls. The runtime can still report the thread limit when it serializes an enabled request. See #3402."
+limits = "Standalone parallel regions with an ordinary narrow string literal message."
+evidence = ["tests/own/openmp/parallel-message.run.cpp", "tests/own/openmp/parallel-message-clang.run.cpp", "tests/own/openmp/parallel-message-gcc.reject.cpp"]
