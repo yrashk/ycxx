@@ -100,9 +100,9 @@ struct GenericBinding {
   EntityId function = EntityId::none;
 };
 
-// A generic lambda's operator specialization's type, the return type deduced; or none, and
-// whether its instantiation diagnosed why.
-struct GenericResult {
+// A function type with the return type deduced, or an unavailable type and whether an
+// instantiation already diagnosed its absence.
+struct FunctionTypeDeduction {
   std::optional<QualType> type;
   bool diagnosed = false;
 };
@@ -408,12 +408,12 @@ public:
   // type its definition deduced: a definition before the current point, or a function template
   // specialization's instantiated here ([dcl.spec.auto.general]/11, [temp.inst]/8). None if
   // there is none, or it is in error.
-  virtual std::optional<QualType> deduced_type(EntityId /*f*/) { return std::nullopt; }
+  virtual FunctionTypeDeduction deduced_type(EntityId /*f*/) { return {}; }
   // The type of `spec`, a specialization of a generic lambda's function call operator, with the
   // return type its instantiation deduced; the specialization is instantiated here
   // ([temp.inst]/8). `known` is its definition when it is in the part being analysed, which is
   // not committed yet, with the enclosing function's arguments there. None after an error.
-  virtual GenericResult generic_instance(EntityId /*spec*/, const GenericClosure* /*known*/, const GenericBinding&) { return {}; }
+  virtual FunctionTypeDeduction generic_instance(EntityId /*spec*/, const GenericClosure* /*known*/, const GenericBinding&) { return {}; }
   // A generic lambda's definition, as its body ends: the part it is in may instantiate it from
   // elsewhere (an instantiation of another lambda's operator) before the part is committed.
   virtual void generic_defined(const GenericClosure&) {}
@@ -435,6 +435,8 @@ struct Ex {
   u32 begin = 0;
   u32 end = 0;
   ExprInfo info{};
+  // A named function whose return deduction failed before its possible call was parsed.
+  std::optional<u32> failed_callee = std::nullopt;
   bool ok() const { return id != NodeId::none; }
   u32 width() const { return end - begin; }
   QualType type() const { return info.type; }
@@ -689,6 +691,7 @@ public:
   // ------------------------------------------------------------ diagnostics
 
   engine::DiagArg arg(NameId n) { return {std::to_underlying(n), ins().names.fp(n)}; }
+  engine::DiagArg arg(EntityId e) { return {std::to_underlying(e), ins().entities.fp(e)}; }
   engine::DiagArg arg(QualType t) { return {std::to_underlying(t), types().fp(t)}; }
   engine::DiagArg arg(lex::Tk k) { return engine::diag_arg(std::to_underlying(k)); }
   engine::DiagArg arg(u64 v) { return engine::diag_arg(v); }
@@ -4750,16 +4753,25 @@ public:
   // `f`'s function type `t` with its return type deduced, for naming it: by its own body's return
   // statements so far, or by its definition before this point ([dcl.spec.auto.general]/11);
   // none after a diagnosed error.
-  std::optional<QualType> deduced_function(EntityId f, QualType t, u32 at_) {
+  std::optional<QualType> deduced_function(EntityId f, QualType t, u32 at_,
+                                          std::optional<u32> call_end = std::nullopt) {
     if (!types().is_function(t) || !types().has_placeholder(types().rec(t).inner)) return t;
     if (f == current_function && return_deduced_) return with_return(t, return_type_);
     if (auto c = closure_calls_.find(std::to_underlying(f)); c != closure_calls_.end()) return c->second;
-    if (f != current_function)
-      if (auto d = q_->deduced_type(f)) return *d;
+    const auto deduction = f != current_function ? q_->deduced_type(f) : FunctionTypeDeduction{};
+    if (deduction.type) return *deduction.type;
     // In a template's definition, naming a member of the current instantiation (or anything else
     // undeduced) is type-dependent: each instantiation deduces it ([temp.dep.expr]/3).
     if (templated() && !instantiating()) return with_return(t, builtin(Builtin::dependent));
-    diag(at_, Diag::auto_undeduced, w_->entities.rec(f).name);
+    const auto name = w_->entities.rec(f).name;
+    if (deduction.diagnosed) {
+      const auto location = diagnostic_location(at_);
+      std::optional<engine::DiagnosticRange> call;
+      if (call_end && *call_end > at_) call = engine::DiagnosticRange{location, *call_end - at_};
+      emit_diagnostic({location, diag_id(Diag::auto_undeduced_dependency), {arg(name), arg(f)}, call});
+    } else {
+      diag(at_, Diag::auto_undeduced, name);
+    }
     return std::nullopt;
   }
   QualType with_noexcept(QualType fn) {
@@ -5575,8 +5587,13 @@ public:
       if (m.is_function && !check_access(c, m.entity, name, name_at, naming)) return fail;
       if (!m.is_function) return static_member(c, m.entity, m.type, begin, end);
       if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));  // [dcl.fct.def.delete]
+      const auto before = diag_count();
       auto mt = deduced_function(m.entity, m.type, begin);
-      if (!mt) return fail;
+      if (!mt) {
+        if (diag_count() > before && diags_->back().id == diag_id(Diag::auto_undeduced_dependency))
+          fail.failed_callee = begin;
+        return fail;
+      }
       ExprInfo info{*mt, ValueCategory::lvalue, 0};
       return node(ast::DeclRef{info, m.entity}, begin, end, info);
     }
@@ -6981,7 +6998,7 @@ public:
   }
 
   Ex paren(Ex e, u32 begin, u32 end) {
-    if (!e.ok()) return {NodeId::none, begin, end};
+    if (!e.ok()) return {NodeId::none, begin, end, {}, e.failed_callee};
     // A parenthesized member function name is that name ([expr.prim.paren]): only a call may follow.
     if (is_bound_member(e)) {
       parenthesized_overloads_.insert(std::to_underlying(e.id));
@@ -7187,7 +7204,7 @@ public:
       return shape;
     for (const ast::DeclSema& d : *set->decls) {
       if (!constraints_satisfied(d)) continue;
-      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity) : std::optional(d.type);
+      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity).type : std::optional(d.type);
       if (ft) shape.overloads.push_back(set->address ? types().pointer(*ft) : *ft);
     }
     return shape;
@@ -8565,7 +8582,7 @@ public:
     if (braced != args.end() && types().is(callee.type(), Builtin::overload_set)) {
       const std::vector<ast::DeclSema>& set = overloads_.at(std::to_underlying(callee.id));
       if (set.size() == 1 && !(set[0].flags & decl_flag::template_)) {
-        auto st = deduced_function(set[0].entity, set[0].type, callee.begin);
+        auto st = deduced_function(set[0].entity, set[0].type, callee.begin, end);
         if (!st) return {NodeId::none, begin, end};
         defaults = found_defaults(set[0]);
         if (set[0].flags & decl_flag::consteval_) consteval_.insert(std::to_underlying(set[0].entity));
@@ -8678,7 +8695,7 @@ public:
            types().has_placeholder(types().rec(selected_type).inner)))
         demands.push_back({selected, ast::Loc{item_, loc_base_ + callee.begin}, std::nullopt,
                            engine::DiagnosticRange{diagnostic_location(callee.begin), end - callee.begin}});
-      auto kt = deduced_function(selected, selected_type, callee.begin);
+      auto kt = deduced_function(selected, selected_type, callee.begin, end);
       if (!kt) return {NodeId::none, begin, end};
       ExprInfo ci{*kt, ValueCategory::lvalue, 0};
       callee = node(ast::DeclRef{ci, selected}, callee.begin, callee.end, ci);
@@ -8691,7 +8708,7 @@ public:
     } else if (d && unqualified && types().has_placeholder(types().rec(callee.type()).inner)) {
       // A sole ordinary function's return type can be deduced now that ADL has supplied no
       // other candidate. Keep the lookup's defaults when rewriting the reference.
-      auto dt = deduced_function(d->entity, callee.type(), callee.begin);
+      auto dt = deduced_function(d->entity, callee.type(), callee.begin, end);
       if (!dt) return {NodeId::none, begin, end};
       defaults = defaults_of(callee, d->entity, args.size());
       ExprInfo ci{*dt, ValueCategory::lvalue, 0};

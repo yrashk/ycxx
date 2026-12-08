@@ -3040,6 +3040,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run checks about what work did (sums, allocations, executions) on a build that re-runs
     something, and assert the total is non-zero.
   - Learned on #274.
+- **A persisted optimization selector must survive a new engine.** The current L2 unit key can
+  contain direct-symbol operands numbered by its process. Use reference-free units for exact
+  tuning profiles. Exercise the same rule on cold and resident compiles and replace the file
+  at the same path to check that request identity follows its contents.
+  A rule shared by multiple backends needs a target-aware decision key and a separate status
+  for rule eligibility. Test an inactive rule next to an applied rule in the same profile.
+  - Learned on #3060.
+
 - **The compiler result can precede the engine summary in JSON.** A cold compile and a daemon
   request delivered the same missing-semicolon report in different positions in the trace stream.
   - Do: identify the compiler result by its `exit_status` field, and check the diagnostic
@@ -3369,6 +3377,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Keep planner evidence when inspecting a previously resolved rule.** `ycxx show` had
+  the unknown-field error string while build and preview had the written field range and
+  spelling help. Preserve that evidence through inspection and use the same planner message
+  to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
@@ -3453,6 +3466,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
     also probes committed loop controls. Read an adopted literal through the interner and
     adopt an interned child before recursively probing it.
+- **A written cast can start before its typed conversion.** A conversion to `void` created
+  at its operand must retain that operand's relative offset when the parser attaches the
+  earlier cast spelling. A later diagnostic can then point to the allocation inside the cast.
+  - Learned on #3011.
+
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it
@@ -3762,6 +3780,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     spans when assembling the instantiation notes. Test edits in both the header and caller.
   - Learned on #2230.
 
+- **Retain the failed deduction in the caller and report the inner cause.** A nested
+  template definition may fail before it can deduce its return type. Keep that failure in
+  semantic analysis, then use its selected call to attach instantiation notes to the
+  original error. Preserve genuine uses before a return type is available (#3436).
+
 - **A qualified template friend needs an existing namespace declaration.** Match the template
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.
@@ -3866,6 +3889,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
 
+- **An omitted argument can call an effectful function before the named callee runs.** Verify
+  that the diagnostic connects the authored call to the omitted argument and shows the
+  applicable contracts. A repair using an explicit argument exercises the same named callee.
+  - Learned on #3284.
+
 - **An unfinished linear obligation can have two different source locations.** Carry the
   operation or scope exit as the primary span. Keep the owner's initialization as related
   evidence. For a call nested inside a non-throwing expression, retain the inner operation
@@ -3926,6 +3954,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   width with the evaluated value. Check the second expression of an annotation list to verify
   that the registry highlights the offending declaration annotation.
   - Learned on #3294.
+
+- **An invalid hosted diagnostics setting must reach the configuration assertion.** Check the
+  exact enabled value before including hosted headers. A freestanding build can then explain
+  the invalid setting and offer the usable compiler flags.
+  - Learned on #3163.
 
 - **A missing command argument and a missing manifest reference have different locations.**
   The target lookup once attached both reports to the manifest's first line or a single point.
