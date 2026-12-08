@@ -5428,7 +5428,7 @@ name = "sema.namespace_conflict.object"
 anchors = ["src/parse/item_analysis_members.cpp:2459:28 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-object',''',
@@ -5438,8 +5438,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
     '''Case('conflicting-qualified',''',
@@ -5454,7 +5454,7 @@ name = "sema.namespace_conflict.return"
 anchors = ["src/parse/item_analysis_members.cpp:2445:30 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-return',''',
@@ -5464,8 +5464,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
 ]
@@ -5476,7 +5476,7 @@ name = "sema.namespace_conflict.alias"
 anchors = ["src/parse/item_analysis_decls.cpp:1263:19 catalog-use"]
 
 [[route.verification]]
-commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
 regression = "tests/daemon/diagnostics.py"
 assertions = [
     '''Case('conflicting-alias',''',
@@ -5486,8 +5486,8 @@ assertions = [
     '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
     '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
     ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
-    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
-    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in plain''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
 ]
@@ -7299,3 +7299,36 @@ surfaces = ["terminal", "json", "interactive"]
 name = "project.plan.target_kind.non_native_rule"
 anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
 inapplicable = { lsp = "The source editor does not select a project build root." }
+
+[[supplemental]]
+revision = "28e00c52a7a324ea6d6195b691db16c675272a7b"
+anchors = ["src/parse/item_analysis_members.cpp:440:26 catalog-use"]
+
+[[route]]
+name = "sema.namespace_conflict.qualified_return"
+anchors = ["28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use"]
+
+[[route.verification]]
+commit = "56267756bb76b294ae3140bb3c59bffb557874d2"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "        Case('conflicting-qualified-return', 'reading', 'namespace metrics { int reading(); }',\n             'long metrics::reading() { return 42; }', 'int metrics::reading() { return 42; }',\n             'sema.conflicting_function_return', 'over.load',\n             \"'reading' returns 'long' here and 'int' in its earlier declaration\"),",
+    "        for case in cases:",
+    "            conflicting_namespace_declarations(env)",
+    "            if case.name == 'conflicting-qualified-return':\n                underline = '^' + '~' * (width - 1)\n                assert f'  2 | {case.written}\\n    | {\" \" * column}{underline}\\n' in report, report\n                assert 'help: use the same return type on both declarations of this function\\n' in report, report",
+    "            for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):\n                status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)\n                events = [json.loads(payload) for payload in trace.splitlines()]\n                [origin] = [entry for entry in events if entry.get('error_here')]\n                [final] = [entry for entry in events if 'exit_status' in entry]\n                assert status == 1 and not stdout and origin['outcome'] == outcome, (origin, final)\n                assert origin['errors'] == final['diagnostics'] == report, (origin, final)",
+    "            status, styled = terminal(env, args)\n            assert status == 1 and all(marker in styled for marker in (b'\\x1b[1;31merror', b'\\x1b[1;31m^',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', styled) == raw, styled",
+    "assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic",
+    "'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),",
+    "            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):\n                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 340),\n                           command=['cxx', '--trace-engine=interactive', *args])\n\n                def selected(output):\n                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]\n                    rows = list(zip(plain_lines(pane), pane))\n                    plain = [text.strip() for text, _ in rows]\n                    underline = f'^{\"~\" * (width - 1)}'\n                    return ('TuFront' in plain\n                            and any(cause in text and '\\x1b[1;31m' in styled for text, styled in rows)\n                            and any(note in text and '\\x1b[1;36m' in styled for text, styled in rows)\n                            and any('help:' in text and '\\x1b[1;32m' in styled for text, styled in rows)\n                            and any(plain[i:i + 2] == [f'{line} | {previous}', f'| {\" \" * first}{underline}']\n                                    and '\\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1)))\n",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "            assert editor.diagnostics(unit, 2, f'repair {case.name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
