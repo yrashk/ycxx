@@ -4010,6 +4010,142 @@ def openmp_ignored_suffix_diagnostics(env):
         assert editor.finish() == 0
 
 
+def openmp_aligned_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    class Case(NamedTuple):
+        name: str
+        directive: str
+        highlight: str
+        code: str
+        cause: str
+        help: str
+        repaired: str
+
+    type_cause = "'scalar' has type 'int'. OpenMP 'aligned' requires a pointer or array"
+    type_help = 'name an aligned array or a pointer to aligned data'
+    value_cause = "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"
+    value_help = 'write the intended alignment in bytes as a decimal integer from 1 to 2147483647'
+    first_note = "the first alignment for 'data' is here"
+    reference = 'https://www.openmp.org/spec-html/6.1/openmpse80.html#aligned-clause'
+    cases = (
+        Case('aligned-scalar', '#pragma omp simd aligned(scalar:64)', 'scalar', 'item_type',
+             type_cause, type_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-repeat', '#pragma omp parallel for simd aligned(data:64) aligned(data:32)', 'data', 'repeat',
+             "'data' appears more than once in OpenMP 'aligned' clauses",
+             "keep one 'aligned' item for this variable", '#pragma omp parallel for simd aligned(data:64)'),
+        Case('aligned-zero', '#pragma omp simd aligned(data:0)', '0', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-too-large', '#pragma omp simd aligned(data:2147483648)', '2147483648', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-no-value', '#pragma omp simd aligned(data:)', ':', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-expression', '#pragma omp simd aligned(data:32 * (1 + 1))', '32 * (1 + 1)', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',
+             value_cause, value_help, '#pragma omp parallel for simd aligned(data:64)'),
+        Case('aligned-pragma', '  _Pragma("omp simd aligned(scalar:64)")', '_Pragma', 'item_type',
+             type_cause, type_help, '  _Pragma("omp simd aligned(data:64)")'),
+    )
+    scope = env.scope.resolve()
+    mode = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', '-fopenmp=experimental']
+    prefix = 'void run(int* data, int scalar) noexcept {\n'
+    suffix = '  for (int i = 0; i < 5; ++i) data[i]++;\n}\n'
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}
+        for case in cases
+    ]))
+    editor = Editor(env, scope)
+    try:
+        for case in cases:
+            unit = scope / (case.name + '.cpp')
+            source = prefix + case.directive + '\n' + suffix
+            unit.write_text(source)
+            flags = [*mode, unit.name]
+            column = case.directive.rindex(case.highlight)
+            primary = '^' + '~' * (len(case.highlight) - 1)
+            previous = case.directive.index(case.highlight)
+            repeated = case.code == 'repeat'
+            status, stdout, raw = env.cxx(flags, scope, env.cold)
+            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw
+            report = raw.decode()
+            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\n'), report
+            assert f'  2 | {case.directive}\n    | {" " * column}{primary}\n' in report, report
+            assert f'help: {case.help}\n' in report and f'see: {reference}\n' in report, report
+            if repeated:
+                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\n' in report, report
+                assert f'  2 | {case.directive}\n    | {" " * previous}{primary}\n' in report, report
+
+            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == final['exit_status'] == 1 and not stdout, (origin, final)
+                assert origin['kind'] == owner and origin['outcome'] == outcome, origin
+                assert origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+            status, styled = terminal(env, flags)
+            assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m' + primary.encode() in styled, styled
+            assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+            if repeated:
+                assert b'\x1b[1;36mnote' in styled and b'\x1b[1;36m' + primary.encode() in styled, styled
+
+            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),
+                       command=['cxx', '--trace-engine=interactive', *flags])
+
+            def selected_alignment(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+
+                def has_marker(at, color):
+                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {" " * at}{primary}'
+                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))
+
+                return ('TuFront' in rows and any(case.cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(case.help in row and '\x1b[1;32m' in row for row in pane)
+                        and has_marker(column, '\x1b[1;31m')
+                        and (not repeated or (has_marker(previous, '\x1b[1;36m')
+                                              and any(first_note in row and '\x1b[1;36m' in row for row in pane))))
+
+            try:
+                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                state, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+            def verify_editor(version, line, indent):
+                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                        and item['params']['uri'] == unit.as_uri()
+                                        and item['params'].get('version') == version, case.name)
+                [finding] = published['params']['diagnostics']
+                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding
+                assert finding['codeDescription'] == {'href': reference}, finding
+                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding
+                assert case.cause in finding['message'] and case.help in finding['message'], finding
+                if repeated:
+                    [related] = finding['relatedInformation']
+                    assert related['message'] == first_note and related['location'] == {
+                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),
+                    }, finding
+
+            editor.open(unit, source)
+            verify_editor(1, 1, 0)
+            editor.change(unit, prefix + '\n  ' + case.directive + '\n' + suffix, 2)
+            verify_editor(2, 2, 2)
+            repaired = prefix + case.repaired + '\n' + suffix
+            editor.change(unit, repaired, 3)
+            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def conflicting_namespace_declarations(env):
     from trace_tui import Tui, plain_lines
 
@@ -4322,6 +4458,8 @@ def main():
             policy_verified_effect_definition(env)
         elif sys.argv[2:] == ['conflicting-namespace-declarations']:
             conflicting_namespace_declarations(env)
+        elif sys.argv[2:] == ['openmp-aligned']:
+            openmp_aligned_diagnostics(env)
         elif sys.argv[2:] == ['constraint-comparisons']:
             evaluated_constraint_operands(env)
             policy_capability_rights(env)
@@ -4359,6 +4497,7 @@ def main():
             policy_runtime_mode_reports(env)
             portable_variant_transfer_reports(env)
             primary_once_warning(env)
+            openmp_aligned_diagnostics(env)
             openmp_ignored_suffix_diagnostics(env)
             evaluated_constraint_operands(env)
             policy_capability_rights(env)
