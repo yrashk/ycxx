@@ -3918,6 +3918,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
 
+- **Two effect entries can disagree about the same per-call limit.** Name the effect and show
+  both limits in a stable order. A bare effect tag allows unlimited uses per call. Test that a
+  repeated identical limit is still accepted.
+  - Learned on #3300.
+
 - **An omitted argument can call an effectful function before the named callee runs.** Verify
   that the diagnostic connects the authored call to the omitted argument and shows the
   applicable contracts. A repair using an explicit argument exercises the same named callee.
@@ -3968,11 +3973,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   should evaluate cleanly, and an empty static effect set remains available.
   - Learned on #2546.
 
+- **A rejected ownership annotation can share its attribute list with valid annotations.**
+  Keep the written width of each expression and underline the rejected value. Verify that
+  moving a misplaced annotation to the type actually registers the intended ownership mode
+  or transfer. Learned on #3294.
+
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **An evaluated ownership annotation still needs its written expression.** Store its token
+  width with the evaluated value. Check the second expression of an annotation list to verify
+  that the registry highlights the offending declaration annotation.
+  - Learned on #3294.
 
 - **An invalid hosted diagnostics setting must reach the configuration assertion.** Check the
   exact enabled value before including hosted headers. A freestanding build can then explain
