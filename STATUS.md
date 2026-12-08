@@ -3288,6 +3288,9 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([class.mem.general], #190). The parser diagnoses unbalanced arguments in these prefixes
   ([dcl.attr.grammar]) and attributes before access labels ([class.access.spec]). Other attribute
   placements still have the balance gap tracked in #190. Attribute effects remain tracked in #305.
+- The parser diagnoses a qualified attribute in a list with a `using` prefix and consecutive
+  opening brackets at a subscript containing a lambda. Balanced brackets in attribute arguments
+  and parenthesized lambda subscripts are valid ([dcl.attr.grammar], #3589).
 - Tests: `tests/own/decls` (11, three from the review). Five more draft examples pass.
 - Not yet: `sizeof`, `alignof`, `decltype`, `static_cast` and other casts, operator functions,
   unions (the next steps of #133); asm labels on class members and the other gaps of #190.
