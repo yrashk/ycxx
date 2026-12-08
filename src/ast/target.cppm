@@ -410,10 +410,18 @@ struct RecordLayout {
   Placed placed;                            // what it says of the class as a component
   bool overflow = false;
 };
+
+struct VirtualBasePlacement {
+  std::uint32_t base;
+  std::uint64_t offset;
+  bool operator==(const VirtualBasePlacement&) const = default;
+};
+
 constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<const Placed> fields, bool union_, bool pod,
                                      std::uint32_t self, const Target* polymorphic_root = nullptr, u8 explicit_alignment = 0,
                                      std::uint64_t max_bytes = (std::uint64_t{1} << 63) - 1,
-                                     std::span<const Placed> virtual_bases = {}) {
+                                     std::span<const Placed> virtual_bases = {},
+                                     std::span<const std::optional<VirtualBasePlacement>> embedded_virtuals = {}) {
   RecordLayout out;
   auto fail = [&]() -> RecordLayout {
     out.overflow = true;
@@ -559,9 +567,14 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
   // Itanium §2.4: the virtual bases follow, in inheritance graph order, by the rules for bases.
   // Their empty subobjects belong to the class as a complete object only (#2542).
   const std::size_t nonvirtual_empties = empties.size();
-  for (const Placed& b : virtual_bases) {
+  for (std::size_t i = 0; i < virtual_bases.size(); ++i) {
     std::uint64_t at = 0;
-    if (!place(b, true, at)) return fail();
+    if (!embedded_virtuals.empty() && embedded_virtuals[i]) {
+      const auto [base, offset] = *embedded_virtuals[i];
+      if (!checked_add_u64(out.base_offsets[base], offset, at) || at > max_bytes) return fail();
+    } else if (!place(virtual_bases[i], true, at)) {
+      return fail();
+    }
     out.virtual_base_offsets.push_back(at);
   }
   std::vector<EmptyPlacement> virtual_empties(std::make_move_iterator(empties.begin() + std::ptrdiff_t(nonvirtual_empties)),
@@ -597,13 +610,28 @@ constexpr RecordLayout record_layout(std::span<const Placed> bases, std::span<co
 constexpr RecordLayout virtual_base_record_layout(std::span<const Placed> bases, std::span<const std::uint32_t> nonvirtual,
                                                   std::span<const Placed> virtuals, std::span<const std::int32_t> direct_virtual,
                                                   std::span<const Placed> fields, std::uint32_t self, const Target* vptr,
-                                                  u8 explicit_alignment, std::uint64_t max_bytes) {
+                                                  u8 explicit_alignment, std::uint64_t max_bytes,
+                                                  std::optional<std::uint32_t> virtual_primary = std::nullopt,
+                                                  std::span<const std::optional<VirtualBasePlacement>> embedded_virtuals = {}) {
   std::vector<Placed> ordered;
+  if (virtual_primary) ordered.push_back(virtuals[*virtual_primary]);
   for (std::uint32_t i : nonvirtual) ordered.push_back(bases[i]);
-  RecordLayout r = record_layout(ordered, fields, false, false, self, vptr, explicit_alignment, max_bytes, virtuals);
+  std::vector<std::optional<VirtualBasePlacement>> placements;
+  const std::size_t first_nonvirtual = virtual_primary.has_value();
+  if (virtual_primary || !embedded_virtuals.empty()) {
+    placements.resize(virtuals.size());
+    for (std::size_t i = 0; i < embedded_virtuals.size(); ++i) {
+      if (!embedded_virtuals[i]) continue;
+      const auto [base, offset] = *embedded_virtuals[i];
+      const auto position = std::ranges::find(nonvirtual, base) - nonvirtual.begin();
+      placements[i] = VirtualBasePlacement{std::uint32_t(first_nonvirtual + std::size_t(position)), offset};
+    }
+    if (virtual_primary) placements[*virtual_primary] = VirtualBasePlacement{0, 0};
+  }
+  RecordLayout r = record_layout(ordered, fields, false, false, self, vptr, explicit_alignment, max_bytes, virtuals, placements);
   if (r.overflow) return r;
   std::vector<std::uint64_t> offsets(bases.size(), 0);
-  for (std::size_t k = 0; k < nonvirtual.size(); ++k) offsets[nonvirtual[k]] = r.base_offsets[k];
+  for (std::size_t k = 0; k < nonvirtual.size(); ++k) offsets[nonvirtual[k]] = r.base_offsets[first_nonvirtual + k];
   for (std::size_t i = 0; i < bases.size(); ++i)
     if (direct_virtual[i] >= 0) offsets[i] = r.virtual_base_offsets[std::size_t(direct_virtual[i])];
   r.base_offsets = std::move(offsets);
