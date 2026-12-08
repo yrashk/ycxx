@@ -125,6 +125,7 @@ using Twice = fx::at_most<mail::Send, 2>;
 EFFECT_LIMIT_ANNOTATION = '[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'
 EFFECT_LIMIT_POLICY = ('int send() noexcept { return 0; }\n'
                        'using Active = fx::use_policy<fx::bound<decltype(&send), &send, Bound>>;\n')
+EFFECT_LIMIT_ACTIVATION = 'fx::use_policy<fx::trusted<decltype(&send), &send, Bound>>{}'
 
 
 def conflicting_limit_case(filename, limits, declaration, primary, note):
@@ -152,6 +153,10 @@ CONFLICTING_EFFECT_LIMITS = (
     conflicting_limit_case('trusted-policy-limits.cpp', 'Once, mail::Send',
                            EFFECT_LIMIT_POLICY.replace('fx::bound', 'fx::trusted'), (8, 1, len('using')),
                            'one entry allows unlimited uses per call and another allows at most 1 use per call'),
+    conflicting_limit_case('annotated-policy-limits.cpp', 'Once, Twice',
+                           f'int send() noexcept {{ return 0; }}\nstruct [[={EFFECT_LIMIT_ACTIVATION}]] Activate {{}};\n',
+                           (8, 11, len(EFFECT_LIMIT_ACTIVATION)),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
 )
 
 

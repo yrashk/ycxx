@@ -348,7 +348,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
           if (const auto policy = policy_alias(world, annotation.type); policy && policy->active)
-            r.policy_aliases.push_back({*policy, location});
+            r.policy_aliases.push_back({*policy, location, annotation.width});
           else if (is_policy_annotation(world, annotation.type))
             r.policy_annotations.push_back({decls[i].entity, decls[i].type, annotation.type, annotation.value,
                                             location, annotation.width});

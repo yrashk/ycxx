@@ -35,6 +35,7 @@ struct PolicyAlias {
 struct PolicySite {
   PolicyAlias declaration;
   ast::Loc at;
+  ast::u32 width = 1;
 };
 
 struct PolicyAnnotationSite {
@@ -606,12 +607,12 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
                                             std::span<const PolicySite> sites,
                                             std::span<const PolicyAnnotationSite> annotations) {
   PolicyDeclarations out;
-  std::map<EntityId, ast::Loc> definitions;
+  std::map<EntityId, const PolicySite*> definitions;
   std::set<EntityId> seen;
-  std::vector<std::pair<EntityId, ast::Loc>> pending;
-  for (const auto& site : sites) definitions.try_emplace(site.declaration.entity, site.at);
+  std::vector<std::pair<EntityId, const PolicySite*>> pending;
+  for (const auto& site : sites) definitions.try_emplace(site.declaration.entity, &site);
   for (const auto& site : std::views::reverse(sites))
-    if (site.declaration.active) pending.emplace_back(site.declaration.entity, site.at);
+    if (site.declaration.active) pending.emplace_back(site.declaration.entity, &site);
   auto report = [&](ast::Loc at, std::string message) {
     out.problems.push_back({{unit, at}, std::move(message)});
   };
@@ -708,9 +709,10 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
     }
   }
   while (!pending.empty()) {
-    auto [id, at] = pending.back();
+    auto [id, site] = pending.back();
     pending.pop_back();
-    if (auto origin = definitions.find(id); origin != definitions.end()) at = origin->second;
+    if (auto origin = definitions.find(id); origin != definitions.end()) site = origin->second;
+    const auto at = site->at;
     const auto [kind, decl] = marker(world, id);
     if (kind == Marker::other) {
       report(at, "unrecognized entry in ownership policy");
@@ -725,7 +727,7 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
       }
       const auto entries = world.ins.seqs.elements(args.front().elems);
       for (const auto& entry : std::views::reverse(entries))
-        pending.emplace_back(entry.kind == ast::TemplateArgKind::type ? class_entity(world, entry.type) : EntityId::none, at);
+        pending.emplace_back(entry.kind == ast::TemplateArgKind::type ? class_entity(world, entry.type) : EntityId::none, site);
       continue;
     }
     if (kind == Marker::affine || kind == Marker::linear || kind == Marker::move_transfers) {
@@ -756,7 +758,7 @@ PolicyDeclarations read_policy_declarations(const sema::World& world, ast::u32 u
     if (kind == Marker::effect_bound || kind == Marker::trusted_effect_bound) {
       const auto function = args.size() == 3 && args[1].kind == ast::TemplateArgKind::value
                                 ? function_address(world.ins, args[1].value) : std::nullopt;
-      if (function) effect_bound(*function, args[2], kind == Marker::trusted_effect_bound, at);
+      if (function) effect_bound(*function, args[2], kind == Marker::trusted_effect_bound, at, site->width);
       else report(at, "an effect bound must name a function by address");
       continue;
     }
