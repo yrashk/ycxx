@@ -298,7 +298,7 @@ def check_unknown_witness_field(ycxx, scope, env, journal):
         repair = report.splitlines()[-1].removeprefix('help: ')
         assert str(rule) in watched and not action_keys(events, 'RuleWitness'), (watched, events)
         check_expansion_views(ycxx, scope, env, report, "unknown field 'shcema' for tools.observe", evidence, repair,
-                              related=(related,), inspect=False)
+                              related=(related,), inspect=False, related_caret='^~~~~~')
         assert publication(executable) == previous and journal_bytes(journal) == recorded
         check_program(executable, 8)
         replace_source(scope, RULE, original)
