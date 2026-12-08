@@ -937,6 +937,8 @@ void Sema::report_template_argument_failure(NameId name, EntityId entity,
       if (auto supplied_range = declaration(supplied))
         diagnostic.notes.push_back({supplied_range, diag_id(Diag::template_argument_declared),
                                     {arg(w_->entities.rec(supplied).name)}});
+      if (rejected.head)
+        diagnostic.notes.push_back({{}, diag_id(Diag::template_argument_head_help), {arg(name)}, true});
     }
     if (id == Diag::template_argument_needs_value) {
       const auto& parameter = params[rejected.parameter];
@@ -960,7 +962,35 @@ void Sema::report_template_argument_failure(NameId name, EntityId entity,
         case TemplateArgKind::pack: emit(Diag::template_args_mismatch, name); return;
       }
       break;
-    case Reason::template_head: emit(Diag::template_argument_head, name, argument); return;
+    case Reason::template_head: {
+      if (!rejected.head) {
+        emit(Diag::template_argument_head, name, argument);
+        return;
+      }
+      const auto& failed = *rejected.head;
+      const auto supplied = w_->entities.rec(args[rejected.argument].templ).name;
+      const auto position = u64(failed.position + 1);
+      if (!failed.supplied) {
+        emit(Diag::template_argument_head_missing, supplied, position);
+        return;
+      }
+      if (!failed.required) {
+        emit(Diag::template_argument_head_extra, supplied, position);
+        return;
+      }
+      const auto kind_name = [&](TemplateArgKind kind) {
+        switch (kind) {
+          case TemplateArgKind::type: return ins().names.intern("a type");
+          case TemplateArgKind::value: return ins().names.intern("a constant value");
+          case TemplateArgKind::template_: return ins().names.intern("a template");
+          case TemplateArgKind::pack: return ins().names.intern("an argument pack");
+        }
+        std::unreachable();
+      };
+      emit(Diag::template_argument_head_kind, supplied, position, kind_name(*failed.required),
+           kind_name(*failed.supplied));
+      return;
+    }
     case Reason::value: emit(Diag::template_argument_value, name, argument, parameter); return;
     case Reason::conversion:
       emit(Diag::template_argument_conversion, name, argument, args[rejected.argument].type, *rejected.target);
