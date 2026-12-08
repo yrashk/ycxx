@@ -4768,7 +4768,12 @@ assertions = [
     '''assert plan['span'] == {'file': 'build.ycxx', 'line': 2, 'column': column,
                                         'end_line': 2, 'end_column': column + 1}, plan''',
     '''assert not any(event.get('kind') == 'RuleWorker' for event in events), events''',
-    '''status, output, report = terminal_command(ycxx, scope, colored, command, 'app')''',
+    '''headline = f"build.ycxx:2:{column}: error: rule field name '{key}' contains invalid UTF-8"''',
+    """repair = 'save the manifest as UTF-8 or replace the invalid byte in this field name'""",
+    '''for command in ('build', 'show'):
+                    status, output, report = terminal_command(ycxx, scope, colored, command, 'app')''',
+    '''assert all(mark in report for mark in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^\x1b[0m',
+                                                           b'\x1b[1;32mhelp\x1b[0m')), report''',
     '''assert ('\n'.join(plain_lines(report.decode().splitlines())) + '\n').startswith(expected), report''',
     '''and any(row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0].split() == ['|', '^']''',
     '''assert trace.read_until(selected_encoding_error, timeout=15), plain_lines(trace.last_frame())''',
