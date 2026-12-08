@@ -2853,6 +2853,7 @@ def policy_borrow_bindings(env):
 
     scope = env.scope.resolve()
     prelude = ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+               'const Permit& unchecked_view(const Permit&) noexcept;\n'
                'void borrow(bool pick) {\n  auto p = issue();\n  auto q = issue();\n')
     cases = (
         ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',
@@ -2890,8 +2891,7 @@ def policy_borrow_bindings(env):
          "this index is outside the array's 2 elements when binding shared borrow 'view'",
          'use an integer literal that selects an element within the array',
          '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[0];\n  inspect(view);', False),
-        ('borrow-unknown-owner.cpp',
-         '  const Permit& unchecked_view(const Permit&) noexcept;\n  const Permit& view = unchecked_view(p);',
+        ('borrow-unknown-owner.cpp', '  const Permit& view = unchecked_view(p);',
          'unchecked_view(p)', "ownership checking cannot trace the initializer of shared borrow 'view' to a named owner",
          'bind the reference to a live named owner or to a local shared reference already bound to one',
          '  const Permit& view = p;\n  inspect(view);', False),
