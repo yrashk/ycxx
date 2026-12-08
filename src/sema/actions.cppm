@@ -105,6 +105,7 @@ struct GenericBinding {
 struct FunctionTypeDeduction {
   std::optional<QualType> type;
   bool diagnosed = false;
+  bool diagnosed_instance = false;  // a generic specialization owns the reported error
 };
 
 class Sema;

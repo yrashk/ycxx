@@ -64,7 +64,11 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
   GenericBinding binding{template_args, current_function};
   FunctionTypeDeduction t = q_->generic_instance(spec, known, binding);
   if (!t.type) {
-    if (!t.diagnosed) diag(at_, Diag::auto_undeduced, w_->entities.rec(m.entity).name);
+    const auto name = w_->entities.rec(m.entity).name;
+    if (call && t.diagnosed_instance)
+      emit_diagnostic({call->first, diag_id(Diag::auto_undeduced_dependency), {arg(name), arg(spec)}, call});
+    else if (!t.diagnosed)
+      diag(at_, Diag::auto_undeduced, name);
     return std::nullopt;
   }
   return GenericCall{spec, *t.type};
