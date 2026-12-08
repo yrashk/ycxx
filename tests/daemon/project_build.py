@@ -1057,7 +1057,7 @@ def check_project_root_kind(ycxx):
         colored = dict(env, TERM='xterm-256color', NO_COLOR='')
         contents = ('cpp.host_executable "scanner" { sources = ["scanner.cc"] }\n'
                     'cpp.library "core" { sources = ["core.cc"] }\n'
-                    'cpp.executable "app" { sources = ["main.cc"] deps = ["core"] }\n'
+                    'cpp.executable "app" { sources = ["main.cc"] deps = ["core"] }\r'
                     '    missing.rule "unresolved" {}\n')
         manifest = scope / 'build.ycxx'
         manifest.write_text(contents)
@@ -1103,9 +1103,15 @@ def check_project_root_kind(ycxx):
 
                 def selected(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
-                    return ('ProjectPlan' in [row.strip() for row in plain_lines(pane)]
+                    rows = plain_lines(pane)
+                    exact_span = any(
+                        excerpt.strip() == f'{line} | {source}'
+                        and marker.partition('|')[2].rstrip() == ' ' * column + caret
+                        and caret + '\x1b[0m' in styled_marker and '\x1b[1;31m' in styled_marker
+                        for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
+                    return ('ProjectPlan' in [row.strip() for row in rows]
                             and any(headline in row and '\x1b[1;31m' in row for row in pane)
-                            and any(caret + '\x1b[0m' in row and '\x1b[1;31m' in row for row in pane)
+                            and exact_span
                             and any(help_text in row and '\x1b[1;32m' in row for row in pane))
 
                 try:

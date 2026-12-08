@@ -2111,6 +2111,8 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
       const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
       message.offset = static_cast<std::uint32_t>(error.diagnostic_range->first);
       message.source = source.range(*error.diagnostic_range);
+      const auto first = message.source->first;
+      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
     }
     *diagnostic = std::move(message);
     return;
