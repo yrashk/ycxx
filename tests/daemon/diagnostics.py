@@ -1156,13 +1156,14 @@ def failed_return_instantiation_paths(env):
     assert all(site in report for site in sites) and '[temp.inst]' in report, report
     assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report
 
-    for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+    for execution, kind, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
         status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
         assert status == 1 and not stdout, trace
         events = [json.loads(line) for line in trace.splitlines()]
-        [event] = [item for item in events if item.get('kind') == 'TuFront' and item.get('errors')]
+        [event] = [item for item in events if item.get('error_here')]
         [final] = [item for item in events if 'exit_status' in item]
-        assert event['outcome'] == outcome and event['errors'] == final['diagnostics'] == report, (event, final)
+        assert event['kind'] == kind and event['outcome'] == outcome, event
+        assert event['errors'] == final['diagnostics'] == report, (event, final)
 
     status, styled = terminal(env, args)
     assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled
@@ -1230,6 +1231,30 @@ def failed_return_instantiation_paths(env):
     header.write_text(templates)
     source.write_text(prefix.replace('struct Device {};', 'struct Device { int read() { return 0; } };') + call)
     assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    source.write_text('template<class T> auto leaf(T x) { return x.read(); }\n'
+                      'struct Device {};\n'
+                      'template<class T> auto wrapper(T x) { auto value = leaf(Device{}); return x.other(); }\n'
+                      'int run() { return wrapper(Device{}); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and cause.encode() in report and b"no member named 'other' in 'Device'" in report, report
+
+    member = ('template<class T> struct Reader { auto get(T v) { return v.read(); } };\n'
+              'struct Device {};\n')
+    for nested in (False, True):
+        if nested:
+            source.write_text(member + 'template<class T> auto wrap(T v) { return Reader<T>{}.get(v); }\n'
+                              'int run() { return wrap(Device{}); }\n')
+        else:
+            source.write_text(member + 'int run() { return Reader<Device>{}.get(Device{}); }\n')
+        status, _, report = env.cxx(args, scope, env.cold)
+        assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+        notes = [line for line in report.splitlines() if b'required here' in line]
+        assert len(notes) == 1 + nested and b'get' in notes[0], report
+        if nested:
+            assert b'Reader<T>{}.get(v)' in report and b'wrap(Device{})' in report, report
+        else:
+            assert b'Reader<Device>{}.get(Device{})' in report, report
 
     source.write_text('auto forward();\nint call() { return forward(); }\n'
                       'auto recurse() { return recurse(); }\n')

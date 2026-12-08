@@ -1776,6 +1776,15 @@ public:
   // The instance of a specialization, instantiated on first request; none when its template has
   // no definition, or the instantiations nest too deeply ([temp.inst]/16).
   const Instance* instance(EntityId spec, u32 point);
+  const Instance* return_deduction_failure(const engine::Diagnostic& diagnostic) const {
+    if (diagnostic.id != sema::diag_id(Diag::auto_undeduced_dependency)) return nullptr;
+    const auto& entity = diagnostic.args[1];
+    const auto origin = instance_index_.find(static_cast<u32>(entity.raw));
+    if (origin == instance_index_.end()) return nullptr;
+    const auto& instance = instances_[origin->second];
+    if (w_->ins.entities.fp(instance.spec) != entity.fp || sema::no_errors(instance.body.diags)) return nullptr;
+    return &instance;
+  }
   // What instantiating a variable template specialization analyses its template's declaration
   // with: the specialization, and the arguments bound to the template's parameters.
   struct VarInstantiation {
@@ -2186,11 +2195,7 @@ public:
     r.insert(r.end(), end_diags_.begin(), end_diags_.end());
     // Local-class members can be analysed after the enclosing block has finished.
     std::erase_if(r, [&](const auto& d) {
-      if (d.id == sema::diag_id(Diag::auto_undeduced_dependency)) {
-        const auto origin = instance_index_.find(static_cast<u32>(d.args[1].raw));
-        return origin != instance_index_.end() && w_->ins.entities.fp(instances_[origin->second].spec) == d.args[1].fp &&
-               !sema::no_errors(instances_[origin->second].body.diags);
-      }
+      if (return_deduction_failure(d)) return true;
       return d.id == sema::diag_id(Diag::unused_local) && used_outer_locals_.contains({d.at.item, d.at.offset});
     });
     std::ranges::stable_sort(r, {}, [&](const engine::Diagnostic& d) {
@@ -11736,7 +11741,10 @@ void Program::instantiate_all(u32 first) {
   // Only explicit demands inherit a parent. AST and synthesized references appended by
   // required_part, walk_synthesized, and promotions may have no written call.
   std::vector<std::optional<std::size_t>> parent;
-  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+  const auto deduction_call = [](const Instance& cause, const engine::Diagnostic& diagnostic) {
+    return sema::Demand{cause.spec, {ItemId(diagnostic.at.item), diagnostic.at.offset}, std::nullopt, diagnostic.range};
+  };
+  auto attach_instantiation = [&](const Instance& instance, std::vector<sema::Demand> chain) {
     if (instance.body.diags.empty()) return;
     auto note = [&](const sema::Demand& demand) {
       const auto& entity = w_->entities.rec(demand.spec);
@@ -11754,23 +11762,20 @@ void Program::instantiate_all(u32 first) {
       return engine::DiagnosticNote{demand.call, sema::diag_id(Diag::instantiated_here),
                                     {{std::to_underlying(name), w_->ins.names.fp(name)}}};
     };
-    std::vector<const sema::Demand*> chain;
-    for (std::optional<std::size_t> at = i; at; at = parent[*at]) chain.push_back(&work[*at]);
-    std::ranges::reverse(chain);
     std::set<EntityId> visited;
     const auto attach = [&](this const auto& self, const Instance& failed) -> void {
       if (!visited.insert(failed.spec).second) return;
-      const bool direct = chain.back()->call.has_value();
+      const bool direct = chain.back().call.has_value();
       const auto specialization = w_->ins.entities.fp(failed.spec);
       if (!instantiation_sites_.contains(failed.spec) || (direct && !has_direct_instantiation_site(specialization))) {
         std::vector<engine::DiagnosticNote> notes;
         constexpr std::size_t inner_limit = 4;
         std::size_t count = 0;
         const sema::Demand* outermost = nullptr;
-        for (const auto* demand : std::views::reverse(chain)) {
-          if (!demand->call) continue;
-          if (++count <= inner_limit) notes.push_back(note(*demand));
-          outermost = demand;
+        for (const auto& demand : std::views::reverse(chain)) {
+          if (!demand.call) continue;
+          if (++count <= inner_limit) notes.push_back(note(demand));
+          outermost = &demand;
         }
         if (count > inner_limit) {
           if (count > inner_limit + 1)
@@ -11788,22 +11793,21 @@ void Program::instantiate_all(u32 first) {
       // Deduction has already analyzed the cause. Follow its written call for the report;
       // other demands in a rejected body still do not enter the worklist.
       for (const auto& diagnostic : failed.body.diags) {
-        if (diagnostic.id != sema::diag_id(Diag::auto_undeduced_dependency)) continue;
-        const auto cause = static_cast<u32>(diagnostic.args[1].raw);
-        const auto origin = instance_index_.find(cause);
-        if (origin == instance_index_.end()) continue;
-        const auto& target = instances_[origin->second];
-        if (w_->ins.entities.fp(target.spec) != diagnostic.args[1].fp) continue;
-        const auto demand = std::ranges::find_if(failed.body.demands, [&](const sema::Demand& candidate) {
-          return candidate.spec == target.spec && candidate.call && candidate.call->first == diagnostic.at;
-        });
-        if (demand == failed.body.demands.end()) continue;
-        chain.push_back(&*demand);
-        self(target);
+        const auto* target = return_deduction_failure(diagnostic);
+        if (!target) continue;
+        chain.push_back(deduction_call(*target, diagnostic));
+        self(*target);
         chain.pop_back();
       }
     };
     attach(instance);
+  };
+  auto record_instantiation = [&](std::size_t i, const Instance& instance) {
+    if (instance.body.diags.empty()) return;
+    std::vector<sema::Demand> chain;
+    for (std::optional<std::size_t> at = i; at; at = parent[*at]) chain.push_back(work[*at]);
+    std::ranges::reverse(chain);
+    attach_instantiation(instance, std::move(chain));
   };
   const u32 limit = instantiation_limit;
   std::set<u32> seen;
@@ -11929,6 +11933,22 @@ void Program::instantiate_all(u32 first) {
     depth.resize(work.size(), depth[i] + 1);
   }
   check_type_only_instances(seen);
+  // Calling an ordinary member of a class specialization can require deduction without
+  // adding a function-template demand. Its diagnostic still has the written call site.
+  const auto record_deduction_calls = [&](const auto& cell) {
+    if (!cell) return;
+    for (const auto& diagnostic : cell->diags) {
+      const auto* target = return_deduction_failure(diagnostic);
+      if (target && diagnostic.range)
+        attach_instantiation(*target, {deduction_call(*target, diagnostic)});
+    }
+  };
+  for (u32 k : analysed) {
+    if (k < first) continue;
+    record_deduction_calls(item_cells_[k]);
+    record_deduction_calls(class_cells_[k]);
+    record_deduction_calls(body_cells_[k]);
+  }
 }
 
 void Program::mark_type_only_instances(std::size_t first_function, std::size_t first_variable, std::size_t first_member) {

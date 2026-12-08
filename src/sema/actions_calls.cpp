@@ -736,7 +736,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
       demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt,
                          end > begin ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt});
   }
-  auto dt = deduced_function(fe, *type, begin);
+  auto dt = deduced_function(fe, *type, begin, end);
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
   const u32 invocation_at = bound.explicit_receiver ? bound.name_at : begin;
@@ -978,7 +978,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
         demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt, call_site});
     }
-    dt = deduced_function(fe, *type, begin);
+    dt = deduced_function(fe, *type, begin, end);
   }
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
