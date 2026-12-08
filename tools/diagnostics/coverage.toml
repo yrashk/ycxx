@@ -54,35 +54,9 @@ reviewed = [
     "src/sema/diag.cppm:220:3 Diag-error",
     "src/parse/parser.cppm:8212:28 catalog-use",
     "src/sema/diag.cppm:221:3 Diag-error",
+    "src/parse/item_analysis_members.cpp:2459:28 catalog-use",
     "src/project_build/plan.cppm:687:7 build-manifest",
 ]
-
-[[route]]
-name = "project.plan.target_kind.host_library_or_unknown"
-anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
-inapplicable = { lsp = "The source editor does not select a project build root." }
-
-[[route.verification]]
-commit = "28dc809d5c90aebac968d123d846b20af407379a"
-regression = "tests/daemon/project_build.py"
-assertions = [
-    '''    check_project_root_kind(ycxx)''',
-    '''('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",''',
-    '''('core', 2, 'cpp.library', "target 'core' is a library",''',
-    '''('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",''',
-    '''assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan''',
-    ''''end_line': line, 'end_column': column + len(kind)}, plan''',
-    '''assert events[-1]['diagnostics'] == [expected], events[-1]''',
-    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview''',
-    '''assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())''',
-    '''assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app''',
-]
-surfaces = ["terminal", "json", "interactive"]
-
-[[route]]
-name = "project.plan.target_kind.non_native_rule"
-anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
-inapplicable = { lsp = "The source editor does not select a project build root." }
 
 [[route]]
 name = "lex.multichar"
@@ -5407,3 +5381,100 @@ anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
 [[route]]
 name = "sema.placeholder_return.genuine_undeduced"
 anchors = ["src/sema/actions.cppm:4378:15 catalog-use"]
+
+[[route]]
+name = "sema.namespace_conflict.object"
+anchors = ["src/parse/item_analysis_members.cpp:2459:28 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-object',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+    '''Case('conflicting-qualified',''',
+    '''Case('conflicting-qualified-pointer',''',
+    '''Case('conflicting-specialization',''',
+    '''Case('conflicting-array',''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.namespace_conflict.return"
+anchors = ["src/parse/item_analysis_members.cpp:2445:30 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-return',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.namespace_conflict.alias"
+anchors = ["src/parse/item_analysis_decls.cpp:1263:19 catalog-use"]
+
+[[route.verification]]
+commit = "92ab1cf86fd0b91bddf114e9d00de7c588d2d575"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''Case('conflicting-alias',''',
+    '''            conflicting_namespace_declarations(env)''',
+    '''assert report.count(': error:') == 1 and report.startswith(cause), report''',
+    '''assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report''',
+    '''assert origin['errors'] == final['diagnostics'] == report, (origin, final)''',
+    '''assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic''',
+    ''''uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),''',
+    '''if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):''',
+    '''return ('TuFront' in [text.strip() for text, _ in rows]''',
+    '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
+    '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "project.plan.target_kind.host_library_or_unknown"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
+
+[[route.verification]]
+commit = "28dc809d5c90aebac968d123d846b20af407379a"
+regression = "tests/daemon/project_build.py"
+assertions = [
+    '''    check_project_root_kind(ycxx)''',
+    '''('scanner', 1, 'cpp.host_executable', "target 'scanner' is a host executable",''',
+    '''('core', 2, 'cpp.library', "target 'core' is a library",''',
+    '''('unresolved', 4, 'missing.rule', "target 'unresolved' uses unrecognized rule 'missing.rule'",''',
+    '''assert (plan['key'], plan['outcome'], plan['errors']) == (target, 'failed', expected), plan''',
+    ''''end_line': line, 'end_column': column + len(kind)}, plan''',
+    '''assert events[-1]['diagnostics'] == [expected], events[-1]''',
+    '''assert preview.returncode == 1 and not preview.stdout and preview.stderr == expected, preview''',
+    '''assert terminal.read_until(selected, timeout=15), plain_lines(terminal.last_frame())''',
+    '''assert app.returncode == 0 and (scope / '.ycxx/out/app').is_file(), app''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "project.plan.target_kind.non_native_rule"
+anchors = ["src/project_build/plan.cppm:687:7 build-manifest"]
+inapplicable = { lsp = "The source editor does not select a project build root." }
