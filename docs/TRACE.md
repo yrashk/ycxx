@@ -27,6 +27,7 @@ One object per cell a request settled, in the collector's batches: whole subtree
 | `request` | string | with `ctl trace`: which request |
 | `value` | string | the kind's rendering of the value, when shown |
 | `errors`, `error_here` | string, bool | the errors the value holds; whether they start at this cell |
+| `warnings` | string | enabled diagnostics that are still warnings, in the shared plain-text layout |
 | `error_at` | integer | the event under this one where its errors start |
 | `repeat` | integer | identical instants in a row under one parent, given once |
 | `alloc_bytes`, `allocs` | integer | bytes the cell's frame allocated while it ran, and how many allocations: its query and the engine's work for it, not what it demanded; 0 for an instant; for `input`, what its provider allocated |

@@ -28,7 +28,7 @@ from diagnostics import (EXPLICIT_TEMPLATE_DECLARATION, EXPLICIT_TEMPLATE_USE,
                          OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          POLICY_EFFECT_CALLS, POLICY_EFFECT_CALL_DECLARATIONS, POLICY_EFFECT_CALL_GUIDE,
-                         budget_control_reports, ownership_control_source)
+                         budget_control_reports, ownership_control_source, terminal)
 from diagnostics import ownership_variant_cases
 from process import Env
 
@@ -234,7 +234,92 @@ def required_daemon_failure_pane(ycxx):
         world.close()
 
 
+def compiler_warning_events(ycxx):
+    world = Env(ycxx)
+    try:
+        unit = world.scope / 'tiny.cpp'
+        unit.write_text('constexpr float tiny = 0x1p-150f;\n')
+        args = ('-fcompat=gcc', '-ffreestanding', '-fsyntax-only', unit.name)
+        status, out, plain = world.cxx(args, world.scope, world.cold)
+        assert status == 0 and not out and b'rounds to zero' in plain, plain
+        report = plain.decode()
+        heading, excerpt, marker, help_line, reference = [line.strip() for line in report.splitlines()]
+
+        for execution, outcome in ((world.cold, 'executed'), (world.daemon, 'executed'), (world.daemon, 'reused')):
+            status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [build] = [record for record in records if record.get('kind') == 'Build']
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 0 and not out, records
+            assert build['outcome'] == outcome and build['warnings'] == final['diagnostics'] == report, records
+            assert all('errors' not in record and 'error_here' not in record for record in records), records
+            if outcome == 'executed':
+                [front] = [record for record in records if record.get('kind') == 'TuFront']
+                assert front['warnings'] == report, front
+
+        for flags, status_code in ((('-Wno-overflow',), 0), (('-Werror',), 1)):
+            status, out, stream = world.cxx(('--trace-engine=json', *flags, *args), world.scope, world.daemon)
+            records = [json.loads(line) for line in stream.splitlines()]
+            assert status == status_code and not out and all('warnings' not in record for record in records), records
+            [final] = [record for record in records if 'exit_status' in record]
+            if status_code:
+                [origin] = [record for record in records if record.get('error_here')]
+                assert final['diagnostics'] == origin['errors'] and ': error: floating-point literal' in origin['errors'], records
+            else:
+                assert not final['diagnostics'] and all('errors' not in record for record in records), records
+
+        def selected_warning(output, kind):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return (kind in rows and 'warnings' in rows and reference in rows
+                    and any(rows[i:i + 3] == [heading, excerpt, marker]
+                            and '\x1b[1;33m' in pane[i] and '\x1b[1;33m' in pane[i + 2]
+                            for i in range(len(rows) - 2))
+                    and any(help_line in row and '\x1b[1;32m' in row for row in pane))
+
+        trace = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                    command=['cxx', '--trace-engine=interactive', *args])
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out and selected_warning(out, 'Build'), timeout=15)
+            unfolded = [row.partition('│')[0] for row in Tui.frame_of(trace.out)]
+            rows = plain_lines(unfolded)
+            build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
+            front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
+            assert front > build
+            trace.send(b'\x1b[B' * (front - build))
+            assert trace.read_until(lambda out: selected_warning(out, 'TuFront'), timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+        unit.write_text('constexpr float tiny = 0x1p-150f;\nstatic_assert(false);\n')
+        status, out, mixed = world.cxx(('--trace-engine=json', *args), world.scope, world.cold)
+        records = [json.loads(line) for line in mixed.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        [final] = [record for record in records if 'exit_status' in record]
+        assert status == final['exit_status'] == 1 and not out, records
+        assert origin['kind'] == 'TuFront' and origin['warnings'] == report, origin
+        assert ': error: static assertion failed' in origin['errors'] and ': warning:' not in origin['errors'], origin
+        assert final['diagnostics'] == origin['warnings'] + origin['errors'], final
+
+        status, out, stream = world.cxx(('--trace-engine=stream', *args), world.scope, world.cold)
+        [origin_row] = [row for row in stream.decode().splitlines() if row.endswith('← error here')]
+        assert status == 1 and not out and 'TuFront(tiny.cpp)' in origin_row and '(warnings)' in origin_row, stream
+        status, styled = terminal(world, ('--trace-engine=stream', *args), YCXX_NO_DAEMON='1')
+        [styled_origin] = [row for row in styled.decode().splitlines() if '← error here' in row]
+        assert status == 1 and styled_origin.endswith(
+            '\x1b[1;33m (warnings)\x1b[0m\x1b[1;97;41m ← error here\x1b[0m'), styled
+
+        unit.write_text('constexpr float tiny = 0x1p-149f;\nstatic_assert(tiny > 0);\n')
+        assert world.cxx(('-Werror', *args), world.scope, world.cold) == (0, b'', b'')
+    finally:
+        world.close()
+
+
 def main(ycxx):
+    compiler_warning_events(ycxx)
     resident_failure_summary(ycxx)
     required_daemon_failure_pane(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))

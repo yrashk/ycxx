@@ -4585,3 +4585,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   has a different repair from an initializer that does not identify a tracked owner.
   - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
     index from one outside the array, and verify repaired literal selections. (#3528)
+
+- **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
+  Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
+  warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)

@@ -224,6 +224,11 @@ void Message::append_trace_error(std::string& out, const engine::Tracer* tracer)
     render_diagnostic(out, *this, "ycxx", true, false, false);
 }
 
+void Message::append_trace_warning(std::string& out, const engine::Tracer& tracer) const {
+  if (!error && tracer.shows_warning(std::to_underlying(warning)))
+    render_diagnostic(out, *this, "ycxx", false, false, false);
+}
+
 static std::optional<std::string> demangle_itanium(std::string_view encoding) {
   if (encoding.empty() || encoding.contains('\0')) return std::nullopt;
   const std::string name(encoding);
