@@ -11744,7 +11744,9 @@ void Program::instantiate_all(u32 first) {
   const auto deduction_call = [](const Instance& cause, const engine::Diagnostic& diagnostic) {
     return sema::Demand{cause.spec, {ItemId(diagnostic.at.item), diagnostic.at.offset}, std::nullopt, diagnostic.range};
   };
-  auto attach_instantiation = [&](const Instance& instance, std::vector<sema::Demand> chain) {
+  const auto position = [&](engine::Loc loc) { return std::pair(index(ItemId(loc.item)), loc.offset); };
+  std::set<EntityId> deduction_sites;
+  auto attach_instantiation = [&](const Instance& instance, std::vector<sema::Demand> chain, bool deduced_root) {
     if (instance.body.diags.empty()) return;
     auto note = [&](const sema::Demand& demand) {
       const auto& entity = w_->entities.rec(demand.spec);
@@ -11763,11 +11765,19 @@ void Program::instantiate_all(u32 first) {
                                     {{std::to_underlying(name), w_->ins.names.fp(name)}}};
     };
     std::set<EntityId> visited;
-    const auto attach = [&](this const auto& self, const Instance& failed) -> void {
+    const auto attach = [&](this const auto& self, const Instance& failed, bool from_deduction) -> void {
       if (!visited.insert(failed.spec).second) return;
       const bool direct = chain.back().call.has_value();
       const auto specialization = w_->ins.entities.fp(failed.spec);
-      if (!instantiation_sites_.contains(failed.spec) || (direct && !has_direct_instantiation_site(specialization))) {
+      const auto existing = instantiation_sites_.find(failed.spec);
+      bool replace = existing == instantiation_sites_.end() || (direct && !has_direct_instantiation_site(specialization));
+      if (!replace && direct && (from_deduction || deduction_sites.contains(failed.spec))) {
+        // Deduction-only calls are visited separately from explicit demands. Choose the site as
+        // if both were seen in written order, with the outermost written call deciding.
+        const auto outer = std::ranges::find_if(chain, [](const auto& demand) { return demand.call.has_value(); });
+        replace = position(outer->call->first) < position(existing->second.back().range->first);
+      }
+      if (replace) {
         std::vector<engine::DiagnosticNote> notes;
         constexpr std::size_t inner_limit = 4;
         std::size_t count = 0;
@@ -11787,6 +11797,8 @@ void Program::instantiate_all(u32 first) {
           instantiation_sites_.insert_or_assign(failed.spec, std::move(notes));
           // A direct written demand can replace earlier notes that only named an ancestor.
           if (direct) direct_instantiation_sites_.insert(specialization);
+          if (from_deduction) deduction_sites.insert(failed.spec);
+          else deduction_sites.erase(failed.spec);
         }
       }
 
@@ -11796,18 +11808,18 @@ void Program::instantiate_all(u32 first) {
         const auto* target = return_deduction_failure(diagnostic);
         if (!target) continue;
         chain.push_back(deduction_call(*target, diagnostic));
-        self(*target);
+        self(*target, true);
         chain.pop_back();
       }
     };
-    attach(instance);
+    attach(instance, deduced_root);
   };
   auto record_instantiation = [&](std::size_t i, const Instance& instance) {
     if (instance.body.diags.empty()) return;
     std::vector<sema::Demand> chain;
     for (std::optional<std::size_t> at = i; at; at = parent[*at]) chain.push_back(work[*at]);
     std::ranges::reverse(chain);
-    attach_instantiation(instance, std::move(chain));
+    attach_instantiation(instance, std::move(chain), false);
   };
   const u32 limit = instantiation_limit;
   std::set<u32> seen;
@@ -11940,7 +11952,7 @@ void Program::instantiate_all(u32 first) {
     for (const auto& diagnostic : cell->diags) {
       const auto* target = return_deduction_failure(diagnostic);
       if (target && diagnostic.range)
-        attach_instantiation(*target, {deduction_call(*target, diagnostic)});
+        attach_instantiation(*target, {deduction_call(*target, diagnostic)}, true);
     }
   };
   for (u32 k : analysed) {

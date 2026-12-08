@@ -1256,6 +1256,25 @@ def failed_return_instantiation_paths(env):
         else:
             assert b'Reader<Device>{}.get(Device{})' in report, report
 
+    wrapped = 'template<class T> auto wrap(T v) { return Reader<T>{}.get(v); }\n'
+    direct, indirect = 'Reader<Device>{}.get(Device{});', 'wrap(Device{});'
+    for first, second, expected in ((direct, indirect, 1), (indirect, direct, 2)):
+        source.write_text(member + wrapped + f'int run() {{\n  {first}\n  {second}\n  return 0;\n}}\n')
+        status, _, report = env.cxx(args, scope, env.cold)
+        assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+        assert report.count(b'required here') == expected and b'auto-return.cpp:5:3: note:' in report, report
+        assert b'auto-return.cpp:6:' not in report, report
+
+    static = member.replace('auto get(T v)', 'static auto get(T v)')
+    source.write_text(static + 'int run() { return Reader<Device>::get(Device{}); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+    assert report.count(b'required here') == 1 and b'Reader<Device>::get(Device{})' in report, report
+    source.write_text(static + 'auto address = &Reader<Device>::get;\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b': error:') == 1 and cause.encode() in report, report
+    assert b'required here' not in report, report
+
     source.write_text('auto forward();\nint call() { return forward(); }\n'
                       'auto recurse() { return recurse(); }\n')
     status, _, report = env.cxx(args, scope, env.cold)
