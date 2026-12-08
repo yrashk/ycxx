@@ -844,8 +844,8 @@ enum class Diag : std::uint32_t {
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
   openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
   immediate_runtime_argument [[=message{Severity::error, "call to runtime function '{0:n}' prevents compile-time evaluation"}]],
-  immediate_runtime_argument_context [[=message{Severity::error, "this call to the 'consteval' function '{0:n}' must be evaluated at compile time"}]],
-  immediate_runtime_argument_help [[=message{Severity::error, "pass a constant argument to '{0:n}', or use a 'constexpr' function if the call must accept runtime input"}]],
+  immediate_runtime_argument_context [[=message{Severity::error, "this immediate call to '{0:n}' must be evaluated at compile time"}]],
+  immediate_runtime_argument_help [[=message{Severity::error, "pass a constant argument to '{0:n}', or use a function that can accept runtime input"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {

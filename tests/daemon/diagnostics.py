@@ -3726,8 +3726,8 @@ def immediate_runtime_call_diagnostics(env):
               'consteval int encode(int value) { return value + 1; }\n' + written + '\n')
     primary, enclosing = 'read_sensor()', 'encode(read_sensor())'
     cause = "call to runtime function 'read_sensor' prevents compile-time evaluation"
-    context = "this call to the 'consteval' function 'encode' must be evaluated at compile time"
-    help_text = "pass a constant argument to 'encode', or use a 'constexpr' function if the call must accept runtime input"
+    context = "this immediate call to 'encode' must be evaluated at compile time"
+    help_text = "pass a constant argument to 'encode', or use a function that can accept runtime input"
     args = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
     unit.write_text(source)
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -3815,6 +3815,18 @@ def immediate_runtime_call_diagnostics(env):
     status, stdout, fallback = env.cxx(args, scope, env.cold)
     assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
     assert cause.encode() not in fallback, fallback
+
+    escalated = ('consteval int inner(int x) { return x; }\n'
+                 'template<class T> constexpr int wrap(T x) { return inner(x); }\n'
+                 'int read_sensor() { return 41; }\n'
+                 'int read() { return wrap(read_sensor()); }\n')
+    unit.write_text(escalated)
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and cause.encode() in report, report
+    assert b"this immediate call to 'wrap' must be evaluated at compile time" in report, report
+    assert b"pass a constant argument to 'wrap', or use a function that can accept runtime input" in report, report
+    unit.write_text(escalated.replace('wrap(read_sensor())', 'wrap(41)') + 'static_assert(wrap(41) == 41);\n')
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 
 
 def openmp_ignored_suffix_diagnostics(env):
