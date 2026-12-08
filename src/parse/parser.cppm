@@ -9429,7 +9429,8 @@ public:
   Ex openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor = 1);
   Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
                            OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
-  bool openmp_aligned_items(u32 begin, std::span<const pp::OpenMpToken> operands, std::set<NameId>& aligned);
+  bool openmp_aligned_items(u32 begin, u32 offset, std::span<const pp::OpenMpToken> operands,
+                            std::map<NameId, u32>& aligned);
   Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
                            std::span<const std::string_view> lastprivate_names, bool concurrent);
