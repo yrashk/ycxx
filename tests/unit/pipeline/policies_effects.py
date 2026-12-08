@@ -878,7 +878,7 @@ with tempfile.TemporaryDirectory() as directory:
         diagnostic = link(obj_entry, obj_trusted, obj_leaf, error="conflicts with a verified bound")
         assert obj_trusted.name in diagnostic and obj_leaf.name in diagnostic, diagnostic
         diagnostic = link(obj_entry, obj_trusted, obj_stage, obj_leaf, error="conflicts with a verified bound")
-        assert f"'{obj_stage}' records a verified effect bound for the same symbol" in diagnostic, diagnostic
+        assert f"'{obj_stage}' requires a definition checked against its effect bound" in diagnostic, diagnostic
         other_trust = write("other_trust.cpp", """\
             #include "effects.hpp"
             int extra_read(int n) noexcept { return adapter(n); }
@@ -887,7 +887,7 @@ with tempfile.TemporaryDirectory() as directory:
         """)
         obj_other_trust = compile_object(other_trust, "other_trust")
         diagnostic = link(obj_entry, obj_trusted, unchecked_leaf, obj_other_trust,
-                          error="conflicting trusted effect bound")
+                          error="conflicting trusted effect contracts")
         assert obj_trusted.name in diagnostic and obj_other_trust.name in diagnostic, diagnostic
 
         stripped = root / "stripped.o"

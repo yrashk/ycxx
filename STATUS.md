@@ -3758,7 +3758,16 @@ template's tokens again with the arguments bound.
   A declaration leaves a non-inline specialization with no deduced return type to the unit with
   the definition ([temp.inst]/1): calls reference it externally. A definition instantiates and
   emits it. The item splitter marks such items `explicit_instantiation`; `Program` records them
-  per entity. Classes, variables and member templates are #315.
+  per entity.
+- **Ordinary class and variable explicit instantiations** ([temp.explicit], #315). A class
+  instantiation reaches its direct non-template member functions. A definition instantiates those
+  with a body available at that point, including an earlier out-of-class definition. Namespace
+  qualification selects the function template in its namespace, and a declaration in a namespace
+  that does not enclose the template is diagnosed. An ordinary variable template definition
+  checks the declared type, allowing an omitted outer array bound under [basic.link].
+  Open follow-ups include extern variable instantiations, virtual members, static data,
+  nested classes, and member templates. The two-unit fixture checks that the instantiation
+  definitions supply the symbols used by a separate consumer.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
@@ -3948,11 +3957,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   `_ZN3BoxIiE1gIiEEDTplcl1hfp_Ecvi_EET_`. libycxx's `std::less<void>`, and with it `std::max`,
   `std::max_element` and the other comparing algorithms, works.
 - Forming a specialization's type reads the trailing return type's tokens again when
-  substitution leaves it dependent (`Templates::trailing_return`,
+  substitution leaves it dependent or it contains a lambda (`Templates::trailing_return`,
   `AtItem::replay_trailing_return`): in the template's scope, with its parameters bound and the
   function parameters declared with their substituted types ([temp.deduct.general]/7).
   Argument-dependent lookup for the pattern's dependent calls is at the point of instantiation
-  ([temp.dep.candidate]). An invalid type is a substitution failure.
+  ([temp.dep.candidate]). An invalid type is a substitution failure. Diagnostics from an
+  instantiated lambda body are reported outside the immediate context of substitution
+  ([temp.deduct.general]/9, #2349).
 - Overload ranking now also forms a user-defined conversion sequence through a converting
   constructor of the parameter's class from an argument of another class (`Y(X)`,
   [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
@@ -8339,6 +8350,11 @@ the body. A non-generic lambda body uses its own evaluation context.
 - Tests: `tests/own/templates/nontype-default-*` (5, agreeing with Clang and GCC). One test
   covers the template heads at namespace scope and of members, followed by a requires-clause,
   `noexcept`, `->` and later members.
+- A dependent lambda in a namespace-scope function template's non-type default, such as
+  `sizeof([] { T::value; })`, is replayed at the declaration that supplies the omitted
+  argument. The earlier template arguments are bound for that replay. An explicit argument
+  bypasses it. Lambda body errors are reported as hard errors ([temp.deduct.general]/9, #2349).
+  Retaining an earlier default across a later declaration is tracked in #3459.
 - `<iostream>` hello on macOS arm64: 445 → 446 errors at `5269e5c25`. The
   `ranges_subrange.hpp:198` error is gone. The class now reaches its CRTP base
   `view_interface<subrange<…>>` (line 200), which reports two errors (#1280). With that base

@@ -61,6 +61,10 @@ reviewed = [
     "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
     "src/pipeline/policy_registry.cppm:535:9 policy-declaration",
     "src/pipeline/policies.cppm:1805:30 policy-finding",
+    "src/pipeline/policy_objects.cppm:168:11 error-result",
+    "src/pipeline/policy_objects.cppm:168:11 policy-object-metadata",
+    "src/pipeline/policy_objects.cppm:186:7 error-result",
+    "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
 ]
 
 [[route]]
@@ -4284,13 +4288,14 @@ assertions = [
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "396eb702c887a045eca9da90d11a133b70a51176"
+commit = "7a86fd59c57e87eb7bcb6a2231f5e1fa7ea28235"
 regression = "tests/daemon/undefined_symbol_diagnostics.py"
 assertions = [
     '''check_selected(env, args, report, cold, 'Link', '● executed')''',
     '''check_selected(env, args, report, resident, 'Build', '○ reused')''',
-    '''return (owner in lines and outcome in lines''',
-    '''for color, line in zip(('31', '36', '32'), report.splitlines(), strict=True)))''',
+    '''if owner not in lines or outcome not in lines:''',
+    '''return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],''',
+    '''assert ui.read_until(selected, timeout=15)''',
 ]
 surfaces = ["interactive"]
 
@@ -6013,6 +6018,1235 @@ surfaces = ["terminal", "json", "interactive"]
 name = "project.rule_worker.request.other_json_decode_failures"
 anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
 inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
+
+[[supplemental]]
+revision = "efcbe17e5aa23fad898a575bd1d802b43b90aa01"
+anchors = ["src/link/wasm.cpp:2227:14 error-result", "src/link/wasm.cpp:2233:14 error-result"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "for architecture in ('wasm32', 'wasm64'):",
+    "check_failure(env, args, output, \"'_Z7publishi'\", 'publish(int)', 'publish.o')",
+    "(env.scope / 'unused.cpp').write_text",
+    "'-Wl,--allow-undefined'",
+    "int publish(int v) { return v; }",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "check_failure(env, args, 'payload.wasm', None, 'payload', 'data-user.o')",
+    "int payload = 1;",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_explicit_export_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "'-Wl,--export=_Z7publishi', 'unused.cpp', 'root.cpp'",
+    "check_failure(env, forced, 'forced.wasm', \"'_Z7publishi'\", 'publish(int)', None)",
+    "the symbol is required while linking",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_initializer"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_global_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_table_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_tag_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_discarded_global_initializer"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_explicit_export_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "8b6a4a7de18fb0941e8e16a53adf99d617769ed6"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "        check_wasm(env)",
+    "env.scope / 'forced-payload.cpp'",
+    "check_failure(env, ['-Wl,--export=payload', *forced_data], 'forced-payload.wasm', None, 'payload', None)",
+    "assert env.cxx(forced_data, env.scope, env.cold) == (0, b'', b'')",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[supplemental]]
+revision = "3ffb113e1de37a7d9d4e30ccb72c221528317320"
+anchors = ["src/parse/openmp.cpp:1106:25 catalog-use", "src/parse/openmp.cpp:1524:21 catalog-use", "src/parse/openmp.cpp:2396:27 catalog-use"]
+
+[[route]]
+name = "openmp.ignored_suffix.flush"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.taskyield"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.assume"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.flush_operator"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',",
+    "before + fixed_operator + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.taskyield_operator"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',",
+    "before + fixed_operator + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.assume_operator"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',",
+    "before + fixed_operator + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.macro_invocation"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
+    "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
+    "fixed_definition + before + invocation + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.taskyield_object_macro"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
+    "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
+    "fixed_definition + before + invocation + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.assume_object_macro"
+anchors = ["3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use"]
+
+[[route.verification]]
+commit = "9259e7f4066025cf916ff910c1321da3c3b8c150"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "definition = f'#define {macro} _Pragma(\"{content}{ignored}\")\\n'",
+    "samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,",
+    "fixed_definition + before + invocation + '\\n' + after",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[supplemental]]
+revision = "efcbe17e5aa23fad898a575bd1d802b43b90aa01"
+anchors = ["src/link/wasm.cpp:1577:16 error-result"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "('wasm32', 'int publish(int n) { return n; }",
+    "'publish(int)' (linker name '_Z7publishi')",
+    "report = duplicate_report(symbol, \"'first.o'\", \"'second.o'\")",
+    "assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')",
+    "        check_wasm_duplicate_definitions(env)",
+    "check_link_report(env, [*flags, second.name, '-o', output], output, report)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "('wasm64', 'int payload = 1;",
+    "'int payload = 2;",
+    "assert (env.scope / output).read_bytes().startswith",
+    "        check_wasm_duplicate_definitions(env)",
+    "check_link_report(env, [*flags, second.name, '-o', output], output, report)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_equal_input_names"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "'left/shared.cpp', 'right/shared.cpp', '-o', 'same-name.wasm'",
+    "report = duplicate_report(symbol, \"'shared.o' (input #1)\", \"'shared.o' (input #2)\")",
+    "check_link_report(env, args, 'same-name.wasm', report)",
+    "        check_wasm_duplicate_definitions(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+    "assert ui.read_until(selected, timeout=15)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_one_input"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route]]
+name = "openmp.ignored_suffix.function_pragma_macro"
+anchors = [
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
+]
+
+[[route.verification]]
+commit = "436827b43e6d8aad934d458a5c7d3fafe4502d02"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "function_definition = f'#define {macro}(ignored) _Pragma(\"{content}{ignored}\")\\n'",
+    "function_invocation = f'{macro}({argument})'",
+    "samples.append(Sample(name, f'{name}-function-macro-suffix.cpp', function_definition + before,",
+    "fixed_function + before + f'  {function_invocation}\\n' + after",
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "any(repair in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.expanded_object_operand"
+anchors = [
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
+]
+
+[[route.verification]]
+commit = "436827b43e6d8aad934d458a5c7d3fafe4502d02"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('object', f'#define {operand} {ignored}\\n', operand)",
+    "for form, definition, expanded_operand in candidates:",
+    "samples.append(Sample(name, f'{name}-{form}-operand-suffix.cpp', definition + before,",
+    "f'{prefix} {expanded_operand}', expanded_operand,",
+    "definition + before + prefix + '\\n' + after",
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "any(repair in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.expanded_function_operand"
+anchors = [
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
+]
+
+[[route.verification]]
+commit = "436827b43e6d8aad934d458a5c7d3fafe4502d02"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('function', f'#define {operand}(arg) (arg)\\n', f'{operand}({argument})')",
+    "for form, definition, expanded_operand in candidates:",
+    "samples.append(Sample(name, f'{name}-{form}-operand-suffix.cpp', definition + before,",
+    "f'{prefix} {expanded_operand}', expanded_operand,",
+    "definition + before + prefix + '\\n' + after",
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "any(repair in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.mixed_expanded_operand"
+anchors = [
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
+]
+
+[[route.verification]]
+commit = "436827b43e6d8aad934d458a5c7d3fafe4502d02"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('mixed', f'#define {operand} {argument}\\n', f'({operand})')",
+    "for form, definition, expanded_operand in candidates:",
+    "samples.append(Sample(name, f'{name}-{form}-operand-suffix.cpp', definition + before,",
+    "f'{prefix} {expanded_operand}', expanded_operand,",
+    "definition + before + prefix + '\\n' + after",
+    "('flush', '#pragma omp flush seq_cst', '(suffix)')",
+    "('taskyield', '#pragma omp taskyield', '(undeclared_name)')",
+    "('assume', '#pragma omp assume no_openmp', '(suffix)')",
+    "            openmp_ignored_suffix_diagnostics(env)",
+    "for name, prefix, ignored in cases:",
+    "for sample in samples:",
+    "column = sample.written.index(sample.highlighted)",
+    "((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert origin['errors'] == final['diagnostics'] == error",
+    "assert cold == env.cxx(flags, scope, env.daemon) == expected",
+    "assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')",
+    "assert status == final['exit_status'] == 0 and not stdout",
+    "assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events)",
+    "assert status == 0 and b'\\x1b[1;33mwarning' in styled and b'\\x1b[1;33m' + caret.encode() in styled",
+    "assert b'\\x1b[1;32mhelp' in styled",
+    "assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted)",
+    "verify_editor_range(2, line + 1, column + 2)",
+    "assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []",
+    "assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')",
+    "exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {\" \" * column}{caret}'",
+    "and '\\x1b[1;31m' in styled_marker",
+    "any(repair in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert view.read_until(selected_ignored_suffix, timeout=15)",
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "openmp.ignored_suffix.proposal_source_fallback"
+anchors = [
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1106:25 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:1524:21 catalog-use",
+    "3ffb113e1de37a7d9d4e30ccb72c221528317320:src/parse/openmp.cpp:2396:27 catalog-use",
+]
+
+[[route]]
+name = "policy.link.trusted_conflicting_effects"
+anchors = ["src/pipeline/policy_objects.cppm:168:11 error-result", "src/pipeline/policy_objects.cppm:168:11 policy-object-metadata"]
+inapplicable = { lsp = "This diagnostic compares object contracts during linking. An editor request does not perform the link." }
+
+[[route.verification]]
+commit = "683f5751d03a98b934dc8538b003f558b55f4061"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "trusted_cause = \"conflicting trusted effect contracts for 'adapter(int)'\"",
+    "trusted_explanation = 'the function declaration, effects and per-call limits must agree across callers'",
+    "trusted_repair = ('use the same function declaration and trusted effect contract in both callers, '",
+    "was compiled with a different function type or trusted effect bound",
+    "'trusted-write': trusted_caller.replace('<Read>', '<Write>')",
+    "(('trusted', 'trusted-write', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-write',",
+    "            policy_checked_link_effect_modes(env)",
+    "('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\\x7fELF')",
+    "('macho', 'arm64-apple-darwin', (), b'\\xcf\\xfa\\xed\\xfe')",
+    "expected = (f'ycxx: error: {objects[highlighted]}: {cause}\\n'",
+    "f'note: {note}\\nnote: {explanation}\\nhelp: {help_text}\\nsee: {guide}\\n'",
+    "((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin",
+    "assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events",
+    "assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())",
+    "assert (status, re.sub(rb'\\x1b\\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered",
+    "assert all(color in rendered for color in (b'\\x1b[1;31merror', b'\\x1b[1;36mnote', b'\\x1b[1;32mhelp')), rendered",
+    "((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused'))",
+    "colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)",
+    "return (owner in shown and outcome in shown and f'see: {guide}' in shown",
+    "and all(any(re.search(rf'\\x1b\\[1;{color}m[^\\x1b]*' + re.escape(line), row) for row in pane)",
+    "for color, line in colored))",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "assert not (env.scope / rejected).exists()",
+    "assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')",
+    "assert repaired.read_bytes().startswith(header_bytes)",
+    "subprocess.run([repaired], check=True, timeout=10)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.trusted_conflicting_function_type"
+anchors = ["src/pipeline/policy_objects.cppm:168:11 error-result", "src/pipeline/policy_objects.cppm:168:11 policy-object-metadata"]
+inapplicable = { lsp = "This diagnostic compares object contracts during linking. An editor request does not perform the link." }
+
+[[route.verification]]
+commit = "683f5751d03a98b934dc8538b003f558b55f4061"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "trusted_cause = \"conflicting trusted effect contracts for 'adapter(int)'\"",
+    "trusted_explanation = 'the function declaration, effects and per-call limits must agree across callers'",
+    "trusted_repair = ('use the same function declaration and trusted effect contract in both callers, '",
+    "was compiled with a different function type or trusted effect bound",
+    "'trusted-type': trusted_caller.replace('int adapter(', 'double adapter(').replace('int run_other(', 'double run_other(')",
+    "(('trusted', 'trusted-type', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-type',",
+    "            policy_checked_link_effect_modes(env)",
+    "('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\\x7fELF')",
+    "('macho', 'arm64-apple-darwin', (), b'\\xcf\\xfa\\xed\\xfe')",
+    "expected = (f'ycxx: error: {objects[highlighted]}: {cause}\\n'",
+    "f'note: {note}\\nnote: {explanation}\\nhelp: {help_text}\\nsee: {guide}\\n'",
+    "((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin",
+    "assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events",
+    "assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())",
+    "assert (status, re.sub(rb'\\x1b\\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered",
+    "assert all(color in rendered for color in (b'\\x1b[1;31merror', b'\\x1b[1;36mnote', b'\\x1b[1;32mhelp')), rendered",
+    "((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused'))",
+    "colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)",
+    "return (owner in shown and outcome in shown and f'see: {guide}' in shown",
+    "and all(any(re.search(rf'\\x1b\\[1;{color}m[^\\x1b]*' + re.escape(line), row) for row in pane)",
+    "for color, line in colored))",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "assert not (env.scope / rejected).exists()",
+    "assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')",
+    "assert repaired.read_bytes().startswith(header_bytes)",
+    "subprocess.run([repaired], check=True, timeout=10)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.trusted_with_verified_provider"
+anchors = ["src/pipeline/policy_objects.cppm:186:7 error-result", "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata"]
+inapplicable = { lsp = "This diagnostic compares object contracts during linking. An editor request does not perform the link." }
+
+[[route.verification]]
+commit = "683f5751d03a98b934dc8538b003f558b55f4061"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "mixed_cause = \"trusted effect bound for 'adapter(int)' conflicts with a verified bound\"",
+    "verified_explanation = 'the trusted contract tells the caller to assume the bound without checking the definition'",
+    "verified_repair = ('use the same function declaration and verified effect contract in both inputs, '",
+    "(('trusted', 'verified-provider'), ('trusted-fixed', 'verified-provider'), 'trusted', mixed_cause,",
+    "'{objects['verified-provider']}' records a verified effect guarantee for this function",
+    "            policy_checked_link_effect_modes(env)",
+    "('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\\x7fELF')",
+    "('macho', 'arm64-apple-darwin', (), b'\\xcf\\xfa\\xed\\xfe')",
+    "expected = (f'ycxx: error: {objects[highlighted]}: {cause}\\n'",
+    "f'note: {note}\\nnote: {explanation}\\nhelp: {help_text}\\nsee: {guide}\\n'",
+    "((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin",
+    "assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events",
+    "assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())",
+    "assert (status, re.sub(rb'\\x1b\\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered",
+    "assert all(color in rendered for color in (b'\\x1b[1;31merror', b'\\x1b[1;36mnote', b'\\x1b[1;32mhelp')), rendered",
+    "((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused'))",
+    "colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)",
+    "return (owner in shown and outcome in shown and f'see: {guide}' in shown",
+    "and all(any(re.search(rf'\\x1b\\[1;{color}m[^\\x1b]*' + re.escape(line), row) for row in pane)",
+    "for color, line in colored))",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "assert not (env.scope / rejected).exists()",
+    "assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')",
+    "assert repaired.read_bytes().startswith(header_bytes)",
+    "subprocess.run([repaired], check=True, timeout=10)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.link.trusted_with_verified_requirement"
+anchors = ["src/pipeline/policy_objects.cppm:186:7 error-result", "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata"]
+inapplicable = { lsp = "This diagnostic compares object contracts during linking. An editor request does not perform the link." }
+
+[[route.verification]]
+commit = "683f5751d03a98b934dc8538b003f558b55f4061"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "mixed_cause = \"trusted effect bound for 'adapter(int)' conflicts with a verified bound\"",
+    "verified_explanation = 'the trusted contract tells the caller to assume the bound without checking the definition'",
+    "verified_repair = ('use the same function declaration and verified effect contract in both inputs, '",
+    "(('trusted', 'verified-caller', 'verified-provider'), ('trusted-fixed', 'verified-caller', 'verified-provider'),",
+    "'{objects['verified-caller']}' requires a definition checked against its effect bound",
+    "            policy_checked_link_effect_modes(env)",
+    "('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\\x7fELF')",
+    "('macho', 'arm64-apple-darwin', (), b'\\xcf\\xfa\\xed\\xfe')",
+    "expected = (f'ycxx: error: {objects[highlighted]}: {cause}\\n'",
+    "f'note: {note}\\nnote: {explanation}\\nhelp: {help_text}\\nsee: {guide}\\n'",
+    "((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),",
+    "(env.daemon, 'Build', 'reused')",
+    "assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin",
+    "assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events",
+    "assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())",
+    "assert (status, re.sub(rb'\\x1b\\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered",
+    "assert all(color in rendered for color in (b'\\x1b[1;31merror', b'\\x1b[1;36mnote', b'\\x1b[1;32mhelp')), rendered",
+    "((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused'))",
+    "colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)",
+    "return (owner in shown and outcome in shown and f'see: {guide}' in shown",
+    "and all(any(re.search(rf'\\x1b\\[1;{color}m[^\\x1b]*' + re.escape(line), row) for row in pane)",
+    "for color, line in colored))",
+    "assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())",
+    "assert not (env.scope / rejected).exists()",
+    "assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')",
+    "assert repaired.read_bytes().startswith(header_bytes)",
+    "subprocess.run([repaired], check=True, timeout=10)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.temporary"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',",
+    "         \"this temporary cannot be the source of shared borrow 'view' during ownership checking\",",
+    "         'give the result a local owner name first',",
+    "         '  auto owned = issue();\\n  const Permit& view = owned;\\n  inspect(view);', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.conditional"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-conditional.cpp', '  const Permit& view = pick ? p : q;', 'pick ? p : q',",
+    "         'ownership checking cannot use a conditional expression as the source of a shared borrow',",
+    "         'branch first and bind the reference to the selected owner inside each branch',",
+    "         '  else { const Permit& view = q; inspect(view); }', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.self_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-self.cpp', '  const Permit& view = view;', 'view',",
+    "         \"shared borrow 'view' names itself in its initializer\",",
+    "         'initialize the reference from a live named owner',",
+    "         '  const Permit& view = p;\\n  const Permit& alias = view;\\n  inspect(alias);', True),",
+    "            if self_reference:",
+    "                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report",
+    "                assert f'{source_row}\\n    {binding_row}\\n' in report, report",
+    "                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\\x1b[1;36m' in pane[i + 1]",
+    "                note_visible = any(note_text in row and '\\x1b[1;36m' in row for row in pane)",
+    "                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note",
+    "                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},",
+    "                                                      'end': {'line': line, 'character': binding_column + 4}}, note",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.shadowed_self_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-shadow.cpp', '  const Permit& view = p;\\n  { const Permit& view = view; inspect(view); }', 'view',",
+    "         \"shared borrow 'view' names itself in its initializer\",",
+    "         'initialize the reference from a live named owner',",
+    "         '  const Permit& view = p;\\n  { const Permit& alias = view; inspect(alias); }', True),",
+    "            if self_reference:",
+    "                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report",
+    "                assert f'{source_row}\\n    {binding_row}\\n' in report, report",
+    "                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\\x1b[1;36m' in pane[i + 1]",
+    "                note_visible = any(note_text in row and '\\x1b[1;36m' in row for row in pane)",
+    "                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note",
+    "                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},",
+    "                                                      'end': {'line': line, 'character': binding_column + 4}}, note",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert (b'\\x1b[1;36mnote' in colored) == self_reference, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                        and (not self_reference or (binding_visible and note_visible)))",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "7ae5ce176f92b385503003200e40396433fe1055"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.unsupported_initializer"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.unrooted_reference"
+anchors = ["src/pipeline/policies.cppm:725:13 policy-analysis-event"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.array_runtime_index"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-array-index.cpp',",
+    "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[pick];', 'pick',",
+    "         \"ownership checking needs an integer literal to identify the array element for shared borrow 'view'\",",
+    "         'choose a valid element first, then borrow it using its literal index inside that branch',",
+    "         '  if (pick) { const Permit& view = permits[1]; inspect(view); }\\n'",
+    "         '  else { const Permit& view = permits[0]; inspect(view); }', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            column = written.index(expression, written.index(' = ') + len(' = '))",
+    "            assert written[column:column + len(expression)] == expression",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.array_named_constant_index"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-array-constexpr.cpp',",
+    "         '  Permit permits[2]{issue(), issue()};\\n  constexpr unsigned selected = 1;\\n'",
+    "         '  const Permit& view = permits[selected];', 'selected',",
+    "         \"ownership checking needs an integer literal to identify the array element for shared borrow 'view'\",",
+    "         'choose a valid element first, then borrow it using its literal index inside that branch',",
+    "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[1];\\n  inspect(view);', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            column = written.index(expression, written.index(' = ') + len(' = '))",
+    "            assert written[column:column + len(expression)] == expression",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.array_literal_out_of_bounds"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-array-bounds.cpp',",
+    "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[2];', '2',",
+    "         \"this index is outside the array's 2 elements when binding shared borrow 'view'\",",
+    "         'use an integer literal that selects an element within the array',",
+    "         '  Permit permits[2]{issue(), issue()};\\n  const Permit& view = permits[0];\\n  inspect(view);', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            column = written.index(expression, written.index(' = ') + len(' = '))",
+    "            assert written[column:column + len(expression)] == expression",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership.borrow_binding.opaque_call_initializer"
+anchors = ["src/pipeline/policies.cppm:995:14 policy-analysis-event"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "if __name__ == '__main__':\n    main()",
+    "        ('borrow-unknown-owner.cpp', '  const Permit& view = unchecked_view(p);',",
+    "               'const Permit& unchecked_view(const Permit&) noexcept;\\n'",
+    "         'unchecked_view(p)', \"ownership checking cannot trace the initializer of shared borrow 'view' to a named owner\",",
+    "         'bind the reference to a live named owner or to a local shared reference already bound to one',",
+    "         '  const Permit& view = p;\\n  inspect(view);', False),",
+    "            policy_ownership_control(env)\n            policy_borrow_bindings(env)\n            policy_ownership_exit(env)",
+    "        for name, statement, expression, cause, help_text, repair, self_reference in cases:",
+    "            column = written.index(expression, written.index(' = ') + len(' = '))",
+    "            assert written[column:column + len(expression)] == expression",
+    "            assert status == 1 and not stdout, report",
+    "            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report",
+    "            assert f'{source_row}\\n    {primary_row}\\n' in report, report",
+    "            assert f'help: {help_text}' in report and f'see: {guide}' in report, report",
+    "            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):",
+    "                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin",
+    "                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final",
+    "            assert status == 1 and b'\\x1b[1;31m' + underline.encode() in colored and b'\\x1b[1;32mhelp' in colored, colored",
+    "            assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored) == raw, colored",
+    "                return ('Build' in rows",
+    "                        and any(rows[i:i + 2] == [source_row, primary_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "                        and any(cause in row and '\\x1b[1;31m' in row for row in pane)",
+    "                        and any(help_text in row and '\\x1b[1;32m' in row for row in pane)",
+    "                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())",
+    "            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic",
+    "            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic",
+    "            assert diagnostic['range'] == {'start': {'line': line, 'character': column},",
+    "                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic",
+    "            repaired = prelude + repair + '\\n}\\n'\n            editor.change(unit, repaired, 2)\n            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []\n            unit.write_text(repaired)\n            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route.verification]]
+commit = "c0c9ef4c1e7dec3f6e14f289fca804680c2bc222"
+regression = "tests/daemon/CMakeLists.txt"
+assertion = 'add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
+surfaces = ["terminal", "lsp", "json", "interactive"]
 
 [[route]]
 name = "sema.instantiation.generic_lambda_failed_return"

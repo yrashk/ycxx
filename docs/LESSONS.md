@@ -2336,6 +2336,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
 
+- **A reject fixture can accept an unrelated error on the expected line.** The lambda-deduction
+  example's `sizeof` was unsupported on the line that also held the invalid lambda body.
+  The old fixture reported XPASS after the trailing-return case was fixed, even though the
+  default argument could never be used.
+  - Put the code that should trigger the diagnostic on a separate line and exercise a valid
+    use of the same mechanism. Learned on #2349.
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
@@ -4129,6 +4136,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the owning trace event and the written specialization and requirement in a real terminal.
   - Learned on #2781.
 
+- **An identical spelling in a borrow initializer can name the new reference.** Use the
+  resolved local slot to identify self-reference. Keep the written initializer as the primary
+  range and the new declarator as a related range. Exercise a shadowed outer borrow so the
+  diagnostic cannot accidentally point at the earlier reference.
+  - Learned on #3328.
+
 - **An orphaned barrier must bind to the caller's current team.** Exercise a barrier in
   an ordinary helper and run two nested teams through different synchronization rounds.
   Keep each team's barrier lifetime tied to formation and join.
@@ -4552,3 +4565,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   against pinned GCC. Exercise ordered visits and the unroll tail in the
   native fixtures. Preserve the initialized unroll request when composing
   `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)
+
+- **Distinguish a generated directive from expanded operands.** A written pragma
+  may contain macros that supply its ignored suffix. Project those tokens onto
+  the invocation inside the directive, and keep the resulting span non-editable.
+  For `_Pragma`, the decoded tokens may only identify the operator or the macro
+  that generated it. [#3497](https://github.com/yrashk/ycxx/issues/3497)
+- **State the role of each checked object in a contract conflict.** A verified effect record
+  can provide a checked definition or record a caller's requirement. Explain each role and tell
+  the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)
+
+- **A checked array borrow depends on the index that selects the owner.** An unsupported index
+  has a different repair from an initializer that does not identify a tracked owner.
+  - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
+    index from one outside the array, and verify repaired literal selections. (#3528)

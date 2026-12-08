@@ -1678,7 +1678,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     // A member template's trailing return type, read again in its class for a specialization
     // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
     if (member_template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -2862,11 +2862,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       // [basic.link]/11: the same type, cv included, except that an array's bound may be
       // given by one declaration and not another.
-      auto bound_only = [&](QualType a, QualType b) {
-        return types.is_array(a) && types.is_array(b) && types.rec(a).inner == types.rec(b).inner &&
-               (types.rec(a).bound_value == ConstId::none || types.rec(b).bound_value == ConstId::none);
-      };
-      if (!fn && p.type != sem.type && bound_only(p.type, sem.type)) {
+      if (!fn && p.type != sem.type && types.differs_only_by_missing_array_bound(p.type, sem.type)) {
         if (types.rec(sem.type).bound_value == ConstId::none) sem.type = p.type;  // the bound known before
       } else if (!fn && p.type != sem.type) {
         conflicting_type(Diag::conflicting_object_type, d.name_at, d.name, p, sem.type);
@@ -2911,7 +2907,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // Its trailing return type, read again for a specialization whose substitution cannot form
     // it (#1884).
     if (fn && template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (fn) {  // for a later declarator of this declaration (`merge_defaults`)
       std::vector<NodeId>& own = s_.own_function_defaults[sem.entity];
       own.clear();
