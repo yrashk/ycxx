@@ -89,8 +89,9 @@ async function engine() {
   return { Terminal: x.Terminal, FitAddon: f.FitAddon };
 }
 
+const termEngine = await engine();
 const wm = new WindowManager(root.querySelector('.pg-root'), {
-  engine: await engine(),
+  engine: termEngine,
   spawn: async ({ cols, rows }) => {
     // MC_SKIN: Midnight Commander's default skin draws with the terminal's 16 colours, and the
     // light palette's cyan on mc's blue was unreadable; this one keeps the terminal's background
@@ -442,6 +443,8 @@ document.addEventListener('click', async (e) => {
   setTimeout(() => b.classList.remove('done'), 1200);
 });
 
-initSamplesBrowser(document.getElementById('pg-samples-browser'), {
-  onEdit: (cmd) => { runInTerminal(cmd); },
+window.playgroundSamples = initSamplesBrowser(document.getElementById('pg-samples-browser'), {
+  getVm: () => vm,
+  engine: termEngine,
+  getBridge: () => window.playgroundBridge,
 });
