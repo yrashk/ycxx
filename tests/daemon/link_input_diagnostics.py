@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 from diagnostics import terminal
 from process import Env
@@ -105,12 +107,14 @@ def main(compiler):
         (env.scope / 'app').unlink()
 
         # A text input can still be a real linker script even when the extension is ".o".
-        script_input = env.scope / 'valid.o'
-        script_input.write_bytes((env.scope / malformed).read_bytes())
-        (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
-        scripted = env.cxx(hosted, env.scope, env.cold)
-        assert scripted == (0, b'', b''), scripted
-        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+        # The script reader accepts absolute paths without whitespace.
+        with tempfile.TemporaryDirectory(prefix='ycxx-link-input-', dir='/tmp') as directory:
+            script_input = Path(directory) / 'valid.o'
+            script_input.write_bytes((env.scope / malformed).read_bytes())
+            (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
+            scripted = env.cxx(hosted, env.scope, env.cold)
+            assert scripted == (0, b'', b''), scripted
+            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
     finally:
         env.close()
 
