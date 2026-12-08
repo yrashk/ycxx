@@ -4088,7 +4088,20 @@ def policy_verified_effect_definition(env):
     editor = Editor(env, scope)
     try:
         editor.open(header, prefix)
-        editor.open(unit, caller + inline)
+        editor.open(unit, caller)
+        missing = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                              and message['params']['uri'] == header.as_uri()
+                              and any('the checked inputs have no supported definition' in report['message']
+                                      for report in message['params']['diagnostics']),
+                              'the effect declaration needs a supported definition')
+        [missing_diagnostic] = missing['params']['diagnostics']
+        assert missing_diagnostic['code'] == 'policy.effect_definition'
+        assert missing_diagnostic['codeDescription'] == {'href': guide}
+        assert missing_diagnostic['range'] == ownership_source_range(5, 2, '='), missing_diagnostic
+        assert 'include that file in the checked invocation' in missing_diagnostic['message'], missing_diagnostic
+        assert not missing_diagnostic.get('relatedInformation'), missing_diagnostic
+
+        editor.change(unit, caller + inline, 2)
         publication = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
                                   and message['params']['uri'] == header.as_uri()
                                   and any('externally linked definition is inline' in report['message']
@@ -4101,7 +4114,7 @@ def policy_verified_effect_definition(env):
             'uri': unit.as_uri(), 'range': ownership_source_range(4, 11, 'send'),
         }, diagnostic
         repaired = caller + body
-        editor.change(unit, repaired, 2)
+        editor.change(unit, repaired, 3)
         editor.change(header, prefix + '\n', 2)
         assert editor.diagnostics(header, 2, 'single supported effect definition') == []
         unit.write_text(repaired)
