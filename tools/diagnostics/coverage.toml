@@ -6013,3 +6013,113 @@ surfaces = ["terminal", "json", "interactive"]
 name = "project.rule_worker.request.other_json_decode_failures"
 anchors = ["src/project_build/rule_worker.cppm:214:21 error-result"]
 inapplicable = { lsp = "The source-language server does not build projects or send project rule worker requests." }
+
+[[supplemental]]
+revision = "efcbe17e5aa23fad898a575bd1d802b43b90aa01"
+anchors = ["src/link/wasm.cpp:2227:14 error-result", "src/link/wasm.cpp:2233:14 error-result"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "for architecture in ('wasm32', 'wasm64'):",
+    "check_failure(env, args, output, \"'_Z7publishi'\", 'publish(int)', 'publish.o')",
+    "(env.scope / 'unused.cpp').write_text",
+    "'-Wl,--allow-undefined'",
+    "int publish(int v) { return v; }",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "check_failure(env, args, 'payload.wasm', None, 'payload', 'data-user.o')",
+    "int payload = 1;",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_explicit_export_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "38ee5d53b768916ae763dd26382052b463ad45da"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "'-Wl,--export=_Z7publishi', 'unused.cpp', 'root.cpp'",
+    "check_failure(env, forced, 'forced.wasm', \"'_Z7publishi'\", 'publish(int)', None)",
+    "the symbol is required while linking",
+    "        check_wasm(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.undefined_symbol.wasm_initializer"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_global_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_table_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_tag_import"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_discarded_global_initializer"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route]]
+name = "link.undefined_symbol.wasm_explicit_export_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2227:14 error-result"]
+inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[route.verification]]
+commit = "8b6a4a7de18fb0941e8e16a53adf99d617769ed6"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "        check_wasm(env)",
+    "env.scope / 'forced-payload.cpp'",
+    "check_failure(env, ['-Wl,--export=payload', *forced_data], 'forced-payload.wasm', None, 'payload', None)",
+    "assert env.cxx(forced_data, env.scope, env.cold) == (0, b'', b'')",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert ui.read_until(selected, timeout=15)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+]
+surfaces = ["terminal", "json", "interactive"]
