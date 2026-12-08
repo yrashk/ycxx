@@ -9386,6 +9386,7 @@ public:
   Ex openmp_distribute_loop(u32 begin, u32 chunk);
   Ex openmp_statement(bool immediate_substatement);
   Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  void openmp_ignored_suffix(u32 begin, Diag warning, std::size_t count);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
   bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);

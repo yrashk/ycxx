@@ -818,10 +818,14 @@ enum class Diag : std::uint32_t {
   earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
+  openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_flush_extra_tokens:
+    case Diag::openmp_taskyield_extra_tokens:
+    case Diag::openmp_assume_extra_tokens: return {"openmp.ignored_suffix", {}};
     case Diag::undeclared: return {"sema.undeclared", {}};
     case Diag::no_viable_function:
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
