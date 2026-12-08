@@ -221,6 +221,9 @@ public:
   }
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
+  Evaluated evaluate_constraint(Ex e, std::optional<interp::FailedIntegerComparison>& comparison) {
+    return evaluate(e, false, {}, nullptr, EntityId::none, false, {}, &comparison);
+  }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
   // Evaluate the synthesized statements in the same frame as their result. A local iterator
   // may point into that frame even when the result is an exportable value.
@@ -320,7 +323,8 @@ private:
   Evaluated evaluate(Ex e, bool reference_initializer,
                      irgen::FunctionInput::InitializedFields initialized_fields = {}, ByteEvaluation* bytes = nullptr,
                      EntityId constant_destructor = EntityId::none, bool record_failure_location = false,
-                     std::span<const Ex> statements = {}) {
+                     std::span<const Ex> statements = {},
+                     std::optional<interp::FailedIntegerComparison>* failed_integer_comparison = nullptr) {
     if (!e.ok()) return {};
     if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
     if (!reference_initializer && statements.empty())
@@ -454,7 +458,8 @@ private:
         .virtual_target = [this](EntityId selected, EntityId receiver, EntityId dynamic, bool immediate) {
           return virtual_target(selected, receiver, dynamic, immediate);
         },
-        .constant_destructor = constant_destructor};
+        .constant_destructor = constant_destructor,
+        .failed_integer_comparison = failed_integer_comparison};
     interp::Outcome out = interp::evaluate(host, in, s_->world().target, body->body, EntityId::none, {}, std::move(config),
                                             bytes ? &bytes->result : nullptr).run();
     if (out.status != interp::Outcome::Status::value) {

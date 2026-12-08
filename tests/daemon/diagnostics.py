@@ -1573,7 +1573,7 @@ def member_constraint_arguments(env):
         related = diagnostic['relatedInformation']
         [granted, required, filtered] = [note for note in related if 'this specialization supplies ' in note['message']]
         assert [note['message'].split('supplies ')[-1] for note in (granted, required, filtered)] == list(wanted), related
-        [first, second] = [note for note in related if note['message'] == 'this constraint evaluated to false']
+        [first, second] = [note for note in related if note['message'].startswith('this constraint evaluated to false')]
         assert granted['location'] == required['location'] == first['location'], related
         assert filtered['location'] == second['location'], related
         for note, index, expression in ((first, 1, '(Granted & Required) == Required'), (second, 8, 'Filter == 0')):
@@ -3515,6 +3515,39 @@ def editor_policy_composition(env):
     assert editor.finish() == 0
 
 
+def evaluated_constraint_operands(env):
+    scope = env.scope.resolve()
+    unit = scope / 'comparison.cpp'
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    source = ('constexpr int doubled(int n) { return n * 2; }\n'
+              'template<int N> requires (doubled(N) >= 2) constexpr int choose() { return N; }\n'
+              'static_assert(choose<-3>() == -3);\n')
+    unit.write_text(source)
+    status, stdout, rejected = env.cxx(flags, scope, env.cold)
+    assert status == 1 and not stdout, rejected
+    assert b"this constraint evaluated to false with '-6 >= 2'" in rejected, rejected
+    unit.write_text(source.replace('choose<-3>() == -3', 'choose<1>() == 1'))
+    assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
+
+    for comparison in ('constexpr bool operator<(Item, Item) { return 4 < 3; }',
+                       'constexpr int operator<=>(Item, Item) { return 7; }'):
+        unit.write_text('struct Item {};\n' + comparison + '\n'
+                        'template<class T> requires (T{} < T{}) void select() {}\n'
+                        'void use() { select<Item>(); }\n')
+        status, stdout, rejected = env.cxx(flags, scope, env.cold)
+        assert status == 1 and not stdout, rejected
+        assert b'this constraint evaluated to false\n' in rejected, rejected
+        assert b'this constraint evaluated to false with' not in rejected, rejected
+    unit.write_text('struct Item { constexpr int operator<=>(int) { return -7; } };\n'
+                    'constexpr int operator<=>(long, Item) { return 1; }\n'
+                    'template<class T> requires (1 < T{}) void select() {}\n'
+                    'void use() { select<Item>(); }\n')
+    status, stdout, rejected = env.cxx(flags, scope, env.cold)
+    assert status == 1 and not stdout, rejected
+    assert b'this constraint evaluated to false\n' in rejected, rejected
+    assert b'this constraint evaluated to false with' not in rejected, rejected
+
+
 def policy_capability_rights(env):
     from trace_tui import Tui, plain_lines
 
@@ -3544,6 +3577,8 @@ def policy_capability_rights(env):
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
     assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    comparison = "this constraint evaluated to false with '2 == 0'"
+    assert comparison.encode() in report, report
     bindings = ('this specialization supplies Granted = 1', 'this specialization supplies Required = 2')
     assert all(report.count(binding.encode()) == 1 for binding in bindings), report
     status, colored = terminal(env, flags)
@@ -3559,7 +3594,7 @@ def policy_capability_rights(env):
 
     trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
                 command=['cxx', '--trace-engine=interactive', *flags])
-    constraint_note = f'{header}:{rights_line}:5: note: this constraint evaluated to false'
+    constraint_note = f'{header}:{rights_line}:5: note: {comparison}'
     cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
 
     def shows_requirement(output):
@@ -3593,6 +3628,7 @@ def policy_capability_rights(env):
     assert diagnostic['code'] == 'overload.no_viable' and cause in diagnostic['message'], diagnostic
     assert diagnostic['range']['start'] == {'line': 4, 'character': 2}, diagnostic
     [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
+    assert note['message'] == comparison, note
     assert note['location']['uri'] == header.as_uri(), note
     assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
     supplied = [item for item in diagnostic['relatedInformation'] if item['message'].startswith('this specialization supplies ')]
@@ -3606,6 +3642,11 @@ def policy_capability_rights(env):
     status, _, partial = env.cxx(flags, scope, env.daemon)
     assert status == 1 and partial.count(b'this specialization supplies ') == 2, partial
     assert b'this specialization supplies Granted = 1' in partial and b'this specialization supplies Required = 3' in partial, partial
+    assert comparison.encode() in partial, partial
+
+    unit.write_text(source.replace('require<2>', 'require<0x8000000000000000ULL>'))
+    status, _, high_bit = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b"this constraint evaluated to false with '9223372036854775808 == 0'" in high_bit, high_bit
 
     unit.write_text(source.replace('require<2>', 'require<0>'))
     status, colored = terminal(env, flags)
@@ -3614,6 +3655,7 @@ def policy_capability_rights(env):
     assert requirement.encode() not in colored, colored
     assert colored.count(b'this specialization supplies ') == 1, colored
     assert b'this specialization supplies Required = 0' in colored, colored
+    assert b"this constraint evaluated to false with '0 != 0'" in colored, colored
 
 
 def policy_capability_constraint_cases(env):
@@ -3632,6 +3674,7 @@ def policy_capability_constraint_cases(env):
          'void publish() {}\nvoid use() { publish<2>(); }\n',
          'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
     )
+    comparisons = {'empty-rights.cpp': '0 != 0', 'consumer-grants.cpp': '2 == 0'}
     flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
     cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -3646,7 +3689,7 @@ def policy_capability_constraint_cases(env):
         [line] = [line for line, text in enumerate(declarations) if requirement in text]
         column = declarations[line].index(requirement)
         headline = f"no matching function for call to '{function}'"
-        note = 'this constraint evaluated to false'
+        note = f"this constraint evaluated to false with '{comparisons[name]}'"
         bindings = ['this specialization supplies ' + value for value in values]
 
         status, stdout, report = env.cxx(options, scope, env.daemon)
@@ -4417,6 +4460,10 @@ def main():
             conflicting_namespace_declarations(env)
         elif sys.argv[2:] == ['openmp-aligned']:
             openmp_aligned_diagnostics(env)
+        elif sys.argv[2:] == ['constraint-comparisons']:
+            evaluated_constraint_operands(env)
+            policy_capability_rights(env)
+            policy_capability_constraint_cases(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
@@ -4452,6 +4499,7 @@ def main():
             primary_once_warning(env)
             openmp_aligned_diagnostics(env)
             openmp_ignored_suffix_diagnostics(env)
+            evaluated_constraint_operands(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
             conflicting_namespace_declarations(env)

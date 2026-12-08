@@ -8869,6 +8869,7 @@ public:
   std::vector<engine::DiagnosticNote> release_constraint_bindings() {
     return evaluated_false_ ? std::move(binding_notes_) : std::vector<engine::DiagnosticNote>{};
   }
+  std::optional<engine::DiagnosticNote> integer_comparison_failure(engine::DiagnosticRange written);
 
 private:
   // An explicit-specifier's condition with the arguments substituted ([dcl.fct.spec]). Where it
@@ -8902,6 +8903,7 @@ private:
   std::optional<bool> fold_;
   std::vector<sema::Expansion> expansions_;
   std::vector<engine::DiagnosticNote> binding_notes_;
+  std::optional<interp::FailedIntegerComparison> comparison_;
   bool evaluated_false_ = false;
   bool explicit_specifier_ = false;
 };
@@ -8949,6 +8951,8 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
     }
     if (auto requirement = analysis.release_requirement_failure()) {
       notes.push_back(std::move(*requirement));
+    } else if (auto comparison = analysis.integer_comparison_failure(written)) {
+      notes.push_back(std::move(*comparison));
     } else notes.push_back({written, sema::diag_id(Diag::constraint_false), {}});
   }
   if (!r || !hard.empty()) atom_errors_.insert(key);

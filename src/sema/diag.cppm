@@ -857,6 +857,7 @@ enum class Diag : std::uint32_t {
   openmp_aligned_item_help [[=message{Severity::error, "name an aligned array or a pointer to aligned data"}]],
   openmp_aligned_repeat_help [[=message{Severity::error, "keep one 'aligned' item for this variable"}]],
   openmp_aligned_value_help [[=message{Severity::error, "write the intended alignment in bytes as a decimal integer from 1 to 2147483647"}]],
+  constraint_false_integer_comparison [[=message{Severity::error, "this constraint evaluated to false with '{0:i} {1:k} {2:i}'"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
