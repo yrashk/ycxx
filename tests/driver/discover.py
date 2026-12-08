@@ -133,6 +133,12 @@ def discover(tests_dir):
         kind = kind_of(p)
         if not kind:
             continue
+        if p.suffix == '.c':
+            # The initial C lane uses the protected own corpus, including in scratch trees.
+            c23_root = Path('own', 'c23')
+            if (not rel.is_relative_to(c23_root) or p.is_symlink() or
+                    not p.resolve().is_relative_to(tests_dir.resolve() / c23_root)):
+                continue
         text = p.read_text(encoding='utf-8', errors='replace')
         out.append(Test(rel.as_posix(), p, rel.parts[0], kind, directives_of(text, kind == 'incremental')))
     return out

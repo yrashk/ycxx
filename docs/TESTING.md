@@ -92,7 +92,9 @@ diagnostic on every supported host before updating a shared row.
 
 ### Independent C23 fixtures
 
-Use `.accept.c`, `.reject.c`, `.pp.c` and `.run.c` under `tests/own/c23/`.
+The driver discovers regular `.accept.c`, `.reject.c`, `.pp.c` and `.run.c`
+fixtures under `tests/own/c23/`, including subdirectories. Use the same relative
+layout in a scratch runner. External C suites have their own harnesses.
 The driver uses `-std=c23` and selects the C oracle binaries through
 `YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
 The usual result checks apply, including located `//! error` annotations

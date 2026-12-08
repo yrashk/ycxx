@@ -34,6 +34,22 @@ class C23Fixtures(unittest.TestCase):
                                  'case.run.c': ('run', 'c23', 'core'),
                                  'case.run.cpp': ('run', 'c++26', 'core')})
 
+    def test_c23_discovery_stays_in_own_c23(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            files = ('own/c23/nested/positive.accept.c', 'own/c23/positive.run.c',
+                     'draft/outside.run.c', 'other/outside.accept.c',
+                     'own/outside.reject.c', 'own/c23-extra/outside.pp.c',
+                     'draft/cxx.run.cpp', 'other/cxx.accept.cpp')
+            for name in files:
+                path = tests / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (tests / 'own/c23/aliased.run.c').symlink_to(tests / 'draft/outside.run.c')
+            discovered = {test.id for test in discover.discover(tests)}
+        self.assertEqual(discovered, {'own/c23/nested/positive.accept.c', 'own/c23/positive.run.c',
+                                      'draft/cxx.run.cpp', 'other/cxx.accept.cpp'})
+
     def test_preprocessing_tokens_use_the_source_standard(self):
         source = r'R"(x)" "a"suffix <:: ^ ^ ^^ <=> ->* .* [: :] \u00F8'
         self.assertEqual(pp_tokens.spellings(source, standard='c23'),
