@@ -153,7 +153,6 @@ draft/module/module.interface-4.reject.cpp errors elsewhere: preprocessing direc
 draft/module/module.interface-6.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.private.frag-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.reach-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/over/over.assign-1.accept.cpp 'struct' not supported yet
 draft/over/over.call.func-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/over/over.call.object-1.accept.cpp 'operator' is not supported yet
 draft/over/over.ics.list-1.reject.cpp errors elsewhere: 'struct' not supported yet

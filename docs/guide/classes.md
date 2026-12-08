@@ -542,6 +542,8 @@ and run. On those targets:
 - Descriptors of classes with several bases are `__vmi_class_type_info`.
 - Objects are constructed by implicit or written constructors, copied, assigned by the implicit
   copy and move assignments (which leave the vptrs alone), and destroyed.
+- Assignment notation dispatches to the final overrider. A synthesized assignment invokes each
+  class subobject's operator as if explicitly qualified.
 - Virtual calls dispatch to the final overrider, and calls during construction and destruction
   use the class being built or torn down.
 - Virtual members can be defined out of class.
