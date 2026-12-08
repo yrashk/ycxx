@@ -290,11 +290,12 @@ def check_unknown_witness_field(ycxx, scope, env, journal):
                 '  5 |     shcema = "example.score.v1"\n'
                 '    |     ^~~~~~\n') in report, report
         evidence = "while planning the witness for rule 'observed'"
-        repair = "change the rule to emit 'schema' instead of 'shcema'"
         related = ('<generated rule output>:5:5: note: the rule emitted the unknown field here',
                    '  5 |     shcema = "example.score.v1"',
                    '    |     ^~~~~~')
-        assert f'note: {evidence}\n' in report and report.endswith(f'help: {repair}\n'), report
+        assert f'note: {evidence}\n' in report, report
+        assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report
+        repair = report.splitlines()[-1].removeprefix('help: ')
         assert str(rule) in watched and not action_keys(events, 'RuleWitness'), (watched, events)
         check_expansion_views(ycxx, scope, env, report, "unknown field 'shcema' for tools.observe", evidence, repair,
                               related=(related,), inspect=False)
