@@ -550,12 +550,17 @@ def main(ycxx):
 
     floating_ranges = (
         ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('double-overflow.cpp', 'double high = 1e309;', "overflows 'double'", '-fcompat=spec'),
         ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
         ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
         ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
     )
     for filename, source, cause, mode in floating_ranges:
         (scope / filename).write_text(source + '\n')
+        literal = source.partition(' = ')[2].removesuffix(';')
+        column = source.index(literal)
+        source_row = f'1 | {source}'
+        caret_row = '| ' + ' ' * column + '^' + '~' * (len(literal) - 1)
         t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
         try:
             check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
@@ -563,11 +568,11 @@ def main(ycxx):
 
             def floating_error_visible(out):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                details = ' '.join(row.strip() for row in plain_lines(pane))
-                return (cause in details
-                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
-                        and any(source in row for row in pane)
-                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                details = [row.strip() for row in plain_lines(pane)]
+                return ('TuFront' in details and cause in ' '.join(details)
+                        and any('\x1b[1;31m' in row and f'{filename}:1:{column + 1}:' in row and 'error:' in row for row in pane)
+                        and any(details[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(details) - 1))
                         and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
 
             check(t.read_until(floating_error_visible, timeout=15),
@@ -577,6 +582,19 @@ def main(ycxx):
             status, cooked = t.wait()
             os.close(t.fd)
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
+
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode,))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, filename)
+        _, restored, report = t.out.rpartition(b'\x1b[?1049l')
+        check(restored and b'\x1b[1;33mwarning\x1b[0m' in report and cause.encode() in report
+              and source.encode() in report and b'\x1b[1;33m^' in report and b'\x1b[1;32mhelp\x1b[0m' in report,
+              (filename, 'ordinary floating warning after restoring the terminal', report))
 
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')

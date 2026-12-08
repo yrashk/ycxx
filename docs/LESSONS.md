@@ -1374,6 +1374,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
+  used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
+  lookups, yet compute different sizes. Include the effective standard in contextual selection
+  and test both orders with the same resident session. Apply the same check when a fixed
+  embedding TU changes languages and preprocessing cuts off early.
+
 - **Check type identity and transport separately for extended floating types.** Binary32 and
   binary64 use the same numeric formats as `float` and `double`. A test of only the result value
   can miss a type aliasing error that changes overloads and symbols. Check type identity and
@@ -2726,6 +2732,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: pair valid uses with isolated argument, storage and redeclaration diagnostics. Promote
     GCC's diagnostic in the storage fixture only after verifying it recognizes the attribute.
   - Learned on #2317.
+
+- **Floating literals use different reporting paths in code and preprocessor expressions.**
+  Check the literal type and span in both. An ordinary warning appears after the interactive
+  terminal closes. Under `-Werror`, the standalone preprocessor and a translation unit select
+  different trace events. Open enough terminal rows to inspect every reported operand.
+  - Learned on #3263.
 
 - **A container of a new element type first needs `new` and `delete` of that type.** On #329,
   `std::vector<double> v{1.5, 2.5}` still failed after the initializer-list constructor phase
