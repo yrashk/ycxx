@@ -319,6 +319,15 @@ class WarningTracer final : public engine::Tracer {
   std::optional<engine::TraceEvent> tuning_;
 };
 
+struct SourceInput {
+  std::string path;  // as written on the command line
+
+  // The object a `-c` without `-o` writes.
+  std::filesystem::path object_name() const {
+    return std::filesystem::path(path).filename().replace_extension(".o");
+  }
+};
+
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
@@ -348,7 +357,7 @@ struct Options {
     std::string spec;
     bool from_l_flag = false;
   };
-  std::vector<std::string> sources;  // translation units
+  std::vector<SourceInput> sources;  // translation units
   std::vector<std::string> objects;  // objects named on the command line
   std::vector<ArchiveInput> archives;
   std::vector<pipeline::LinkOperand> operands;
@@ -748,8 +757,10 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
                  "driver.unsupported_option");
     else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
     else if (a.ends_with(".a")) add_archive(a, false);
-    else if (is_source(a)) add_operand(Kind::source, o.sources, a);
-    else other_inputs.push_back(a);
+    else if (is_source(a)) {
+      o.operands.push_back({Kind::source, o.sources.size()});
+      o.sources.push_back({std::string(a)});
+    } else other_inputs.push_back(a);
     return {};
   };
   // Preserve the first failure, while honoring presentation flags anywhere in the invocation.
@@ -1052,11 +1063,6 @@ class Renderer {
   std::string* trace_errors_;
 };
 
-// The object a `-c` without `-o` writes: the source's file name with `.o`.
-std::filesystem::path object_name(const std::string& source) {
-  return std::filesystem::path(source).filename().replace_extension(".o");
-}
-
 // Preprocesses one source to `d.out` (`-E`), with no engine work; false after reporting errors.
 bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& options,
                      bool terminal, const std::string& path, const std::string& text,
@@ -1313,7 +1319,7 @@ std::string render_worker_warnings(const Threads& t, const Request* request) {
 std::optional<std::string> first_input(std::span<const std::string> argv) {
   auto opts = parse_options(views(argv));
   if (!opts || opts->query != Options::Query::none) return std::nullopt;
-  if (!opts->sources.empty()) return opts->sources.front();
+  if (!opts->sources.empty()) return opts->sources.front().path;
   if (!opts->objects.empty()) return opts->objects.front();
   return std::nullopt;
 }
@@ -1538,7 +1544,7 @@ std::optional<pipeline::Message> write_object_and_dependencies(const Output& out
 std::vector<std::string> sources_of(const Request& r) {
   auto opts = parse_options(views(r.argv));
   if (!opts || opts->query != Options::Query::none) return {};
-  return opts->sources | std::views::transform([&](const std::string& s) { return absolute_in(r, s); }) |
+  return opts->sources | std::views::transform([&](const SourceInput& source) { return absolute_in(r, source.path); }) |
          std::ranges::to<std::vector>();
 }
 
@@ -1624,14 +1630,16 @@ Request check_command(std::span<const std::string> args, std::string cwd, std::s
 std::optional<Request> check_one(const Request& r, std::string_view source) {
   auto opts = parse_options(views(r.argv));
   if (!opts || opts->query != Options::Query::none) return std::nullopt;
-  auto spelled = std::ranges::find_if(opts->sources, [&](const std::string& s) { return absolute_in(r, s) == source; });
-  if (spelled == opts->sources.end()) return std::nullopt;
+  const auto input = std::ranges::find_if(opts->sources, [&](const SourceInput& candidate) {
+    return absolute_in(r, candidate.path) == source;
+  });
+  if (input == opts->sources.end()) return std::nullopt;
   Request one{{}, r.cwd, r.env, r.build_time};
   // The preprocessing and language options, as given; the action, the output and the other
   // inputs are this request's own.
   checking_options(views(r.argv), true, one.argv);
   one.argv.emplace_back("-fsyntax-only");
-  one.argv.push_back(*spelled);
+  one.argv.push_back(input->path);
   return one;
 }
 
@@ -1703,21 +1711,22 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   };
   bool failed = false;
   if (opts->stop == Options::Stop::preprocess) {
-    for (const std::string& s : opts->sources) {
+    for (const SourceInput& source : opts->sources) {
+      const auto& path = source.path;
       std::string trace_errors;
       auto* errors = tracer ? &trace_errors : nullptr;
-      auto text = host.read(absolute_in(r, s));  // never through a host's working directory: requests run at once
+      auto text = host.read(absolute_in(r, path));  // never through a host's working directory: requests run at once
       if (!text) {
-        Renderer(d.err, s, *opts, r.color_diagnostics, diagnostics, errors)
-            .diagnostic(pipeline::unreadable_source_diagnostic(s));
+        Renderer(d.err, path, *opts, r.color_diagnostics, diagnostics, errors)
+            .diagnostic(pipeline::unreadable_source_diagnostic(path));
         failed = true;
       } else {
-        failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, s, *text, diagnostics, errors) || failed;
+        failed = !preprocess_unit(d, ps, host, *opts, r.color_diagnostics, path, *text, diagnostics, errors) || failed;
       }
       if (!trace_errors.empty()) {
         engine::SourceSpan span;
-        if (text) span.file = s;
-        trace_driver_failure(session, tracer, "Preprocess", s, std::move(trace_errors), std::move(span));
+        if (text) span.file = path;
+        trace_driver_failure(session, tracer, "Preprocess", path, std::move(trace_errors), std::move(span));
       }
     }
     count_regions();
@@ -1780,8 +1789,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     if (tracer && tracer->values())
       tuning_trace = tuning_input(session, target_triple, key.optimization, build, status, rule_loads);
   }
-  for (const std::string& s : opts->sources)
-    key.units.push_back(session.unit({s, r.cwd, config, object_name(s).native()}));
+  for (const SourceInput& source : opts->sources)
+    key.units.push_back(session.unit({source.path, r.cwd, config, source.object_name().native()}));
   std::filesystem::path out = opts->output.value_or("a.out");
   // An unusable link input is reported after the units' diagnostics, and only when they compiled.
   std::optional<pipeline::Message> bad_input;
@@ -2216,8 +2225,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
 
   for (std::size_t i = 0; i < opts->sources.size(); ++i) {
     const pipeline::UnitBuilt& u = built->units[i];
-    const std::string& path = opts->sources[i];
-    Renderer render(d.err, path, *opts, r.color_diagnostics, diagnostics);
+    const SourceInput& source = opts->sources[i];
+    Renderer render(d.err, source.path, *opts, r.color_diagnostics, diagnostics);
     bool has_errors = u.front_failed;
     for (const pipeline::Message& m : u.messages) has_errors |= render.diagnostic(m);
     if (!u.readable || has_errors) {
@@ -2232,7 +2241,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     }
     if (until == pipeline::Until::object) {
       Output output;
-      output.path = opts->output ? *opts->output : object_name(path).native();
+      output.path = opts->output ? *opts->output : source.object_name().native();
       if (opts->dependencies) {
         auto dep = make_dependencies(r, *opts, output.path, u.dependencies);
         if (!dep) {
@@ -2293,8 +2302,8 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
   pp::Config config = preprocessing_config(std::move(opts->pp), r);
   config.view = units.view;
   pp::configure(config, host);
-  const std::string& s = opts->sources.front();
-  const pipeline::TuId tu = session.unit({s, r.cwd, config, object_name(s).native()});
+  const SourceInput& source = opts->sources.front();
+  const pipeline::TuId tu = session.unit({source.path, r.cwd, config, source.object_name().native()});
   auto found = session.run<pipeline::DefinitionAt>({tu, pp::path_id(file), offset});
   return found ? *found : std::nullopt;
 }
