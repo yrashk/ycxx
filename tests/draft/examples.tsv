@@ -517,7 +517,7 @@ class.virtual-9	class.virtual	15	source/classes.tex:4079	run	Supply A and VB2 fr
 class.virtual-10	class.virtual	16	source/classes.tex:4100	accept	
 class.abstract-1	class.abstract	2	source/classes.tex:4159	accept	
 class.abstract-2	class.abstract	2	source/classes.tex:4176	reject	
-class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	
+class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	Supply the preceding example's pure virtual declarations and check the abstract and concrete alternatives.
 class.access.general-1	class.access.general	3	source/classes.tex:4298	accept	
 class.access.general-2	class.access.general	4	source/classes.tex:4321	accept	
 class.access.general-3	class.access.general	4	source/classes.tex:4339	reject	
@@ -638,7 +638,7 @@ temp.param-3	temp.param	10	source/templates.tex:475	accept
 temp.param-4	temp.param	13	source/templates.tex:544	reject	
 temp.param-5	temp.param	14	source/templates.tex:565	reject	
 temp.param-6	temp.param	15	source/templates.tex:580	accept	
-temp.param-7	temp.param	18	source/templates.tex:624	accept	
+temp.param-7	temp.param	18	source/templates.tex:624	accept	Compile the equivalent declarations separately and check that both default arguments are available.
 temp.param-8	temp.param	19	source/templates.tex:655	reject	
 temp.param-9	temp.param	20	source/templates.tex:672	reject	
 temp.param-10	temp.param	21	source/templates.tex:689	reject	
