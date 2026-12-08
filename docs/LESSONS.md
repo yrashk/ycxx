@@ -170,6 +170,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   feature data and let the browser add tooltips and filter dimming. This keeps links and labels
   available before the script runs. Learned on #2209.
 
+- **Keep the measured draft map online while its replacement builds.** A push can reach Pages
+  before the macOS shards publish a matching draft snapshot. Allow the build to finish and hold
+  deployment until the generated draft report has every verdict. The completed CI run triggers
+  Pages again. Learned on #2712.
+
 - **Re-run a reported constant-evaluation failure before changing lowering.** A record capture
   still used a copy into a closure member. The general subobject copy implementation in #2033
   already handled that address, so #1694 needed a regression test and a map update.
