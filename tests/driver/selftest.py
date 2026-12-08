@@ -1283,6 +1283,7 @@ class DiagnosticAudit(unittest.TestCase):
         ledger = {'baseline': self.commit, 'supplemental': [{'revision': revision, 'anchors': [new_anchor]}]}
         source = subprocess.CompletedProcess([], 0, stdout=self.evidence['assertion'])
         with (mock.patch.dict(audit.__globals__, {'inventory_anchors': snapshots.__getitem__}),
+              mock.patch('subprocess.check_output', side_effect=lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40),
               mock.patch('subprocess.run', return_value=source) as git):
             self.assertEqual(audit(ledger, self.main), ({baseline_anchor, pinned}, [], 2, 0))
             self.assertEqual([call.args[0][-2:] for call in git.call_args_list],
@@ -1301,7 +1302,8 @@ class DiagnosticAudit(unittest.TestCase):
         anchor = 'src/parse/openmp.cpp:3:5 catalog-use'
         entry = {'revision': revision, 'anchors': [anchor]}
         ledger = {'baseline': self.commit, 'supplemental': [entry]}
-        with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda _: {anchor}}),
+        with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda rev: set() if rev == self.commit else {anchor}}),
+              mock.patch('subprocess.check_output') as object_lookup,
               mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as git):
             entry['revision'] = 'origin/main'
             with self.assertRaisesRegex(ValueError, 'full commit ID'):
@@ -1310,6 +1312,11 @@ class DiagnosticAudit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'after the baseline'):
                 candidates(ledger, self.main)
             entry['revision'] = revision
+            object_lookup.return_value = 'tag\n'
+            with self.assertRaisesRegex(ValueError, 'must name a commit object'):
+                candidates(ledger, self.main)
+            git.assert_not_called()
+            object_lookup.side_effect = lambda command, **_: 'commit\n' if command[1] == 'cat-file' else 'd' * 40
             git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]
             with self.assertRaisesRegex(ValueError, 'outside the audited history'):
                 candidates(ledger, self.main)
@@ -1320,6 +1327,15 @@ class DiagnosticAudit(unittest.TestCase):
             entry['anchors'] = [anchor]
             ledger['supplemental'].append(entry.copy())
             with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'][1]['revision'] = 'e' * 40
+            with self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor'):
+                candidates(ledger, self.main)
+
+            ledger['supplemental'].pop()
+            with (mock.patch.dict(candidates.__globals__, {'inventory_anchors': lambda _: {anchor}}),
+                  self.assertRaisesRegex(ValueError, 'duplicate supplemental anchor')):
                 candidates(ledger, self.main)
 
 

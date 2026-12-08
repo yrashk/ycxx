@@ -76,7 +76,8 @@ For diagnostics introduced after the baseline, add a `[[supplemental]]` entry wi
 keys in route, review, and exclusion records. The audit validates each source coordinate at
 the named revision, requires the revision to be on the audited history after the baseline,
 and includes the selected anchors in its count. Select new producer sites individually so
-that earlier sites carried forward by the snapshot are counted once.
+that earlier sites carried forward by the snapshot are counted once. The audit rejects an
+anchor at the same source location in an identical file that has already been included.
 
 Code and clause lookup, retained diagnostics, and reconstruction of cached text can also refer to
 an existing diagnostic. Keep the source that emitted it and any distinct presentation routes in
