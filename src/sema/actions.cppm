@@ -3101,7 +3101,8 @@ public:
   Ex value_init(QualType t, u32 begin, u32 end) {
     if (types().is_dependent(t)) return dependent_node({}, begin, end);
     if (!require_concrete_object(t, begin) || !require_supported_virtual_layout(t, begin)) return {NodeId::none, begin, end};
-    if (is_data_member_pointer(t)) return null_member_pointer(t, begin, end);
+    if (is_data_member_pointer(t) || (w_->target.is_wasm() && types().is_member_pointer(t)))
+      return null_member_pointer(t, begin, end);
     if (types().is_member_pointer(t)) {
       diag(begin, Diag::member_pointer_values);
       return {NodeId::none, begin, end};
@@ -3223,7 +3224,7 @@ public:
   // The elements of aggregate `t` from the clauses of `b` starting at `next`, which advances past
   // those used. Called for a braced list, and for brace elision ([dcl.init.aggr]/16), where the
   // sub-aggregate takes as many clauses as it has elements.
-  Ex aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end);
+  Ex aggregate(QualType t, const Braced& b, std::size_t& next, u32 begin, u32 end, bool extend_reference = false);
 
   // [dcl.init.general]: copy-initialize each element from the corresponding expression.
   // Omitted elements use their default member initializers or are value-initialized.
@@ -3236,7 +3237,10 @@ public:
   }
   // The lists another frame built as drafts of the same builder, as a replayed default member
   // initializer's, which this frame's constant evaluation reads.
-  void adopt_list_elements(Sema& other) { list_elems_.merge(other.list_elems_); }
+  void adopt_list_elements(Sema& other) {
+    list_elems_.merge(other.list_elems_);
+    paren_aggregates_.merge(other.paren_aggregates_);
+  }
 
   // Keep the written origin and the brace-relative child locations. The normalized list
   // also contains synthesized initializers, so its elements alone cannot prove this form.
@@ -3286,15 +3290,16 @@ public:
 
   // An element copy-initialized from `e`, where a narrowing conversion is ill-formed
   // ([dcl.init.list]/7).
-  Ex list_element(QualType t, Ex e) {
+  Ex list_element(QualType t, Ex e, bool extend_reference = false) {
     if (!e.ok() || address_set(e)) return convert(e, t, e.begin);
     Ex from = rvalue(e);
-    Ex r = convert(e, t, e.begin);
+    Ex r = types().is_reference(t) ? bind_reference(e, t, e.begin, extend_reference) : convert(e, t, e.begin);
     QualType target = types().is_reference(t) ? types().referee(t) : t;
     if (r.ok() && narrows(from, target)) {
       diag(e.begin, Diag::narrowing, from.type(), Types::unqualified(target));
       return {NodeId::none, e.begin, e.end};
     }
+    if (r.ok() && extend_reference && !types().is_reference(t)) r = extended_aggregate(r);
     return r;
   }
 
@@ -5573,6 +5578,31 @@ public:
     const MemberDeclRec& m = *f->member;
     if (address_at && !m.is_static &&
         !std::ranges::any_of(member_functions(c, name), [](const MemberDeclRec* f) { return f->is_static; })) {
+      if (w_->target.is_wasm() && m.is_function && !m.is_ctor && !m.is_dtor && !m.is_template &&
+          !m.explicit_object && member_functions(c, name).size() == 1) {
+        if (!check_access(c, m.entity, name, name_at, naming)) return fail;
+        if (m.is_deleted) deleted_.insert(std::to_underlying(m.entity));
+        auto mt = deduced_function(m.entity, m.type, begin);
+        if (!mt) return fail;
+        u32 vslot = ast::VMemberPtr::null_field;
+        if (m.is_virtual) {
+          const ClassRec* owner_rec = class_rec(c);
+          if (!owner_rec || !owner_rec->dynamic) {
+            diag(name_at, Diag::member_pointer_values);
+            return fail;
+          }
+          auto slot = owner_rec->dynamic->slot_of(m.entity);
+          if (!slot) {
+            diag(name_at, Diag::member_pointer_values);
+            return fail;
+          }
+          vslot = *slot;
+        }
+        QualType t = types().member_pointer(types().class_type(c), *mt);
+        ConstId value = ins().intern_value(
+            ast::VMemberPtr{types().canonical(t), ast::VMemberPtr::null_field, m.entity, vslot, 0});
+        return literal(t, value, ValueCategory::prvalue, *address_at, end);
+      }
       diag(name_at, Diag::member_pointer_values);
       return fail;
     }
@@ -6447,6 +6477,7 @@ public:
     if (!require_concrete_call_result(t, v.begin) || !require_supported_virtual_layout(t, v.begin) ||
         !check_destructor_access(t, v.begin))
       return {NodeId::none, v.begin, v.end};
+    if (extended) v = extended_aggregate(v);
     ExprInfo info{t, ValueCategory::xvalue, 0};
     return node(ast::Materialize{info, destructor_of(t), extended ? 1u : argument ? 2u : 0u, at(v, v.begin)}, v.begin, v.end, info);
   }
@@ -6469,6 +6500,10 @@ public:
   // long as the reference too ([class.temporary]/6): the `Materialize` under `.` and parentheses,
   // rebuilt extended.
   Ex extended(Ex e);
+
+  // Temporaries bound to reference members of a braced aggregate initializer live as long as the
+  // aggregate object ([class.temporary]/6.1).
+  Ex extended_aggregate(Ex e);
 
   // ------------------------------------------------------------ names ([basic.lookup.unqual])
 
@@ -6659,9 +6694,17 @@ public:
       if (ins().names.spelling(field.name) != names[i] || types().canonical(field.type) != (i < 2 ? text : number) ||
           field.mutable_ || field.bit_width || field.no_unique_address) return EntityId::none;
     }
-    constexpr std::array<u64, 4> offsets{0, 8, 16, 20};
+    const u64 ptr_size = w_->target.pointer_size;
+    const u64 ptr_align = w_->target.pointer_align;
+    const auto& uint_layout = w_->target[Builtin::unsigned_int];
+    const u64 expected_align = std::max(ptr_align, u64{uint_layout.align});
+    const u64 u_off = ((2 * ptr_size + uint_layout.align - 1) / uint_layout.align) * uint_layout.align;
+    const u64 raw_size = u_off + 2 * u64{uint_layout.size};
+    const u64 expected_size = ((raw_size + expected_align - 1) / expected_align) * expected_align;
+    const std::array<u64, 4> offsets{0, ptr_size, u_off, u_off + uint_layout.size};
     const auto layout = class_layout(descriptor);
-    return layout && layout->size == 24 && layout->align == 8 && std::ranges::equal(layout->offsets, offsets)
+    return layout && layout->size == expected_size && layout->align == expected_align &&
+                   std::ranges::equal(layout->offsets, offsets)
         ? descriptor : EntityId::none;
   }
 
@@ -7608,7 +7651,7 @@ public:
   // new-extended alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
   bool supported_class_allocation(QualType t) {
     const auto alignment = layout_of(t, true);
-    return alignment && *alignment <= 2u * w_->target.pointer_size;
+    return alignment && *alignment <= w_->target.default_new_alignment;
   }
 
   // [dcl.init.general]/8: default-initialization of a const `t` initializes it, by a
@@ -8138,8 +8181,20 @@ public:
   }
 
   bool function_indirection_convertible(QualType from, QualType to) {
-    return types().is_pointer(from) && types().is_pointer(to) &&
-           types().function_pointer_conversion(types().pointee(from), types().pointee(to));
+    if (!types().is_pointer(from) || !types().is_pointer(to)) return false;
+    const QualType fp = types().pointee(from), tp = types().pointee(to);
+    if (types().function_pointer_conversion(fp, tp)) return true;
+    // On WebAssembly, C and C++ functions share the identical BasicCABI calling convention.
+    if (w_->target.is_wasm() && types().is_function(fp) && types().is_function(tp)) {
+      auto sf = ins().types.get<ast::TFunction>(types().canonical(fp));
+      const auto tf = ins().types.get<ast::TFunction>(types().canonical(tp));
+      if (sf.linkage != tf.linkage) {
+        sf.linkage = tf.linkage;
+        const QualType adjusted = ins().intern_type(sf);
+        return adjusted == types().canonical(tp) || types().function_pointer_conversion(adjusted, tp);
+      }
+    }
+    return false;
   }
 
   // [expr.type]: the composite type of otherwise identical function pointers is the throwing one.
@@ -8164,8 +8219,11 @@ public:
     if (types().is(t, Builtin::bool_)) return e;
     if (types().is_arithmetic(t) || types().is_pointer(t) || types().is(t, Builtin::nullptr_t) || is_unscoped_enum(t))
       return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
-    if (types().is_member_pointer(t)) diag(at_, Diag::member_pointer_values);
-    else diag(at_, Diag::not_contextually_bool, t);
+    if (types().is_member_pointer(t)) {
+      if (w_->target.is_wasm())
+        return convert_node(e, ast::ConversionKind::boolean, builtin(Builtin::bool_));
+      diag(at_, Diag::member_pointer_values);
+    } else diag(at_, Diag::not_contextually_bool, t);
     return {NodeId::none, e.begin, e.end};
   }
 
@@ -8776,9 +8834,16 @@ public:
           }
         }
       }
-      callee = rvalue(callee);
-      ft = callee.type();
-      if (types().is_pointer(ft) && types().is_function(types().pointee(ft))) ft = types().pointee(ft);
+      const auto pmf_access = as<ast::OrderedBinary>(named);
+      if (w_->target.is_wasm() && pmf_access &&
+          (pmf_access->op == ast::OrderedOp::dot_star || pmf_access->op == ast::OrderedOp::arrow_star) &&
+          types().is_function(ft)) {
+        // Bound pointer-to-member-function call `(obj.*pmf)(args...)` / `(ptr->*pmf)(args...)`.
+      } else {
+        callee = rvalue(callee);
+        ft = callee.type();
+        if (types().is_pointer(ft) && types().is_function(types().pointee(ft))) ft = types().pointee(ft);
+      }
     }
     if (!types().is_function(ft)) {
       diag(paren_at, Diag::not_callable, callee.type());
@@ -8988,7 +9053,7 @@ public:
     if (call_argument && !list.clauses.empty() && !types().rec(parameter).rvalue_ref && object_cv(t) == Cv::const_) {
       if (auto init = initializer_list_argument(t, list)) return bind_reference(*init, parameter, list.begin);
     }
-    Ex temporary = list_init(Types::unqualified(t), list, Construction::copy_list);
+    Ex temporary = list_init(Types::unqualified(t), list, Construction::copy_list, extend);
     return bind_reference(temporary, parameter, list.begin, extend);
   }
 
@@ -9204,6 +9269,7 @@ private:
   std::set<u32> constant_immediate_initializers_;
   std::set<u32> consteval_;                           // consteval functions named so far
   std::map<u32, std::vector<Ex>> list_elems_;         // by draft InitList
+  std::set<u32> paren_aggregates_;                    // parenthesized aggregate InitLists ([class.temporary]/6.11)
   std::map<u32, Ex> explicit_aggregate_prvalues_;     // by the start of the written type conversion
   struct DeferredAccess {
     EntityId cls, member;

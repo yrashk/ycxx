@@ -159,7 +159,8 @@ class Session {
 
  private:
   void init() {
-    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux, obj::target::aarch64_linux}) {
+    for (obj::target t : {obj::target::aarch64_macos, obj::target::x86_64_linux, obj::target::aarch64_linux,
+                          obj::target::wasm32, obj::target::wasm64}) {
       db_.set<CostModelIn>(t, {});
       db_.set<OptCacheSnapshot>(t, {});
       db_.set<OptLevel>(t, 0);
@@ -429,10 +430,25 @@ class Session {
   sema::World world_{ins_};
   sema::World linux_world_{ins_, ast::x86_64_linux};
   sema::World aarch64_linux_world_{ins_, ast::aarch64_linux};
+  sema::World wasm32_unknown_world_{ins_, ast::wasm32_unknown};
+  sema::World wasm32_wasip1_world_{ins_, ast::wasm32_wasip1};
+  sema::World wasm64_unknown_world_{ins_, ast::wasm64_unknown};
+  sema::World wasm64_wasip1_world_{ins_, ast::wasm64_wasip1};
   ValueConstants consts_{world_};
   UnitStore units_;
   TuningStore tuning_;
-  Universe universe_{&ins_, &consts_, &ast::aarch64_darwin, &world_, &units_, &linux_world_, &aarch64_linux_world_, &tuning_};
+  Universe universe_{&ins_,
+                     &consts_,
+                     &ast::aarch64_darwin,
+                     &world_,
+                     &units_,
+                     &linux_world_,
+                     &aarch64_linux_world_,
+                     &wasm32_unknown_world_,
+                     &wasm32_wasip1_world_,
+                     &wasm64_unknown_world_,
+                     &wasm64_wasip1_world_,
+                     &tuning_};
   engine::Db db_;
   engine::Pool* pool_ = nullptr;
   BuildCheckpoint checkpoint_;
