@@ -903,12 +903,15 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     return fail;
   }
   std::optional<u32> virtual_slot;
-  const ClassRec* dynamic_owner = d->is_virtual ? class_rec(w_->entities.rec(d->entity).scope) : nullptr;
-  if (dynamic_owner && !dynamic_owner->dynamic) dynamic_owner = nullptr;
+  const ClassRec* virtual_owner = d->is_virtual ? class_rec(w_->entities.rec(d->entity).scope) : nullptr;
+  const ClassRec* dynamic_owner = virtual_owner && virtual_owner->dynamic ? virtual_owner : nullptr;
   const bool immediate_virtual = d->is_virtual && d->is_consteval;
   // A pattern's own member: its specializations have the tables ([temp.dep.type]).
   const bool pattern_member = d->is_virtual && types().is_dependent(types().class_type(w_->entities.rec(d->entity).scope));
   if (unevaluated == 0 && !pattern_member) {
+    // A member declaration already diagnosed this class. Its missing vtable is
+    // a consequence of that error, so it does not need a second diagnostic here.
+    if (virtual_owner && virtual_owner->defined && !virtual_owner->member_declarations_valid) return fail;
     if (immediate_virtual) {
       if (!dynamic_owner || !object || assignment_notation) {
         diag(paren_at, Diag::virtual_immediate_call);
