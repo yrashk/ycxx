@@ -847,7 +847,7 @@ enum class Diag : std::uint32_t {
   openmp_aligned_repeat [[=message{Severity::error, "'{0:n}' appears more than once in OpenMP 'aligned' clauses"}]],
   openmp_aligned_value [[=message{Severity::error, "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"}]],
   openmp_aligned_first [[=message{Severity::error, "the first alignment for '{0:n}' is here"}]],
-  openmp_aligned_item_help [[=message{Severity::error, "name the pointer or array whose storage has the stated alignment"}]],
+  openmp_aligned_item_help [[=message{Severity::error, "name an aligned array or a pointer to aligned data"}]],
   openmp_aligned_repeat_help [[=message{Severity::error, "keep one 'aligned' item for this variable"}]],
   openmp_aligned_value_help [[=message{Severity::error, "write the intended alignment in bytes as a decimal integer from 1 to 2147483647"}]],
 };

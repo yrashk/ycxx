@@ -3872,7 +3872,7 @@ def openmp_aligned_diagnostics(env):
         repaired: str
 
     type_cause = "'scalar' has type 'int'. OpenMP 'aligned' requires a pointer or array"
-    type_help = 'name the pointer or array whose storage has the stated alignment'
+    type_help = 'name an aligned array or a pointer to aligned data'
     value_cause = "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"
     value_help = 'write the intended alignment in bytes as a decimal integer from 1 to 2147483647'
     first_note = "the first alignment for 'data' is here"
@@ -3885,8 +3885,10 @@ def openmp_aligned_diagnostics(env):
              "keep one 'aligned' item for this variable", '#pragma omp parallel for simd aligned(data:64)'),
         Case('aligned-zero', '#pragma omp simd aligned(data:0)', '0', 'value',
              value_cause, value_help, '#pragma omp simd aligned(data:64)'),
-        Case('aligned-expression', '#pragma omp simd aligned(data:32 + 32)', '32 + 32', 'value',
+        Case('aligned-expression', '#pragma omp simd aligned(data:32 * (1 + 1))', '32 * (1 + 1)', 'value',
              value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',
+             value_cause, value_help, '#pragma omp parallel for simd aligned(data:64)'),
         Case('aligned-pragma', '  _Pragma("omp simd aligned(scalar:64)")', '_Pragma', 'item_type',
              type_cause, type_help, '  _Pragma("omp simd aligned(data:64)")'),
     )
@@ -3942,12 +3944,14 @@ def openmp_aligned_diagnostics(env):
                 rows = [row.strip() for row in plain_lines(pane)]
 
                 def has_marker(at, color):
-                    return any(rows[i] == f'| {" " * at}{primary}' and color in pane[i] for i in range(len(rows)))
+                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {" " * at}{primary}'
+                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))
 
                 return ('TuFront' in rows and any(case.cause in row and '\x1b[1;31m' in row for row in pane)
                         and any(case.help in row and '\x1b[1;32m' in row for row in pane)
                         and has_marker(column, '\x1b[1;31m')
-                        and (not repeated or has_marker(previous, '\x1b[1;36m')))
+                        and (not repeated or (has_marker(previous, '\x1b[1;36m')
+                                              and any(first_note in row and '\x1b[1;36m' in row for row in pane))))
 
             try:
                 assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)

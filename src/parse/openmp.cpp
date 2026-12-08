@@ -48,6 +48,18 @@ std::optional<u32> positive_decimal(std::string_view text) {
   return static_cast<u32>(value);
 }
 
+auto openmp_aligned_close(std::span<const pp::OpenMpToken> operands) {
+  unsigned nested = 0;
+  for (auto token = operands.begin(); token != operands.end(); ++token) {
+    if (token->kind == Tk::l_paren) ++nested;
+    if (token->kind == Tk::r_paren) {
+      if (!nested) return token;
+      --nested;
+    }
+  }
+  return operands.end();
+}
+
 std::optional<bool> openmp_boolean_literal(std::string_view text) {
   if (text == "true" || positive_decimal(text)) return true;
   if (text == "false" || text == "0") return false;
@@ -1331,7 +1343,9 @@ Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> cla
       first = false;
       if (clauses.size() < 4 || clauses[1].kind != Tk::l_paren) return false;
       const auto name = clauses.front().spelling;
-      const auto close = std::ranges::find(clauses.subspan(2), Tk::r_paren, &pp::OpenMpToken::kind);
+      const auto tail = clauses.subspan(2);
+      const auto close = name == "aligned" ? openmp_aligned_close(tail)
+                                         : std::ranges::find(tail, Tk::r_paren, &pp::OpenMpToken::kind);
       if (close == clauses.end()) return false;
       const auto count = static_cast<std::size_t>(close - clauses.begin()) + 1;
       const auto offset = u32(written_tokens.size() - clauses.size() + 2);
@@ -2705,7 +2719,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       clauses_ok = word("(");
       if (clauses_ok) {
         const auto remaining = std::span(directive).subspan(next);
-        const auto end = std::ranges::find(remaining, Tk::r_paren, &pp::OpenMpToken::kind);
+        const auto end = openmp_aligned_close(remaining);
         if (end == remaining.end()) clauses_ok = false;
         else {
           const auto count = static_cast<std::size_t>(end - remaining.begin());
