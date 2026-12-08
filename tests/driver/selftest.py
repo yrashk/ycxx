@@ -11,7 +11,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, main as driver, openmp_oracles, state, toolchain
+from . import discover, incremental, kinds, main as driver, openmp_oracles, pp_tokens, state, toolchain
 from .transcript import Run, Transcript
 
 HERE = Path(__file__).resolve().parent
@@ -34,6 +34,30 @@ class C23Fixtures(unittest.TestCase):
                                  'case.run.c': ('run', 'c23', 'core'),
                                  'case.run.cpp': ('run', 'c++26', 'core')})
 
+    def test_preprocessing_tokens_use_the_source_standard(self):
+        source = r'R"(x)" "a"suffix <:: ^ ^ ^^ <=> ->* .* [: :] \u00F8'
+        self.assertEqual(pp_tokens.spellings(source, standard='c23'),
+                         ['R', '"(x)"', '"a"', 'suffix', '<:', ':', '^', '^', '^', '^',
+                          '<=', '>', '->', '*', '.', '*', '[', ':', ':', ']', r'\u00F8'])
+        self.assertEqual(pp_tokens.spellings(source),
+                         ['R"(x)"', '"a"suffix', '<', '::', '^', '^', '^^',
+                          '<=>', '->*', '.*', '[:', ':]', r'\u00F8'])
+
+    def test_fixture_flags_cannot_switch_dialect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            compiler = toolchain.Compiler('gcc', 'gcc', {'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'gcc': compiler}, 'gcc', repo / 'work', 1)
+            fixture = repo / 'dialect.accept.c'
+            fixture.touch()
+            for flags in ('-std=c17', '-ansi', '-x c++', '-xc++', '@options', '-fproposal=example'):
+                with self.subTest(flags=flags):
+                    test = discover.Test('own/dialect.accept.c', fixture, 'own', 'accept', {'FLAGS': [flags]})
+                    code, output, steps = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED')
+                    self.assertIn('must preserve the test dialect', output)
+                    self.assertEqual(steps, [])
+
     def test_c_driver_and_standard_for_each_operation(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
             repo = Path(tmp)
@@ -52,6 +76,8 @@ class C23Fixtures(unittest.TestCase):
             self.assertEqual(cxx['gcc'].syntax('case.cpp')[:3], ['YCXX_GXX', '-std=c++26', '-fsyntax-only'])
             compiler = c23['ycxx']
             self.assertFalse(compiler.lacks('preprocess'))
+            self.assertFalse(compiler.lacks('c23-preprocess'))
+            self.assertFalse(c23['clang'].lacks('c23-syntax'))
             self.assertIn('c23-run', compiler.lacks('run'))
             fixture = repo / 'constraint.reject.c'
             fixture.write_text('//! error\n')

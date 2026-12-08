@@ -106,11 +106,11 @@ def directives_of(text, incremental=False):
     return out
 
 
-def markers_in(text, severity='error', *, compiler=None, pp_literals=False):
+def markers_in(text, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """[(line, col or None)] of the diagnostic locations expected for the compiler under test."""
     out = []
     if pp_literals:
-        text = pp_tokens.without_literals(text)
+        text = pp_tokens.without_literals(text, standard=standard)
     for n, line in enumerate(text.splitlines(), 1):
         if pp_literals and PP_EXPECT.match(line):
             continue

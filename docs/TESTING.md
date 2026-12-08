@@ -97,7 +97,9 @@ The driver uses `-std=c23` and selects the C oracle binaries through
 `YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
 The usual result checks apply, including located `//! error` annotations
 for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
-Use the same driver to select C and C++ fixtures together.
+C23 fixture flags must preserve the language and standard. Use dedicated
+driver tests for language or standard selection. The test driver accepts
+C and C++ fixture selections together.
 
 YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
 (`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its

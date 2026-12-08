@@ -68,6 +68,8 @@ class Compiler:
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
+        if self.standard == 'c23' and feature in C23_FEATURES:
+            feature = feature.removeprefix('c23-')
         if feature in self.why_lacking:
             return self.why_lacking[feature]
         if feature not in self.features:

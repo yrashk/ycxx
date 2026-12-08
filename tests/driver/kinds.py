@@ -74,11 +74,11 @@ def rel(ctx, path):
 
 # --- accept / reject --------------------------------------------------------------------------
 
-def expected_errors(files, severity='error', *, compiler=None, pp_literals=False):
+def expected_errors(files, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """{(realpath, line, col or None)} from the `//!` markers of files (paths)."""
     return {(os.path.realpath(f), line, col) for f in files
             for line, col in markers_in(Path(f).read_text(encoding='utf-8', errors='replace'),
-                                        severity, compiler=compiler, pp_literals=pp_literals)}
+                                        severity, compiler=compiler, pp_literals=pp_literals, standard=standard)}
 
 
 def warning_problems(ctx, r, expected, cwd):
@@ -448,11 +448,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
 def run_pp_expected(test, ctx, tr, flags, timeout, work, modules):
     r = preprocess_run(ctx.cut, test, tr, flags, timeout, work)
     files = with_headers(test.path, flags)
-    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True)
-    warnings = expected_errors(files, 'warning', pp_literals=True)
+    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True, standard=test.standard)
+    warnings = expected_errors(files, 'warning', pp_literals=True, standard=test.standard)
     problems = verify_diagnostics(ctx, tr, expected, warnings, replace(r, stdout=''), test.path.parent)
-    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']))
-    got = pp_tokens.spellings(r.stdout, preprocessed=True)
+    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']), standard=test.standard)
+    got = pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     if modules and ctx.cut.name == 'clang':
         # Clang spells its processed directive keywords with internal names in -E output.
         spelling = {'__preprocessed_module': 'module', '__preprocessed_import': 'import'}
@@ -725,6 +725,10 @@ def execute(test, ctx, *, named_results=None, report_details=None):
         if 'CHECK-XFAIL' in test.directives:
             check_xfails(test, ctx.cut.name, ctx.host)
         if test.standard == 'c23':
+            for flag in flags:
+                if (flag in ('-ansi', '-std', '--std') or
+                        flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
+                    raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
             cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES', 'PEER', 'PEER-WITH'}
             if unsupported := sorted(cxx_only & test.directives.keys()):
                 raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
