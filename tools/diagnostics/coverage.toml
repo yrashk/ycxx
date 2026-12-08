@@ -67,6 +67,12 @@ reviewed = [
     "src/pipeline/policy_objects.cppm:186:7 policy-object-metadata",
     "src/project_build/plan.cppm:687:7 build-manifest",
     "28e00c52a7a324ea6d6195b691db16c675272a7b:src/parse/item_analysis_members.cpp:440:26 catalog-use",
+    "src/sema/diag.cppm:89:3 Diag-warning",
+    "src/sema/actions_expr.cpp:58:44 catalog-use",
+    "src/sema/diag.cppm:90:3 Diag-warning",
+    "src/sema/actions_expr.cpp:61:65 catalog-use",
+    "src/sema/diag.cppm:91:3 Diag-warning",
+    "src/sema/actions_expr.cpp:62:67 catalog-use",
 ]
 
 [[route]]
@@ -7389,3 +7395,313 @@ commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
 regression = "tests/daemon/CMakeLists.txt"
 assertion = 'add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)'
 surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "literal.floating_range.float_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float high = 0x1p128f;', '0x1p128f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('float-overflow.cpp', 'float high = 0x1p128f;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.double_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('double', 'double high64 = 1e309;', '1e309'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('double-overflow.cpp', 'double high = 1e309;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.extended_overflow"
+anchors = ["src/sema/diag.cppm:89:3 Diag-warning", "src/sema/actions_expr.cpp:58:44 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('long double', 'long double high_ext = 1e5000L;', '1e5000L'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('extended-overflow.cpp', 'long double high = 1e5000L;'",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.gcc_underflow"
+anchors = ["src/sema/diag.cppm:90:3 Diag-warning", "src/sema/actions_expr.cpp:61:65 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.clang_underflow"
+anchors = ["src/sema/diag.cppm:91:3 Diag-warning", "src/sema/actions_expr.cpp:62:67 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('float', 'float tiny = 0x1p-150f;', '0x1p-150f'",
+    "assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report",
+    "assert status == 1 and build['errors'] == report and '\\x1b' not in report",
+    "assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}'",
+    "assert editor.diagnostics(unit, 2, 'floating literals within range') == []",
+]
+surfaces = ["terminal", "json", "lsp"]
+
+[[route.verification]]
+commit = "33b239f3fc12150f21d2c0b12190c5cd3fb8815a"
+regression = "tests/daemon/trace_tui.py"
+assertions = [
+    "('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang')",
+    "return ('TuFront' in details and cause in ' '.join(details)",
+    "and any(details[i:i + 2] == [source_row, caret_row] and '\\x1b[1;31m' in pane[i + 1]",
+    "check(t.read_until(floating_error_visible, timeout=15),",
+    "'ordinary floating warning after restoring the terminal'",
+]
+surfaces = ["interactive"]
+
+[[route]]
+name = "literal.floating_range.fixed_width_overflow"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "fixed.write_text('auto high32 = 0x1p128f32;\\nauto high64 = 1e309f64;\\n')",
+    "(1, b'0x1p128f32', b'_Float32'), (2, b'1e309f64', b'_Float64')",
+    "assert headline + b\"'\" + kind + b\"' and becomes infinity\" in warm[2]",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(1, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.elif_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(4, '1e309', 'double')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.embed_limit"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(6, '0x1p128f', 'float')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "pp.floating_range.translation_unit.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+    "assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2)",
+    "assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []",
+]
+surfaces = ["terminal", "json", "interactive", "lsp"]
+
+[[route]]
+name = "pp.floating_range.preprocess_only.if_fixed_width_operand"
+anchors = ["src/lex/diag.cppm:60:3 LexDiag-warning", "src/lex/literal.cppm:465:57 catalog-use"]
+inapplicable = { lsp = "The editor checks a translation unit. It does not start the standalone -E driver." }
+
+[[route.verification]]
+commit = "4185baf3ada8dbee09c8f88f56999353d6a1b603"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "(7, '0x1p128f32', '_Float32')",
+    "for front in ('-E', '-fsyntax-only'):",
+    "assert origin['kind'] == owner and origin['errors'] == expected",
+    "assert selected.read_until(shows_directive_reports, timeout=15)",
+    "selected_owner = 'Preprocess' if front == '-E' else 'TuFront'",
+    "shown[i:i + 2] == [f'{line} | {source_row}', f'| {\" \" * column}{marker}']",
+    "assert restored and rendered.count(label) == len(cases)",
+]
+surfaces = ["terminal", "json", "interactive"]
