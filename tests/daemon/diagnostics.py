@@ -3400,6 +3400,24 @@ def openmp_ignored_suffix_diagnostics(env):
         invocation = f'  {macro}'
         samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,
                               fixed_definition + before + invocation + '\n' + after))
+        argument = ignored[1:-1]
+        function_invocation = f'{macro}({argument})'
+        function_definition = f'#define {macro}(ignored) _Pragma("{content}{ignored}")\n'
+        fixed_function = f'#define {macro}(ignored) _Pragma("{content}")\n'
+        samples.append(Sample(name, f'{name}-function-macro-suffix.cpp', function_definition + before,
+                              f'  {function_invocation}', function_invocation,
+                              fixed_function + before + f'  {function_invocation}\n' + after))
+
+        operand = f'{name.upper()}_OPERAND'
+        candidates = (
+            ('object', f'#define {operand} {ignored}\n', operand),
+            ('function', f'#define {operand}(arg) (arg)\n', f'{operand}({argument})'),
+            ('mixed', f'#define {operand} {argument}\n', f'({operand})'),
+        )
+        for form, definition, expanded_operand in candidates:
+            samples.append(Sample(name, f'{name}-{form}-operand-suffix.cpp', definition + before,
+                                  f'{prefix} {expanded_operand}', expanded_operand,
+                                  definition + before + prefix + '\n' + after))
     repair = 'remove the ignored tokens from the directive'
     (scope / 'compile_commands.json').write_text(json.dumps([
         {'directory': str(scope), 'file': sample.filename, 'arguments': ['c++', *mode, sample.filename]}
