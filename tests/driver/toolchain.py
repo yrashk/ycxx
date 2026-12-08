@@ -28,6 +28,13 @@ ORACLES = ('clang', 'gcc')
 DIAG = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?:fatal )?error: ', re.M)
 WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: ', re.M)
 PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
+UNLOCATED_ERROR = re.compile(r'^(?:[^\s:][^:\r\n]*: )?(?:fatal )?error: (?P<message>[^\r\n]+)', re.M)
+NATIVE_FRONTEND_GUARDS = (
+    'C23 preprocessing is unavailable',
+    'expected a supported C ',
+    'invalid or unsupported C ',
+    'unsupported C ',
+)
 XFAIL_DIAGNOSTIC = '\tfirst-error: '
 
 
@@ -89,6 +96,19 @@ def errors_in(text, cwd, pattern=DIAG):
 def first_error(text):
     match = PRIMARY_ERROR.search(text)
     return match['message'].strip() if match else None
+
+
+def has_unlocated_process_error(text, compiler_name):
+    """Recognize driver or subprocess errors without mistaking native frontend guards for them."""
+    return any(compiler_name != 'ycxx' or not match['message'].startswith(NATIVE_FRONTEND_GUARDS)
+               for match in UNLOCATED_ERROR.finditer(text))
+
+
+def has_native_frontend_guard(text, compiler_name):
+    if compiler_name != 'ycxx':
+        return False
+    return any(match['message'].startswith(NATIVE_FRONTEND_GUARDS)
+               for pattern in (PRIMARY_ERROR, UNLOCATED_ERROR) for match in pattern.finditer(text))
 
 
 def load_toolchains_env():
