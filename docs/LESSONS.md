@@ -3397,6 +3397,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
 
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
+
 - **An emitted field has its own source range.** Keep the range alongside the rule's
   expansion when remapping the lowered declaration to its workspace invocation. Use both
   locations when the target's schema rejects the field, including witness planning (#3432).
