@@ -3331,6 +3331,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   setup and keep candidate-specific tool failures in the fallback loop.
   - Learned on #2697.
 
+- **Revalidate a failed witness before making it a selectable trace error.** A witness can stop
+  after its inputs changed. Keep its timing as a stopped event when the build must retry. For a
+  current failure, keep the deadline or signal and attach a bounded stderr preview.
+  - Learned on #2581 and #2929.
+
 - **Keep the manifest bytes that produced an inspection error (#2496).** Use the same parser
   evidence for the target view and catalog. Reparse a candidate insertion before suggesting it,
   and convert the parser's byte position to the displayed line before drawing its caret.
