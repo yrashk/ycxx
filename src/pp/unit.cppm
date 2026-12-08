@@ -81,6 +81,8 @@ public:
   std::string builtin_text() const {
     std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
                                     config.exceptions_enabled);
+    if (config.openmp && config.compatibility == ast::Compatibility::clang)
+      s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);

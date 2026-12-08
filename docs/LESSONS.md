@@ -4358,3 +4358,83 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   clause lists on a rebased release branch, keep the combined taskloop message
   within the diagnostic type’s 120-byte buffer and rebuild the exact branch.
   Learned on #2917.
+
+- **Task reduction participation matches storage in an enclosing region.** A
+  participating task may be generated in a helper through a reference, and a
+  descendant may name an ancestor's reduction copy. Resolve the target when
+  the task is generated and retain the group through descendant completion.
+  - Learned on #2920.
+
+- **File-scope task reduction items have both original and private addresses.**
+  Resolve direct access in the participating body to its private address. A
+  separate helper naming the object uses its namespace-scope address and the
+  runtime finds the enclosing reduction. Test the lifetime of helper-generated
+  children at the implicit taskgroup.
+  - Learned on #2922.
+
+- **Transparent task order depends on the parent relationship.** Check an
+  exporting parent's predecessor relationship before treating an assertion
+  about its child's order as an oracle. Preserve both observed exit statuses
+  of the pinned V&V cases and keep crashes and timeouts visible.
+  - Learned on #3379.
+
+- **Large automatic zero fills need bounded lowering.** Keep the zero fill as
+  a stateful region operation through instruction selection so frame storage
+  scales with the actual arrays. Check uneven byte tails and replay the original
+  V&V case with both arrays at their full size.
+  - Learned on #2925.
+
+- **Test compound masked filters independently of plain masked.** Clang 23.1.7
+  used rank zero for the tested literal filters on masked taskloop combinations.
+  Plain masked and parallel masked selected the requested rank. Keep the
+  compatibility rule scoped to the compound taskloop and test completion
+  after the implicit taskgroup. [#2927](https://github.com/yrashk/ycxx/issues/2927)
+
+- **Check the object-compilation verdict for prohibited SIMD nesting.** GCC 16.2
+  accepts a nested task under `taskloop simd` with `-fsyntax-only` and diagnoses
+  it when compiling an object. Keep that diagnostic in the native checks and use
+  the unchanged executable witnesses for shared updates and reductions.
+  - Learned on #2930.
+
+- **Observe the original SIMD index through an alias.** A predeclared
+  induction variable uses private storage during iteration. Check the
+  alias within the loop and the published value afterward. Include an
+  empty range because Clang 23.1.7 preserves the incoming index there.
+  - Learned on #2931.
+
+- **Compare the owner of SIMD index copy-out across worker counts.** Track
+  which thread reaches the final logical iteration of a collapsed worksharing
+  loop. Check each thread's original indices afterward. Empty combined loops
+  need a separate probe because pinned GCC produced an unstable value there.
+  - Learned on #2933.
+
+- **Separate explicit SIMD index privacy from its default treatment.** GCC
+  keeps the original index when `private` names it explicitly. Pinned Clang
+  still publishes the final index for a nonempty loop. Test both modes and
+  the empty range alongside ordinary implicit index copy-out.
+  - Learned on #2936.
+
+- **Copy taskloop grainsize under the guard that unwraps its body.** GCC's
+  optimized build warns when submission reads the body through an optional
+  guarded by a separate control node. Save the scalar while the body is present
+  and compile the caller at Release optimization. [#3387](https://github.com/yrashk/ycxx/issues/3387)
+
+- **Exercise mutex task readiness alongside exclusion.** Give a ready sibling
+  an unrelated locator while two tasks contend for another address. Check
+  the input and output dependence edges and the undeferred task path as well
+  as the absence of overlapping holders. [#2941](https://github.com/yrashk/ycxx/issues/2941)
+
+- **Preserve reference differences when a test assumes a league size.** The
+  pinned Clang reduces the tested league under low outer worker limits. Record
+  the resulting V&V verdict by compatibility mode and keep separate checks
+  for valid team counts and limits. [#2943](https://github.com/yrashk/ycxx/issues/2943)
+
+- **Check tiled loop order as well as visits.** A stacked transform can visit
+  every element and still group tiles in the wrong order. Exercise a partial
+  outer grid, unequal tile sizes, and positive strides. [#2956](https://github.com/yrashk/ycxx/issues/2956)
+
+- **Keep new transform oracles scoped by compiler mode.** Register the
+  common rectangular flatten examples and check the additional apply forms
+  against pinned GCC. Exercise ordered visits and the unroll tail in the
+  native fixtures. Preserve the initialized unroll request when composing
+  `flatten` with both full and partial unroll forms. [#2964](https://github.com/yrashk/ycxx/issues/2964)

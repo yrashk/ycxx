@@ -2297,6 +2297,10 @@ class Lowering {
   // Stores zero over the object at `p` (the erroneous value is zero on every target, and `zero`
   // initialization is zero), in the widest chunks its alignment allows.
   ValueId zero(ValueId s, ValueId p, const TypeLayout& l, std::uint64_t alias) {
+    // Large objects use a bounded zero-fill operation. Expanding every word creates
+    // enough temporary values to exhaust frame space before storing into the object itself.
+    if (l.size > 64)
+      return emit1(Op2::zero_region, T::state, {s, p}, {l.size, std::min<std::uint64_t>(8, l.align), alias});
     std::uint64_t off = 0;
     while (off < l.size) {
       std::uint64_t w = 8;
