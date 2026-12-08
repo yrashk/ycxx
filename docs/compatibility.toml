@@ -1097,6 +1097,18 @@ probe = 'template<class... T> requires ((sizeof(T) >= 2) && ...) int f(T...) { r
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary symbols with -fabi-compat-version=0 and upstream Clang 23.1.6 ELF and Mach-O symbol probes"]
 
 [[divergence]]
+id = "dependent-return-type-fold-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.prim.fold], [temp.arg.nontype], [temp.over.link], Itanium C++ ABI §5.1.6.2, #3139"
+spec = "Encode the fold in source operand order using its unary or binary and left or right form. Encode a dependent class qualifier as an unresolved name."
+gcc = "Use the same fold encodings. A dependent class-qualified call uses the complete type as its qualifier and counts the template prefix for later substitutions."
+clang = "Use the same fold encodings. A dependent class-qualified call uses the unresolved qualifier and the associated substitutions."
+limits = "Covers the measured folds over template packs in return-type arguments, including an empty binary fold, sizeof, and a dependent class-qualified static call. The call-level difference follows constrained-member-and-call-expression-symbol."
+probe = 'template<class... T> Result<(Width<T>::size() + ...)> members(Width<T>...);'
+evidence = ["tests/own/dependent-operators/return-type-folds.run.cpp", "tests/daemon/compatibility.py", "GCC 16.2 and Clang 23.1.6 x86-64 ELF symbol probes"]
+
+[[divergence]]
 id = "fold-expanded-constraint-subsumption"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

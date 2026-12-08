@@ -844,6 +844,12 @@ public:
       if (ins().values.is_dependent(*value) && !needs_class_value_check(source, t, *value)) return value_arg(t, *value);
       return converted_value(value_arg(source, *value), t);
     }
+    if (ins().values.is<ast::VDepFold>(a.value)) {
+      auto value = substitute_fold(a.value, b);
+      if (!value) return std::nullopt;
+      if (ins().values.is_dependent(value->value)) return value_arg(t, value->value);
+      return types().is_dependent(t) ? placeholder_value(*value) : converted_value(*value, t);
+    }
     if (is_operator(a.value)) {
       auto value = substitute_operator(a.value, b);
       if (!value) return std::nullopt;
@@ -926,6 +932,8 @@ public:
     if (ins().values.is<ast::VDepVariable>(v)) return substitute_variable_value(v, b, variable_constant);
     if (ins().values.is<ast::VDepCall>(v))
       return substitute_call_value(v, b).transform([](const TemplateArg& a) { return a.value; });
+    if (ins().values.is<ast::VDepFold>(v))
+      return substitute_fold(v, b).transform([](const TemplateArg& a) { return a.value; });
     if (is_operator(v)) return substitute_operator(v, b).transform([](const TemplateArg& a) { return a.value; });
     if (ins().values.is<ast::VDepOp>(v)) {
       auto op = ins().values.get<ast::VDepOp>(v);
@@ -1516,6 +1524,11 @@ public:
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepCall>(v).args)) params_in(a, out, nested);
     else if (ins().values.is<ast::VDepOp>(v))
       for (const TemplateArg& a : ins().seqs.elements(ins().values.get<ast::VDepOp>(v).operands)) params_in(a, out, nested);
+    else if (ins().values.is<ast::VDepFold>(v)) {
+      const auto fold = ins().values.get<ast::VDepFold>(v);
+      for (const TemplateArg& a : ins().seqs.elements(fold.elements)) params_in(a, out, nested);
+      if (fold.initializer.value != ConstId::none) params_in(fold.initializer, out, nested);
+    }
     else if (ins().values.is<ast::VDepPackIndex>(v)) {  // the pack is used up: not its parameter
       const auto p = ins().values.get<ast::VDepPackIndex>(v);
       if (p.bound)
@@ -1992,7 +2005,7 @@ private:
     // An expression naming parameters is a non-deduced context ([temp.deduct.type]). The
     // specialized type or substituted partial pattern is checked once the bindings are known.
     if (ins().values.is<ast::VDepOp>(x.value) || ins().values.is<ast::VDepVariable>(x.value) ||
-        ins().values.is<ast::VDepCall>(x.value)) return true;
+        ins().values.is<ast::VDepCall>(x.value) || ins().values.is<ast::VDepFold>(x.value)) return true;
     return x.value == y.value;
   }
   // The packs an expansion's `pattern` names, each from the arguments `a` in turn: every
@@ -3145,6 +3158,50 @@ private:
     if (operator_dependent(*formed)) return value_arg(types().builtin(Builtin::dependent), *formed);
     return operator_constant ? operator_constant(*formed) : std::nullopt;
   }
+  std::optional<TemplateArg> substitute_fold(ConstId v, const Bindings& b) {
+    auto fold = ins().values.get<ast::VDepFold>(v);
+    auto elements = substitute_args(ins().seqs.elements(fold.elements), b);
+    if (!elements) return std::nullopt;
+    const bool initialized = fold.initializer.value != ConstId::none;
+    if (initialized) {
+      auto initializer = substitute_arg(fold.initializer, b);
+      if (!initializer) return std::nullopt;
+      fold.initializer = *initializer;
+    }
+    auto dependent = [&](const TemplateArg& a) { return w_->arg_dependent(a); };
+    const QualType expression_type = types().builtin(Builtin::dependent);
+    if (std::ranges::any_of(*elements, dependent) || (initialized && dependent(fold.initializer))) {
+      fold.elements = ins().intern_seq(std::span<const TemplateArg>(*elements));
+      return value_arg(expression_type, ins().intern_value(fold));
+    }
+    if (elements->empty()) {
+      if (initialized) return fold.initializer;
+      if (fold.op != ast::DepOp::op_and && fold.op != ast::DepOp::op_or) return std::nullopt;
+      const QualType boolean = types().builtin(Builtin::bool_);
+      return value_arg(boolean, w_->values.integer(boolean, fold.op == ast::DepOp::op_and));
+    }
+    if (initialized) {
+      if (fold.left) elements->insert(elements->begin(), fold.initializer);
+      else elements->push_back(fold.initializer);
+    }
+    auto operation = [&](const TemplateArg& lhs, const TemplateArg& rhs) {
+      const std::array operands{lhs, rhs};
+      const auto value = ins().intern_value(ast::VDepOp{
+          fold.op, ins().intern_seq(std::span<const TemplateArg>(operands))});
+      return value_arg(expression_type, value);
+    };
+    if (elements->size() == 1) return elements->front();
+    // Build the written association before evaluating, preserving operator semantics.
+    if (fold.left) {
+      auto result = elements->front();
+      for (std::size_t i = 1; i < elements->size(); ++i) result = operation(result, (*elements)[i]);
+      return operator_constant ? operator_constant(result.value) : std::nullopt;
+    }
+    auto result = elements->back();
+    for (std::size_t i = elements->size() - 1; i > 0; --i) result = operation((*elements)[i - 1], result);
+    return operator_constant ? operator_constant(result.value) : std::nullopt;
+  }
+
   // A qualified name keeps its qualifier, substituted, so the operator applies to the named
   // object rather than to its value (`&T::value`, `++T::value`).
   std::optional<ConstId> substitute_operator_operands(ConstId v, const Bindings& b) {

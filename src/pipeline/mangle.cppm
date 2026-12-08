@@ -1036,7 +1036,7 @@ class Mangler {
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
           in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
-          in_.values.is<ast::VDepConditional>(a.value)) {
+          in_.values.is<ast::VDepConditional>(a.value) || in_.values.is<ast::VDepFold>(a.value)) {
         const auto fold = std::exchange(gcc_fold_, a.value);
         auto e = expression(a.value);
         gcc_fold_ = fold;
@@ -1132,16 +1132,18 @@ class Mangler {
       const auto fold = in_.values.get<ast::VWrittenFold>(v);
       auto op = operator_code(lex::spelling(lex::Tk(fold.token)), 2);
       if (!op) return std::unexpected("an unsupported fold operator");
-      auto first = expression(fold.first);
-      if (!first) return first;
-      const bool binary = fold.second != ast::ConstId::none;
-      std::string result = fold.left ? (binary ? "fL" : "fl") : (binary ? "fR" : "fr");
-      result += *op;
-      result += *first;
-      if (!binary) return result;
-      auto second = expression(fold.second);
-      if (!second) return second;
-      return result + *second;
+      return fold_expression(*op, fold.left, fold.first, fold.second);
+    }
+    if (in_.values.is<ast::VDepFold>(v)) {
+      const auto fold = in_.values.get<ast::VDepFold>(v);
+      const auto elements = in_.seqs.elements(fold.elements);
+      if (elements.size() != 1 || !in_.values.is<ast::VDepExpansion>(elements.front().value))
+        return std::unexpected("a partially expanded fold in a template argument");
+      const auto pattern = in_.values.get<ast::VDepExpansion>(elements.front().value).pattern;
+      const bool initializer_first = fold.left && fold.initializer.value != ast::ConstId::none;
+      return fold_expression(ast::operator_mangling(fold.op), fold.left,
+                             initializer_first ? fold.initializer.value : pattern,
+                             initializer_first ? pattern : fold.initializer.value);
     }
     if (in_.values.is<ast::VWrittenLambda>(v)) {
       const auto closure = in_.values.get<ast::VWrittenLambda>(v).closure;
@@ -1509,6 +1511,20 @@ class Mangler {
   // expression, the condition is a comparison, `!`, `&&` or `||`, and no operand names a
   // dependent member.
   ast::ConstId gcc_fold_ = ast::ConstId::none;
+  std::expected<std::string, std::string> fold_expression(std::string_view op, bool left,
+      ast::ConstId first, ast::ConstId second) {
+    auto operand = expression(first);
+    if (!operand) return operand;
+    const bool binary = second != ast::ConstId::none;
+    std::string result = left ? (binary ? "fL" : "fl") : (binary ? "fR" : "fr");
+    result += op;
+    result += *operand;
+    if (!binary) return result;
+    auto next = expression(second);
+    if (!next) return next;
+    return result + *next;
+  }
+
   std::optional<ast::VDepOp> operator_of(ast::ConstId v) const {
     if (!in_.values.is<ast::VDepOp>(v)) return std::nullopt;
     const ast::VDepOp op = in_.values.get<ast::VDepOp>(v);
