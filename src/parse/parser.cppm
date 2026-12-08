@@ -10948,7 +10948,8 @@ public:
     s_->constant_of = [this](Ex e) { return sema::Evaluator(*s_, questions()).evaluate(e).value; };
     s_->evaluate_immediate = [this](Ex e) {
       const auto v = sema::Evaluator(*s_, questions()).evaluate_immediate(e);
-      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
+      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure,
+                                    v.failure_location, v.runtime_argument_call};
     };
   }
 

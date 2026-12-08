@@ -190,6 +190,7 @@ struct Evaluated {
   // manifestly constant-evaluated ([expr.const]).
   bool observed_constant_context = false;
   std::optional<engine::Loc> failure_location = std::nullopt;
+  std::optional<Sema::RuntimeArgumentCall> runtime_argument_call = std::nullopt;
 
   bool diagnosed_failure() const {
     return type_trait_failure || variable_instantiation_failure || function_instantiation_failure;
@@ -478,8 +479,11 @@ private:
           !f.stack.empty() && f.stack[0].function == EntityId::none)
         f.reason = interp::Reason::not_usable;
       result.reason = reason_arg(f);
-      if (!f.stack.empty() && !result.diagnosed_failure())
+      if (!f.stack.empty() && !result.diagnosed_failure()) {
         result.failure_location = host.failure_location(f.stack.front());
+        if (record_failure_location && f.reason == interp::Reason::not_constexpr)
+          result.runtime_argument_call = runtime_argument_call(*body, expression, f.stack.front());
+      }
       return result;
     }
     if (out.values.empty() && s_->types().is_void(e.type())) return {std::nullopt, 0, true};
@@ -492,6 +496,29 @@ private:
     Evaluated result = constant(value);
     result.observed_constant_context = out.observed_constant_context;
     return result;
+  }
+
+  // Match the failed instruction in the entry thunk to a written direct call in
+  // the immediate invocation. The thunk's debug offsets start at that expression.
+  std::optional<Sema::RuntimeArgumentCall> runtime_argument_call(
+      const irgen::FunctionIr& thunk, const ast::Red& expression, interp::Site site) {
+    if (site.function != EntityId::none || !expression.is<ast::Call>()) return std::nullopt;
+    const auto node = ir::raw(site.node);
+    if (node >= thunk.debug.loc.size() || thunk.body.node(site.node).op != ir::Op::call) return std::nullopt;
+    const auto source = thunk.debug.loc[node];
+    if (source.item != s_->item() || !source.offset || source.offset >= expression.width()) return std::nullopt;
+    const EntityId function{u32(thunk.body.imms_of(site.node).front())};
+    if (function == EntityId::none || function == expression.get<ast::Call>().function) return std::nullopt;
+    const u32 at = expression.offset() + source.offset;
+    std::optional<Sema::RuntimeArgumentCall> found;
+    expression.find(at, [&](const ast::Red& leaf) {
+      for (auto cursor = &leaf; cursor && cursor->offset() == at; cursor = cursor->parent())
+        if (cursor->is<ast::Call>() && cursor->get<ast::Call>().function == function) {
+          found = Sema::RuntimeArgumentCall{function, {s_->diagnostic_location(at), cursor->width()}};
+          break;
+        }
+    });
+    return found;
   }
 
 public:

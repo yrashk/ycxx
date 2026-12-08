@@ -2706,6 +2706,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     marker so added headers and test metadata do not move the expectation.
   - Learned on #1804.
 
+- **An immediate invocation can fail while evaluating one of its arguments.** The entry
+  thunk's debug locations start at the expression. Match its failing direct call to a
+  written subexpression by location and callee, and keep the enclosing immediate call as
+  context for the constant-expression requirement.
+  - Learned on #3616.
+
 - **Constant evaluation of a closure involves its provider and its captured state.**
   The draft's nested-lambda example initially failed in the assertion header and in calls
   through stateless non-constexpr provider objects, before the intended mutable-state read.

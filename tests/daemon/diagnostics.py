@@ -3716,6 +3716,107 @@ def primary_once_warning(env):
     assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
+def immediate_runtime_call_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'sensor.cpp'
+    written = 'int read() { return encode(read_sensor()); }'
+    source = ('int read_sensor() { return 41; }\n'
+              'consteval int encode(int value) { return value + 1; }\n' + written + '\n')
+    primary, enclosing = 'read_sensor()', 'encode(read_sensor())'
+    cause = "call to runtime function 'read_sensor' prevents compile-time evaluation"
+    context = "this call to the 'consteval' function 'encode' must be evaluated at compile time"
+    help_text = "pass a constant argument to 'encode', or use a 'constexpr' function if the call must accept runtime input"
+    args = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    unit.write_text(source)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args]},
+    ]))
+    status, stdout, raw = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(args, scope, env.daemon), raw
+    report = raw.decode()
+    first, outer = written.index(primary), written.index(enclosing)
+    primary_mark, enclosing_mark = '^' + '~' * (len(primary) - 1), '^' + '~' * (len(enclosing) - 1)
+    assert report.startswith(f'{unit.name}:3:{first + 1}: error: {cause}\n'), report
+    assert f'{unit.name}:3:{outer + 1}: note: {context}\n' in report, report
+    assert f'  3 | {written}\n    | {" " * first}{primary_mark}\n' in report, report
+    assert f'  3 | {written}\n    | {" " * outer}{enclosing_mark}\n' in report, report
+    assert f'help: {help_text}\n' in report and '/expr.const)' in report, report
+    status, ansi = terminal(env, args)
+    assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == raw, ansi
+    assert b'\x1b[1;31m' + primary_mark.encode() in ansi and b'\x1b[1;36m' + enclosing_mark.encode() in ansi, ansi
+    assert b'\x1b[1;32mhelp' in ansi, ansi
+
+    for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, stdout, results = env.cxx(['--trace-engine=json', *args], scope, execution)
+        events = [json.loads(line) for line in results.splitlines()]
+        [origin] = [entry for entry in events if entry.get('error_here')]
+        [final] = [entry for entry in events if 'exit_status' in entry]
+        assert status == final['exit_status'] == 1 and not stdout, results
+        assert origin['kind'] == owner and origin['outcome'] == outcome, origin
+        assert origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 400),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected_runtime_call(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return ('TuFront' in rows
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and any(context in row and '\x1b[1;36m' in row for row in pane)
+                and any(help_text in row and '\x1b[1;32m' in row for row in pane)
+                and any(marker == f'| {" " * first}{primary_mark}' and '\x1b[1;31m' in row
+                        for marker, row in zip(rows, pane))
+                and any(marker == f'| {" " * outer}{enclosing_mark}' and '\x1b[1;36m' in row
+                        for marker, row in zip(rows, pane)))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected_runtime_call, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    runtime = source.replace('consteval int encode', 'constexpr int encode')
+    constant = source.replace(enclosing, 'encode(41)') + 'static_assert(encode(41) == 42);\n'
+    editor = Editor(env, scope)
+    try:
+        def editor_report(version, line):
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri()
+                                    and item['params'].get('version') == version, 'runtime call in immediate invocation')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'constant.not_constant' and cause in diagnostic['message'], diagnostic
+            assert help_text in diagnostic['message'] and diagnostic['codeDescription']['href'].endswith('/expr.const'), diagnostic
+            assert diagnostic['range'] == ownership_source_range(line, first, primary), diagnostic
+            [related] = diagnostic['relatedInformation']
+            assert related == {'message': context, 'location': {
+                'uri': unit.as_uri(), 'range': ownership_source_range(line, outer, enclosing),
+            }}, diagnostic
+
+        editor.open(unit, source)
+        editor_report(1, 2)
+        editor.change(unit, '\n' + source, 2)
+        editor_report(2, 3)
+        for version, repaired in enumerate((runtime, constant), 3):
+            editor.change(unit, repaired, version)
+            assert editor.diagnostics(unit, version, 'valid immediate or runtime call') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(source.replace(written, 'int read(int value) { return encode(value); }'))
+    status, stdout, fallback = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
+    assert cause.encode() not in fallback, fallback
+
+
 def openmp_ignored_suffix_diagnostics(env):
     from trace_tui import Tui, plain_lines
 
@@ -4030,6 +4131,8 @@ def main():
             policy_borrow_bindings(env)
         elif sys.argv[2:] == ['conflicting-namespace-declarations']:
             conflicting_namespace_declarations(env)
+        elif sys.argv[2:] == ['immediate-runtime-call']:
+            immediate_runtime_call_diagnostics(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
@@ -4060,6 +4163,7 @@ def main():
             policy_runtime_budget_constraint(env)
             policy_runtime_mode_reports(env)
             portable_variant_transfer_reports(env)
+            immediate_runtime_call_diagnostics(env)
             primary_once_warning(env)
             openmp_ignored_suffix_diagnostics(env)
             policy_capability_rights(env)

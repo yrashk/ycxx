@@ -843,6 +843,9 @@ enum class Diag : std::uint32_t {
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
   openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
+  immediate_runtime_argument [[=message{Severity::error, "call to runtime function '{0:n}' prevents compile-time evaluation"}]],
+  immediate_runtime_argument_context [[=message{Severity::error, "this call to the 'consteval' function '{0:n}' must be evaluated at compile time"}]],
+  immediate_runtime_argument_help [[=message{Severity::error, "pass a constant argument to '{0:n}', or use a 'constexpr' function if the call must accept runtime input"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -874,7 +877,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
-    case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::not_constant:
+    case Diag::immediate_runtime_argument: return {"constant.not_constant", "expr.const"};
     case Diag::static_assert_failed:
     case Diag::static_assert_failed_message: return {"constant.static_assert_failed", "dcl.pre"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};
