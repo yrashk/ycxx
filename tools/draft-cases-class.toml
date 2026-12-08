@@ -113,6 +113,26 @@ fingerprint = "a815d392590f03b7"
 reason = "Compile the copy-only definition and the explicitly defaulted move-assignment alternative independently."
 parts = [{blocks=[1]}, {blocks=[2]}]
 
+["class.virtual-9"]
+fingerprint = "2d51bb06a230d8bc"
+kind = "run"
+exit = 0
+reason = "Supply A and VB2 from the preceding example and observe the call reaching VB2::f through VB1a."
+prepend = '''
+int observed = 0;
+struct A { virtual void f(); };
+void A::f() { observed = 1; }
+struct VB2 : virtual A { void f(); };
+void VB2::f() { observed = 2; }
+'''
+append = '''
+int main() {
+  foe();
+  return observed == 2 ? 0 : 1;
+}
+'''
+xfail = "#2492: The nearly empty virtual base A needs primary-base layout and dispatch support."
+
 ["class.expl.init-2"]
 fingerprint = "05990c0e6cb6d58e"
 reason = "Use the class declaration from the preceding example that introduced the constructors."

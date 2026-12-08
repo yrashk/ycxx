@@ -98,12 +98,13 @@ struct AtomLambdaScope {
 };
 
 // [dcl.attr.annotation]: the type deduced by reflect_constant's by-value parameter, the
-// evaluated constant, and the item-relative position of the annotation's '='. Enum constants
-// use their underlying representation in the value interner, paired here with the enum type.
+// evaluated constant, and the item-relative range from the annotation's '=' through its expression.
+// Enum constants use their underlying representation in the value interner, paired with the enum type.
 struct AnnotationSema {
   QualType type;
   ConstId value;
   u32 offset;
+  u32 width = 1;
   constexpr bool operator==(const AnnotationSema&) const = default;
 };
 
@@ -212,6 +213,16 @@ namespace local_flag {
 inline constexpr u16 requires_parameter = 2;  // notation without storage ([expr.prim.req.general])
 inline constexpr u16 structured_binding = 4;  // a local reference slot for a structured binding ([dcl.struct.bind])
 inline constexpr u16 binding_reference_member = 32;  // the slot type is also the binding's referenced type
+inline constexpr u16 align_shift = 8;         // bits 8..13 store (align_log2 + 1), 0 = natural alignment
+inline constexpr u16 align_mask = u16{0x3fu} << align_shift;
+constexpr u16 encode_align(u32 align_bytes) {
+  if (align_bytes == 0) return 0;
+  return u16((u32(std::countr_zero(align_bytes)) + 1u) << align_shift);
+}
+constexpr u32 decode_align(u16 flags) {
+  const u32 enc = (flags & align_mask) >> align_shift;
+  return enc == 0 ? 0u : (u32{1} << (enc - 1u));
+}
 }
 
 // A block-scope declaration: plain data of the body tree (§4.4). `entity` is set for those that
@@ -294,6 +305,7 @@ struct ItemSema {
   NameId asm_hidden_symbol{~u32{0}};
   u32 asm_directive_at = 0;
   SeqId<TemplateTypeSpelling> template_type_spellings{};
+  SeqId<u32> dependent_calls{};
   constexpr bool operator==(const ItemSema&) const = default;
 };
 

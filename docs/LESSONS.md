@@ -2324,6 +2324,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Trace metadata can push a related span below a short test viewport.** Give a fixture that
+  checks both source excerpts room for the metadata and the full report. Keep the assertions
+  on the selected event and both colored underlines. Learned on #3472.
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
@@ -3393,10 +3397,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   report at the authored rule token in the workspace manifest. Check build, preview and
   inspection separately because they accept different target kinds (#3473).
 
+- **An emitted field has its own source range.** Keep the range alongside the rule's
+  expansion when remapping the lowered declaration to its workspace invocation. Use both
+  locations when the target's schema rejects the field, including witness planning (#3432).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
   - Learned on #2946.
+
+- **A project check can fail to configure before it ever inspects C++.** Place a bad
+  rule ID on the manifest key and a bad level on the value. Retain the catalog's
+  reason when a rule cannot be enabled. Compare the same report in inspection and
+  the selected planning trace. [#3443](https://github.com/yrashk/ycxx/issues/3443)
 
 - **A type conflict needs the earlier declaration that supplied its type.** A first
   declaration can omit an array's bound. Locate the earlier declaration that has
@@ -3881,6 +3894,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     throwing destruction, and selecting the safe alternative with native YCXX and external C++20 compilers.
   - Learned on #2546.
 
+- **Template template argument checking already knows which inner argument failed.** Keep
+  that evidence when reporting a committed rejection. The number of declared parameters alone
+  cannot establish a mismatch because template defaults and packs can accept a different arity.
+  - Learned on #3232.
+
 - **A floating literal's type and value come from its spelling and target (#2701).** Keep
   lexer and target-specific sema warnings on their current paths. Name the actual literal type
   and the resulting infinity or zero, and check each compatibility mode's warning controls.
@@ -3904,6 +3922,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A per-call effect limit can fail verification before the checker can count uses (#2710).**
   Test the actual blocking statement in the editor and trace. For a callee with no limit, check
   that the report retains the contract in the caller as well as the one in the callee's file.
+
+- **Two effect entries can disagree about the same per-call limit.** Name the effect and show
+  both limits in a stable order. A bare effect tag allows unlimited uses per call. Test that a
+  repeated identical limit is still accepted.
+  - Learned on #3300.
 
 - **An omitted argument can call an effectful function before the named callee runs.** Verify
   that the diagnostic connects the authored call to the omitted argument and shows the
@@ -3955,11 +3978,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   should evaluate cleanly, and an empty static effect set remains available.
   - Learned on #2546.
 
+- **A rejected ownership annotation can share its attribute list with valid annotations.**
+  Keep the written width of each expression and underline the rejected value. Verify that
+  moving a misplaced annotation to the type actually registers the intended ownership mode
+  or transfer. Learned on #3294.
+
 - **A standalone policy guard has its own reporting surface.** Run the consuming program to
   check its diagnostics. The compiler's editor or trace tests exercise a different phase.
   - Do: compare piped text to the live terminal with ANSI and verify the termination behavior
     for hosted reports, default traps, and disabled checks.
   - Learned on #2728.
+
+- **An evaluated ownership annotation still needs its written expression.** Store its token
+  width with the evaluated value. Check the second expression of an annotation list to verify
+  that the registry highlights the offending declaration annotation.
+  - Learned on #3294.
 
 - **An invalid hosted diagnostics setting must reach the configuration assertion.** Check the
   exact enabled value before including hosted headers. A freestanding build can then explain

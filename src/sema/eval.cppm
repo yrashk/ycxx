@@ -104,6 +104,11 @@ public:
       if (edge == cr->bases.end() || !edge->virtual_) return std::nullopt;
       return cr->vbase_layout->vbase_index(base);
     };
+    virtual_bases_of = [&q](EntityId c) {
+      const ClassRec* cr = q.classes().find(c);
+      if (cr && cr->vbase_layout) return cr->vbase_layout->virtual_bases;
+      return std::vector<EntityId>{};
+    };
     bit_field_width = [&q](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() ? r->fields[field].bit_width : 0;
@@ -115,6 +120,10 @@ public:
     potentially_overlapping_field = [&q](EntityId c, std::uint32_t field) {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() && r->fields[field].no_unique_address;
+    };
+    is_union = [&q](EntityId c) {
+      const ClassRec* r = q.classes().find(c);
+      return r && r->union_;
     };
   }
   static constexpr bool evaluating_constants = true;
@@ -665,7 +674,7 @@ private:
     if (types.is_member_pointer(t) && !types.is_function(types.rec(t).inner))
       return s_->ins().intern_value(ast::VMemberPtr{Types::unqualified(types.canonical(t))});
     if (types.is_enum(t)) return values.integer(s_->underlying_of(t), 0);
-    if (types.is_integral(t)) return values.integer(Types::unqualified(t), 0);
+    if (types.is_integral(t) || types.is_bit_int(t)) return values.integer(Types::unqualified(t), 0);
     if (types.is_value_floating(t))
       return ast::float_value(s_->ins(), s_->world().target, Types::unqualified(t), ast::Bits128{});
     return std::nullopt;
@@ -716,13 +725,15 @@ private:
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
-      if (field.bit_width || field.no_unique_address || !constant_record_field(field.type))
+      const bool unsupported_bitfield =
+          field.bit_width && (record->union_ || field.entity == EntityId::none || field.bit_width > 64);
+      if (unsupported_bitfield || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
       const QualType access = types.is_reference(field.type) ? types.pointer(types.referee(field.type))
                                                               : s_->field_access_type(field, type);
-      result.fields.push_back({access, layout->offsets[i], field.mutable_});
+      result.fields.push_back({access, layout->offsets[i], field.mutable_, field.bit_width});
     }
     return result;
   }

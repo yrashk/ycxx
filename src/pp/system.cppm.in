@@ -131,8 +131,9 @@ const DefaultPaths& default_paths() {
 
 bool uses_linux_resource_dir(const ast::Target& target) {
   // The Linux resource directory's max_align_t (a 16-byte-aligned record of 32 bytes) is the
-  // AMD64 psABI's and AAPCS64's on Linux alike.
-  return target.operating_system == ast::OperatingSystem::linux_;
+  // AMD64 psABI's, AAPCS64's on Linux, and WebAssembly's (wasm32 and wasm64) alike.
+  return target.operating_system == ast::OperatingSystem::linux_ ||
+         target.object_format == ast::ObjectFormat::wasm;
 }
 
 }  // namespace
@@ -169,13 +170,43 @@ std::string resource_include_dir(const ast::Target& target, std::string_view res
 // `sdkroot` is the request's absolute Darwin SDK override. An empty value uses the configured SDK.
 // Non-empty `resource_dir` and `target_include_dir` override the default compiler resource root
 // and target libycxx include directory. A Linux target's C library headers are the host's for the
-// native target, or those under `sysroot` (`--sysroot`, #2005) for any Linux target.
+// native target, or those under `sysroot` (`--sysroot`, #2005) for any Linux target. WebAssembly
+// targets never fall back to host `/usr/include`; under `--sysroot`, WASI searches
+// `DIR/include/<multiarch>` and `DIR/include`, and freestanding targets search `DIR/include`.
 std::vector<std::string> system_dirs(const ast::Target& target, std::string_view sdkroot = {}, bool include_libycxx = true,
                                      std::string_view resource_dir = {}, std::string_view target_include_dir = {},
-                                     std::string_view sysroot = {}) {
+                                     std::string_view sysroot = {}, bool include_wasm_generated = true) {
   const DefaultPaths& defaults = default_paths();
   std::vector<std::string> dirs;
-  if (include_libycxx) {
+  if (target.is_wasm()) {
+    std::error_code ec;
+    const auto exe = detail::executable_path();
+    const fs::path base =
+        (exe && !exe->empty()) ? (fs::path(*exe).parent_path().parent_path() / "lib/ycxx") : fs::path{};
+    const fs::path own = base.empty() ? fs::path{} : (base / target.triple);
+    if (include_libycxx) {
+      if (!target_include_dir.empty()) {
+        dirs.push_back(normalize_dir(fs::path(target_include_dir)));
+      } else if (!own.empty() && fs::is_directory(own / "include", ec)) {
+        dirs.push_back(normalize_dir(own / "include"));
+      } else if (!base.empty() && target.operating_system == ast::OperatingSystem::none &&
+                 fs::is_directory(
+                     base / (target.architecture == ast::Architecture::wasm64 ? "wasm64-wasip1" : "wasm32-wasip1") /
+                         "include",
+                     ec)) {
+        dirs.push_back(normalize_dir(
+            base / (target.architecture == ast::Architecture::wasm64 ? "wasm64-wasip1" : "wasm32-wasip1") /
+            "include"));
+      } else if (!defaults.target_includes.empty()) {
+        // Only libycxx's target-independent include/ root, never the host's generated/include/.
+        dirs.push_back(defaults.target_includes.front());
+      }
+    }
+    if (include_wasm_generated && target.operating_system == ast::OperatingSystem::wasi &&
+        !own.empty() && fs::is_directory(own / "generated/include", ec)) {
+      dirs.push_back(normalize_dir(own / "generated/include"));
+    }
+  } else if (include_libycxx) {
     if (!target_include_dir.empty()) {
       dirs.push_back(normalize_dir(fs::path(target_include_dir)));
     } else {
@@ -204,15 +235,23 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
     // Keep missing include candidates so the daemon can observe headers created later.
     if (sdk.is_absolute() && !fs::equivalent(sdk, sdk.root_path(), ec))
       dirs.push_back((sdk / "usr/include").generic_string<char>());
+  } else if (target.operating_system == ast::OperatingSystem::wasi ||
+             target.operating_system == ast::OperatingSystem::none) {
+    if (!sysroot.empty()) {
+      const fs::path root(sysroot);
+      if (!target.multiarch.empty()) dirs.push_back(normalize_dir(root / "include" / target.multiarch));
+      dirs.push_back(normalize_dir(root / "include"));
+    }
   }
   return dirs;
 }
 
-// A daemon can serve either target. These roots get toolchain durability and initial watches.
+// A daemon can serve any supported target. These roots get toolchain durability and initial watches.
 std::vector<std::string> all_system_dirs(std::string_view sdkroot) {
   auto dirs = system_dirs(ast::aarch64_darwin, sdkroot);
-  for (const ast::Target* linux_target : {&ast::x86_64_linux, &ast::aarch64_linux})
-    for (std::string& dir : system_dirs(*linux_target))
+  for (const ast::Target* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::wasm32_unknown,
+                                    &ast::wasm32_wasip1, &ast::wasm64_unknown, &ast::wasm64_wasip1})
+    for (std::string& dir : system_dirs(*target))
       if (!std::ranges::contains(dirs, dir)) dirs.push_back(std::move(dir));
   return dirs;
 }

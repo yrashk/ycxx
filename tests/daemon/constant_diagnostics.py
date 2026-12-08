@@ -102,7 +102,8 @@ template<class T> struct ConstructorTemplate {{
         assert editor.finish() == 0
 
     def check_trace(arguments, predicate):
-        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(32, 380),
+        # Leave room for both source excerpts after the query's trace metadata.
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 380),
                     command=['cxx', '--trace-engine=interactive', *arguments])
         try:
             assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
@@ -119,12 +120,14 @@ template<class T> struct ConstructorTemplate {{
         for symbol, marker in (('\x1b[1;31m', primary_marker), ('\x1b[1;36m', use_marker)):
             if not any(marker.strip() in row for row in plain_lines([row for row in pane if symbol in row])):
                 return False
-        return any(message in row for row in pane) and any("instantiation of 'Gate<int>" in row for row in pane)
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(message in row for row in pane) and any("instantiation of 'Gate<int>" in row for row in pane))
 
     def shows_plain_assertion(output):
         pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
         red = plain_lines([row for row in pane if '\x1b[1;31m' in row])
-        return any('static assertion failed' in row for row in red) and any(plain_marker.strip() in row for row in red)
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any('static assertion failed' in row for row in red) and any(plain_marker.strip() in row for row in red))
 
     check_trace(plain_flags, shows_plain_assertion)
     check_trace(flags, shows_assertion)

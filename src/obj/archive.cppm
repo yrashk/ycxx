@@ -9,6 +9,7 @@ import ycxx.engine;
 import ycxx.hash;
 import ycxx.obj;
 import ycxx.obj.elf;
+import ycxx.obj.wasm;
 
 export namespace ycxx::obj::archive {
 
@@ -28,7 +29,8 @@ struct contents {
 // BSD `#1/<length>` names stored before the member's contents.
 enum class flavor : std::uint8_t { gnu, darwin };
 
-std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind = flavor::gnu);
+std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind = flavor::gnu,
+                                          bool allow_missing_index = false);
 
 // An archive operand of a link: its name for diagnostics and its bytes, read at driver ingress.
 // The bytes are shared and immutable, and their fingerprint is computed once, so the libycxx
@@ -208,7 +210,8 @@ std::expected<contents, std::string> read_darwin(std::string_view bytes) {
 
 }  // namespace
 
-std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind) {
+std::expected<contents, std::string> read(std::string_view bytes, std::string_view name, flavor kind,
+                                          bool allow_missing_index) {
   const auto fail = [&](std::string_view reason) {
     return std::unexpected(std::format("{}: {}", name, reason));
   };
@@ -273,7 +276,7 @@ std::expected<contents, std::string> read(std::string_view bytes, std::string_vi
   }
 
   if (!has_index) {
-    if (!result.members.empty()) return fail("nonempty archive has no symbol index");
+    if (!result.members.empty() && !allow_missing_index) return fail("nonempty archive has no symbol index");
     return result;
   }
   if (index.size() < word_size) return fail("truncated archive symbol count");
@@ -357,18 +360,30 @@ std::expected<std::string, std::string> write(std::span<const member_input> inpu
       member.field = std::string(name).append("/");
     }
 
+    const bool is_wasm_member = input.data.starts_with(std::string_view("\0asm", 4));
     const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(input.data.data()), input.data.size());
-    auto object = elf::read_object(bytes, std::string(input.path));
+    auto object = is_wasm_member ? wasm::read_object(bytes, std::string(input.path))
+                                 : elf::read_object(bytes, std::string(input.path));
     if (!object) return std::unexpected(std::move(object.error()));
-    if (object->arch != machine.value_or(object->arch))
-      return std::unexpected(std::format("{}: archive members must be ELF objects of one machine", input.path));
+    if (is_wasm_member && (!object->wasm || !object->wasm->linking))
+      return std::unexpected(std::format("{}: expected a relocatable WebAssembly object", input.path));
+    if (object->arch != machine.value_or(object->arch)) {
+      const bool both_elf = is_elf(*machine) && is_elf(object->arch);
+      return std::unexpected(std::format("{}: archive members must be {} of one machine",
+                                         input.path, both_elf ? "ELF objects" : "objects"));
+    }
     machine = object->arch;
     // A member is copied unchanged, COMDAT groups included; the link chooses among groups.
     for (auto& symbol : object->symbols) {
       if (symbol.bind == binding::local) continue;
-      const auto name_size = symbol.name_view().size();
+      const auto sym_name = symbol.name_view();
+      const auto name_size = sym_name.size();
       if (name_size == 0)
-        return std::unexpected(std::format("{}: empty name for nonlocal ELF symbol", input.path));
+        return std::unexpected(std::format("{}: empty name for nonlocal {} symbol",
+                                           input.path, is_wasm_member ? "WebAssembly" : "ELF"));
+      if (sym_name.contains('\0'))
+        return std::unexpected(std::format("{}: invalid NUL byte in nonlocal {} symbol name",
+                                           input.path, is_wasm_member ? "WebAssembly" : "ELF"));
       if (!symbol.defined()) continue;
       constexpr auto overhead = word_size + 1;  // offset and name terminator
       const auto remaining = max_member_size - index_size;

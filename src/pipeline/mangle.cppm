@@ -274,15 +274,48 @@ class Mangler {
         if (!p) return p;
         inner = "P" + *p;
         candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TBitInt>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        auto bi = in_.types.get<ast::TBitInt>(in_.types.canon(bare));
+        inner = std::format("{}{}_", bi.is_signed ? "DB" : "DU", bi.width);
+        candidates_.push_back(full_key(bare));
+      } else if (in_.types.is<ast::TComplex>(in_.types.canon(bare))) {
+        if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
+        auto e = type(in_.types.get<ast::TComplex>(in_.types.canon(bare)).elem);
+        if (!e) return e;
+        inner = "C" + *e;
+        candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TMemberPtr>(in_.types.canon(bare))) {
-        // <pointer-to-member-type> ::= M <class type> <member type> (Itanium §5.1.5.7).
+        // <pointer-to-member-type> ::= M <class type> <member type> (Itanium §5.1.5.7, §5.1.8).
+        // For a pointer-to-member-function, the member function type is never substituted from an
+        // earlier entry, yet still occupies a substitution slot before the whole pointer-to-member.
         if (auto s = find(full_key(bare))) return qualify(qualifiers, *s, q);
         auto p = in_.types.get<ast::TMemberPtr>(in_.types.canon(bare));
         auto owner = type(p.cls);
         if (!owner) return owner;
-        auto member = type(p.member);
-        if (!member) return member;
-        inner = "M" + *owner + *member;
+        ast::QualType member_canon = in_.canonical(p.member);
+        ast::QualType member_bare = ast::without_cv(member_canon);
+        std::string member_encoded;
+        if (in_.types.is<ast::TFunction>(in_.types.canon(member_bare))) {
+          auto f = in_.types.get<ast::TFunction>(in_.types.canon(member_bare));
+          auto sig = signature(f, true);
+          if (!sig) return sig;
+          if (std::to_underlying(f.cv) & 2) member_encoded += "V";
+          if (std::to_underlying(f.cv) & 1) member_encoded += "K";
+          if (f.noexcept_ != ast::ConstId::none && in_.values.is<ast::VInt>(f.noexcept_) &&
+              in_.values.get<ast::VInt>(f.noexcept_).bits.lo != 0)
+            member_encoded += "Do";
+          member_encoded += f.linkage == ast::LangLinkage::c ? "FY" : "F";
+          member_encoded += *sig;
+          if (f.ref != ast::RefQual::none) member_encoded += f.ref == ast::RefQual::lvalue ? "R" : "O";
+          member_encoded += "E";
+          candidates_.push_back((std::uint64_t{0xff} << 32) | candidates_.size());
+        } else {
+          auto member = type(p.member);
+          if (!member) return member;
+          member_encoded = std::move(*member);
+        }
+        inner = "M" + *owner + member_encoded;
         candidates_.push_back(full_key(bare));
       } else if (in_.types.is<ast::TLRef>(in_.types.canon(bare)) || in_.types.is<ast::TRRef>(in_.types.canon(bare))) {
         // <type> ::= R <type> | O <type>, a substitution candidate (§5.1.5.4).
@@ -1060,7 +1093,7 @@ class Mangler {
       auto code = b ? builtin_code(*b) : std::nullopt;
       if (!code || !in_.values.is<ast::VInt>(a.value)) return std::unexpected("a template argument that is not a type or an integer");
       auto v = in_.values.get<ast::VInt>(a.value).bits;
-      bool neg = ast::is_signed(ast::aarch64_darwin, *b) && ast::is_negative(v);
+      bool neg = ast::is_signed(target_, *b) && ast::is_negative(v);
       out += std::format("L{}{}{}E", *code, neg ? "n" : "", ast::wide::decimal(neg ? ast::wide::neg(v) : v));
     }
     return out;
@@ -2216,7 +2249,18 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
     return prefix + "_Z" + *encoding;
   }
   // [basic.start.main]: only the global namespace's `main` is the program's.
-  if (!is_function || (name == "main" && scope == ast::EntityId::none) || lang == ast::LangLinkage::c)
+  // On WebAssembly, `int main(int, char**)` emits `__main_argc_argv`, while `int main()`
+  // emits `__original_main` (with `__main_void` alias and 2-arg `main` thunk in Wasm assembly).
+  if (is_function && name == "main" && scope == ast::EntityId::none) {
+    if (target.is_wasm()) {
+      const ast::QualType c = in.types.canon(type);
+      if (in.types.is<ast::TFunction>(c) && in.seqs.size(in.types.get<ast::TFunction>(c).params) > 0)
+        return prefix + "__main_argc_argv";
+      return prefix + "__original_main";
+    }
+    return prefix + "main";
+  }
+  if (!is_function || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
   auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
                             explicit_object, inherited);

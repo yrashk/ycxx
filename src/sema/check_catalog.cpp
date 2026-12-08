@@ -60,7 +60,7 @@ const json::Json& source_catalog_schema() {
 
 }  // namespace
 
-std::expected<std::vector<SourceCheck>, CatalogError> parse_catalog(std::string_view text) {
+std::expected<std::vector<CatalogEntry>, CatalogError> parse_catalog(std::string_view text) {
   const auto catalog = json::parse_strict(text);
   if (!catalog) {
     const auto& error = catalog.error();
@@ -70,13 +70,20 @@ std::expected<std::vector<SourceCheck>, CatalogError> parse_catalog(std::string_
     const auto& error = valid.error();
     return std::unexpected(CatalogError{error.range.begin, error.range.end, error.pointer, error.message});
   }
-  std::vector<SourceCheck> entries;
+  std::vector<CatalogEntry> entries;
   for (const auto& rule : *(*catalog)["rules"]->array()) {
     auto id = std::format("{}/{}", *(*catalog)["catalog"]->string(), *rule["id"]->string());
-    const auto* query = (*rule["check"])["query"];
+    const auto& check = *rule["check"];
+    const auto* query = check["query"];
     const auto* message = rule["message"];
-    entries.push_back({std::move(id), message ? *message->string() : std::string{},
-                       query ? json::dump(*query) : std::string{}});
+    CatalogEntry entry{{std::move(id), message ? *message->string() : std::string{},
+                        query ? json::dump(*query) : std::string{}}};
+    if (const auto* reason = check["reason"]) {
+      const auto availability = *reason->string() == "manual-review" ? UnavailableCheckReason::manual_review
+                                                                       : UnavailableCheckReason::unsupported;
+      entry.unavailable = UnavailableCheck{availability, reason->source.begin, reason->source.end};
+    }
+    entries.push_back(std::move(entry));
   }
   return entries;
 }

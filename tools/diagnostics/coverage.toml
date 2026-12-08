@@ -1,5 +1,6 @@
 baseline = "6ae219aad99a220fcb5d0ea348035a3cc25303e3"
 reviewed = [
+    "src/pipeline/policy_registry.cppm:274:39 error-result",
     "src/driver/rewrite.cppm:196:7 direct-stderr",
     "src/driver/rewrite.cppm:202:9 direct-stderr",
     "src/driver/rewrite.cppm:216:9 direct-stderr",
@@ -55,6 +56,10 @@ reviewed = [
     "src/parse/parser.cppm:8212:28 catalog-use",
     "src/sema/diag.cppm:221:3 Diag-error",
     "src/parse/item_analysis_members.cpp:2459:28 catalog-use",
+    "src/pipeline/policy_registry.cppm:524:9 policy-declaration",
+    "src/pipeline/policy_registry.cppm:528:45 policy-declaration",
+    "src/pipeline/policy_registry.cppm:531:9 policy-declaration",
+    "src/pipeline/policy_registry.cppm:535:9 policy-declaration",
     "src/project_build/plan.cppm:687:7 build-manifest",
 ]
 
@@ -4878,7 +4883,7 @@ assertions = [
     "int value = cells<long, char>;",
     "argument 2 to template 'cells' must be a constant value",
     "supply a constant template argument for parameter type 'int'",
-    "assert trace.read_until(visible, timeout=15)",
+    "caret_row = '| ' + ' ' * column + '^~~~'",
     "editor.change(source, include + call.replace('char', '3'), 3)",
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
@@ -5307,10 +5312,40 @@ name = "project.plan.unknown_field.emitted_generator"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
 
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_rule_package.py"
+assertions = [
+    '''            check_package(ycxx, scope, env, compiler)''',
+    '''field_cause = "unknown field 'ouptuts' for wire.generator"''',
+    '''assert '\n'.join(related) + '\n' in report and report.endswith(f'help: {field_help}\n'), report''',
+    '''assert cached['diagnostics'] == [report] and not event_keys(replay, 'RuleWorker'), replay''',
+    '''check_expansion_views(ycxx, scope, env, report, field_cause, field_note, field_help, related=(related,))''',
+    '''assert shows_related_excerpts(output.decode().splitlines()), output''',
+    '''and shows_related_excerpts(pane, ' ')''',
+    '''assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown''',
+    '''traced_build(ycxx, scope, env, 'repair the emitted field')''',
+]
+surfaces = ["terminal", "json", "interactive"]
+
 [[route]]
 name = "project.plan.unknown_field.emitted_observer"
 anchors = ["src/project_build/plan.cppm:243:7 build-manifest"]
 inapplicable = { lsp = "The resident LSP diagnoses source translation units. It never invokes the project manifest planner for build.ycxx." }
+
+[[route.verification]]
+commit = "187fcb1e07c2839558328c28bfdc7f28d75ede3e"
+regression = "tests/daemon/project_staged_witness.py"
+assertions = [
+    '''            check_unknown_witness_field(ycxx, scope, env, journal)''',
+    '''summary, events, watched = watch.build('reject observer with an unknown emitted field', succeeds=False)''',
+    '''assert report == event['errors'] and event['outcome'] == 'failed', event''',
+    '''assert ('<generated rule output>:5:5: note: the rule emitted the unknown field here\n'''',
+    '''assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report''',
+    '''assert publication(executable) == previous and journal_bytes(journal) == recorded''',
+    '''watch.build('repair the field emitted by the observer')''',
+]
+surfaces = ["json"]
 
 [[route]]
 name = "sema.placeholder_return.failed_template_instantiation_path"
@@ -5449,6 +5484,364 @@ assertions = [
     '''return ('TuFront' in [text.strip() for text, _ in rows]''',
     '''assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())''',
     '''assert editor.diagnostics(unit, 2, f'repair {case.name}') == []''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('required', 'AcceptsOne', 'Pair', 'DefaultPair',",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('kind', 'AcceptsTwo', 'Block', 'Pair', kind_cause)",
+    "template 'Block' takes a constant value at parameter 2, but the receiving parameter supplies a type",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.extra_supplied_argument"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('extra', 'AcceptsTwo', 'Single', 'Pair',",
+    "template 'Single' has no parameter for argument 2 supplied by the receiving parameter",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.class.incompatible_parameter_pack_kind"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    "('pack-kind', 'AcceptsPack', 'Block', 'Single', kind_cause)",
+    "template<template<class...> class F> struct AcceptsPack",
+    "assert origin['errors'] == final['diagnostics'] == report.decode()",
+    "assert trace.read_until(visible, timeout=15)",
+    "assert diagnostic['code'] == 'template.argument_compatibility'",
+    "assert editor.diagnostics(source, 2, 'compatible template argument') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "sema.explicit_template_argument.template_head.variable.missing_required_parameter"
+anchors = ["src/sema/actions.cppm:1173:16 catalog-use", "src/sema/diag.cppm:420:3 Diag-error"]
+
+[[route.verification]]
+commit = "cc1818f70445f0f9feb79a4c4716bbc4d7fd6418"
+regression = "tests/own/templates/explicit-argument-diagnostics.reject.cpp"
+assertions = [
+    "bound<Pair, long>",
+    "template 'Pair' needs an argument for parameter 2, but the receiving parameter does not supply one",
+]
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
+    "'ownership_resource_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_placement"
+anchors = ["src/pipeline/policy_registry.cppm:524:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
+    "'ownership_move_placement',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.move_value"
+anchors = ["src/pipeline/policy_registry.cppm:528:45 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
+    "'ownership_move_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.resource_value"
+anchors = ["src/pipeline/policy_registry.cppm:531:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
+    "'ownership_resource_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.ownership_annotation.operation_value"
+anchors = ["src/pipeline/policy_registry.cppm:535:9 policy-declaration"]
+
+[[route.verification]]
+commit = "56ed8960a1f27068c27a767dc93298c4fb94fc7e"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    "cases = CASES + OWNERSHIP_ANNOTATION_CASES",
+    "for case in cases:\n            check_cli(env, scope, case, flags)",
+    "check_editor(editor, unit, case, 1)",
+    "'ownership_operation_value',",
+    "assert re.sub(rb'\\x1b\\[[0-9;]*m', b'', colored).decode() == report",
+    "assert build['errors'] == final['diagnostics']",
+    "assert build['outcome'] == outcome",
+    "assert diagnostic['range'] == token_range(*case.primary)",
+    "assert diagnostic['codeDescription']['href'] == case.guide",
+    "assert tui.read_until(shows_report, timeout=15)",
+    "assert lines[2].strip() == marker(column, length)",
+    "and colored_excerpt(line, column, length, '\\x1b[1;31m', anchor)",
+    "and any('help' in row and '\\x1b[1;32m' in row for row in pane)",
+    "assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []",
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.annotation_unlimited_and_finite"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "1a14ba525d48e08510ed7866895b7fe6d8499db0"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    '''conflicting_limit_case('unlimited-and-one.cpp', 'Once, mail::Send', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call')''',
+    ''''[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'''',
+    '''cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS''',
+    '''for case in cases:
+            check_cli(env, scope, case, flags)''',
+    '''assert report.startswith(f'{anchor} error:') and case.cause in report, report''',
+    '''assert case.note in report and f'help: {case.repair}' in report, report''',
+    '''assert lines[2].strip() == marker(column, length), report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''',
+    '''assert build['outcome'] == outcome, build''',
+    '''and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)''',
+    '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''',
+    '''assert diagnostic['range'] == token_range(*case.primary), diagnostic''',
+    '''check_editor(editor, unit, case, 2, added_lines=1)''',
+    '''assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.annotation_distinct_finite_limits"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "1a14ba525d48e08510ed7866895b7fe6d8499db0"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    '''conflicting_limit_case('two-finite-limits.cpp', 'Twice, Once', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call')''',
+    ''''[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'''',
+    '''cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS''',
+    '''for case in cases:
+            check_cli(env, scope, case, flags)''',
+    '''assert report.startswith(f'{anchor} error:') and case.cause in report, report''',
+    '''assert case.note in report and f'help: {case.repair}' in report, report''',
+    '''assert lines[2].strip() == marker(column, length), report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''',
+    '''assert build['outcome'] == outcome, build''',
+    '''and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)''',
+    '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''',
+    '''assert diagnostic['range'] == token_range(*case.primary), diagnostic''',
+    '''check_editor(editor, unit, case, 2, added_lines=1)''',
+    '''assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.activated_policy"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "1a14ba525d48e08510ed7866895b7fe6d8499db0"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    '''conflicting_limit_case('activated-policy-limits.cpp', 'Once, Twice', EFFECT_LIMIT_POLICY, (8, 1, len('using')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call')''',
+    ''''int send() noexcept { return 0; }\n'
+                       'using Active = fx::use_policy<fx::bound<decltype(&send), &send, Bound>>;\n'''',
+    '''cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS''',
+    '''for case in cases:
+            check_cli(env, scope, case, flags)''',
+    '''assert report.startswith(f'{anchor} error:') and case.cause in report, report''',
+    '''assert case.note in report and f'help: {case.repair}' in report, report''',
+    '''assert lines[2].strip() == marker(column, length), report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''',
+    '''assert build['outcome'] == outcome, build''',
+    '''and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)''',
+    '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''',
+    '''assert diagnostic['range'] == token_range(*case.primary), diagnostic''',
+    '''check_editor(editor, unit, case, 2, added_lines=1)''',
+    '''assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.trusted_annotation"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "1a14ba525d48e08510ed7866895b7fe6d8499db0"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    '''conflicting_limit_case('trusted-annotation-limits.cpp', 'Once, Twice',
+                           EFFECT_LIMIT_ANNOTATION.replace('contract', 'trusted_contract'),
+                           (7, 4, len('fx::trusted_contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call')''',
+    ''''[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'''',
+    '''cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS''',
+    '''for case in cases:
+            check_cli(env, scope, case, flags)''',
+    '''assert report.startswith(f'{anchor} error:') and case.cause in report, report''',
+    '''assert case.note in report and f'help: {case.repair}' in report, report''',
+    '''assert lines[2].strip() == marker(column, length), report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''',
+    '''assert build['outcome'] == outcome, build''',
+    '''and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)''',
+    '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''',
+    '''assert diagnostic['range'] == token_range(*case.primary), diagnostic''',
+    '''check_editor(editor, unit, case, 2, added_lines=1)''',
+    '''assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
+]
+surfaces = ["terminal", "lsp", "json", "interactive"]
+
+[[route]]
+name = "policy.effect_limit_conflict.activated_trusted_policy"
+anchors = ["src/pipeline/policy_registry.cppm:274:39 error-result"]
+
+[[route.verification]]
+commit = "1a14ba525d48e08510ed7866895b7fe6d8499db0"
+regression = "tests/daemon/policy_registry_diagnostics.py"
+assertions = [
+    '''conflicting_limit_case('trusted-policy-limits.cpp', 'Once, mail::Send',
+                           EFFECT_LIMIT_POLICY.replace('fx::bound', 'fx::trusted'), (8, 1, len('using')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call')''',
+    ''''int send() noexcept { return 0; }\n'
+                       'using Active = fx::use_policy<fx::bound<decltype(&send), &send, Bound>>;\n'''',
+    '''cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS''',
+    '''for case in cases:
+            check_cli(env, scope, case, flags)''',
+    '''assert report.startswith(f'{anchor} error:') and case.cause in report, report''',
+    '''assert case.note in report and f'help: {case.repair}' in report, report''',
+    '''assert lines[2].strip() == marker(column, length), report''',
+    '''assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;32mhelp' in colored, colored''',
+    '''assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)''',
+    '''assert build['outcome'] == outcome, build''',
+    '''and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)''',
+    '''assert tui.read_until(shows_report, timeout=15), plain_lines(tui.last_frame())''',
+    '''assert diagnostic['range'] == token_range(*case.primary), diagnostic''',
+    '''check_editor(editor, unit, case, 2, added_lines=1)''',
+    '''assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []''',
+    '''assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')''',
 ]
 surfaces = ["terminal", "lsp", "json", "interactive"]
 
