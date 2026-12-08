@@ -231,7 +231,7 @@ int main() {
 BAD_DIRECTIVE = '''\
 void diagnose(int bound) {
     int total = 0;
-#pragma omp parallel for schedule(dynamic) reduction(+:total)
+#pragma omp parallel for schedule(dynamic,) reduction(+:total)
     for (int i = 0; i < bound; ++i) {
         total += i;
     }
