@@ -1392,7 +1392,7 @@ void ItemAnalysis::conflicting_type(Diag kind, u32 at, NameId name, const ast::D
   const auto location = s_.diagnostic_location(at);
   engine::Diagnostic report{location, sema::diag_id(kind), {s_.arg(name), s_.arg(after), s_.arg(before)},
                             engine::DiagnosticRange{location, 1}};
-  if (const auto prior = p_->diagnostic_declaration(earlier.entity, earlier.type))
+  if (const auto prior = p_->diagnostic_declaration(earlier.entity, earlier.type, k_))
     report.notes.push_back({engine::DiagnosticRange{*prior, 1}, sema::diag_id(Diag::earlier_declaration), {}});
   const auto help = returns ? Diag::conflicting_return_help : Diag::conflicting_type_help;
   report.notes.push_back({{}, sema::diag_id(help), {}, true});

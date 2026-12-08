@@ -2856,7 +2856,7 @@ def conflicting_namespace_declarations(env):
         Case('conflicting-object', 'count', 'extern int count;', 'extern double count;', 'extern int count;',
              'sema.conflicting_object_type', 'basic.link',
              "'count' has type 'double' here and type 'int' in its earlier declaration"),
-        Case('conflicting-array', 'count', 'extern int count[];\nextern int count[2];',
+        Case('conflicting-array', 'count', 'extern int count[], count[2];',
              'extern int count[3];', 'extern int count[2];', 'sema.conflicting_object_type', 'basic.link',
              "'count' has type"),
         Case('conflicting-return', 'status', 'int status();', 'double status();', 'double status(int);',
@@ -2884,7 +2884,7 @@ def conflicting_namespace_declarations(env):
             args = [*options, unit.name]
             line = len(case.earlier.splitlines())
             previous = case.earlier.splitlines()[-1]
-            first = previous.index(case.identifier)
+            first = previous.rindex(case.identifier)
             column = case.written.index(case.identifier)
             width = len(case.identifier)
             cause = f'{unit.name}:2:{column + 1}: error: {case.cause}'
