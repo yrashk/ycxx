@@ -1,7 +1,7 @@
 # Process-level daemon tests (docs/design/daemon.md §8.2). #98 grows this suite.
 set(_daemon_python python3)
 # PARITY: by design: Linux subreaping protects PID namespaces with a non-reaping PID 1.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
   list(PREPEND _daemon_python python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/supervise.py")
   add_test(NAME daemon.supervisor COMMAND ${_daemon_python} -B
     "${CMAKE_CURRENT_SOURCE_DIR}/supervise_test.py")
@@ -240,7 +240,7 @@ get_directory_property(_daemon_tests TESTS)
 foreach(_t IN LISTS _daemon_tests)
   set_property(TEST "${_t}" APPEND PROPERTY LABELS daemon)
   # PARITY: by design: allow the Linux supervisor to drain after a CTest timeout.
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties("${_t}" PROPERTIES
       TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 25)
   endif()

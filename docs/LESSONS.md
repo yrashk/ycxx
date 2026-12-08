@@ -5,12 +5,6 @@ what to do, and where it was learned. Read this file before starting work. Add a
 recover from a time sink, fix an entry that turned out wrong, and delete one that no longer
 applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves a pointer here.
 
-- **An idle daemon can still exhaust a test executor after exiting.** On #1079, detached
-  test processes became zombies under a PID 1 that did not reap. Run daemon tests under the
-  Linux test subreaper. Check for PID 1 zombies if unrelated compiler and daemon jobs start
-  failing together with `EAGAIN`. The optional procfs `children` file was absent in the managed
-  executor, so the supervisor checks procfs candidates with `waitid` before signaling them.
-
 ## Orchestration and sessions
 
 - **A rewrite must own the temporary file it cleans up.** A predictable sibling name can
@@ -2317,6 +2311,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Learned on #3409.
 
 ## Evidence and tests
+
+- **An idle daemon can still exhaust a test executor after exiting.** On #1079, detached
+  test processes became zombies under a PID 1 that did not reap. Run daemon tests under the
+  Linux test subreaper. Check for PID 1 zombies if unrelated compiler and daemon jobs start
+  failing together with `EAGAIN`. The optional procfs `children` file was absent in the managed
+  executor, so the supervisor checks procfs candidates with `waitid` before signaling them.
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
