@@ -4571,3 +4571,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **State the role of each checked object in a contract conflict.** A verified effect record
   can provide a checked definition or record a caller's requirement. Explain each role and tell
   the caller which effect contract to align before rebuilding. [#3501](https://github.com/yrashk/ycxx/issues/3501)
+
+- **A checked array borrow depends on the index that selects the owner.** An unsupported index
+  has a different repair from an initializer that does not identify a tracked owner.
+  - Do: carry the rejected index span from the tracked projection, distinguish a nonliteral
+    index from one outside the array, and verify repaired literal selections. (#3528)

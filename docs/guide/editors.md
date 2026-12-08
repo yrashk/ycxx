@@ -41,6 +41,10 @@ before borrowing it. If a condition selects the owner, put the borrow and its us
 corresponding branch. A declaration like `const Permit& view = view;` names the reference being
 declared, even if an outer reference has the same name.
 
+To borrow an owner stored in a fixed array, write an in-bounds integer literal at each index in
+the owner path. Choose among elements with a branch, then use the selected element's literal
+index inside that branch. This lets the checker track each element's lifetime independently.
+
 A checked call requires a declared effect contract on the function it calls. The caller must
 permit every effect listed by that contract. If a call fails this check, the diagnostic shows the
 call and points to the contracts that establish the obligation. When the call goes through a

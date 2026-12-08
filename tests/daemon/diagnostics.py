@@ -2853,6 +2853,7 @@ def policy_borrow_bindings(env):
 
     scope = env.scope.resolve()
     prelude = ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+               'const Permit& unchecked_view(const Permit&) noexcept;\n'
                'void borrow(bool pick) {\n  auto p = issue();\n  auto q = issue();\n')
     cases = (
         ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',
@@ -2872,6 +2873,28 @@ def policy_borrow_bindings(env):
          "shared borrow 'view' names itself in its initializer",
          'initialize the reference from a live named owner',
          '  const Permit& view = p;\n  { const Permit& alias = view; inspect(alias); }', True),
+        ('borrow-array-index.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[pick];', 'pick',
+         "ownership checking needs an integer literal to identify the array element for shared borrow 'view'",
+         'choose a valid element first, then borrow it using its literal index inside that branch',
+         '  Permit permits[2]{issue(), issue()};\n'
+         '  if (pick) { const Permit& view = permits[1]; inspect(view); }\n'
+         '  else { const Permit& view = permits[0]; inspect(view); }', False),
+        ('borrow-array-constexpr.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  constexpr unsigned selected = 1;\n'
+         '  const Permit& view = permits[selected];', 'selected',
+         "ownership checking needs an integer literal to identify the array element for shared borrow 'view'",
+         'choose a valid element first, then borrow it using its literal index inside that branch',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[1];\n  inspect(view);', False),
+        ('borrow-array-bounds.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[2];', '2',
+         "this index is outside the array's 2 elements when binding shared borrow 'view'",
+         'use an integer literal that selects an element within the array',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[0];\n  inspect(view);', False),
+        ('borrow-unknown-owner.cpp', '  const Permit& view = unchecked_view(p);',
+         'unchecked_view(p)', "ownership checking cannot trace the initializer of shared borrow 'view' to a named owner",
+         'bind the reference to a live named owner or to a local shared reference already bound to one',
+         '  const Permit& view = p;\n  inspect(view);', False),
     )
     flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -2888,7 +2911,7 @@ def policy_borrow_bindings(env):
             args = [*flags, name]
             line = prelude.count('\n') + statement.count('\n')
             written = statement.splitlines()[-1]
-            column = written.index(' = ') + len(' = ')
+            column = written.index(expression, written.index(' = ') + len(' = '))
             assert written[column:column + len(expression)] == expression
             underline = '^' + '~' * (len(expression) - 1)
             source_row = f'{line + 1} | {written}'
