@@ -2014,6 +2014,14 @@ struct EffectCallsFor {
         const auto declaration = node.get<ast::LocalVar>();
         const auto local = declaration.local;
         if (const auto* handler = scoped_effect_handler(world, locals[local].type)) {
+          const auto type_site = [&] {
+            if (const auto* statement = node.parent(); statement && statement->is<ast::DeclStmt>()) {
+              const auto declarations = statement->ast().children(statement->get<ast::DeclStmt>().decls);
+              if (!declarations.empty() && declarations.front().at)
+                return EffectHandlerSite{statement->offset(), declarations.front().at};
+            }
+            return EffectHandlerSite{node.offset(), node.width()};
+          };
           if (declaration.destructor != EntityId::none) {
             result.unsupported = EffectFinding{
                 .offset = node.offset(), .message = "a checked scoped handler cannot require destructor cleanup",
@@ -2023,9 +2031,10 @@ struct EffectCallsFor {
           }
           if (handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type ||
               !world.types.is_function(handler->args[1].type)) {
+            const auto site = type_site();
             result.unsupported = EffectFinding{
-                .offset = node.offset(), .message = "a checked scoped handler requires a function type as its implementation",
-                .width = node.width(), .handler_restriction = EffectHandlerRestriction{
+                .offset = site.offset, .message = "a checked scoped handler requires a function type as its implementation",
+                .width = site.width, .handler_restriction = EffectHandlerRestriction{
                     "use the type of a directly named function with a declared effect contract"}};
             return;
           }
@@ -2035,8 +2044,9 @@ struct EffectCallsFor {
             handlers.emplace(local, *binding);
             result.handler_operations.emplace_back(binding->constructor, EffectHandlerSite{node.offset(), node.width()});
           } else if (binding) {
+            const auto site = type_site();
             result.unsupported = EffectFinding{
-                .offset = node.offset(), .message = "a checked scoped handler cannot be const or volatile", .width = node.width(),
+                .offset = site.offset, .message = "a checked scoped handler cannot be const or volatile", .width = site.width,
                 .handler_restriction = EffectHandlerRestriction{
                     "declare a non-const, non-volatile local handler and call its 'perform' member directly"}};
           } else {

@@ -2322,6 +2322,9 @@ def policy_scoped_handler_restrictions(env):
     altered = wrapper.replace('namespace ycxx::effects {', 'void extra() noexcept;\nnamespace ycxx::effects {')
     altered = altered.replace('    return implementation_', '    extra();\n    return implementation_')
     header.write_text(altered)
+    cleanup = scope / 'cleanup-handler.hpp'
+    cleanup.write_text(wrapper.replace('  scoped_handler(const scoped_handler&)',
+                                      '  ~scoped_handler() {}\n  scoped_handler(const scoped_handler&)'))
     good = '''#include <ycxx/effects.hpp>
 #include <ycxx/effects/handler.hpp>
 namespace fx = ycxx::effects;
@@ -2334,6 +2337,10 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
   return handler.perform(n);
 }
 '''
+    unused = good.replace('return handler.perform(n);', 'return n;')
+    callable = unused.replace('using Scope = fx::scoped_handler<Read, decltype(pure)>;',
+        'struct Callable { int operator()(int n) { return n; } };\nCallable callback;\n'
+        'using Scope = fx::scoped_handler<Read, Callable>;').replace('handler(pure)', 'handler(callback)')
     cases = (
         ('indirect.cpp', good.replace('  Scope handler(pure);', '  auto& target = pure;\n  Scope handler(target);'),
          '  Scope handler(target);', 'target', 'a checked scoped handler must bind directly to a named function',
@@ -2345,6 +2352,15 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
          '  return handler.perform(n);', 'handler.perform(n)',
          'scoped handler wrapper must bind and forward to its function without other operations',
          'use the YCXX Policies scoped handler, or keep other operations outside the wrapper'),
+        ('qualified.cpp', unused.replace('  Scope handler', '  const Scope handler'),
+         '  const Scope handler(pure);', 'const Scope', 'a checked scoped handler cannot be const or volatile',
+         "declare a non-const, non-volatile local handler and call its 'perform' member directly"),
+        ('cleanup.cpp', good.replace('<ycxx/effects/handler.hpp>', '"cleanup-handler.hpp"'),
+         '  Scope handler(pure);', 'handler(pure)', 'a checked scoped handler cannot require destructor cleanup',
+         'use the YCXX Policies scoped handler and perform other cleanup outside the wrapper'),
+        ('implementation-type.cpp', callable,
+         '  Scope handler(callback);', 'Scope', 'a checked scoped handler requires a function type as its implementation',
+         'use the type of a directly named function with a declared effect contract'),
     )
     flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -2371,7 +2387,9 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
         status, stdout, stderr = env.cxx(args, scope, env.cold)
         report = stderr.decode()
         assert status == 1 and not stdout and report.count('error:') == 1, report
-        assert f'{headline}\n  {line:>2} | {excerpt}\n     | {" " * (column - 1)}{caret}\n' in report, report
+        rows = report.splitlines()
+        assert rows[0] == headline and rows[1].strip() == f'{line} | {excerpt}', report
+        assert rows[2].partition('|')[2] == ' ' * column + caret, report
         assert help_line in report and f'see: {POLICY_EFFECT_CALL_GUIDE}' in report, report
         note = notes.get(name)
         if note:
@@ -2379,7 +2397,6 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
             note_column = note_excerpt.index(note_span) + 1
             note_headline = f'{note_file}:{note_line}:{note_column}: note: {note_text}'
             note_caret = '^' + '~' * (len(note_span) - 1)
-            rows = report.splitlines()
             index = rows.index(note_headline)
             assert rows[index + 1].strip() == f'{note_line} | {note_excerpt}', report
             assert rows[index + 2].partition('|')[2] == ' ' * note_column + note_caret, report
@@ -2454,26 +2471,6 @@ using Scope = fx::scoped_handler<Read, decltype(pure)>;
             assert status == 1 and headline.encode() in stderr, stderr
             assert f'{header.name}:{wrapper_line + 2}:{note_column}: note: {wrapper_note}'.encode() in stderr, stderr
             assert note_headline.encode() not in stderr, stderr
-
-    qualified = scope / 'qualified-handler.cpp'
-    unused = good.replace('return handler.perform(n);', 'return n;')
-    qualified.write_text(unused.replace('  Scope handler', '  const Scope handler'))
-    args = [*flags, qualified.name]
-    status, _, stderr = env.cxx(args, scope, env.cold)
-    assert status == 1 and b'a checked scoped handler cannot be const or volatile' in stderr, stderr
-    qualified.write_text(unused)
-    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
-
-    header.write_text(wrapper.replace('  scoped_handler(const scoped_handler&)',
-                                      '  ~scoped_handler() {}\n  scoped_handler(const scoped_handler&)'))
-    cleanup = scope / 'cleanup-handler.cpp'
-    cleanup.write_text(good.replace('<ycxx/effects/handler.hpp>', '"altered-handler.hpp"'))
-    args = [*flags, cleanup.name]
-    status, _, stderr = env.cxx(args, scope, env.cold)
-    assert status == 1 and b'a checked scoped handler cannot require destructor cleanup' in stderr, stderr
-    assert b'must bind directly to a named function' not in stderr, stderr
-    cleanup.write_text(good)
-    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 
 
 def policy_ownership_control(env):
