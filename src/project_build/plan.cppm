@@ -253,6 +253,12 @@ struct InvalidSourcePath {
   std::string help;
 };
 
+struct InvalidRuleFieldName {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string spelling;
+};
+
 struct InvalidCheckConfiguration {
   SourceLocation location;
   std::optional<SourceRange> written;
@@ -270,6 +276,7 @@ struct PlanningError {
   std::optional<LibraryDependencyCycle> library_cycle{};
   std::optional<InvalidSourcePath> source_path{};
   std::optional<InvalidCheckConfiguration> check_configuration{};
+  std::optional<InvalidRuleFieldName> rule_field_encoding{};
   std::optional<diagnostics::Message> diagnostic{};
   std::optional<SourceRange> diagnostic_range{};
 };
@@ -715,6 +722,26 @@ bool has_capability_bindings(const Value& value) {
   });
 }
 
+void check_rule_field_names(const Value& value);
+
+void check_rule_field_names(const Record& fields) {
+  for (const auto& [name, field] : fields) {
+    if (!lex::unicode::valid_utf8(name)) {
+      const auto at = field.field_name ? field.field_name->location : field.location;
+      auto message = std::format("build.ycxx:{}:{}: rule field name contains invalid UTF-8", at.line, at.column);
+      throw PlanningError{.message = std::move(message),
+                          .rule_field_encoding = InvalidRuleFieldName{at, field.field_name, name}};
+    }
+    check_rule_field_names(field);
+  }
+}
+
+void check_rule_field_names(const Value& value) {
+  if (const auto* fields = std::get_if<Record>(&value.data)) check_rule_field_names(*fields);
+  else if (const auto* entries = std::get_if<List>(&value.data))
+    for (const auto& entry : *entries) check_rule_field_names(entry);
+}
+
 std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<const std::string> reads) {
   std::vector<RulePlanInput> result;
   if (const auto* value = field(decl, "plan_inputs")) {
@@ -731,6 +758,8 @@ std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<co
 }
 
 RuleDemand rule_demand(const TargetDecl& decl, std::string_view rule, const RulePackageRef& package) {
+  // Rule field names cross the worker's UTF-8 JSON protocol; keep their authored ranges at validation.
+  check_rule_field_names(decl.fields);
   RuleDemand demand{decl.name, std::string(rule), package, {}, {}, {}};
   const bool capability_header = package.kind == RulePackageRef::Kind::capabilities && rule == "header";
   if (capability_header) {
@@ -2239,6 +2268,29 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
     }
     message.where = std::format("build.ycxx:{}:{}", at.line, at.column);
   };
+  if (const auto& field = error.rule_field_encoding) {
+    auto written = field->written;
+    if (written && std::in_range<std::uint32_t>(snapshot.size())) {
+      auto remaining = snapshot.substr(written->first, written->end - written->first);
+      while (!remaining.empty()) {
+        const auto character = lex::unicode::decode_utf8(remaining);
+        if (!character) {
+          written->first = written->end - remaining.size();
+          written->end = written->first + 1;
+          break;
+        }
+        remaining.remove_prefix(character->length);
+      }
+    }
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = std::format("rule field name '{}' contains invalid UTF-8", diagnostics::display_diagnostic_text(field->spelling)),
+        .where = {}, .code = "build.invalid_rule_field_encoding",
+        .help = "save the manifest as UTF-8 or replace the invalid byte in this field name"};
+    place_in_manifest(message, field->location, written);
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& check = error.check_configuration) {
     diagnostics::Message message{
         .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause), .where = {},

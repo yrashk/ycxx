@@ -2322,6 +2322,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   instantiation. Test `sizeof` on each side of the definition and test an element address taken
   before it. Learned on #1773.
 
+- **A scoped handler rejection can involve two different source sites.** Keep the written
+  binding argument for an invalid construction and retain the original successful binding
+  when a later use aliases the handler. If verification rejects the wrapper itself, show its
+  definition when the compiler has one. Learned on #3464.
+
 ## Evidence and tests
 
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
@@ -3392,6 +3397,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
 
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
 - **A resolved target still needs to support the command that selected it.** Use the resolved
   rule kind to explain why a library or host executable cannot be built directly. Anchor the
   report at the authored rule token in the workspace manifest. Check build, preview and

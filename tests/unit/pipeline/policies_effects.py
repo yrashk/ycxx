@@ -448,7 +448,7 @@ with tempfile.TemporaryDirectory() as directory:
                  "result += inner.perform(n) + inner.perform(n);")), error="contract allows at most 1 use of effect")
     syntax(write("direct_handler_escape.cpp", checked_handler_source.replace("int result = outer.perform(n);",
                  "auto& alias = outer; int result = outer.perform(n);")),
-           error="a checked scoped handler cannot escape its local perform calls")
+           error="checked scoped handler 'outer' can only be used through a direct 'perform' call")
 
     altered_handler = checked_handler_source.replace("#include <ycxx/effects/handler.hpp>", """
         void foreign() noexcept;
