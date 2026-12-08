@@ -4289,13 +4289,13 @@ assertions = [
 surfaces = ["json"]
 
 [[route.verification]]
-commit = "396eb702c887a045eca9da90d11a133b70a51176"
+commit = "7a86fd59c57e87eb7bcb6a2231f5e1fa7ea28235"
 regression = "tests/daemon/undefined_symbol_diagnostics.py"
 assertions = [
     '''check_selected(env, args, report, cold, 'Link', '● executed')''',
     '''check_selected(env, args, report, resident, 'Build', '○ reused')''',
-    '''return (owner in lines and outcome in lines''',
-    '''for color, line in zip(('31', '36', '32'), report.splitlines(), strict=True)))''',
+    '''if owner not in lines or outcome not in lines:''',
+    '''return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],''',
 ]
 surfaces = ["interactive"]
 
@@ -5909,3 +5909,76 @@ surfaces = ["terminal", "json", "interactive"]
 name = "link.undefined_symbol.wasm_initializer"
 anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:2233:14 error-result"]
 inapplicable = { lsp = "The editor checks source without invoking the final WebAssembly linker." }
+
+[[supplemental]]
+revision = "efcbe17e5aa23fad898a575bd1d802b43b90aa01"
+anchors = ["src/link/wasm.cpp:1577:16 error-result"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_function"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "('wasm32', 'int publish(int n) { return n; }",
+    "'publish(int)' (linker name '_Z7publishi')",
+    "report = duplicate_report(symbol, \"'first.o'\", \"'second.o'\")",
+    "assert env.cxx([*flags, '-o', output], env.scope, env.daemon) == (0, b'', b'')",
+    "        check_wasm_duplicate_definitions(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_data"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "('wasm64', 'int payload = 1;",
+    "'int payload = 2;",
+    "assert (env.scope / output).read_bytes().startswith",
+    "        check_wasm_duplicate_definitions(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_equal_input_names"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
+
+[[route.verification]]
+commit = "fd83c25edadd43d800483345f63c34887615f10e"
+regression = "tests/daemon/undefined_symbol_diagnostics.py"
+assertions = [
+    "'left/shared.cpp', 'right/shared.cpp', '-o', 'same-name.wasm'",
+    "report = duplicate_report(symbol, \"'shared.o' (input #1)\", \"'shared.o' (input #2)\")",
+    "check_link_report(env, args, 'same-name.wasm', report)",
+    "        check_wasm_duplicate_definitions(env)",
+    "assert origin['errors'] == result['diagnostics'] == report",
+    "assert f'\\x1b[1;{color}m{label}'.encode() in styled, (plain, styled)",
+    "check_selected(env, args, report, cold, 'Link', '● executed')",
+    "check_selected(env, args, report, resident, 'Build', '○ reused')",
+    "return any(all(pattern.search(row) for pattern, row in zip(expected, pane[start:start + len(expected)],",
+]
+surfaces = ["terminal", "json", "interactive"]
+
+[[route]]
+name = "link.duplicate_symbol.wasm_one_input"
+anchors = ["efcbe17e5aa23fad898a575bd1d802b43b90aa01:src/link/wasm.cpp:1577:16 error-result"]
+inapplicable = { lsp = "The editor checks source without loading the final linked WebAssembly inputs." }
