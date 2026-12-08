@@ -809,6 +809,15 @@ enum class Diag : std::uint32_t {
   template_argument_head_extra [[=message{Severity::error, "template '{0:n}' has no parameter for argument {1} supplied by the receiving parameter"}]],
   template_argument_head_kind [[=message{Severity::error, "template '{0:n}' takes {2:n} at parameter {1}, but the receiving parameter supplies {3:n}"}]],
   template_argument_head_help [[=message{Severity::error, "supply a template that accepts the argument list declared in '{0:n}'"}]],
+  conflicting_object_type [[=message{Severity::error, "'{0:n}' has type '{1:n}' here and type '{2:n}' in its earlier declaration"}]],
+  conflicting_function_return [[=message{Severity::error, "'{0:n}' returns '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_alias_type [[=message{Severity::error, "'{0:n}' aliases '{1:n}' here and '{2:n}' in its earlier declaration"}]],
+  conflicting_object_type_unspelled [[=message{Severity::error, "'{0:n}' has a different type from its earlier declaration"}]],
+  conflicting_function_return_unspelled [[=message{Severity::error, "'{0:n}' has a different return type from its earlier declaration"}]],
+  conflicting_alias_type_unspelled [[=message{Severity::error, "'{0:n}' names a different type from its earlier declaration"}]],
+  earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
+  conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
+  conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -841,6 +850,12 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
+    case Diag::conflicting_object_type:
+    case Diag::conflicting_object_type_unspelled: return {"sema.conflicting_object_type", "basic.link"};
+    case Diag::conflicting_function_return:
+    case Diag::conflicting_function_return_unspelled: return {"sema.conflicting_function_return", "over.load"};
+    case Diag::conflicting_alias_type:
+    case Diag::conflicting_alias_type_unspelled: return {"sema.conflicting_alias_type", "dcl.typedef"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;
