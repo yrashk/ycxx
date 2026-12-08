@@ -707,6 +707,30 @@ def check_manifest_field_diagnostic(ycxx):
                 os.close(trace.fd)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
+            def check_selected_without_suggestion(report):
+                heading, excerpt, marker = [line.strip() for line in report.splitlines()]
+                trace = Tui(str(ycxx), scope, colored, size=(40, 340),
+                            command=['build', 'app', '--trace-engine=interactive'])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = [row.strip() for row in plain_lines(pane)]
+                    return ('ProjectPlan' in rows and not any(row.startswith('help:') for row in rows)
+                            and any(rows[i:i + 3] == [heading, excerpt, marker]
+                                    and '\x1b[1;31m' in pane[i] and '\x1b[1;31m' in pane[i + 2]
+                                    for i in range(len(rows) - 2)))
+
+                try:
+                    assert trace.read_until(lambda out: any('ProjectPlan' in row.partition('│')[0]
+                                                             for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                    trace.send(b'x')
+                    assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+                finally:
+                    trace.send(b'q')
+                    status, cooked = trace.wait()
+                    os.close(trace.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(
@@ -717,13 +741,25 @@ def check_manifest_field_diagnostic(ycxx):
             assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled
             assert '\n'.join(plain_lines(styled.decode().splitlines())).startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('), styled
-            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
+            suppressed = expected.removesuffix("help: did you mean 'sources'?\n")
+            summary, events = traced_build(ycxx, scope, env, 'already specified replacement field', succeeds=False)
+            [planned] = [item for item in events if item.get('kind') == 'ProjectPlan']
+            assert planned['errors'] == suppressed and summary['diagnostics'] == [suppressed], (planned, summary)
+            check_selected_without_suggestion(suppressed)
+            for spelling, printable, visible in (
+                (rb'bad\nkey', r'bad\u{a}key', r'"bad\nkey"'),
+                ('bad\u202ekey'.encode(), r'bad\u{202e}key', r'"bad\u{202e}key"'),
+            ):
                 manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
                 summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
                 [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
                 [report] = summary['diagnostics']
                 assert field['errors'] == report and report.startswith(
                     f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                caret = '^' + '~' * (len(visible) - 1)
+                assert report.splitlines()[1:] == [f'  2 |     {visible} = []', f'    |     {caret}'], report
+                assert field['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
+                                         'end_line': 2, 'end_column': 5 + len(spelling) + 2}, field
                 shown = run_client(ycxx, scope, env, 'show', 'app')
                 assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
                 shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
@@ -731,6 +767,7 @@ def check_manifest_field_diagnostic(ycxx):
                 status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')
                 assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled
                 assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled
+                check_selected_without_suggestion(report)
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr

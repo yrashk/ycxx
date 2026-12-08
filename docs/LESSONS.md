@@ -1362,6 +1362,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Check a partially authorized request and an empty request across portable compilers and YCXX.
   - Learned on #2546.
 
+- **Manifest field errors have distinct evidence even when they share a headline.** Check that
+  the selected plan keeps an escaped field's full visible caret and omits a rename suggestion
+  when the correctly spelled field is already present. Compare the selected report with JSON.
+  - Learned on #3628.
+
 - **A watch request and its child can display the same report through different paths.** The
   request pane combines build diagnostics, tool output, a status line, and watched files.
   - Do: keep diagnostics separate from tool output and apply their colors after wrapping.
