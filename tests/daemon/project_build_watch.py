@@ -280,6 +280,20 @@ def check_watch(scope, watch):
     watch.build('recover after repairing the build definition')
     check_program(executable, 23)
 
+    replace_source(scope, 'build.ycxx', fixed.replace('    deps =', '    dpes ='))
+    summary, events, watched = watch.build('unknown field in edited build definition', succeeds=False)
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    [diagnostic] = summary['diagnostics']
+    line = fixed[:fixed.index('    deps =')].count('\n') + 1
+    assert event['errors'] == diagnostic and event['span'] == {
+        'file': 'build.ycxx', 'line': line, 'column': 5, 'end_line': line, 'end_column': 9,
+    }, event
+    assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and "did you mean 'deps'?" in diagnostic
+    assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == previous, watched
+    check_program(executable, 23)
+    replace_source(scope, 'build.ycxx', fixed)
+    watch.build('recover after repairing the unknown field')
+
     replace_source(scope, 'modules/extra.cc', 'int extra() { return 42; }\n')
     summary, events, _ = watch.build('new match in an initially empty glob')
     assert summary['actions_executed'] == 0, summary
@@ -337,6 +351,14 @@ def check_plain_watch(ycxx, scope, env):
         assert "error: duplicate field 'deps'" in diagnostic and '\x1b' not in diagnostic, diagnostic
         assert 'note: first assignment' in diagnostic and 'help: keep one assignment' in diagnostic, diagnostic
         assert 'deps = []' in diagnostic and 'deps = ["core"]' in diagnostic, diagnostic
+        replace_source(scope, 'build.ycxx', manifest)
+        rebuilt = next_message()
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+
+        replace_source(scope, 'build.ycxx', manifest.replace('    deps =', '    dpes ='))
+        diagnostic = failure_report()
+        assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and '\x1b' not in diagnostic, diagnostic
+        assert '    dpes = ["core"]' in diagnostic and "help: did you mean 'deps'?" in diagnostic, diagnostic
         replace_source(scope, 'build.ycxx', manifest)
         rebuilt = next_message()
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
@@ -449,6 +471,24 @@ generate "notice" {{
             assert terminal.read_until(lambda out: request_closed(out, 'build 5,'), timeout=15)
             terminal.send(b'g')
             assert terminal.read_until(lambda out: shows_success(out, 'build 5,'), timeout=15)
+
+            executable = scope / '.ycxx' / 'out' / 'app'
+            previous = executable.read_bytes()
+            replace_source(scope, 'build.ycxx', manifest.replace('    sources =', '    soruces ='))
+            assert terminal.read_until(lambda out: request_closed(out, 'build 6,'), timeout=15)
+            terminal.send(b'g')
+            unknown = "build.ycxx:2:5: error: unknown field 'soruces' for cpp.executable"
+            assert terminal.read_until(lambda out: shows_report(out, 'request', unknown, '31', 'build 6,'), timeout=15)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', unknown, '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', '^~~~~~~', '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', "did you mean 'sources'?", '32'), timeout=15)
+            assert executable.read_bytes() == previous
+            check_program(executable, 0)
+            replace_source(scope, 'build.ycxx', manifest)
+            assert terminal.read_until(lambda out: request_closed(out, 'build 7,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 7,'), timeout=15)
         finally:
             terminal.send(b'q')
             status, cooked = terminal.wait()

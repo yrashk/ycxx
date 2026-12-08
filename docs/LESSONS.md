@@ -3339,6 +3339,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Keep planner evidence when inspecting a previously resolved rule.** `ycxx show` had
+  the unknown-field error string while build and preview had the written field range and
+  spelling help. Preserve that evidence through inspection and use the same planner message
+  to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.

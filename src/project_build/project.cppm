@@ -2117,7 +2117,9 @@ std::expected<PlanInspection, std::string> inspect_built_project(
   RuleCompilerFingerprints fingerprints;
   const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax, planning_error);
+  std::optional<UnknownManifestField> field;
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, field, syntax, planning_error);
+  if (field) planning_error = planning_message(field, syntax, planning_error);
   if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {
