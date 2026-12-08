@@ -19,9 +19,14 @@ typedef enum omp_sync_hint_t {
 typedef omp_sync_hint_t omp_lock_hint_t;
 
 typedef struct __ycxx_omp_simple_lock* omp_lock_t;
+typedef struct __ycxx_omp_nest_lock* omp_nest_lock_t;
 
 int omp_get_thread_num(void) __YCXX_OMP_NOTHROW;
 int omp_get_num_threads(void) __YCXX_OMP_NOTHROW;
+int omp_get_team_num(void) __YCXX_OMP_NOTHROW;
+int omp_get_num_teams(void) __YCXX_OMP_NOTHROW;
+int omp_get_max_teams(void) __YCXX_OMP_NOTHROW;
+void omp_set_num_teams(int num_teams) __YCXX_OMP_NOTHROW;
 int omp_get_level(void) __YCXX_OMP_NOTHROW;
 int omp_get_active_level(void) __YCXX_OMP_NOTHROW;
 int omp_in_parallel(void) __YCXX_OMP_NOTHROW;
@@ -43,6 +48,22 @@ void omp_destroy_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
 void omp_set_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
 void omp_unset_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
 int omp_test_lock(omp_lock_t* lock) __YCXX_OMP_NOTHROW;
+
+#ifdef __YCXX_OPENMP_CLANG_COMPAT__
+#define __YCXX_OMP_NEST_INIT(name) __asm__(name)
+#else
+#define __YCXX_OMP_NEST_INIT(name)
+#endif
+void omp_init_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW
+    __YCXX_OMP_NEST_INIT("__ycxx_omp_init_nest_lock_clang_v1");
+void omp_init_nest_lock_with_hint(omp_nest_lock_t* lock, omp_sync_hint_t hint) __YCXX_OMP_NOTHROW
+    __YCXX_OMP_NEST_INIT("__ycxx_omp_init_nest_lock_hint_clang_v1");
+#undef __YCXX_OMP_NEST_INIT
+
+void omp_destroy_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
+void omp_set_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
+void omp_unset_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
+int omp_test_nest_lock(omp_nest_lock_t* lock) __YCXX_OMP_NOTHROW;
 
 #undef __YCXX_OMP_NOTHROW
 #ifdef __cplusplus

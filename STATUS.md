@@ -7825,8 +7825,10 @@ for calls and for selection against a static function-pointer target.
   function ([expr.new]/28). On Linux, an initializer that throws calls it with the storage and
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
-  `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  `unit.linux_local_unwind`). The release call uses the by-value ABI for a class placement
+  argument. Unwinding then destroys any nontrivial argument (#2558,
+  `tests/own/placement-new/by-value-release.run.cpp`).
+  Class-type placement arguments for arrays are diagnosed as not supported
   yet (#293).
 - A single object's global placement cleanup can name a function template specialization.
   Sema fills defaults, checks associated constraints, and demands the selected specialization

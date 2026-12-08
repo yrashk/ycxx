@@ -2327,6 +2327,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       if (node.is<ast::OpenMpBarrier>()) declare_runtime(node.get<ast::OpenMpBarrier>().runtime);
       if (node.is<ast::OpenMpTaskwait>()) declare_runtime(node.get<ast::OpenMpTaskwait>().runtime);
       if (node.is<ast::OpenMpTaskyield>()) declare_runtime(node.get<ast::OpenMpTaskyield>().runtime);
+      if (node.is<ast::OpenMpParallelConditionBody>()) declare_runtime(node.get<ast::OpenMpParallelConditionBody>().runtime);
       if (node.is<ast::OpenMpTaskloopControl>()) declare_runtime(node.get<ast::OpenMpTaskloopControl>().threads);
       if (node.is<ast::OpenMpTaskReductionBody>()) {
         const auto reduction = node.get<ast::OpenMpTaskReductionBody>();
@@ -2360,10 +2361,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       node.for_each_child(self);
       const bool loop = node.is<ast::OpenMpFor>();
       const bool task = node.is<ast::OpenMpTask>();
-      if (!loop && !task && !node.is<ast::OpenMpParallel>()) return;
+      const bool teams = node.is<ast::OpenMpTeams>();
+      if (!loop && !task && !teams && !node.is<ast::OpenMpParallel>()) return;
       ast::DeclSema d{};
       d.entity = loop ? node.get<ast::OpenMpFor>().worker
-                      : task ? node.get<ast::OpenMpTask>().worker : node.get<ast::OpenMpParallel>().worker;
+                      : task ? node.get<ast::OpenMpTask>().worker
+                      : teams ? node.get<ast::OpenMpTeams>().worker : node.get<ast::OpenMpParallel>().worker;
       d.type = world.entities.rec(d.entity).type;
       d.kind = ast::DeclKind::function;
       d.linkage = ast::Linkage::internal;
@@ -2382,6 +2385,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 
       if (task) {
         declare_runtime(node.get<ast::OpenMpTask>().submit);
+      } else if (teams) {
+        declare_runtime(node.get<ast::OpenMpTeams>().runtime);
       } else {
         const auto v = world.types.builtin(sema::Builtin::void_);
         const auto vp = world.types.pointer(v);
@@ -2405,6 +2410,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       body.deduced = 0;
       body.deduced_type = {};
       workers.push_back({d.entity, d, body, owner.item, node.offset()});
+      if (teams) workers.back().openmp_parallel_runtime = owner.openmp_parallel_runtime;
     };
     visit(ast::Red(ins.ast, owner.body.tree, owner.body_offset));
     tu.functions.insert(tu.functions.end(), std::make_move_iterator(workers.begin()), std::make_move_iterator(workers.end()));
