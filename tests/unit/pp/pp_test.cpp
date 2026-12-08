@@ -1703,6 +1703,213 @@ std::string text_without_markers(std::string_view output) {
   return body;
 }
 
+void embed_directories(lex::SourceStandard standard) {
+  MemHost host;
+  constexpr auto main = "/job/source/main.cpp";
+  host.files[main] = R"cpp(
+#include <normal.h>
+#if __has_include(<resource-only.h>)
+#error a resource directory must not participate in header lookup
+#endif
+#embed "local.bin"
+#embed "choice.bin"
+#if __has_embed(<data.bin>) == __STDC_EMBED_FOUND__
+#embed <data.bin>
+#elif __has_embed(<data.bin>) == __STDC_EMBED_EMPTY__
+empty
+#else
+missing
+#endif
+)cpp";
+  host.files["/job/include/normal.h"] = "header";
+  host.files["/job/include/choice.bin"] = "I";
+  host.files["/job/include/data.bin"] = "J";
+  host.files["/job/source/local.bin"] = "L";
+  host.files["/job/source/choice.bin"] = "Q";
+  host.files["/job/choice.bin"] = "C";
+  host.files["/job/one/choice.bin"] = "A";
+  host.files["/job/two/choice.bin"] = "B";
+  host.files["/job/one/data.bin"] = "X";
+  host.files["/job/two/data.bin"] = "Y";
+  host.files["/job/one/resource-only.h"] = "#error this header is only in a resource directory\n";
+
+  pp::Config base;
+  base.standard = standard;
+  base.nostdinc = true;
+  base.angle_dirs = {"/job/include"};
+  pp::Session original(host, base);
+  const auto preprocess = [&](pp::Session& session) {
+    return pp::preprocess_to_text(session, host.files.at(main), main);
+  };
+  const auto words = [](std::string_view output) {
+    std::istringstream input{text_without_markers(output)};
+    std::string body;
+    for (std::string word; input >> word;) {
+      if (!body.empty()) body += ' ';
+      body += word;
+    }
+    return body;
+  };
+  const auto [legacy, legacy_reports] = preprocess(original);
+  check(legacy_reports.empty() && legacy.contains("# ") && words(legacy) == "header 76 81 74",
+        "without a resource option text preprocessing uses the existing search");
+
+  constexpr std::string_view flags[] = {"--embed-dir=one", "--embed-dir=two"};
+  for (std::size_t i = 0; i != std::size(flags); ++i) {
+    const auto taken = pp::take_option(flags, i, base);
+    check(taken && *taken, "parse each explicit embed directory");
+  }
+  // Remove the local quoted shadow so GCC and Clang have different next choices.
+  host.files.erase("/job/source/choice.bin");
+  auto ordered = pp::with_system_dirs(base, "/job");
+  pp::Session warm(host, ordered);
+  const auto check_state = [&](std::string_view expected) {
+    warm.files.new_generation();
+    const auto [resident, resident_reports] = preprocess(warm);
+    pp::Session cold(host, ordered);
+    const auto [fresh, fresh_reports] = preprocess(cold);
+    check(resident_reports.empty() && fresh_reports.empty() && words(resident) == expected && resident == fresh,
+          "explicit embed resolves bytes and availability identically in cold and resident text");
+  };
+  check_state("header 76 65 88");
+  const auto computed = warm.stats.computed;
+  host.files["/job/two/data.bin"] = "Z";
+  check_state("header 76 65 88");
+  check(warm.stats.computed == computed, "edits to an unselected resource reuse the resident region");
+  host.files["/job/one/data.bin"] = "D";
+  check_state("header 76 65 68");
+  host.files["/job/one/data.bin"].clear();
+  check_state("header 76 65 empty");
+  host.files.erase("/job/one/data.bin");
+  check_state("header 76 65 90");
+  host.files.erase("/job/two/data.bin");
+  check_state("header 76 65 missing");
+  host.files["/job/one/data.bin"] = "X";
+  host.files["/job/two/data.bin"] = "Y";
+  check_state("header 76 65 88");
+
+  auto clang = base;
+  clang.compatibility = ast::Compatibility::clang;
+  clang = pp::with_system_dirs(std::move(clang), "/job");
+  pp::Session clang_session(host, clang);
+  const auto [clang_output, clang_reports] = preprocess(clang_session);
+  check(clang_reports.empty() && words(clang_output) == "header 76 67 88",
+        "Clang tries cwd only for the quoted resource before its explicit directories");
+  auto gcc_after_clang = clang;
+  gcc_after_clang.compatibility = ast::Compatibility::gcc;
+  gcc_after_clang.nostdinc = true;
+  gcc_after_clang = pp::with_system_dirs(std::move(gcc_after_clang), "/job");
+  pp::Session gcc_session(host, gcc_after_clang);
+  const auto [gcc_output, gcc_reports] = preprocess(gcc_session);
+  check(gcc_reports.empty() && gcc_after_clang.embed_quote_cwd.empty() && words(gcc_output) == "header 76 65 88",
+        "reconfiguring for GCC clears Clang's request working directory");
+  std::ranges::reverse(ordered.embed_dirs);
+  pp::Session reversed(host, ordered);
+  const auto [reversed_output, reversed_reports] = preprocess(reversed);
+  check(reversed_reports.empty() && words(reversed_output) == "header 76 66 89" &&
+            ordered.fingerprint() != warm.config.fingerprint(),
+        "explicit resource order changes results and the key");
+
+  if (standard == lex::SourceStandard::c23) {
+    const auto guarded = run(warm, host, main);
+    check(kinds(guarded) == std::vector{lex::LexDiag::unavailable_c23} && guarded.region.size() == 1,
+          "resource directories do not enable C semantic preprocessing");
+    return;
+  }
+
+  engine::Db db;
+  db.set_provider<pp::FileContent>(pp::read_disk);
+  for (const auto& [path, contents] : host.files) db.set<pp::FileContent>(pp::path_id(path), contents);
+  const pp::FileId file{0};
+  db.set<pp::FileText>(file, host.files.at(main));
+  const auto source_mode = [&](const pp::Config& config, std::string_view expected) {
+    db.set<pp::SourceOf>(file, {main, "/job", config});
+    const auto& region = db.get<pp::Pp>(file);
+    check(text(region) == expected && db.diags_of<pp::Pp>(file).empty(),
+          "one resident path follows the current ordered resource configuration");
+  };
+  source_mode(warm.config, "header 76 65 88");
+  source_mode(ordered, "header 76 66 89");
+  source_mode(clang, "header 76 67 88");
+  source_mode(warm.config, "header 76 65 88");
+}
+
+void embed_directory_encoding(lex::SourceStandard standard) {
+  pp::Config config;
+  config.standard = standard;
+  config.compatibility = ast::Compatibility::clang;
+  config.nostdinc = true;
+  config.embed_dirs = {"first", "", "second"};
+  config.openmp = true;
+  config.threadsafe_statics = false;
+  config = pp::with_system_dirs(std::move(config), "/work");
+  pp::Source source{"main.cpp", "/work", config};
+  const auto encode = [](const pp::Source& input) {
+    engine::Sink bytes;
+    engine::serialize(bytes, input);
+    return bytes;
+  };
+  const auto configured = encode(source);
+  engine::Source read(configured.bytes());
+  const auto restored = engine::deserialize<pp::Source>(read).config;
+  check(!read.failed() && read.done() && restored.standard == standard && restored.openmp && !restored.threadsafe_statics &&
+        restored.embed_dirs == std::vector<std::string>{"/work/first", "/work", "/work/second"} &&
+        restored.embed_quote_cwd == "/work" && restored.fingerprint() == config.fingerprint(),
+        "the source codec retains ordered directories, cwd, and the existing option bits");
+
+  auto legacy = source;
+  legacy.config.embed_dirs.clear();
+  legacy.config.embed_quote_cwd.clear();
+  const auto plain = encode(legacy);
+  engine::Source old_read(plain.bytes());
+  const auto old_source = engine::deserialize<pp::Source>(old_read);
+  check(!old_read.failed() && old_read.done() && old_source.config.embed_dirs.empty() &&
+        old_source.config.embed_quote_cwd.empty() &&
+        old_source.config.fingerprint() != config.fingerprint(),
+        "a source without explicit resource options keeps its base encoding");
+  const std::array legacy_options{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+      standard == lex::SourceStandard::c23 ? std::byte{3} : std::byte{1},
+      std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+  check(plain.bytes().size() >= legacy_options.size() &&
+            std::ranges::equal(plain.bytes().last(legacy_options.size()), legacy_options),
+        "with no explicit directories the final option word and statics byte keep their legacy byte layout");
+  const auto bit = std::ranges::mismatch(plain.bytes(), configured.bytes());
+  if (configured.bytes().size() > plain.bytes().size() && bit.in1 != plain.bytes().end()) {
+    const auto flag_offset = static_cast<std::size_t>(bit.in1 - plain.bytes().begin());
+    auto prefix = std::ranges::to<std::vector>(configured.bytes().first(plain.bytes().size()));
+    prefix[flag_offset] ^= std::byte{0x80};
+    check(flag_offset == plain.bytes().size() - 2 && std::ranges::equal(prefix, plain.bytes()),
+          "the explicit resource tail changes only bit 63 of the preceding legacy record");
+    engine::Sink tail;
+    engine::serialize(tail, config.embed_dirs);
+    engine::serialize(tail, config.embed_quote_cwd);
+    check(std::ranges::equal(configured.bytes().subspan(plain.bytes().size()), tail.bytes()),
+          "the optional tail retains its directory order and quoted cwd");
+    auto invalid = std::vector<std::byte>(configured.bytes().begin(), configured.bytes().end());
+    invalid[flag_offset] |= std::byte{0x40};
+    engine::Source reserved(invalid);
+    (void)engine::deserialize<pp::Source>(reserved);
+    check(reserved.failed(), "another high bit remains invalid");
+  } else {
+    check(false, "the explicit option must set a wire bit before the tail");
+  }
+  engine::Source truncated(configured.bytes().first(configured.bytes().size() - 1));
+  (void)engine::deserialize<pp::Source>(truncated);
+  check(truncated.failed(), "a truncated resource search tail is rejected");
+  auto wrong_cwd = source;
+  wrong_cwd.config.compatibility = ast::Compatibility::gcc;
+  const auto invalid_cwd = encode(wrong_cwd);
+  engine::Source gcc_read(invalid_cwd.bytes());
+  (void)engine::deserialize<pp::Source>(gcc_read);
+  check(gcc_read.failed(), "a GCC resource configuration cannot carry Clang's cwd");
+
+  auto first = config;
+  auto second = config;
+  first.embed_dirs = {std::string("a\0b", 3), "c"};
+  second.embed_dirs = {"a", std::string("b\0c", 3)};
+  check(first.fingerprint() != second.fingerprint(), "the key retains directory boundaries even for framed inputs");
+}
+
 bool text_error_at(const std::vector<pp::TextDiagnostic>& diagnostics, pp::FileId file, std::size_t offset) {
   return diagnostics.size() == 1 && diagnostics.front().message.error && diagnostics.front().primary.file == file &&
          diagnostics.front().primary.offset == offset;
@@ -2331,6 +2538,10 @@ int main() {
   roots_and_depth();
   incremental_equals_cold();
   embed_resources();
+  for (const auto standard : {lex::SourceStandard::cxx26, lex::SourceStandard::c23}) {
+    embed_directories(standard);
+    embed_directory_encoding(standard);
+  }
   c_embed_macro_rescanning();
   c_embed_parameter_spellings();
   c_embed_offset_profiles();
