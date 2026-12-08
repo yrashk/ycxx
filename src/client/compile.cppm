@@ -322,7 +322,7 @@ class WarningTracer final : public engine::Tracer {
 // What the c++-compatible command line asks for.
 struct Options {
   enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
-  enum class Query { none, include, machine } query = Query::none;
+  enum class Query { none, include, machine, targets } query = Query::none;
   pp::Config pp;  // include paths, macros and target
   std::string deprecated_target_triple;
   WarningOptions warnings;
@@ -366,6 +366,7 @@ struct Options {
 Options::Query query_option(std::string_view arg) {
   if (arg == "-dumpmachine") return Options::Query::machine;
   if (arg == "-print-file-name=include") return Options::Query::include;
+  if (arg == "--print-targets" || arg == "-print-targets") return Options::Query::targets;
   return Options::Query::none;
 }
 
@@ -601,7 +602,8 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     // This spelling explicitly selects the existing automatic-variable initialization behavior.
     if (a == "-ftrivial-auto-var-init=uninitialized") return {};
     if (auto query = query_option(a); query != Options::Query::none) {
-      if (o.query != Options::Query::machine) o.query = query;
+      if (o.query != Options::Query::targets && o.query != Options::Query::machine) o.query = query;
+      else if (query == Options::Query::targets) o.query = query;
     } else if (a == "-c") o.stop = Options::Stop::object;
     else if (a == "-fsyntax-only") o.stop = Options::Stop::syntax;
     else if (a == "-fcheck-policies") o.check_policies = true;
@@ -691,8 +693,9 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       auto triple = a == "--target" ? args[++i] : a.substr(9);
       const ast::Target* target = ast::target_for_triple(triple);
       if (!target)
-        return bad(std::format("unsupported target '{}'", triple), std::format("use '{}', '{}' or '{}'",
-                   ast::x86_64_linux.triple, ast::aarch64_linux.triple, ast::aarch64_darwin.triple), "driver.unsupported_target");
+        return bad(std::format("unsupported target '{}'", triple),
+                   std::format("use {} (or run '--print-targets')", ast::format_supported_targets()),
+                   "driver.unsupported_target");
       o.pp.target = target;
       o.deprecated_target_triple = ast::is_deprecated_target_triple(triple) ? std::string(triple) : std::string{};
     } else if (a == "-o") {
@@ -774,8 +777,10 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
+  if (o.query == Options::Query::targets) return o;
   if (!o.pp.target)
-    return bad("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
+    return bad(std::format("no default target for this build. Use '--target=<triple>' (supported: {})",
+                           ast::format_supported_targets()));
   if ((o.has_wasm_link_options || !o.exec_model.empty()) && !o.pp.target->is_wasm())
     return bad("WebAssembly linker options require a WebAssembly target");
   if (o.has_library_search && !o.pp.target->is_wasm())
@@ -1208,6 +1213,13 @@ engine::TraceEvent tuning_input(pipeline::Session& session, std::string_view tar
 
 Done answer_query(const Options& options) {
   Done d;
+  if (options.query == Options::Query::targets) {
+    for (const ast::Target* target : ast::supported_targets) {
+      d.out += target->triple;
+      d.out.push_back('\n');
+    }
+    return d;
+  }
   std::string_view answer = options.pp.target->triple;
   if (options.query == Options::Query::include) {
     answer = pp::resource_include_dir(*options.pp.target);

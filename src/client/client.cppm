@@ -103,7 +103,7 @@ std::expected<const ast::Target*, std::string> project_target(std::span<const st
   }
   if (triple.empty()) return std::unexpected("argument to '--target' is missing");
   if (const auto* target = ast::target_for_triple(triple)) return target;
-  return std::unexpected(std::format("unsupported target '{}'", triple));
+  return std::unexpected(std::format("unsupported target '{}' (use {})", triple, ast::format_supported_targets()));
 }
 
 // `--trace-engine[=stream|interactive]` (#245): what the request's engine did, as an indented

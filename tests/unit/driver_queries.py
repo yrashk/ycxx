@@ -28,12 +28,17 @@ def main():
         env.pop('YCXX_NO_DAEMON', None)
         env.pop('YCXX_ROOT', None)
 
-        def query(*args):
-            result = subprocess.run([ycxx, 'cxx', *args], cwd=scope, env=env,
+        def query_lines(*args, subcmd=('cxx',)):
+            result = subprocess.run([ycxx, *subcmd, *args], cwd=scope, env=env,
                                     capture_output=True, text=True, timeout=30)
             lines = result.stdout.splitlines()
-            assert result.returncode == 0 and not result.stderr and len(lines) == 1 and lines[0], (args, result)
+            assert result.returncode == 0 and not result.stderr and lines and all(lines), (args, result)
             assert not list(scope.iterdir()), (args, list(scope.iterdir()))
+            return lines
+
+        def query(*args):
+            lines = query_lines(*args)
+            assert len(lines) == 1, (args, lines)
             return lines[0]
 
         def resource(*args):
@@ -66,12 +71,20 @@ def main():
         assert query('--target', 'wasm64-unknown-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
         assert directories['wasm32-wasip1'] == directories[LINUX], directories
         assert directories['wasm64-wasip1'] == directories[LINUX], directories
+        printed = query_lines('--print-targets')
+        assert printed == query_lines('-print-targets'), printed
+        assert printed == query_lines('--print-targets', subcmd=()), printed
+        for expected in (LINUX, 'aarch64-unknown-linux-gnu', DARWIN,
+                         'wasm32-unknown-unknown', 'wasm32-wasip1',
+                         'wasm64-unknown-unknown', 'wasm64-wasip1'):
+            assert expected in printed, (expected, printed)
         malformed = subprocess.run([ycxx, 'cxx', '--trace-engine=json', DUMP_MACHINE, '--target=invalid'],
                                    cwd=scope, env=env, capture_output=True, text=True, timeout=30)
         assert malformed.returncode == 1 and not malformed.stdout, malformed
         report = json.loads(malformed.stderr)
         assert report['exit_status'] == 1 and "unsupported target 'invalid'\nhelp:" in report['diagnostics'], report
-        assert DARWIN in report['diagnostics'] and LINUX in report['diagnostics'], report
+        for expected in printed:
+            assert expected in report['diagnostics'], (expected, report['diagnostics'])
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()
