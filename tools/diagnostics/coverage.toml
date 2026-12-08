@@ -28,6 +28,7 @@ reviewed = [
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:40:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:11:1 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/capabilities.hpp:36:34 policy-package-constraint",
+    "packages/ycxx-policies/include/ycxx/effects.hpp:10:49 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:23:45 policy-runtime",
     "packages/ycxx-policies/include/ycxx/effects/runtime.hpp:8:49 policy-package-constraint",
     "packages/ycxx-policies/include/ycxx/ownership/runtime.hpp:52:34 policy-runtime",
@@ -3809,6 +3810,53 @@ inapplicable = { lsp = "This guard executes in the consuming program.", json = "
 commit = "f3f08950eeab8b50a816ddc4f3fe0184fd99211a"
 regression = "tests/unit/pipeline/policies_package.py"
 assertion = '''(("unwind", "with", "a", "live", "linear", "variant", "arm", "open"), 0,'''
+surfaces = ["terminal"]
+
+[[route]]
+name = "policy.package.effect_bound.nested_zero_maximum"
+anchors = ["packages/ycxx-policies/include/ycxx/effects.hpp:10:49 policy-package-constraint"]
+
+[[route.verification]]
+commit = "c742f686c4431b8926c5648ea9a1bf0b1b2712d7"
+regression = "tests/daemon/diagnostics.py"
+assertions = [
+    '''            nested_policy_bound_reports(env)''',
+    "binding = 'this specialization supplies Maximum = 0'",
+    '''assert report.count(b': error:') == 1 and b"expected '>'" not in report, report''',
+    '''assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records''',
+    '''assert trace.read_until(shows_only_constraint, timeout=15), plain_lines(trace.last_frame())''',
+    '''assert evidence['location']['uri'] == header.as_uri(), evidence''',
+    '''assert value['location'] == {'uri': unit.as_uri(), 'range': error['range']}, value''',
+    '''assert editor.diagnostics(unit, 2, 'omitting an effect when its permitted count is zero') == []''',
+    '''assert f"{generic.name}:5:{both.index(';') + 1}: error: expected '>'".encode() in report, report''',
+]
+surfaces = ["terminal", "json", "lsp", "interactive"]
+
+[[route]]
+name = "policy.package.effect_bound.standalone_zero_maximum"
+anchors = ["packages/ycxx-policies/include/ycxx/effects.hpp:10:49 policy-package-constraint"]
+inapplicable = { lsp = "This route is the independently invoked host compiler consuming the portable package.", json = "The standalone invocation runs outside the YCXX engine.", interactive = "The standalone invocation uses the host compiler's reporting interface." }
+
+[[route.verification]]
+commit = "1ce0fadd0feaf341e9a054e7e5c7a53436707d89"
+regression = "tests/unit/pipeline/policies_runtime_budget.py"
+assertions = [
+    '''using LimitedSend = fx::set<fx::at_most<Send, REQUESTED_MAXIMUM>>;''',
+    '''using NoSends = fx::set<>;''',
+    '''_check_positive_maximum(compiler, include, directory / "static-effect-maximum.cpp", STATIC_EFFECT_BOUND)''',
+    '''assert accepted.returncode == 0 and not accepted.stderr, accepted''',
+    '''assert "Maximum > 0" in rejected.stderr and "Maximum = 0" in rejected.stderr, rejected''',
+]
+surfaces = ["terminal"]
+
+[[route.verification]]
+commit = "1ce0fadd0feaf341e9a054e7e5c7a53436707d89"
+regression = "tests/unit/pipeline/policies_package.py"
+assertions = [
+    '''for checks in (True, False):''',
+    '''check_static_effect_bound([compiler, "-std=c++20", f"-DYCXX_POLICIES_RUNTIME_CHECKS={int(checks)}"],''',
+    '''relocated / "include", root)''',
+]
 surfaces = ["terminal"]
 
 [[route]]

@@ -1607,6 +1607,115 @@ def explicit_template_argument(env):
         assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
 
 
+def nested_policy_bound_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'effect-bound.cpp'
+    header = POLICIES_INCLUDE / 'ycxx' / 'effects.hpp'
+    source = ('#include <ycxx/effects.hpp>\nnamespace fx = ycxx::effects;\nstruct Send;\n'
+              'using NoSends = fx::set<fx::at_most<Send, 0>>;\n')
+    use = source.splitlines()[3]
+    spelling = 'at_most<Send, 0'  # Its closing bracket is the first half of the shared >> token.
+    column = use.index(spelling)
+    marker = '    | ' + ' ' * column + '^' + '~' * (len(spelling) - 1)
+    cause = "the constraints of 'at_most' are not satisfied"
+    constraint = 'this constraint evaluated to false'
+    binding = 'this specialization supplies Maximum = 0'
+    flags = ['-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    unit.write_text(source)
+    status, _, report = env.cxx(flags, scope, env.cold)
+    assert status == 1 and (status, b'', report) == env.cxx(flags, scope, env.daemon), report
+    assert report.count(b': error:') == 1 and b"expected '>'" not in report, report
+    assert f'{unit.name}:4:{column + 1}: error: {cause}'.encode() in report, report
+    assert all(text.encode() in report for text in (marker, 'Maximum > 0', constraint, binding, '[temp.constr]')), report
+    status, colored = terminal(env, flags)
+    assert status == 1 and b'\x1b[1;31merror' in colored and b'\x1b[1;36mnote' in colored, colored
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == report, colored
+
+    for execution, owner in ((env.cold, 'TuFront'), (env.daemon, 'Build')):
+        status, _, stderr = env.cxx(['--trace-engine=json', *flags], scope, execution)
+        records = [json.loads(line) for line in stderr.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        [result] = [record for record in records if 'exit_status' in record]
+        assert status == 1 and origin['kind'] == owner and origin['errors'] == result['diagnostics'] == report.decode(), records
+        if owner == 'Build':
+            assert origin['outcome'] == 'reused', origin
+
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 400),
+                command=['cxx', '--trace-engine=interactive', *flags])
+
+    def shows_only_constraint(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return (any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and any(marker.strip() in line for line in plain_lines(pane))
+                and any(constraint in row and '\x1b[1;36m' in row for row in pane)
+                and any(binding in row and '\x1b[1;36m' in row for row in pane)
+                and all("expected '>'" not in row for row in pane))
+
+    try:
+        assert trace.read_until(lambda output: b'the build has ended' in output, timeout=15)
+        trace.send(b'x')
+        assert trace.read_until(shows_only_constraint, timeout=15), plain_lines(trace.last_frame())
+    finally:
+        trace.send(b'q')
+        status, cooked = trace.wait()
+        os.close(trace.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *flags],
+    }]))
+    editor = Editor(env, scope)
+    repaired = source.replace('fx::at_most<Send, 0>', '')
+    try:
+        editor.open(unit, source)
+        published = editor.wait(lambda packet: packet.get('method') == 'textDocument/publishDiagnostics'
+                                and packet['params']['uri'] == unit.as_uri() and packet['params'].get('version') == 1,
+                                'the nested static effect constraint')
+        assert published is not None
+        [error] = published['params']['diagnostics']
+        assert error['code'] == 'constraint.unsatisfied' and cause in error['message'], error
+        assert error['range'] == {'start': {'line': 3, 'character': column},
+                                  'end': {'line': 3, 'character': column + len(spelling)}}, error
+        [evidence] = [item for item in error['relatedInformation'] if item['message'] == constraint]
+        [value] = [item for item in error['relatedInformation'] if item['message'] == binding]
+        assert evidence['location']['uri'] == header.as_uri(), evidence
+        assert value['location'] == {'uri': unit.as_uri(), 'range': error['range']}, value
+        assert error['codeDescription']['href'].endswith('/temp.constr'), error
+        editor.change(unit, repaired, 2)
+        assert editor.diagnostics(unit, 2, 'omitting an effect when its permitted count is zero') == []
+    finally:
+        assert editor.finish() == 0
+
+    generic = scope / 'nested-constraint.cpp'
+    declarations = ('namespace bounds {\n'
+                    '  template<int N> requires (N > 0) struct Check {};\n'
+                    '  template<class T> struct Box {};\n'
+                    '}\n')
+    for nested in ('bounds::Box<bounds::Check<0>>', 'bounds::Box<bounds::Check<0> >',
+                   'bounds::Box<bounds::Box<bounds::Check<0>>>', 'bounds::Box<typename bounds::Check<0>>',
+                   'bounds::Box<bounds::Check<0> const*>', 'bounds::Box<bounds::Check<0>[2]>'):
+        generic.write_text(declarations + f'using Result = {nested};\n')
+        status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+        assert status == 1 and report.count(b': error:') == 1 and b"constraints of 'Check' are not satisfied" in report, report
+    generic.write_text(declarations + 'using Missing = bounds::Box<bounds::Check<1>;\n')
+    status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+    assert status == 1 and report.count(b': error:') == 1 and b"expected '>'" in report, report
+    both = 'using MissingAndInvalid = bounds::Box<bounds::Check<0>*;'
+    generic.write_text(declarations + both + '\n')
+    status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+    assert status == 1 and report.count(b': error:') == 2 and b"constraints of 'Check' are not satisfied" in report, report
+    assert f"{generic.name}:5:{both.index(';') + 1}: error: expected '>'".encode() in report, report
+    allocating = 'using Allocation = bounds::Box<decltype(new bounds::Check<1>)>;\n'
+    generic.write_text(declarations + allocating)
+    assert env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon) == (0, b'', b'')
+    generic.write_text(declarations + allocating.replace('Check<1>', 'Check<0>'))
+    status, _, report = env.cxx(['-ffreestanding', '-fsyntax-only', generic.name], scope, env.daemon)
+    assert status == 1 and b"constraints of 'Check' are not satisfied" in report, report
+    unit.write_text(repaired)
+    assert env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+
 def editor_snapshot(env):
     scope = env.scope.resolve()
     editor = Editor(env, scope)
@@ -2892,6 +3001,7 @@ def main():
             floating_literal_reports(env)
             policy_budget_missing_limit(env)
             policy_runtime_budget_constraint(env)
+            nested_policy_bound_reports(env)
             portable_variant_transfer_reports(env)
             primary_once_warning(env)
             policy_capability_rights(env)
