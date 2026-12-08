@@ -887,7 +887,7 @@ with tempfile.TemporaryDirectory() as directory:
         """)
         obj_other_trust = compile_object(other_trust, "other_trust")
         diagnostic = link(obj_entry, obj_trusted, unchecked_leaf, obj_other_trust,
-                          error="conflicting trusted effect bound")
+                          error="conflicting trusted effect contracts")
         assert obj_trusted.name in diagnostic and obj_other_trust.name in diagnostic, diagnostic
 
         stripped = root / "stripped.o"

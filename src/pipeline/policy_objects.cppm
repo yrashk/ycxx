@@ -203,10 +203,11 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
         const auto [prior, fresh] = trusted_effects.try_emplace(record.name, record);
         if (!fresh && prior->second.digest != record.digest)
           errors.push_back(object_policy_error(object.name, "policy.link.trusted_bound_conflict",
-              std::format("conflicting trusted effect bound for {}", display_contract_symbol(record.name, object.arch)),
-              {{std::format("'{}' trusts a different effect bound for this function", objects[prior->second.object].name)},
-               {"callers that trust the same function must agree on its effects and their per-call limits"}},
-              "use one trusted effect contract for this function and rebuild both callers with -fcheck-policies",
+              std::format("conflicting trusted effect contracts for {}", display_contract_symbol(record.name, object.arch)),
+              {{std::format("'{}' was compiled with a different function type or trusted effect bound",
+                            objects[prior->second.object].name)},
+               {"the function declaration, effects and per-call limits must agree across callers"}},
+              "use the same function declaration and trusted effect contract in both callers, then rebuild with -fcheck-policies",
               checked_effect_link_guide));
         continue;
       }
@@ -238,13 +239,13 @@ std::vector<Message> check_object_policies(std::span<const obj::object> objects,
     if (const auto verified = verified_effects.find(name); verified != verified_effects.end()) {
       const auto& other = objects[verified->second.object].name;
       const auto verified_role = verified->second.provides
-          ? std::format("'{}' supplies a definition checked against its effect bound", other)
+          ? std::format("'{}' records a verified effect guarantee for this function", other)
           : std::format("'{}' requires a definition checked against its effect bound", other);
       errors.push_back(object_policy_error(objects[trusted.object].name, "policy.link.trusted_verified_conflict",
           std::format("trusted effect bound for {} conflicts with a verified bound",
                       display_contract_symbol(name, objects[trusted.object].arch)),
           {{verified_role}, {"the trusted contract tells the caller to assume the bound without checking the definition"}},
-          "use the same verified effect contract in both inputs and rebuild them with -fcheck-policies",
+          "use the same function declaration and verified effect contract in both inputs, then rebuild with -fcheck-policies",
           checked_effect_link_guide));
     }
   }

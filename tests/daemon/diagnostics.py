@@ -2399,12 +2399,18 @@ def policy_checked_link_effect_modes(env):
         'verified-provider': verified + provider,
         'verified-caller': caller,
         'trusted-write': trusted_caller.replace('<Read>', '<Write>'),
+        'trusted-type': trusted_caller.replace('int adapter(', 'double adapter(').replace('int run_other(', 'double run_other('),
         'trusted-fixed': trusted.replace('trusted_contract', 'contract'),
         'trusted-read': trusted_caller,
         'unchecked-provider': provider,
     }
     verified_explanation = 'the trusted contract tells the caller to assume the bound without checking the definition'
-    verified_repair = 'use the same verified effect contract in both inputs and rebuild them with -fcheck-policies'
+    verified_repair = ('use the same function declaration and verified effect contract in both inputs, '
+                       'then rebuild with -fcheck-policies')
+    trusted_cause = "conflicting trusted effect contracts for 'adapter(int)'"
+    trusted_explanation = 'the function declaration, effects and per-call limits must agree across callers'
+    trusted_repair = ('use the same function declaration and trusted effect contract in both callers, '
+                      'then rebuild with -fcheck-policies')
     guide = 'https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts'
     for suffix, target, options, header_bytes in (
         ('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\x7fELF'),
@@ -2419,18 +2425,18 @@ def policy_checked_link_effect_modes(env):
             assert env.cxx([*flags, '-c', source.name, '-o', objects[name]], env.scope, env.cold) == (0, b'', b'')
 
         mixed_cause = "trusted effect bound for 'adapter(int)' conflicts with a verified bound"
+        trusted_note = f"'{objects['trusted']}' was compiled with a different function type or trusted effect bound"
         cases = (
             (('trusted', 'verified-provider'), ('trusted-fixed', 'verified-provider'), 'trusted', mixed_cause,
-             f"'{objects['verified-provider']}' supplies a definition checked against its effect bound",
+             f"'{objects['verified-provider']}' records a verified effect guarantee for this function",
              verified_explanation, verified_repair),
             (('trusted', 'verified-caller', 'verified-provider'), ('trusted-fixed', 'verified-caller', 'verified-provider'),
              'trusted', mixed_cause, f"'{objects['verified-caller']}' requires a definition checked against its effect bound",
              verified_explanation, verified_repair),
             (('trusted', 'trusted-write', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-write',
-             "conflicting trusted effect bound for 'adapter(int)'",
-             f"'{objects['trusted']}' trusts a different effect bound for this function",
-             'callers that trust the same function must agree on its effects and their per-call limits',
-             'use one trusted effect contract for this function and rebuild both callers with -fcheck-policies'),
+             trusted_cause, trusted_note, trusted_explanation, trusted_repair),
+            (('trusted', 'trusted-type', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-type',
+             trusted_cause, trusted_note, trusted_explanation, trusted_repair),
         )
         for index, (inputs, repair_inputs, highlighted, cause, note, explanation, help_text) in enumerate(cases):
             rejected = f'policy-trust-{suffix}-{index}'
