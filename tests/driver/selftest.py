@@ -74,6 +74,76 @@ class C23Fixtures(unittest.TestCase):
                     self.assertIn('must preserve the test dialect', output)
                     self.assertEqual(steps, [])
 
+    def test_fixture_flags_reject_competing_actions_and_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            compiler = toolchain.Compiler('gcc', 'gcc', {'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'gcc': compiler}, 'gcc', repo / 'work', 1)
+            fixture = repo / 'flags.accept.c'
+            fixture.touch()
+            blocked = ('-E', '-M', '-MM', '-###', '--preprocess', '--preproc', '--dep',
+                       '-print-file-name=include', '--precompile', '--driver-mode=cpp',
+                       '-Xclang=-E', '-Xpreprocessor -E', '-Wp,-M', '-Wl,helper.o',
+                       '--config=test.cfg', '-specs=test.specs', '-ooutput', '--output=output',
+                       '-- helper.c', '-', 'helper.c', '-include', '-I @options', '-D -E')
+            for flags in blocked:
+                with self.subTest(flags=flags), mock.patch.object(kinds, 'run', side_effect=AssertionError):
+                    test = discover.Test('own/flags.accept.c', fixture, 'own', 'accept', {'FLAGS': [flags]})
+                    code, output, steps = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED', output)
+                    self.assertIn('C23 fixture FLAGS', output)
+                    self.assertEqual(steps, [])
+
+    def test_c23_peer_flags_preserve_stage_and_source(self):
+        compilers = toolchain.discover(REPO, standard='c23')
+        peers = [compilers[name] for name in toolchain.ORACLES if compilers[name].available]
+        if not peers:
+            self.skipTest('needs a pinned C23 peer')
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            invalid = repo / 'invalid.accept.c'
+            invalid.write_text('int invalid(void) { return ; ; }\n')
+            no_main = repo / 'no-main.run.c'
+            no_main.write_text('int isolate(void) { return 0; }\n')
+            (repo / 'helper.c').write_text('int main(void) { return 0; }\n')
+            include = repo / 'inc'
+            include.mkdir()
+            (include / 'forced.h').write_text('#define FROM_HEADER 7\n')
+            valid = repo / 'valid.run.c'
+            valid.write_text('int main(void) { return FROM_HEADER == EXPECTED ? 0 : 1; }\n')
+            cases = ((invalid, 'accept', '', 'FAIL'), (invalid, 'accept', '-E', 'UNRESOLVED'),
+                     (no_main, 'run', '', 'FAIL'), (no_main, 'run', 'helper.c', 'UNRESOLVED'),
+                     (valid, 'run', '-I inc -D EXPECTED=7 -U UNUSED -include forced.h', 'PASS'))
+            for compiler in peers:
+                ctx = kinds.Ctx(repo, compiler, compilers, 'clang', repo / 'work', 15)
+                for path, kind, flags, expected in cases:
+                    with self.subTest(compiler=compiler.name, fixture=path.name, flags=flags):
+                        test = discover.Test(f'own/{path.name}', path, 'own', kind, {'FLAGS': [flags]})
+                        code, output, steps = kinds.execute(test, ctx)
+                        self.assertEqual(code, expected, output)
+                        if expected == 'UNRESOLVED':
+                            self.assertEqual(steps, [])
+
+    def test_c23_default_peer_preprocessing_compares_tokens(self):
+        spaced = ('const char *s="a  b";\n', 'const char *s="a b";\n')
+        equivalent = ('# 1 "one.c"\nint \\u00F8 = 1;\n', '# 2 "two.c" 1\nint ø=1;\n')
+        cases = (('c', {}, spaced, 'FAIL'), ('c', {}, equivalent, 'PASS'),
+                 ('c', {'PP-COMPARE': ['exact']}, equivalent, 'FAIL'),
+                 ('cpp', {}, spaced, 'PASS'))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for suffix, directives, outputs, expected in cases:
+                with self.subTest(suffix=suffix, directives=directives, expected=expected):
+                    fixture = repo / f'case.pp.{suffix}'
+                    test = discover.Test(f'own/{fixture.name}', fixture, 'own', 'preprocess', directives)
+                    compilers = {name: toolchain.Compiler(name, name, {'preprocess'}, standard=test.standard)
+                                 for name in ('ycxx', 'clang')}
+                    ctx = kinds.Ctx(repo, compilers['ycxx'], compilers, 'clang', repo / 'work', 1)
+                    results = [Run(0, stdout, '', 0) for stdout in outputs]
+                    with mock.patch.object(kinds, 'preprocess_run', side_effect=results):
+                        code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, expected, output)
+
     def test_c_driver_and_standard_for_each_operation(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
             repo = Path(tmp)

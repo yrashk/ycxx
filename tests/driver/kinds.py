@@ -399,6 +399,8 @@ def preprocess_run(c, test, tr, flags, timeout, work):
 
 def preprocessed(c, test, ctx, tr, flags, timeout, work, exact):
     r = preprocess_run(c, test, tr, flags, timeout, work)
+    if test.standard == 'c23' and not exact:
+        return r.status, pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     return r.status, normalize_pp(r.stdout, exact)
 
 
@@ -438,8 +440,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
         raise Unresolved(f'the oracle {oracle.name} failed to preprocess it (exit {ost})')
     if st != 0:
         raise Failed(f'{ctx.cut.name} -E exit {st}')
-    tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
-             f' ({"exact" if exact else "normalized whitespace, no line markers"})')
+    if test.standard == 'c23' and not exact:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} C23 preprocessing tokens')
+    else:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
+                 f' ({"exact" if exact else "normalized whitespace, no line markers"})')
     if mine != theirs:
         tr.note(diff_lines(theirs, mine, oracle.name, ctx.cut.name))
         raise Failed(f'-E output differs from {oracle.name}')
@@ -708,6 +713,46 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
+C23_FLAG_OPERANDS = {
+    '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros',
+    '-D', '-U', '-F', '-iframework', '-L', '-l',
+    '-isysroot', '--sysroot', '-target', '--target', '-arch',
+}
+C23_DRIVER_ACTIONS = {
+    '-E', '-S', '-c', '-fsyntax-only', '-M', '-MM', '-###',
+    '-fdriver-only', '-emit-llvm', '-emit-ast', '-emit-pch', '-fmodule-header',
+    '-analyze', '-cc1', '-cc1as', '-h', '-help', '-version',
+    '-dumpmachine', '-dumpversion', '-dumpfullversion', '-dumpspecs',
+    '--', '--preprocess', '--compile', '--assemble', '--syntax-only',
+    '--dependencies', '--user-dependencies', '--precompile', '--analyze',
+    '--help', '--target-help', '--version',
+}
+C23_DRIVER_ACTION_PREFIXES = (
+    '-o', '--output', '-print-', '--print-', '-ccc-', '-fmodule-header=',
+    '-X', '-Wp,', '-Wa,', '-Wl,', '-mllvm', '--driver-mode',
+    '--config', '-specs', '--specs', '-wrapper', '--wrapper', '-fplugin',
+)
+
+
+def check_c23_fixture_flags(flags):
+    args = iter(flags)
+    for flag in args:
+        if (flag in ('-ansi', '-std', '--std') or
+                flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
+            raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
+        if flag in C23_DRIVER_ACTIONS or flag.startswith(C23_DRIVER_ACTION_PREFIXES):
+            raise Unresolved(f'C23 fixture FLAGS must preserve the requested compiler stage ({flag})')
+        # GCC accepts shortened long options. Admit only long spellings with known operands.
+        if flag.startswith('--') and flag.partition('=')[0] not in C23_FLAG_OPERANDS:
+            raise Unresolved(f'C23 fixture FLAGS do not support this long option ({flag})')
+        if flag in C23_FLAG_OPERANDS:
+            operand = next(args, None)
+            if operand is None or operand.startswith(('-', '@')):
+                raise Unresolved(f'C23 fixture FLAGS require an operand after {flag}')
+        elif not flag.startswith('-') or flag == '-':
+            raise Unresolved(f'C23 fixture FLAGS cannot add a compiler input ({flag})')
+
+
 def execute(test, ctx, *, named_results=None, report_details=None):
     tr = Transcript(ctx.cut.exe if ctx.cut.name == 'ycxx' else None)
     work = ctx.work / test.id
@@ -725,10 +770,7 @@ def execute(test, ctx, *, named_results=None, report_details=None):
         if 'CHECK-XFAIL' in test.directives:
             check_xfails(test, ctx.cut.name, ctx.host)
         if test.standard == 'c23':
-            for flag in flags:
-                if (flag in ('-ansi', '-std', '--std') or
-                        flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
-                    raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
+            check_c23_fixture_flags(flags)
             cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES', 'PEER', 'PEER-WITH'}
             if unsupported := sorted(cxx_only & test.directives.keys()):
                 raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')

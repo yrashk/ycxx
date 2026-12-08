@@ -99,10 +99,13 @@ The usual result checks apply, including located `//! error` annotations
 for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
 C23 identifier and preprocessing number spellings compare by designated
 characters using pinned Unicode 17.0 identifier tables. The matcher preserves
-string and character literal spellings.
-C23 fixture flags must preserve the language and standard. Use dedicated
-driver tests for language or standard selection. The test driver accepts
-C and C++ fixture selections together.
+string and character literal spellings. The default peer comparison also uses
+C23 tokens. `PP-COMPARE: exact` compares the preprocessed lines without line markers.
+C23 fixture flags must preserve the dialect, compiler stage and single source.
+Use flags such as `-D NAME=value`, `-I dir` and `-include header.h` for compiler
+settings, and spell supported long options such as `--sysroot` in full. Use
+dedicated driver tests for phase, language or input selection.
+The test driver accepts C and C++ fixture selections together.
 
 YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
 (`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
