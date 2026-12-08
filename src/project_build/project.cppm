@@ -2086,8 +2086,8 @@ std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestF
   if (planning_error) return std::move(planning_error);
   if (!field) return std::nullopt;
 
-  pipeline::Message message{
-      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  pipeline::Message message{.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(field->message),
+                            .where = "ycxx", .code = "build.unknown_field"};
   if (field->snapshot) {
     const pipeline::LineTable lines(*field->snapshot);
     const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);

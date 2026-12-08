@@ -679,6 +679,11 @@ def check_manifest_field_diagnostic(ycxx):
             status, output, report = terminal_build(ycxx, scope, colored)
             assert status == 1 and not output, (status, output, report)
             assert b'\x1b[1;31m^~~~~~~\x1b[0m' in report and b'\x1b[1;32mhelp\x1b[0m' in report, report
+            status, output, report = terminal_command(ycxx, scope, colored, 'show', 'app')
+            assert status == 1 and not output, (status, output, report)
+            assert all(style in report for style in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^~~~~~~\x1b[0m',
+                                                      b'\x1b[1;32mhelp\x1b[0m')), report
+            assert '\n'.join(plain_lines(report.decode().splitlines())) + '\n' == expected, report
 
             trace = Tui(str(ycxx), scope, colored, size=(40, 270),
                         command=['build', 'app', '--trace-engine=interactive'])
@@ -707,6 +712,17 @@ def check_manifest_field_diagnostic(ycxx):
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
+            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), (b'bad\xff', r'bad\xff')):
+                manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
+                summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
+                [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
+                [report] = summary['diagnostics']
+                assert field['errors'] == report and report.startswith(
+                    f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                shown = run_client(ycxx, scope, env, 'show', 'app')
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
