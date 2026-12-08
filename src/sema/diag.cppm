@@ -804,6 +804,12 @@ enum class Diag : std::uint32_t {
   template_argument_parameter [[=message{Severity::error, "the selected declaration of '{1:n}' names parameter {0} '{2:n}'"}]],
   template_argument_value_help [[=message{Severity::error, "replace this argument with a constant expression that satisfies the parameter's declaration"}]],
   template_argument_typed_value_help [[=message{Severity::error, "supply a constant template argument for parameter type '{0:t}'"}]],
+  conflicting_object_type [[=message{Severity::error, "'{0:n}' has type '{1:t}' here and type '{2:t}' in its earlier declaration"}]],
+  conflicting_function_return [[=message{Severity::error, "'{0:n}' returns '{1:t}' here and '{2:t}' in its earlier declaration"}]],
+  conflicting_alias_type [[=message{Severity::error, "'{0:n}' aliases '{1:t}' here and '{2:t}' in its earlier declaration"}]],
+  earlier_declaration [[=message{Severity::error, "the earlier declaration is here"}]],
+  conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
+  conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
@@ -833,6 +839,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::float_literal_underflow_clang: return {"literal.float_underflow", "lex.fcon"};
     case Diag::bit_field_excess_width:
     case Diag::bit_field_truncated_width: return {"sema.bit_field_excess_width", "class.bit"};
+    case Diag::conflicting_object_type: return {"sema.conflicting_object_type", "basic.link"};
+    case Diag::conflicting_function_return: return {"sema.conflicting_function_return", "over.load"};
+    case Diag::conflicting_alias_type: return {"sema.conflicting_alias_type", "dcl.typedef"};
     case Diag::expected_token:
       if (insertion) return {"syntax.missing_class_semicolon", "dcl.pre"};
       break;

@@ -1385,6 +1385,20 @@ auto ItemAnalysis::merge_defaults(std::vector<ast::ParamSema>& params, std::span
   return defaults_trail(params, d.params, d.name_at);
 }
 
+void ItemAnalysis::conflicting_type(Diag kind, u32 at, NameId name, const ast::DeclSema& earlier, QualType written) {
+  const bool returns = kind == Diag::conflicting_function_return;
+  const auto before = returns ? s_.types().rec(earlier.type).inner : earlier.type;
+  const auto after = returns ? s_.types().rec(written).inner : written;
+  const auto location = s_.diagnostic_location(at);
+  engine::Diagnostic report{location, sema::diag_id(kind), {s_.arg(name), s_.arg(after), s_.arg(before)},
+                            engine::DiagnosticRange{location, 1}};
+  if (const auto prior = p_->diagnostic_declaration(earlier.entity, earlier.type))
+    report.notes.push_back({engine::DiagnosticRange{*prior, 1}, sema::diag_id(Diag::earlier_declaration), {}});
+  const auto help = returns ? Diag::conflicting_return_help : Diag::conflicting_type_help;
+  report.notes.push_back({{}, sema::diag_id(help), {}, true});
+  s_.emit_diagnostic(std::move(report));
+}
+
 auto ItemAnalysis::declare_alias(NameId name, u32 at, QualType type) -> bool {
   sema::Types& types = s_.types();
   if (types.has_placeholder(type)) {  // [dcl.spec.auto.general]/6: no placeholder in a typedef
@@ -1396,14 +1410,20 @@ auto ItemAnalysis::declare_alias(NameId name, u32 at, QualType type) -> bool {
                      types.canonical(o.type) == types.canonical(type);
     return !same_type;
   };
+  const auto report_clash = [&](const ast::DeclSema& earlier) {
+    if (earlier.kind == ast::DeclKind::type_alias && !(earlier.flags & sema::decl_flag::template_))
+      conflicting_type(Diag::conflicting_alias_type, at, name, earlier, type);
+    else
+      s_.diag(at, Diag::conflicting_declaration, name);
+  };
   for (DeclId p : q_.visible_decls(name))
     if (auto ds = p_->decl_sema(p); ds && ds->entity != EntityId::none && same_scope(*ds) && clashes(*ds)) {
-      s_.diag(at, Diag::conflicting_declaration, name);
+      report_clash(*ds);
       return false;
     }
   for (const auto& o : s_.own)
     if (o.name == name && clashes(o.sema)) {
-      s_.diag(at, Diag::conflicting_declaration, name);
+      report_clash(o.sema);
       return false;
     }
   if (clashes_with_using(name, at, ast::DeclKind::type_alias, type)) return false;

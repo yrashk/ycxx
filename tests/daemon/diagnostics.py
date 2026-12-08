@@ -2839,6 +2839,117 @@ def primary_once_warning(env):
     assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
+def conflicting_namespace_declarations(env):
+    from trace_tui import Tui, plain_lines
+
+    class Case(NamedTuple):
+        name: str
+        identifier: str
+        earlier: str
+        written: str
+        repaired: str
+        code: str
+        clause: str
+        cause: str
+
+    cases = (
+        Case('conflicting-object', 'count', 'extern int count;', 'extern double count;', 'extern int count;',
+             'sema.conflicting_object_type', 'basic.link',
+             "'count' has type 'double' here and type 'int' in its earlier declaration"),
+        Case('conflicting-array', 'count', 'extern int count[];\nextern int count[2];',
+             'extern int count[3];', 'extern int count[2];', 'sema.conflicting_object_type', 'basic.link',
+             "'count' has type"),
+        Case('conflicting-return', 'status', 'int status();', 'double status();', 'double status(int);',
+             'sema.conflicting_function_return', 'over.load',
+             "'status' returns 'double' here and 'int' in its earlier declaration"),
+        Case('conflicting-alias', 'Count', 'using Count = int;', 'using Count = double;', 'using Count = int;',
+             'sema.conflicting_alias_type', 'dcl.typedef',
+             "'Count' aliases 'double' here and 'int' in its earlier declaration"),
+    )
+    scope = env.scope.resolve()
+    options = ['-ffreestanding', '-fsyntax-only']
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': f'{case.name}.cpp', 'arguments': ['c++', *options, f'{case.name}.cpp']}
+        for case in cases
+    ]))
+    editor = Editor(env, scope)
+    try:
+        for case in cases:
+            header = scope / f'{case.name}.hpp'
+            unit = scope / f'{case.name}.cpp'
+            including = f'#include "{header.name}"\n'
+            source = including + case.written + '\n'
+            header.write_text(case.earlier + '\n')
+            unit.write_text(source)
+            args = [*options, unit.name]
+            line = len(case.earlier.splitlines())
+            previous = case.earlier.splitlines()[-1]
+            first = previous.index(case.identifier)
+            column = case.written.index(case.identifier)
+            width = len(case.identifier)
+            cause = f'{unit.name}:2:{column + 1}: error: {case.cause}'
+            note = f'{header.name}:{line}:{first + 1}: note: the earlier declaration is here'
+            status, stdout, raw = env.cxx(args, scope, env.cold)
+            assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw
+            report = raw.decode()
+            assert report.count(': error:') == 1 and report.startswith(cause), report
+            assert note in report and previous in report and f'https://eel.is/c++draft/{case.clause}' in report, report
+            assert f'| {" " * first}^{"~" * (width - 1)}' in report and 'help:' in report, report
+            if case.name == 'conflicting-array':
+                assert re.search(r"type 'int *\[3\]'", report) and re.search(r"type 'int *\[2\]'", report), report
+
+            status, styled = terminal(env, args)
+            assert status == 1 and all(marker in styled for marker in (b'\x1b[1;31merror', b'\x1b[1;31m^',
+                                                                        b'\x1b[1;36mnote', b'\x1b[1;36m^',
+                                                                        b'\x1b[1;32mhelp')), styled
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+            for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == 1 and not stdout and origin['outcome'] == outcome, (origin, final)
+                assert origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+            editor.open(unit, source)
+            [diagnostic] = editor.diagnostics(unit, 1, case.name)
+            assert diagnostic['code'] == case.code and case.cause in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic
+            [related] = diagnostic['relatedInformation']
+            assert related['message'] == 'the earlier declaration is here' and related['location'] == {
+                'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),
+            }, diagnostic
+
+            if case.name == 'conflicting-object':
+                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 330),
+                           command=['cxx', '--trace-engine=interactive', *args])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    rows = list(zip(plain_lines(pane), pane))
+                    return (any(cause in text and '\x1b[1;31m' in styled for text, styled in rows)
+                            and any(note in text and '\x1b[1;36m' in styled for text, styled in rows)
+                            and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows))
+
+                try:
+                    assert view.read_until(lambda out: b'the build has ended' in out, timeout=15), plain_lines(view.last_frame())
+                    view.send(b'x')
+                    assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+                finally:
+                    view.send(b'q')
+                    state, cooked = view.wait()
+                    os.close(view.fd)
+                assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+            repaired = including + case.repaired + '\n'
+            editor.change(unit, repaired, 2)
+            assert editor.diagnostics(unit, 2, f'repair {case.name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def main():
     env = Env(os.path.abspath(sys.argv[1]))
     try:
@@ -2879,6 +2990,7 @@ def main():
             primary_once_warning(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
+            conflicting_namespace_declarations(env)
     finally:
         env.close()
 

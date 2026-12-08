@@ -1083,7 +1083,7 @@ public:
   // required).
   std::optional<bool> atom_satisfied(ConstId c, u32 point);
   std::span<const engine::DiagnosticNote> constraint_failure(ConstId c);
-  std::optional<engine::Loc> diagnostic_declaration(EntityId entity);
+  std::optional<engine::Loc> diagnostic_declaration(EntityId entity, std::optional<QualType> type = std::nullopt);
   std::map<u32, std::optional<bool>> atoms_;
   std::map<ConstId, std::vector<engine::DiagnosticNote>> constraint_failures_;
   // The normal forms of concept-ids by (concept, interned arguments) (`Sema::concept_constraint`).
@@ -4924,6 +4924,7 @@ private:
   // A typedef-name or alias-declaration at namespace scope ([dcl.typedef]). In its scope it may
   // only redeclare a typedef-name, class or enumeration as the type it already is (/5, /6).
   bool declare_alias(NameId name, u32 at, QualType type);
+  void conflicting_type(Diag kind, u32 at, NameId name, const ast::DeclSema& earlier, QualType written);
 
   struct EnumValue {
     ast::Bits128 bits{};
@@ -8677,18 +8678,20 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
   return atoms_[key];
 }
 
-std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity) {
+std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity, std::optional<QualType> type) {
   const auto declaration = [&](EntityId candidate) -> std::optional<engine::Loc> {
-    if (const auto member = member_decl(candidate)) {
-      const auto& names = items_->items[index(member->item)].names;
-      const auto token = std::ranges::find(names, ast::number_of(member->ord), &items::DeclName::ordinal);
-      if (token != names.end()) return engine::Loc{std::to_underlying(member->item), token->offset};
-    }
+    if (!type)
+      if (const auto member = member_decl(candidate)) {
+        const auto& names = items_->items[index(member->item)].names;
+        const auto token = std::ranges::find(names, ast::number_of(member->ord), &items::DeclName::ordinal);
+        if (token != names.end()) return engine::Loc{std::to_underlying(member->item), token->offset};
+      }
 
     const auto entry = decls_.find(std::to_underlying(candidate));
     if (entry == decls_.end()) return std::nullopt;
     const auto spelling = w_->ins.names.spelling(w_->entities.rec(candidate).name);
     for (const auto& [idx, indexed] : entry->second) {
+      if (type && indexed.type != *type) continue;
       const auto& names = items_->items[idx].names;
       // The declaration ordinal links the semantic record to the corresponding skeleton name.
       // Only consult committed records here: forming a diagnostic must not analyze another item.
