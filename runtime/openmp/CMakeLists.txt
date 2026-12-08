@@ -1,6 +1,6 @@
 find_package(Threads REQUIRED)
 
-add_library(ycxx_openmp_runtime STATIC team.cpp)
+add_library(ycxx_openmp_runtime STATIC team.cpp allocator.cpp)
 set_target_properties(ycxx_openmp_runtime PROPERTIES
   OUTPUT_NAME ycxx-openmp
   POSITION_INDEPENDENT_CODE ON)
