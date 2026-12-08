@@ -1262,6 +1262,104 @@ def instantiation_paths(env):
     assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
     failed_return_instantiation_paths(env)
+    generic_lambda_return_instantiation_path(env)
+
+
+def generic_lambda_return_instantiation_path(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'generic-lambda.cpp'
+    source = ('struct Device {};\n'
+              'template<class T> auto wrap(T value) {\n'
+              '  auto read = [](auto x) { return x.read(); };\n'
+              '  return read(value);\n'
+              '}\n'
+              'int run() { return wrap(Device{}); }\n')
+    unit.write_text(source)
+    args = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args],
+    }]))
+    cause = b"generic-lambda.cpp:3:37: error: no member named 'read' in 'Device'"
+    sites = (b'generic-lambda.cpp:4:10: note:', b'generic-lambda.cpp:6:20: note:')
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert (status, stdout, report) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, report
+    assert report.count(b': error:') == 1 and report.startswith(cause), report
+    assert report.count(b'required here') == 2 and 0 < report.index(sites[0]) < report.index(sites[1]), report
+    assert b'return read(value);' in report and b'return wrap(Device{});' in report and b'[temp.inst]' in report, report
+
+    for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+        status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
+        entries = [json.loads(line) for line in trace.splitlines()]
+        [origin] = [entry for entry in entries if entry.get('error_here')]
+        [final] = [entry for entry in entries if 'exit_status' in entry]
+        assert status == 1 and not stdout and origin['outcome'] == outcome, (origin, final)
+        assert origin['errors'] == final['diagnostics'] == report.decode(), (origin, final)
+
+    status, styled = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled and styled.count(b'\x1b[1;36mnote\x1b[0m:') == 2, styled
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 290),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return ('TuFront' in [row.strip() for row in plain_lines(pane)]
+                and any(cause.decode() in row and '\x1b[1;31m' in row for row in pane)
+                and all(any(site.decode() in row and '\x1b[1;36m' in row for row in pane) for site in sites))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    repaired = source.replace('struct Device {};', 'struct Device { int read() { return 0; } };')
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        for version, shift in ((1, 0), (2, 1)):
+            if shift:
+                editor.change(unit, '\n' + source, version)
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri()
+                                    and item['params'].get('version') == version, 'single generic lambda failure')
+            assert published is not None
+            [diagnostic] = published['params']['diagnostics']
+            assert "no member named 'read' in 'Device'" in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == ownership_source_range(2 + shift, 36, 'read'), diagnostic
+            inner, outer = diagnostic['relatedInformation']
+            for note, line, column, call in ((inner, 3, 9, 'read(value)'), (outer, 5, 19, 'wrap(Device{})')):
+                assert 'required here' in note['message'], note
+                assert note['location'] == {'uri': unit.as_uri(),
+                                           'range': ownership_source_range(line + shift, column, call)}, note
+        editor.change(unit, repaired, 3)
+        assert editor.diagnostics(unit, 3, 'add Device::read') == []
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(repaired)
+    assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    unit.write_text('template<class T> auto late(T);\nint run() { return late(0); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and b"'late' is used before its return type is deduced" in report, report
+
+    unit.write_text('struct Device {};\n'
+                    'auto read = [](auto x) -> int { return x.missing(); };\n'
+                    'using Result = decltype(read(Device{}));\n'
+                    'int run() { return read(Device{}); }\n')
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert (status, stdout, report) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, report
+    assert report.count(b': error:') == 1 and report.count(b'required here') == 1, report
+    assert b"no member named 'missing' in 'Device'" in report and b'generic-lambda.cpp:4:20: note:' in report, report
+    assert b'generic-lambda.cpp:3:' not in report, report
 
 
 def failed_return_instantiation_paths(env):
@@ -2380,6 +2478,115 @@ def policy_effect_call_contracts(env):
     assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
 
 
+def policy_checked_link_effect_modes(env):
+    from trace_tui import Tui, plain_lines
+
+    header = ('#include <ycxx/effects.hpp>\nnamespace fx = ycxx::effects;\n'
+              'namespace disk { struct Read; struct Write; }\n'
+              'using Read = fx::set<disk::Read>; using Write = fx::set<disk::Write>;\n')
+    trusted = ('[[=fx::trusted_contract<Read>{}]] int adapter(int) noexcept;\n'
+               '[[=fx::contract<Read>{}]] int run(int n) noexcept { return adapter(n); }\n'
+               'int main() { return run(5) != 6; }\n')
+    verified = '[[=fx::contract<Read>{}]] '
+    provider = 'int adapter(int n) noexcept { return n + 1; }\n'
+    caller = ('[[=fx::contract<Read>{}]] int adapter(int) noexcept;\n'
+              '[[=fx::contract<Read>{}]] int run_other(int n) noexcept { return adapter(n); }\n')
+    trusted_caller = caller.replace('contract<Read>', 'trusted_contract<Read>', 1)
+    sources = {
+        'trusted': trusted,
+        'verified-provider': verified + provider,
+        'verified-caller': caller,
+        'trusted-write': trusted_caller.replace('<Read>', '<Write>'),
+        'trusted-type': trusted_caller.replace('int adapter(', 'double adapter(').replace('int run_other(', 'double run_other('),
+        'trusted-fixed': trusted.replace('trusted_contract', 'contract'),
+        'trusted-read': trusted_caller,
+        'unchecked-provider': provider,
+    }
+    verified_explanation = 'the trusted contract tells the caller to assume the bound without checking the definition'
+    verified_repair = ('use the same function declaration and verified effect contract in both inputs, '
+                       'then rebuild with -fcheck-policies')
+    trusted_cause = "conflicting trusted effect contracts for 'adapter(int)'"
+    trusted_explanation = 'the function declaration, effects and per-call limits must agree across callers'
+    trusted_repair = ('use the same function declaration and trusted effect contract in both callers, '
+                      'then rebuild with -fcheck-policies')
+    guide = 'https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts'
+    for suffix, target, options, header_bytes in (
+        ('elf', 'x86_64-linux-gnu', ('-nostdlib',), b'\x7fELF'),
+        ('macho', 'arm64-apple-darwin', (), b'\xcf\xfa\xed\xfe'),
+    ):
+        flags = [f'--target={target}', *options, '-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+        objects = {}
+        for name, body in sources.items():
+            source = env.scope / f'{name}-{suffix}.cpp'
+            source.write_text(header + body)
+            objects[name] = f'{name}-{suffix}.o'
+            assert env.cxx([*flags, '-c', source.name, '-o', objects[name]], env.scope, env.cold) == (0, b'', b'')
+
+        mixed_cause = "trusted effect bound for 'adapter(int)' conflicts with a verified bound"
+        trusted_note = f"'{objects['trusted']}' was compiled with a different function type or trusted effect bound"
+        cases = (
+            (('trusted', 'verified-provider'), ('trusted-fixed', 'verified-provider'), 'trusted', mixed_cause,
+             f"'{objects['verified-provider']}' records a verified effect guarantee for this function",
+             verified_explanation, verified_repair),
+            (('trusted', 'verified-caller', 'verified-provider'), ('trusted-fixed', 'verified-caller', 'verified-provider'),
+             'trusted', mixed_cause, f"'{objects['verified-caller']}' requires a definition checked against its effect bound",
+             verified_explanation, verified_repair),
+            (('trusted', 'trusted-write', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-write',
+             trusted_cause, trusted_note, trusted_explanation, trusted_repair),
+            (('trusted', 'trusted-type', 'unchecked-provider'), ('trusted', 'trusted-read', 'unchecked-provider'), 'trusted-type',
+             trusted_cause, trusted_note, trusted_explanation, trusted_repair),
+        )
+        for index, (inputs, repair_inputs, highlighted, cause, note, explanation, help_text) in enumerate(cases):
+            rejected = f'policy-trust-{suffix}-{index}'
+            args = [*flags, *(objects[name] for name in inputs), '-o', rejected]
+            expected = (f'ycxx: error: {objects[highlighted]}: {cause}\n'
+                        f'note: {note}\nnote: {explanation}\nhelp: {help_text}\nsee: {guide}\n')
+            for execution, owner, outcome in ((env.cold, 'Link', 'executed'), (env.daemon, 'Link', 'executed'),
+                                              (env.daemon, 'Build', 'reused')):
+                status, stdout, report = env.cxx(['--trace-engine=json', *args], env.scope, execution)
+                assert (status, stdout) == (1, b''), report
+                events = [json.loads(line) for line in report.splitlines()]
+                [origin] = [event for event in events if event.get('error_here')]
+                [final] = [event for event in events if 'exit_status' in event]
+                assert (origin['kind'], origin['outcome']) == (owner, outcome) and not origin.get('span'), origin
+                assert origin['errors'] == final['diagnostics'] == expected and final['exit_status'] == 1, events
+            for execution in (env.cold, env.daemon):
+                assert env.cxx(args, env.scope, execution) == (1, b'', expected.encode())
+            status, rendered = terminal(env, args)
+            assert (status, re.sub(rb'\x1b\[[0-9;]*m', b'', rendered)) == (1, expected.encode()), rendered
+            assert all(color in rendered for color in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), rendered
+
+            for execution, owner, outcome in ((env.cold, 'Link', '● executed'), (env.daemon, 'Build', '○ reused')):
+                view = Tui(env.ycxx, env.scope, dict(execution, TERM='xterm-256color', NO_COLOR=''), size=(38, 380),
+                           command=['cxx', '--trace-engine=interactive', *args])
+
+                def selected(output):
+                    pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                    shown = [row.strip() for row in plain_lines(pane)]
+                    colored = zip(('31', '36', '36', '32'), expected.splitlines()[:4], strict=True)
+                    return (owner in shown and outcome in shown and f'see: {guide}' in shown
+                            and all(any(re.search(rf'\x1b\[1;{color}m[^\x1b]*' + re.escape(line), row) for row in pane)
+                                    for color, line in colored))
+
+                try:
+                    assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                    view.send(b'x')
+                    assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+                finally:
+                    view.send(b'q')
+                    status, cooked = view.wait()
+                    os.close(view.fd)
+                assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+            assert not (env.scope / rejected).exists()
+
+            repaired = env.scope / f'{rejected}-repaired'
+            fixed = [*flags, *(objects[name] for name in repair_inputs), '-o', repaired.name]
+            assert env.cxx(fixed, env.scope, env.cold) == (0, b'', b'')
+            assert repaired.read_bytes().startswith(header_bytes)
+            if suffix == 'elf' and sys.platform.startswith('linux') and os.uname().machine == 'x86_64':
+                subprocess.run([repaired], check=True, timeout=10)
+
+
 def policy_scoped_effect_handlers(env):
     from trace_tui import Tui, plain_lines
 
@@ -2737,6 +2944,149 @@ def policy_ownership_control(env):
             assert b'ownership-control.cpp:6:' in report and expected_owner in report, report
         else:
             assert b'note:' not in report, report
+
+
+def policy_borrow_bindings(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    prelude = ('#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+               'const Permit& unchecked_view(const Permit&) noexcept;\n'
+               'void borrow(bool pick) {\n  auto p = issue();\n  auto q = issue();\n')
+    cases = (
+        ('borrow-temporary.cpp', '  const Permit& view = issue();', 'issue()',
+         "this temporary cannot be the source of shared borrow 'view' during ownership checking",
+         'give the result a local owner name first',
+         '  auto owned = issue();\n  const Permit& view = owned;\n  inspect(view);', False),
+        ('borrow-conditional.cpp', '  const Permit& view = pick ? p : q;', 'pick ? p : q',
+         'ownership checking cannot use a conditional expression as the source of a shared borrow',
+         'branch first and bind the reference to the selected owner inside each branch',
+         '  if (pick) { const Permit& view = p; inspect(view); }\n'
+         '  else { const Permit& view = q; inspect(view); }', False),
+        ('borrow-self.cpp', '  const Permit& view = view;', 'view',
+         "shared borrow 'view' names itself in its initializer",
+         'initialize the reference from a live named owner',
+         '  const Permit& view = p;\n  const Permit& alias = view;\n  inspect(alias);', True),
+        ('borrow-shadow.cpp', '  const Permit& view = p;\n  { const Permit& view = view; inspect(view); }', 'view',
+         "shared borrow 'view' names itself in its initializer",
+         'initialize the reference from a live named owner',
+         '  const Permit& view = p;\n  { const Permit& alias = view; inspect(alias); }', True),
+        ('borrow-array-index.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[pick];', 'pick',
+         "ownership checking needs an integer literal to identify the array element for shared borrow 'view'",
+         'choose a valid element first, then borrow it using its literal index inside that branch',
+         '  Permit permits[2]{issue(), issue()};\n'
+         '  if (pick) { const Permit& view = permits[1]; inspect(view); }\n'
+         '  else { const Permit& view = permits[0]; inspect(view); }', False),
+        ('borrow-array-constexpr.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  constexpr unsigned selected = 1;\n'
+         '  const Permit& view = permits[selected];', 'selected',
+         "ownership checking needs an integer literal to identify the array element for shared borrow 'view'",
+         'choose a valid element first, then borrow it using its literal index inside that branch',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[1];\n  inspect(view);', False),
+        ('borrow-array-bounds.cpp',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[2];', '2',
+         "this index is outside the array's 2 elements when binding shared borrow 'view'",
+         'use an integer literal that selects an element within the array',
+         '  Permit permits[2]{issue(), issue()};\n  const Permit& view = permits[0];\n  inspect(view);', False),
+        ('borrow-unknown-owner.cpp', '  const Permit& view = unchecked_view(p);',
+         'unchecked_view(p)', "ownership checking cannot trace the initializer of shared borrow 'view' to a named owner",
+         'bind the reference to a live named owner or to a local shared reference already bound to one',
+         '  const Permit& view = p;\n  inspect(view);', False),
+    )
+    flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': name, 'arguments': ['c++', *flags, name]} for name, *_ in cases
+    ]))
+    note_text = 'this declares the same reference named in the initializer'
+    guide = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+    editor = Editor(env, scope)
+    try:
+        for name, statement, expression, cause, help_text, repair, self_reference in cases:
+            unit = scope / name
+            text = prelude + statement + '\n}\n'
+            unit.write_text(text)
+            args = [*flags, name]
+            line = prelude.count('\n') + statement.count('\n')
+            written = statement.splitlines()[-1]
+            column = written.index(expression, written.index(' = ') + len(' = '))
+            assert written[column:column + len(expression)] == expression
+            underline = '^' + '~' * (len(expression) - 1)
+            source_row = f'{line + 1} | {written}'
+            primary_row = f'| {" " * column}{underline}'
+            binding_column = written.index('view')
+            binding_row = f'| {" " * binding_column}^~~~'
+            status, stdout, raw = env.cxx(args, scope, env.cold)
+            report = raw.decode()
+            assert status == 1 and not stdout, report
+            assert f'{name}:{line + 1}:{column + 1}: error: {cause}' in report, report
+            assert f'{source_row}\n    {primary_row}\n' in report, report
+            assert f'help: {help_text}' in report and f'see: {guide}' in report, report
+            if self_reference:
+                assert f'{name}:{line + 1}:{binding_column + 1}: note: {note_text}' in report, report
+                assert f'{source_row}\n    {binding_row}\n' in report, report
+            else:
+                assert note_text not in report, report
+
+            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, mode)
+                records = [json.loads(row) for row in trace.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [final] = [event for event in records if 'exit_status' in event]
+                assert (status, stdout, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin
+                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final
+
+            status, colored = terminal(env, args)
+            assert status == 1 and b'\x1b[1;31m' + underline.encode() in colored and b'\x1b[1;32mhelp' in colored, colored
+            assert (b'\x1b[1;36mnote' in colored) == self_reference, colored
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', colored) == raw, colored
+
+            def selected(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                binding_visible = any(rows[i:i + 2] == [source_row, binding_row] and '\x1b[1;36m' in pane[i + 1]
+                                      for i in range(len(rows) - 1))
+                note_visible = any(note_text in row and '\x1b[1;36m' in row for row in pane)
+                return ('Build' in rows
+                        and any(rows[i:i + 2] == [source_row, primary_row] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(rows) - 1))
+                        and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(help_text in row and '\x1b[1;32m' in row for row in pane)
+                        and (not self_reference or (binding_visible and note_visible)))
+
+            tty = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(39, 400),
+                      command=['cxx', '--trace-engine=interactive', *args])
+            try:
+                assert tty.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                tty.send(b'x')
+                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())
+            finally:
+                tty.send(b'q')
+                wait_status, cooked = tty.wait()
+                os.close(tty.fd)
+            assert os.WIFEXITED(wait_status) and os.WEXITSTATUS(wait_status) == 1 and cooked, (wait_status, cooked)
+
+            editor.open(unit, text)
+            result = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                 and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                 f'the checked binding in {name}')
+            [diagnostic] = result['params']['diagnostics']
+            assert diagnostic['code'] == 'policy.ownership.borrow_binding', diagnostic
+            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': line, 'character': column},
+                                           'end': {'line': line, 'character': column + len(expression)}}, diagnostic
+            if self_reference:
+                [note] = diagnostic['relatedInformation']
+                assert note['message'] == note_text and note['location']['uri'] == unit.as_uri(), note
+                assert note['location']['range'] == {'start': {'line': line, 'character': binding_column},
+                                                      'end': {'line': line, 'character': binding_column + 4}}, note
+            repaired = prelude + repair + '\n}\n'
+            editor.change(unit, repaired, 2)
+            assert editor.diagnostics(unit, 2, f'the repaired borrow in {name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
 
 
 def policy_ownership_exit(env):
@@ -3366,6 +3716,149 @@ def primary_once_warning(env):
     assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
+def openmp_ignored_suffix_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    class Sample(NamedTuple):
+        directive_name: str
+        filename: str
+        prefix: str
+        written: str
+        highlighted: str
+        fixed: str
+
+    scope = env.scope.resolve()
+    before, after = 'void run(int suffix) noexcept {\n', '  {}\n}\n'
+    mode = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', '-fopenmp=experimental', '-fcompat=clang']
+    cases = (
+        ('flush', '#pragma omp flush seq_cst', '(suffix)'),
+        ('taskyield', '#pragma omp taskyield', '(undeclared_name)'),
+        ('assume', '#pragma omp assume no_openmp', '(suffix)'),
+    )
+    samples = []
+    for name, prefix, ignored in cases:
+        samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,
+                              before + prefix + '\n' + after))
+        content = prefix.removeprefix('#pragma ')
+        operator = f'  _Pragma("{content}{ignored}")'
+        fixed_operator = f'  _Pragma("{content}")'
+        samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',
+                              before + fixed_operator + '\n' + after))
+        macro = f'{name.upper()}_EXTRA'
+        definition = f'#define {macro} _Pragma("{content}{ignored}")\n'
+        fixed_definition = f'#define {macro} _Pragma("{content}")\n'
+        invocation = f'  {macro}'
+        samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,
+                              fixed_definition + before + invocation + '\n' + after))
+        argument = ignored[1:-1]
+        function_invocation = f'{macro}({argument})'
+        function_definition = f'#define {macro}(ignored) _Pragma("{content}{ignored}")\n'
+        fixed_function = f'#define {macro}(ignored) _Pragma("{content}")\n'
+        samples.append(Sample(name, f'{name}-function-macro-suffix.cpp', function_definition + before,
+                              f'  {function_invocation}', function_invocation,
+                              fixed_function + before + f'  {function_invocation}\n' + after))
+
+        operand = f'{name.upper()}_OPERAND'
+        candidates = (
+            ('object', f'#define {operand} {ignored}\n', operand),
+            ('function', f'#define {operand}(arg) (arg)\n', f'{operand}({argument})'),
+            ('mixed', f'#define {operand} {argument}\n', f'({operand})'),
+        )
+        for form, definition, expanded_operand in candidates:
+            samples.append(Sample(name, f'{name}-{form}-operand-suffix.cpp', definition + before,
+                                  f'{prefix} {expanded_operand}', expanded_operand,
+                                  definition + before + prefix + '\n' + after))
+    repair = 'remove the ignored tokens from the directive'
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': sample.filename, 'arguments': ['c++', *mode, sample.filename]}
+        for sample in samples
+    ]))
+    editor = Editor(env, scope)
+    try:
+        for sample in samples:
+            unit = scope / sample.filename
+            source = sample.prefix + sample.written + '\n' + after
+            unit.write_text(source)
+            flags = [*mode, unit.name]
+            cause = f"extra tokens at the end of '#pragma omp {sample.directive_name}' are ignored"
+            line = sample.prefix.count('\n')
+            column = sample.written.index(sample.highlighted)
+            caret = '^' + '~' * (len(sample.highlighted) - 1)
+            warning = (f'{unit.name}:{line + 1}:{column + 1}: warning: {cause}\n'
+                       f'  {line + 1} | {sample.written}\n    | {" " * column}{caret}\n'
+                       f'help: {repair}\n')
+            promoted = ['-Werror', *flags]
+            error = warning.replace(': warning:', ': error:', 1)
+            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'TuFront', 'executed'),
+                                              (env.daemon, 'Build', 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *promoted], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == 1 and not stdout and origin['kind'] == owner and origin['outcome'] == outcome, trace
+                assert origin['errors'] == final['diagnostics'] == error, (origin, final)
+
+            expected = (0, b'', warning.encode())
+            cold = env.cxx(flags, scope, env.cold)
+            assert cold == env.cxx(flags, scope, env.daemon) == expected, (cold, expected)
+            assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')
+            for execution in (env.cold, env.daemon):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == final['exit_status'] == 0 and not stdout, final
+                assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events), final
+
+            status, styled = terminal(env, flags)
+            assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
+            assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled).decode() == warning, styled
+
+            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(38, 340),
+                       command=['cxx', '--trace-engine=interactive', *promoted])
+
+            def selected_ignored_suffix(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {" " * column}{caret}'
+                                 and '\x1b[1;31m' in styled_marker
+                                 for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
+                return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and exact_span
+                        and any(repair in row and '\x1b[1;32m' in row for row in pane))
+
+            try:
+                assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected_ignored_suffix, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                state, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+            def verify_editor_range(version, line, start):
+                notification = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                           and item['params']['uri'] == unit.as_uri() and item['params'].get('version') == version,
+                                           'OpenMP compatibility warning on the ignored suffix')
+                [diagnostic] = notification['params']['diagnostics']
+                assert diagnostic['severity'] == 2 and diagnostic['code'] == 'openmp.ignored_suffix', diagnostic
+                assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted), diagnostic
+                assert cause in diagnostic['message'] and repair in diagnostic['message'], diagnostic
+
+            # LSP uses the most recent resident compile arguments for this file.
+            assert env.cxx(flags, scope, env.daemon) == expected
+            editor.open(unit, source)
+            verify_editor_range(1, line, column)
+            editor.change(unit, sample.prefix + '\n  ' + sample.written + '\n' + after, 2)
+            verify_editor_range(2, line + 1, column + 2)
+            editor.change(unit, sample.fixed, 3)
+            assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []
+            unit.write_text(sample.fixed)
+            assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def conflicting_namespace_declarations(env):
     from trace_tui import Tui, plain_lines
 
@@ -3503,6 +3996,8 @@ def main():
             deduction_guide_reports(env)
         elif sys.argv[2:] == ['function-deduction']:
             function_deduction_reports(env)
+        elif sys.argv[2:] == ['borrow-bindings']:
+            policy_borrow_bindings(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
@@ -3520,9 +4015,11 @@ def main():
             editor_policy_composition(env)
             policy_budget(env)
             policy_effect_call_contracts(env)
+            policy_checked_link_effect_modes(env)
             policy_scoped_effect_handlers(env)
             policy_scoped_handler_restrictions(env)
             policy_ownership_control(env)
+            policy_borrow_bindings(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
             editor_multicharacter_literal(env)
@@ -3532,6 +4029,7 @@ def main():
             policy_runtime_mode_reports(env)
             portable_variant_transfer_reports(env)
             primary_once_warning(env)
+            openmp_ignored_suffix_diagnostics(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
             conflicting_namespace_declarations(env)

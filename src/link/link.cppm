@@ -69,9 +69,24 @@ struct undefined_symbol {
   bool operator==(const undefined_symbol&) const = default;
 };
 
+struct definition_input {
+  std::string object;
+  std::uint32_t index;
+  bool operator==(const definition_input&) const = default;
+};
+
+struct duplicate_symbol {
+  std::string name;
+  definition_input first;
+  definition_input second;
+  obj::target architecture;
+  bool operator==(const duplicate_symbol&) const = default;
+};
+
 struct error {
   std::string message;
   std::optional<undefined_symbol> missing_definition;
+  std::optional<duplicate_symbol> competing_definitions;
 
   error(std::string text, std::optional<undefined_symbol> missing = std::nullopt)
       : message(std::move(text)), missing_definition(std::move(missing)) {}
