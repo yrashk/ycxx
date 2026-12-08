@@ -723,7 +723,8 @@ def check_invalid_manifest_field_encoding(ycxx):
                     rows = [row.strip() for row in plain_lines(pane)]
                     return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
                             and any('\x1b[1;31m' in row and 'contains invalid UTF-8' in row for row in pane)
-                            and any('\x1b[1;31m^\x1b[0m' in row for row in pane)
+                            and any(row.partition('\x1b[1;31m')[2].partition('\x1b[0m')[0].split() == ['|', '^']
+                                    for row in pane)
                             and any('\x1b[1;32m' in row and repair in row for row in pane))
 
                 try:
