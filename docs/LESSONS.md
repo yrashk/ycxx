@@ -2316,6 +2316,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   instantiation. Test `sizeof` on each side of the definition and test an element address taken
   before it. Learned on #1773.
 
+- **A generic lambda body can already own the return deduction failure.** Keep the call site
+  that required the body and attach it to the original error. An unevaluated call to a lambda
+  with a written return type may use the signature without needing the body. Learned on #3450.
+
 ## Evidence and tests
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the

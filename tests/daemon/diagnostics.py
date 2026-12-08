@@ -1278,6 +1278,9 @@ def generic_lambda_return_instantiation_path(env):
               'int run() { return wrap(Device{}); }\n')
     unit.write_text(source)
     args = ['-ffreestanding', '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args],
+    }]))
     cause = b"generic-lambda.cpp:3:37: error: no member named 'read' in 'Device'"
     sites = (b'generic-lambda.cpp:4:10: note:', b'generic-lambda.cpp:6:20: note:')
     status, stdout, report = env.cxx(args, scope, env.cold)
@@ -1317,7 +1320,31 @@ def generic_lambda_return_instantiation_path(env):
         os.close(view.fd)
     assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
 
-    unit.write_text(source.replace('struct Device {};', 'struct Device { int read() { return 0; } };'))
+    repaired = source.replace('struct Device {};', 'struct Device { int read() { return 0; } };')
+    editor = Editor(env, scope)
+    try:
+        editor.open(unit, source)
+        for version, shift in ((1, 0), (2, 1)):
+            if shift:
+                editor.change(unit, '\n' + source, version)
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri()
+                                    and item['params'].get('version') == version, 'single generic lambda failure')
+            assert published is not None
+            [diagnostic] = published['params']['diagnostics']
+            assert "no member named 'read' in 'Device'" in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == ownership_source_range(2 + shift, 36, 'read'), diagnostic
+            inner, outer = diagnostic['relatedInformation']
+            for note, line, column, call in ((inner, 3, 9, 'read(value)'), (outer, 5, 19, 'wrap(Device{})')):
+                assert 'required here' in note['message'], note
+                assert note['location'] == {'uri': unit.as_uri(),
+                                           'range': ownership_source_range(line + shift, column, call)}, note
+        editor.change(unit, repaired, 3)
+        assert editor.diagnostics(unit, 3, 'add Device::read') == []
+    finally:
+        assert editor.finish() == 0
+
+    unit.write_text(repaired)
     assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
 
     unit.write_text('template<class T> auto late(T);\nint run() { return late(0); }\n')
