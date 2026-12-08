@@ -36,7 +36,7 @@ OS_WORDS = {'darwin', 'linux'}
 OS_IF = re.compile(r'^\s*(?:else)?if\s*\(', re.I)
 OS_WORD = re.compile(r'\b(?:APPLE|WIN32|UNIX|LINUX|CMAKE_(?:HOST_)?SYSTEM_NAME|CMAKE_HOST_(?:APPLE|UNIX|LINUX|WIN32))\b')
 CMAKE_PARITY = re.compile(r'^\s*#\s*PARITY:\s*(.*)$')
-SUFFIXES = ('.cpp', '.incr')
+SUFFIXES = ('.c', '.cpp', '.incr')
 
 
 def test_gates(root):
