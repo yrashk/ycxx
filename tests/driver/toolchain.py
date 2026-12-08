@@ -30,9 +30,10 @@ WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: '
 PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
 UNLOCATED_ERROR = re.compile(r'^(?:[^\s:][^:\r\n]*: )?(?:fatal )?error: (?P<message>[^\r\n]+)', re.M)
 LINK_PROCESS_ERROR = re.compile(
-    r'^(?:(?:invalid|unknown|unrecognized|unsupported) (?:command[- ]line )?(?:argument|option|linker)\b'
-    r'|(?:cannot|could not|failed to|unable to) (?:execute|launch|run|spawn|start|find (?:a |the )?linker)\b'
-    r'|(?:missing argument|argument to)\b)'
+    r'^(?:(?:invalid|unknown|unrecognized|unsupported) (?:command[- ]line )?(?:argument|option)\b'
+    r'|(?:cannot|could not|failed to|unable to) '
+    r'(?:execute|launch|run|spawn|start|find (?:(?:a |the )?linker|[\'\"]?ld))\b'
+    r'|(?:invalid linker name|missing argument|argument to)\b)'
 )
 NATIVE_FRONTEND_GUARDS = (
     'C23 preprocessing is unavailable',
