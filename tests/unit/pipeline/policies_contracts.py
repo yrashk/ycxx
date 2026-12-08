@@ -523,7 +523,7 @@ with tempfile.TemporaryDirectory() as directory:
             write(mixed_provider.name, mixed_provider_code.replace(observe_definition, ""))
             mixed_rejection("verified observation requires a unique supported definition")
             write(mixed_provider.name, mixed_provider_code.replace(effect_definition, ""))
-            mixed_rejection("verified effect bound requires a unique supported definition")
+            mixed_rejection("cannot verify the effect contract for 'effectful' because the checked inputs have no supported definition")
 
             competing = """\
                 namespace mixed {

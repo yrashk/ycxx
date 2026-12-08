@@ -3821,6 +3821,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     exact overload ahead of diagnostic evidence, and check a name reached through a using-declaration.
   - Learned on #3591.
 
+- **A checked effect contract can have an inline body that verification cannot use.** Its
+  repair differs from a missing definition. The contract can stay on the header declaration
+  while a single non-inline body goes in a checked source file.
+  - Do: identify the inline definition and show how to move it. For an absent definition, say
+    which function is missing from the checked inputs.
+  - Learned on #3598.
+
 - **An include's resolved name can differ from the operand the author can edit.** Say which header
   the compiler searched for, underline the written name or macro invocation, and give advice that
   fits the search form. A direct angle-bracket name is one preprocessing token.
@@ -4660,3 +4667,6 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   sequence from the unchanged ARB example. Exercise skipped iterations and
   dynamic chunks independently because completion outside the ordered block
   also affects progress. [#2985](https://github.com/yrashk/ycxx/issues/2985)
+- **Keep warnings separate from errors in tracing.** A successful build can have diagnostics.
+  Apply the request's warning policy when rendering a cached result, and carry enabled unpromoted
+  warnings to the selected trace event. Reserve error-origin navigation for errors. (#3562)
