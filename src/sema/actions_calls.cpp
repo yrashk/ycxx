@@ -62,7 +62,7 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
     demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, written_demand ? call : std::nullopt});
   }
   GenericBinding binding{template_args, current_function};
-  GenericResult t = q_->generic_instance(spec, known, binding);
+  FunctionTypeDeduction t = q_->generic_instance(spec, known, binding);
   if (!t.type) {
     if (!t.diagnosed) diag(at_, Diag::auto_undeduced, w_->entities.rec(m.entity).name);
     return std::nullopt;
@@ -3942,7 +3942,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
   for (const ast::DeclSema& d : *set.decls) {
     if (!(d.flags & decl_flag::template_)) {
       if (explicit_id || !constraints_satisfied(d)) continue;
-      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity) : std::optional(d.type);
+      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity).type : std::optional(d.type);
       if (ft && matches_target(*ft)) found.push_back({d.entity, *ft, &d});
       continue;
     }
@@ -3959,7 +3959,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
     auto ft = t.specialization_type(d, *deduced);
     if (!ft) continue;
     EntityId f = specialization(d, *deduced, *ft);
-    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f);
+    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f).type;
     // Its exception specification is needed only once it is selected (`overload_address`), so
     // its written, potentially-throwing form may stand for a non-throwing one here.
     if (ft && (matches_target(*ft) || (target && types().rec(*target).fn_noexcept && matches_target(with_noexcept(*ft)))))

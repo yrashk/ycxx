@@ -100,9 +100,9 @@ struct GenericBinding {
   EntityId function = EntityId::none;
 };
 
-// A generic lambda's operator specialization's type, the return type deduced; or none, and
-// whether its instantiation diagnosed why.
-struct GenericResult {
+// A function type with the return type deduced, or an unavailable type and whether an
+// instantiation already diagnosed its absence.
+struct FunctionTypeDeduction {
   std::optional<QualType> type;
   bool diagnosed = false;
 };
@@ -406,12 +406,12 @@ public:
   // type its definition deduced: a definition before the current point, or a function template
   // specialization's instantiated here ([dcl.spec.auto.general]/11, [temp.inst]/8). None if
   // there is none, or it is in error.
-  virtual std::optional<QualType> deduced_type(EntityId /*f*/) { return std::nullopt; }
+  virtual FunctionTypeDeduction deduced_type(EntityId /*f*/) { return {}; }
   // The type of `spec`, a specialization of a generic lambda's function call operator, with the
   // return type its instantiation deduced; the specialization is instantiated here
   // ([temp.inst]/8). `known` is its definition when it is in the part being analysed, which is
   // not committed yet, with the enclosing function's arguments there. None after an error.
-  virtual GenericResult generic_instance(EntityId /*spec*/, const GenericClosure* /*known*/, const GenericBinding&) { return {}; }
+  virtual FunctionTypeDeduction generic_instance(EntityId /*spec*/, const GenericClosure* /*known*/, const GenericBinding&) { return {}; }
   // A generic lambda's definition, as its body ends: the part it is in may instantiate it from
   // elsewhere (an instantiation of another lambda's operator) before the part is committed.
   virtual void generic_defined(const GenericClosure&) {}
@@ -687,6 +687,7 @@ public:
   // ------------------------------------------------------------ diagnostics
 
   engine::DiagArg arg(NameId n) { return {std::to_underlying(n), ins().names.fp(n)}; }
+  engine::DiagArg arg(EntityId e) { return {std::to_underlying(e), ins().entities.fp(e)}; }
   engine::DiagArg arg(QualType t) { return {std::to_underlying(t), types().fp(t)}; }
   engine::DiagArg arg(lex::Tk k) { return engine::diag_arg(std::to_underlying(k)); }
   engine::DiagArg arg(u64 v) { return engine::diag_arg(v); }
@@ -4752,8 +4753,14 @@ public:
     if (!types().is_function(t) || !types().has_placeholder(types().rec(t).inner)) return t;
     if (f == current_function && return_deduced_) return with_return(t, return_type_);
     if (auto c = closure_calls_.find(std::to_underlying(f)); c != closure_calls_.end()) return c->second;
-    if (f != current_function)
-      if (auto d = q_->deduced_type(f)) return *d;
+    if (f != current_function) {
+      const auto deduction = q_->deduced_type(f);
+      if (deduction.type) return *deduction.type;
+      if (deduction.diagnosed) {
+        diag(at_, Diag::auto_undeduced_dependency, w_->entities.rec(f).name, f);
+        return std::nullopt;
+      }
+    }
     // In a template's definition, naming a member of the current instantiation (or anything else
     // undeduced) is type-dependent: each instantiation deduces it ([temp.dep.expr]/3).
     if (templated() && !instantiating()) return with_return(t, builtin(Builtin::dependent));
@@ -7181,7 +7188,7 @@ public:
       return shape;
     for (const ast::DeclSema& d : *set->decls) {
       if (!constraints_satisfied(d)) continue;
-      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity) : std::optional(d.type);
+      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity).type : std::optional(d.type);
       if (ft) shape.overloads.push_back(set->address ? types().pointer(*ft) : *ft);
     }
     return shape;

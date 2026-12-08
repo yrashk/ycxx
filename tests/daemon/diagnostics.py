@@ -1127,6 +1127,116 @@ def instantiation_paths(env):
     assert nested_unevaluated.count('required here') == 2, nested_unevaluated
     assert 'instantiate.cpp:5:' in nested_unevaluated and 'instantiate.cpp:7:' in nested_unevaluated, nested_unevaluated
     assert 'instantiate.cpp:4:' not in nested_unevaluated, nested_unevaluated
+    failed_return_instantiation_paths(env)
+
+
+def failed_return_instantiation_paths(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header, source = scope / 'auto-return.hpp', scope / 'auto-return.cpp'
+    templates = ('template<class T> auto parse(T value) { return value.read(); }\n'
+                 'template<class T> auto decode(T value) { return parse(value); }\n'
+                 'template<class T> auto record(T value) { return decode(value); }\n')
+    prefix = '#include "auto-return.hpp"\nstruct Device {};\n'
+    call = 'int run() { return record(Device{}); }\n'
+    header.write_text(templates)
+    source.write_text(prefix + call)
+    args = ['-ffreestanding', '-fsyntax-only', source.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': source.name, 'arguments': ['c++', *args],
+    }]))
+    cause = "no member named 'read' in 'Device'"
+    sites = ('parse(value)', 'decode(value)', 'record(Device{})')
+
+    status, stdout, raw = env.cxx(args, scope, env.cold)
+    assert (status, stdout, raw) == env.cxx(args, scope, env.daemon) and status == 1 and not stdout, raw
+    report = raw.decode()
+    assert report.count(': error:') == 1 and report.count('required here') == 3 and cause in report, report
+    assert all(site in report for site in sites) and '[temp.inst]' in report, report
+    assert [report.index(site) for site in sites] == sorted(report.index(site) for site in sites), report
+
+    for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+        status, stdout, trace = env.cxx(['--trace-engine=json', *args], scope, execution)
+        assert status == 1 and not stdout, trace
+        events = [json.loads(line) for line in trace.splitlines()]
+        [event] = [item for item in events if item.get('kind') == 'TuFront' and item.get('errors')]
+        [final] = [item for item in events if 'exit_status' in item]
+        assert event['outcome'] == outcome and event['errors'] == final['diagnostics'] == report, (event, final)
+
+    status, styled = terminal(env, args)
+    assert status == 1 and b'\x1b[1;31merror\x1b[0m:' in styled, styled
+    assert styled.count(b'\x1b[1;36mnote\x1b[0m:') == 3, styled
+    assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 300),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected_return_failure(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        return (any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and sum('required here' in row and '\x1b[1;36m' in row for row in pane) == 3
+                and all(any(site in row for row in pane) for site in sites))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected_return_failure, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, templates)
+        editor.open(source, prefix + call)
+
+        def check_notes(root_line):
+            def report_for_current_source(message):
+                if message.get('method') != 'textDocument/publishDiagnostics' or message['params']['uri'] != header.as_uri():
+                    return False
+                for diagnostic in message['params']['diagnostics']:
+                    related = diagnostic.get('relatedInformation', [])
+                    if related and related[-1]['location']['range']['start']['line'] == root_line:
+                        return True
+                return False
+
+            notification = editor.wait(report_for_current_source, 'failed deduction with the three written calls')
+            [diagnostic] = notification['params']['diagnostics']
+            assert cause in diagnostic['message'], diagnostic
+            [inner, middle, outer] = diagnostic['relatedInformation']
+            for note, file, line, column, spelling in (
+                (inner, header, 1, templates.splitlines()[1].index(sites[0]), sites[0]),
+                (middle, header, 2, templates.splitlines()[2].index(sites[1]), sites[1]),
+                (outer, source, root_line, call.index(sites[2]), sites[2]),
+            ):
+                assert note['location'] == {'uri': file.as_uri(), 'range': {
+                    'start': {'line': line, 'character': column},
+                    'end': {'line': line, 'character': column + len(spelling)},
+                }}, diagnostic
+
+        check_notes(2)
+        editor.change(source, prefix + '\n' + call, 2)
+        check_notes(3)
+    finally:
+        assert editor.finish() == 0
+
+    header.write_text(templates.replace('return parse(value)', 'return value.write() + parse(value)'))
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b': error:') == 2, report
+    assert cause.encode() in report and b"no member named 'write' in 'Device'" in report, report
+    header.write_text(templates)
+    source.write_text(prefix.replace('struct Device {};', 'struct Device { int read() { return 0; } };') + call)
+    assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+    source.write_text('auto forward();\nint call() { return forward(); }\n'
+                      'auto recurse() { return recurse(); }\n')
+    status, _, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and report.count(b'is used before its return type is deduced') == 2, report
+    source.write_text('auto recurse(int n) { if (!n) return 0; return recurse(n - 1); }\n')
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 
 
 def member_constraint_arguments(env):
