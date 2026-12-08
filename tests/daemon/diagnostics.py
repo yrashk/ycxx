@@ -3369,6 +3369,14 @@ def primary_once_warning(env):
 def openmp_ignored_suffix_diagnostics(env):
     from trace_tui import Tui, plain_lines
 
+    class Sample(NamedTuple):
+        directive_name: str
+        filename: str
+        prefix: str
+        written: str
+        highlighted: str
+        fixed: str
+
     scope = env.scope.resolve()
     before, after = 'void run(int suffix) noexcept {\n', '  {}\n}\n'
     mode = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', '-fopenmp=experimental', '-fcompat=clang']
@@ -3377,24 +3385,39 @@ def openmp_ignored_suffix_diagnostics(env):
         ('taskyield', '#pragma omp taskyield', '(undeclared_name)'),
         ('assume', '#pragma omp assume no_openmp', '(suffix)'),
     )
+    samples = []
+    for name, prefix, ignored in cases:
+        samples.append(Sample(name, f'{name}-suffix.cpp', before, prefix + ignored, ignored,
+                              before + prefix + '\n' + after))
+        content = prefix.removeprefix('#pragma ')
+        operator = f'  _Pragma("{content}{ignored}")'
+        fixed_operator = f'  _Pragma("{content}")'
+        samples.append(Sample(name, f'{name}-operator-suffix.cpp', before, operator, '_Pragma',
+                              before + fixed_operator + '\n' + after))
+        macro = f'{name.upper()}_EXTRA'
+        definition = f'#define {macro} _Pragma("{content}{ignored}")\n'
+        fixed_definition = f'#define {macro} _Pragma("{content}")\n'
+        invocation = f'  {macro}'
+        samples.append(Sample(name, f'{name}-macro-suffix.cpp', definition + before, invocation, macro,
+                              fixed_definition + before + invocation + '\n' + after))
     repair = 'remove the ignored tokens from the directive'
     (scope / 'compile_commands.json').write_text(json.dumps([
-        {'directory': str(scope), 'file': f'{name}-suffix.cpp', 'arguments': ['c++', *mode, f'{name}-suffix.cpp']}
-        for name, _, _ in cases
+        {'directory': str(scope), 'file': sample.filename, 'arguments': ['c++', *mode, sample.filename]}
+        for sample in samples
     ]))
     editor = Editor(env, scope)
     try:
-        for name, prefix, ignored in cases:
-            unit = scope / f'{name}-suffix.cpp'
-            directive = prefix + ignored
-            source = before + directive + '\n' + after
+        for sample in samples:
+            unit = scope / sample.filename
+            source = sample.prefix + sample.written + '\n' + after
             unit.write_text(source)
             flags = [*mode, unit.name]
-            cause = f"extra tokens at the end of '#pragma omp {name}' are ignored"
-            column = len(prefix)
-            caret = '^' + '~' * (len(ignored) - 1)
-            warning = (f'{unit.name}:2:{column + 1}: warning: {cause}\n'
-                       f'  2 | {directive}\n    | {" " * column}{caret}\n'
+            cause = f"extra tokens at the end of '#pragma omp {sample.directive_name}' are ignored"
+            line = sample.prefix.count('\n')
+            column = sample.written.index(sample.highlighted)
+            caret = '^' + '~' * (len(sample.highlighted) - 1)
+            warning = (f'{unit.name}:{line + 1}:{column + 1}: warning: {cause}\n'
+                       f'  {line + 1} | {sample.written}\n    | {" " * column}{caret}\n'
                        f'help: {repair}\n')
             promoted = ['-Werror', *flags]
             error = warning.replace(': warning:', ': error:', 1)
@@ -3411,6 +3434,12 @@ def openmp_ignored_suffix_diagnostics(env):
             cold = env.cxx(flags, scope, env.cold)
             assert cold == env.cxx(flags, scope, env.daemon) == expected, (cold, expected)
             assert env.cxx(['-w', *flags], scope, env.cold) == (0, b'', b'')
+            for execution in (env.cold, env.daemon):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == final['exit_status'] == 0 and not stdout, final
+                assert final['diagnostics'] == warning and not any(entry.get('error_here') for entry in events), final
 
             status, styled = terminal(env, flags)
             assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;33m' + caret.encode() in styled, styled
@@ -3422,7 +3451,7 @@ def openmp_ignored_suffix_diagnostics(env):
             def selected_ignored_suffix(output):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                 rows = [row.strip() for row in plain_lines(pane)]
-                exact_span = any(excerpt == f'2 | {directive}' and marker == f'| {" " * column}{caret}'
+                exact_span = any(excerpt == f'{line + 1} | {sample.written}' and marker == f'| {" " * column}{caret}'
                                  and '\x1b[1;31m' in styled_marker
                                  for excerpt, marker, styled_marker in zip(rows, rows[1:], pane[1:]))
                 return ('TuFront' in rows and any(cause in row and '\x1b[1;31m' in row for row in pane)
@@ -3445,28 +3474,21 @@ def openmp_ignored_suffix_diagnostics(env):
                                            'OpenMP compatibility warning on the ignored suffix')
                 [diagnostic] = notification['params']['diagnostics']
                 assert diagnostic['severity'] == 2 and diagnostic['code'] == 'openmp.ignored_suffix', diagnostic
-                assert diagnostic['range'] == ownership_source_range(line, start, ignored), diagnostic
+                assert diagnostic['range'] == ownership_source_range(line, start, sample.highlighted), diagnostic
                 assert cause in diagnostic['message'] and repair in diagnostic['message'], diagnostic
 
             # LSP uses the most recent resident compile arguments for this file.
             assert env.cxx(flags, scope, env.daemon) == expected
             editor.open(unit, source)
-            verify_editor_range(1, 1, column)
-            editor.change(unit, before + '\n  ' + directive + '\n' + after, 2)
-            verify_editor_range(2, 2, column + 2)
-            fixed = before + prefix + '\n' + after
-            editor.change(unit, fixed, 3)
+            verify_editor_range(1, line, column)
+            editor.change(unit, sample.prefix + '\n  ' + sample.written + '\n' + after, 2)
+            verify_editor_range(2, line + 1, column + 2)
+            editor.change(unit, sample.fixed, 3)
             assert editor.diagnostics(unit, 3, 'the ignored suffix was removed') == []
-            unit.write_text(fixed)
+            unit.write_text(sample.fixed)
             assert env.cxx(promoted, scope, env.cold) == (0, b'', b'')
     finally:
         assert editor.finish() == 0
-
-    macro = scope / 'macro-suffix.cpp'
-    macro.write_text('#define FLUSH_EXTRA _Pragma("omp flush seq_cst(suffix)")\n' + before + '  FLUSH_EXTRA\n}\n')
-    status, _, report = env.cxx([*mode, macro.name], scope, env.cold)
-    assert status == 0 and b'macro-suffix.cpp:3:3: warning:' in report, report
-    assert b'  3 |   FLUSH_EXTRA\n    |   ^~~~~~~~~~~\n' in report and repair.encode() in report, report
 
 
 def conflicting_namespace_declarations(env):
