@@ -2333,6 +2333,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
 
+- **A reject fixture can accept an unrelated error on the expected line.** The lambda-deduction
+  example's `sizeof` was unsupported on the line that also held the invalid lambda body.
+  The old fixture reported XPASS after the trailing-return case was fixed, even though the
+  default argument could never be used.
+  - Put the code that should trigger the diagnostic on a separate line and exercise a valid
+    use of the same mechanism. Learned on #2349.
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
