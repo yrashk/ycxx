@@ -2322,6 +2322,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   instantiation. Test `sizeof` on each side of the definition and test an element address taken
   before it. Learned on #1773.
 
+- **A scoped handler rejection can involve two different source sites.** Keep the written
+  binding argument for an invalid construction and retain the original successful binding
+  when a later use aliases the handler. If verification rejects the wrapper itself, show its
+  definition when the compiler has one. Learned on #3464.
 - **A generic lambda body can already own the return deduction failure.** Keep the call site
   that required the body and attach it to the original error. An unevaluated call to a lambda
   with a written return type may use the signature without needing the body. Learned on #3450.
@@ -3395,6 +3399,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the unknown-field error string while build and preview had the written field range and
   spelling help. Preserve that evidence through inspection and use the same planner message
   to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
+- **Validate rule field names before crossing the JSON worker boundary.** The worker's JSON
+  byte offset describes its request and cannot locate the user's input. Use the written field
+  range in the manifest snapshot to point at the first invalid byte (#3433).
 
 - **An emitted field has its own source range.** Keep the range alongside the rule's
   expansion when remapping the lowered declaration to its workspace invocation. Use both
