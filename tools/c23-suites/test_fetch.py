@@ -1,0 +1,101 @@
+"""Test the C corpus cache boundary with synthetic archives."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import runpy
+import tarfile
+import tempfile
+import unittest
+
+
+FETCH = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'fetch-c23-suites'))
+
+
+def archive(entries):
+    result = io.BytesIO()
+    with tarfile.open(fileobj=result, mode='w:gz') as tar:
+        for name, contents in entries:
+            member = tarfile.TarInfo(name)
+            if isinstance(contents, tuple):
+                member.type, member.linkname = contents
+                tar.addfile(member)
+            else:
+                member.size = len(contents)
+                tar.addfile(member, io.BytesIO(contents))
+    return result.getvalue()
+
+
+def pin(data, files):
+    return {
+        'revision': 'test-revision',
+        'sha256': hashlib.sha256(data).hexdigest(),
+        'inventory_sha256': FETCH['inventory_digest'](files),
+        'root': 'release',
+        'files': ['tests/*'],
+    }
+
+
+class FetchSuites(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.cache = Path(temporary.name)
+        self.contents = b'unchanged test bytes\n'
+        self.files = {'tests/case.c': hashlib.sha256(self.contents).hexdigest()}
+        self.data = archive([('release/tests/case.c', self.contents),
+                             ('release/implementation/source.c', b'excluded')])
+        self.pin = pin(self.data, self.files)
+
+    def write_archive(self, data):
+        source = self.cache / 'input.tar.gz'
+        source.write_bytes(data)
+        return source
+
+    def test_cache_contains_only_unchanged_allowed_files(self):
+        source = self.write_archive(self.data)
+        destination, files = FETCH['fetch']('suite', self.pin, self.cache, source)
+        self.assertEqual(files, self.files)
+        self.assertEqual((destination / 'tests/case.c').read_bytes(), self.contents)
+        self.assertFalse((destination / 'implementation').exists())
+        self.assertEqual(FETCH['fetch']('suite', self.pin, self.cache, None), (destination, files))
+
+    def test_corrupt_or_truncated_archives_never_publish(self):
+        for data in (self.data + b'trailing bytes', self.data[:len(self.data) // 2]):
+            with self.subTest(length=len(data)):
+                source = self.write_archive(data)
+                with self.assertRaises((ValueError, EOFError, tarfile.TarError)):
+                    FETCH['fetch']('suite', self.pin, self.cache, source)
+                self.assertEqual(list(self.cache.iterdir()), [source])
+
+    def test_archive_cannot_follow_links_or_escape_staging(self):
+        cases = [
+            ('release/tests/../../outside', b'escape'),
+            ('/release/tests/absolute', b'escape'),
+            ('other/tests/wrong-root', b'escape'),
+            ('release/tests/link', (tarfile.SYMTYPE, '../outside')),
+            ('release/tests/link', (tarfile.LNKTYPE, 'release/implementation/source.c')),
+        ]
+        for entry in cases:
+            with self.subTest(entry=entry[0]):
+                data = archive([('release/tests/case.c', self.contents), entry])
+                source = self.write_archive(data)
+                with self.assertRaisesRegex(ValueError, 'archive path|archive root|test member'):
+                    FETCH['fetch']('suite', pin(data, self.files), self.cache, source)
+                self.assertEqual(list(self.cache.iterdir()), [source])
+
+    def test_coordinated_cache_edits_disagree_with_the_pin(self):
+        destination, _ = FETCH['fetch']('suite', self.pin, self.cache, self.write_archive(self.data))
+        path = destination / 'tests/case.c'
+        path.write_bytes(b'changed test bytes\n')
+        manifest = destination / 'inventory.json'
+        altered = json.loads(manifest.read_text())
+        altered['files']['tests/case.c'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError, 'cached test files differ'):
+            FETCH['fetch']('suite', self.pin, self.cache, None)
+
+
+if __name__ == '__main__':
+    unittest.main()

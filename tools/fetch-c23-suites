@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Populate the external cache with pinned C test files and their digests."""
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path, PurePosixPath
+import subprocess
+import tarfile
+import tempfile
+
+
+PINS = Path(__file__).resolve().parent / 'c23-suites' / 'pins.json'
+CHUNK_SIZE = 1024 * 1024
+
+
+class ArchiveStream:
+    """Hash the exact compressed archive bytes as tar reads them."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        data = self.raw.read(size)
+        self.digest.update(data)
+        return data
+
+
+def digest_file(source):
+    digest = hashlib.sha256()
+    while data := source.read(CHUNK_SIZE):
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def inventory_digest(files):
+    digest = hashlib.sha256()
+    for path, checksum in sorted(files.items()):
+        digest.update(path.encode('utf-8') + b'\0' + bytes.fromhex(checksum))
+    return digest.hexdigest()
+
+
+def read_members(stream, pin, payload):
+    members = {}
+    with tarfile.open(fileobj=stream, mode='r|*') as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError(f'unsafe archive path {member.name!r}')
+            if not path.parts or path.parts[0] != pin['root']:
+                raise ValueError(f'unexpected archive root in {member.name!r}')
+            relative = PurePosixPath(*path.parts[1:]).as_posix()
+            if member.isdir() or not any(fnmatch.fnmatchcase(relative, pattern) for pattern in pin['files']):
+                continue
+            if not member.isfile() or relative in members:
+                raise ValueError(f'non-regular or duplicate test member {member.name!r}')
+            members[relative] = (payload.tell(), member.size)
+            with archive.extractfile(member) as source:
+                shutil.copyfileobj(source, payload, length=CHUNK_SIZE)
+    return members
+
+
+def checked_members(raw, pin, staging):
+    stream = ArchiveStream(raw)
+    # Keep selected bytes in an unnamed file until the complete archive is verified.
+    # Unselected members are never copied into the staging directory or payload.
+    with tempfile.TemporaryFile(dir=staging) as payload:
+        members = read_members(stream, pin, payload)
+        # Tar can stop at the end markers before consuming the compressed stream trailer.
+        while stream.read(CHUNK_SIZE):
+            pass
+        if stream.digest.hexdigest() != pin['sha256']:
+            raise ValueError('archive SHA-256 differs from the pin')
+        if not members:
+            raise ValueError('archive contains no selected test files')
+        files = {}
+        for relative, (offset, remaining) in members.items():
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload.seek(offset)
+            digest = hashlib.sha256()
+            with target.open('xb') as destination:
+                while remaining:
+                    data = payload.read(min(CHUNK_SIZE, remaining))
+                    if not data:
+                        raise ValueError(f'incomplete test payload for {relative}')
+                    digest.update(data)
+                    destination.write(data)
+                    remaining -= len(data)
+            files[relative] = digest.hexdigest()
+    if inventory_digest(files) != pin['inventory_sha256']:
+        raise ValueError('test inventory SHA-256 differs from the pin')
+    return files
+
+
+def read_cache(destination, pin):
+    manifest = destination / 'inventory.json'
+    if destination.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError(f'invalid cache inventory at {destination}')
+    inventory = json.loads(manifest.read_text(encoding='utf-8'))
+    if (not isinstance(inventory, dict) or
+            (inventory.get('revision'), inventory.get('sha256')) != (pin['revision'], pin['sha256'])):
+        raise ValueError(f'cache pin differs at {destination}')
+    files = inventory['files']
+    found = {}
+    for path in destination.rglob('*'):
+        if path.is_symlink():
+            raise ValueError(f'unexpected symlink in cache at {path}')
+        if path.is_dir() or path == manifest:
+            continue
+        if not path.is_file():
+            raise ValueError(f'non-regular file in cache at {path}')
+        with path.open('rb') as source:
+            found[path.relative_to(destination).as_posix()] = digest_file(source)
+    if not files or found != files or inventory_digest(found) != pin['inventory_sha256']:
+        raise ValueError(f'cached test files differ from their inventory at {destination}')
+    return files
+
+
+def fetch(name, pin, cache, local_archive):
+    destination = cache / f'{name}-{pin["revision"]}'
+    if local_archive is None and destination.exists():
+        return destination, read_cache(destination, pin)
+    with tempfile.TemporaryDirectory(prefix=f'.{name}-', dir=cache) as temporary:
+        staging = Path(temporary) / 'verified'
+        staging.mkdir()
+        if local_archive is None:
+            command = ['curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                       '--connect-timeout', '20', '--max-time', '300', pin['url']]
+            with subprocess.Popen(command, stdout=subprocess.PIPE) as download:
+                files = checked_members(download.stdout, pin, staging)
+                if download.wait() != 0:
+                    raise ValueError('archive download failed')
+        else:
+            with local_archive.open('rb') as source:
+                files = checked_members(source, pin, staging)
+        inventory = {'suite': name, 'revision': pin['revision'], 'sha256': pin['sha256'], 'files': files}
+        (staging / 'inventory.json').write_text(json.dumps(inventory, indent=2, sort_keys=True) + '\n',
+                                                encoding='utf-8')
+        try:
+            staging.rename(destination)
+        except OSError:
+            if not destination.is_dir() or read_cache(destination, pin) != files:
+                raise
+    return destination, files
+
+
+def main():
+    pins = json.loads(PINS.read_text(encoding='utf-8'))
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+    suites = Path(os.environ.get('YCXX_SUITES') or data / 'ycxx' / 'suites')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('suite', choices=pins, nargs='?')
+    parser.add_argument('--cache', type=Path, default=suites / 'c23', help='external cache directory')
+    parser.add_argument('--archive', type=Path, help='verify a local archive instead of downloading one suite')
+    args = parser.parse_args()
+    if args.archive and args.suite is None:
+        parser.error('--archive requires a suite name')
+    try:
+        if args.cache.resolve().is_relative_to(PINS.parents[2]):
+            raise ValueError('the external test cache must be outside the repository')
+        args.cache.mkdir(parents=True, exist_ok=True)
+        for name in [args.suite] if args.suite else pins:
+            destination, files = fetch(name, pins[name], args.cache, args.archive)
+            sources = sum(path.endswith('.c') for path in files)
+            print(f'{name}: {sources} C sources in {len(files)} verified files ({destination})')
+    except (OSError, ValueError, KeyError, EOFError, tarfile.TarError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
