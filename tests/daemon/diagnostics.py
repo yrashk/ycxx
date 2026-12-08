@@ -3811,6 +3811,22 @@ def immediate_runtime_call_diagnostics(env):
     finally:
         assert editor.finish() == 0
 
+    def check_variant_terminal(report, name, outer_call, line, written):
+        first = written.index(primary)
+        outer = written.index(outer_call)
+        outer_mark = '^' + '~' * (len(outer_call) - 1)
+        headline = f'{unit.name}:{line}:{first + 1}: error: {cause}\n'
+        note = (f"{unit.name}:{line}:{outer + 1}: note: this immediate call to '{name}' "
+                "must be evaluated at compile time\n")
+        help_line = f"help: pass a constant argument to '{name}', or use a function that can accept runtime input"
+        assert report.startswith(headline.encode()) and note.encode() in report and help_line.encode() in report, report
+        assert f'  {line} | {written}\n    | {" " * first}{primary_mark}\n'.encode() in report, report
+        assert f'  {line} | {written}\n    | {" " * outer}{outer_mark}\n'.encode() in report, report
+        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31m' + primary_mark.encode() in styled, styled
+        assert b'\x1b[1;36m' + outer_mark.encode() in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
     unit.write_text(source.replace(written, 'int read(int value) { return encode(value); }'))
     status, stdout, fallback = env.cxx(args, scope, env.cold)
     assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
@@ -3823,7 +3839,8 @@ def immediate_runtime_call_diagnostics(env):
     assert cause.encode() not in fallback, fallback
     unit.write_text(with_default)
     status, stdout, explicit = env.cxx(args, scope, env.cold)
-    assert status == 1 and not stdout and explicit.decode().startswith(f'{unit.name}:3:{first + 1}: error: {cause}\n'), explicit
+    assert status == 1 and not stdout, explicit
+    check_variant_terminal(explicit, 'encode', enclosing, 3, written)
 
     escalated = ('consteval int inner(int x) { return x; }\n'
                  'template<class T> constexpr int wrap(T x) { return inner(x); }\n'
@@ -3831,9 +3848,8 @@ def immediate_runtime_call_diagnostics(env):
                  'int read() { return wrap(read_sensor()); }\n')
     unit.write_text(escalated)
     status, stdout, report = env.cxx(args, scope, env.cold)
-    assert status == 1 and not stdout and cause.encode() in report, report
-    assert b"this immediate call to 'wrap' must be evaluated at compile time" in report, report
-    assert b"pass a constant argument to 'wrap', or use a function that can accept runtime input" in report, report
+    assert status == 1 and not stdout, report
+    check_variant_terminal(report, 'wrap', 'wrap(read_sensor())', 4, escalated.splitlines()[-1])
     unit.write_text(escalated.replace('wrap(read_sensor())', 'wrap(41)') + 'static_assert(wrap(41) == 41);\n')
     assert env.cxx(args, scope, env.cold) == (0, b'', b'')
 

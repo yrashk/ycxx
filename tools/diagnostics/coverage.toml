@@ -7428,38 +7428,6 @@ surfaces = ["terminal", "json", "interactive", "lsp"]
 name = "constant.immediate_runtime_call.explicit_argument_with_default"
 anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error"]
 
-[[route.verification]]
-commit = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
-regression = "tests/daemon/diagnostics.py"
-assertions = [
-    "    with_default = source.replace('encode(int value)', 'encode(int value = read_sensor())')\n    unit.write_text(with_default.replace(enclosing, 'encode()'))\n    status, stdout, fallback = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback\n    assert cause.encode() not in fallback, fallback\n    unit.write_text(with_default)\n    status, stdout, explicit = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and explicit.decode().startswith(f'{unit.name}:3:{first + 1}: error: {cause}\\n'), explicit",
-    "            portable_variant_transfer_reports(env)\n            immediate_runtime_call_diagnostics(env)\n            primary_once_warning(env)",
-    "if __name__ == '__main__':\n    main()",
-]
-surfaces = ["terminal"]
-
-[[route.verification]]
-commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
-regression = "tests/daemon/CMakeLists.txt"
-assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
-surfaces = ["terminal"]
-
 [[route]]
 name = "constant.immediate_runtime_call.escalated_specialization"
 anchors = ["c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:288:68 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:291:45 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/actions_calls.cpp:292:49 catalog-use", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:846:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:847:3 Diag-error", "c3028fef4def7b925089a134cc2ad56fbe29e5b7:src/sema/diag.cppm:848:3 Diag-error"]
-
-[[route.verification]]
-commit = "c3028fef4def7b925089a134cc2ad56fbe29e5b7"
-regression = "tests/daemon/diagnostics.py"
-assertions = [
-    "    escalated = ('consteval int inner(int x) { return x; }\\n'\n                 'template<class T> constexpr int wrap(T x) { return inner(x); }\\n'\n                 'int read_sensor() { return 41; }\\n'\n                 'int read() { return wrap(read_sensor()); }\\n')\n    unit.write_text(escalated)\n    status, stdout, report = env.cxx(args, scope, env.cold)\n    assert status == 1 and not stdout and cause.encode() in report, report\n    assert b\"this immediate call to 'wrap' must be evaluated at compile time\" in report, report\n    assert b\"pass a constant argument to 'wrap', or use a function that can accept runtime input\" in report, report\n    unit.write_text(escalated.replace('wrap(read_sensor())', 'wrap(41)') + 'static_assert(wrap(41) == 41);\\n')\n    assert env.cxx(args, scope, env.cold) == (0, b'', b'')",
-    "            portable_variant_transfer_reports(env)\n            immediate_runtime_call_diagnostics(env)\n            primary_once_warning(env)",
-    "if __name__ == '__main__':\n    main()",
-]
-surfaces = ["terminal"]
-
-[[route.verification]]
-commit = "ad395042d17eee722caad86b61ed448a718c6c4a"
-regression = "tests/daemon/CMakeLists.txt"
-assertion = "add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)"
-surfaces = ["terminal"]
