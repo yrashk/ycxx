@@ -5781,54 +5781,10 @@ private:
     return std::ranges::any_of(direct_base_records(cls), &sema::ClassRec::virtual_destructor);
   }
 
-  // [class.virtual]: neither name hiding nor access cuts off overriding. A base declaring a
-  // match hides the matches of its own bases, which it overrides; the first base in
-  // declaration order to declare or inherit one gives the member that is recorded.
-  const sema::MemberDeclRec* overridden_member(EntityId cls, const parse::Declarator& d) {
-    const auto& types = s_.types();
-    const bool conversion = s_.ins().names.spelling(d.name) == lex::conversion_function_name;
-    const auto search = [&](this auto&& self, const sema::ClassRec& base) -> const sema::MemberDeclRec* {
-      if (!base.polymorphic) return nullptr;
-      auto match = std::ranges::find_if(base.members, [&](const sema::MemberDeclRec& member) {
-        return member.is_virtual && !member.is_dtor && member.name == d.name &&
-               same_function_parameters(member.type, d.type) &&
-               (!conversion || types.canonical(types.rec(member.type).inner) == types.canonical(types.rec(d.type).inner));
-      });
-      if (match != base.members.end()) return &*match;
-      for (const sema::BaseRec& edge : base.bases)
-        if (const auto* next = p_->classes_.find(edge.cls))
-          if (const auto* found = self(*next)) return found;
-      return nullptr;
-    };
-    for (const sema::ClassRec* base : direct_base_records(cls))
-      if (const auto* found = search(*base)) return found;
-    return nullptr;
-  }
-
-  bool validate_override(const parse::Declarator& d, const sema::MemberDeclRec& overridden, bool immediate) {
-    if (overridden.is_final) {
-      s_.diag(d.name_at, Diag::virtual_override_final);
-      return false;
-    }
-    if (immediate != overridden.is_consteval) {  // [class.virtual]
-      s_.diag(d.name_at, Diag::virtual_override_consteval);
-      return false;
-    }
-    const auto& types = s_.types();
-    const auto derived = types.rec(d.type);
-    const auto base = types.rec(overridden.type);
-    // In a class template's definition, a dependent return type or condition is its specializations' to check.
-    if (types.is_dependent(derived.inner) || (!inst_ && !s_.template_scopes.empty() && d.has_noexcept)) return true;
-    if (types.canonical(derived.inner) != types.canonical(base.inner)) {
-      s_.diag(d.name_at, Diag::virtual_override_return);
-      return false;
-    }
-    if (!d.noexcept_tokens && base.fn_noexcept && !derived.fn_noexcept) {
-      s_.diag(d.name_at, Diag::virtual_override_noexcept);
-      return false;
-    }
-    return true;
-  }
+  std::vector<const sema::MemberDeclRec*> overridden_members(EntityId cls, const parse::Declarator& d);
+  bool validate_override(EntityId cls, const parse::Declarator& d,
+                         const sema::MemberDeclRec& overridden, bool immediate);
+  bool validate_covariant_override(EntityId cls, QualType derived, QualType base, u32 at);
 
   bool virtual_member_scope(EntityId cls, u32 at) {
     if (member_template_) {

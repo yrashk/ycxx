@@ -4074,6 +4074,120 @@ auto ItemAnalysis::member_declaration() -> void {
   commit_introduction();
 }
 
+// [class.virtual]/2: a declaration in a base that overrides a signature hides its
+// ancestors' matches along that path. Each other branch still supplies an override.
+auto ItemAnalysis::overridden_members(EntityId cls, const parse::Declarator& d)
+    -> std::vector<const sema::MemberDeclRec*> {
+  const auto& types = s_.types();
+  const bool conversion = s_.ins().names.spelling(d.name) == lex::conversion_function_name;
+  const auto result = types.canonical(types.rec(d.type).inner);
+  std::vector<const sema::MemberDeclRec*> members;
+  std::set<const sema::ClassRec*> visited;
+  const auto search = [&](this auto&& self, const sema::ClassRec& base) -> void {
+    if (!base.polymorphic || !visited.insert(&base).second) return;
+    const auto match = std::ranges::find_if(base.members, [&](const sema::MemberDeclRec& member) {
+      return member.is_virtual && !member.is_dtor && member.name == d.name &&
+             same_function_parameters(member.type, d.type) &&
+             (!conversion || types.canonical(types.rec(member.type).inner) == result);
+    });
+    if (match != base.members.end()) {
+      members.push_back(&*match);
+      return;
+    }
+    for (const sema::BaseRec& edge : base.bases)
+      if (const auto* next = p_->classes_.find(edge.cls)) self(*next);
+  };
+  for (const sema::ClassRec* base : direct_base_records(cls)) search(*base);
+  return members;
+}
+
+bool ItemAnalysis::validate_covariant_override(EntityId cls, QualType derived, QualType base, u32 at) {
+  const auto& types = s_.types();
+  const auto derived_type = types.rec(derived);
+  const auto base_type = types.rec(base);
+  const auto invalid = [&] {
+    s_.diag(at, Diag::virtual_override_return);
+    return false;
+  };
+  if (derived_type.kind != base_type.kind ||
+      (derived_type.kind != sema::TypeKind::pointer && derived_type.kind != sema::TypeKind::reference) ||
+      derived_type.rvalue_ref != base_type.rvalue_ref ||
+      sema::Types::cv(derived) != sema::Types::cv(base) ||
+      !types.is_class(derived_type.inner) || !types.is_class(base_type.inner) ||
+      !sema::Sema::cv_within(sema::Types::cv(types.canonical(derived_type.inner)),
+                            sema::Types::cv(types.canonical(base_type.inner))))
+    return invalid();
+
+  const EntityId derived_class = types.class_of(derived_type.inner);
+  const EntityId base_class = types.class_of(base_type.inner);
+  if (derived_class == base_class) return true;
+  if (derived_class != cls && !s_.require_complete(derived_type.inner, at)) return false;
+  int paths = 0;
+  const auto path = s_.base_path(derived_class, base_class, paths, cls);
+  if (!path) return invalid();
+  if (!s_.check_base_path(derived_type.inner, base_class, path, paths, at, false)) return false;
+  if (!s_.accessible_naming_base(derived_class, base_class, true)) {
+    s_.diag(at, Diag::inaccessible_base, types.class_type(base_class), types.class_type(derived_class));
+    return false;
+  }
+
+  // The existing slots can share an overrider whose result already names the base
+  // subobject. A different address requires a covariant thunk (Itanium ABI §2.5.2).
+  const auto needs_adjustment = [&] {
+    s_.diag(at, Diag::virtual_covariant_adjustment);
+    return false;
+  };
+  EntityId from = derived_class;
+  for (EntityId to : *path) {
+    if (from == cls) {
+      // This class is still incomplete. Its first dynamic nonvirtual base supplies
+      // its primary vptr and is placed at offset zero.
+      const auto direct = q_.defining_base_records(cls);
+      const auto primary = std::ranges::find_if(direct, [&](const sema::BaseRec& edge) {
+        if (edge.virtual_) return false;
+        const auto* record = p_->classes_.find(edge.cls);
+        return record && (record->polymorphic || record->vbase_layout);
+      });
+      if (primary == direct.end() || primary->cls != to) return needs_adjustment();
+    } else {
+      const auto& bases = p_->classes_.rec(from).bases;
+      const auto edge = std::ranges::find(bases, to, &sema::BaseRec::cls);
+      if (edge == bases.end() || edge->virtual_) return needs_adjustment();
+      const auto offsets = p_->base_offsets(from);
+      const auto index = std::size_t(edge - bases.begin());
+      if (!offsets || index >= offsets->size() || (*offsets)[index] != 0) return needs_adjustment();
+    }
+    from = to;
+  }
+  return true;
+}
+
+bool ItemAnalysis::validate_override(EntityId cls, const parse::Declarator& d,
+                                     const sema::MemberDeclRec& overridden, bool immediate) {
+  if (overridden.is_final) {
+    s_.diag(d.name_at, Diag::virtual_override_final);
+    return false;
+  }
+  if (immediate != overridden.is_consteval) {
+    s_.diag(d.name_at, Diag::virtual_override_consteval);
+    return false;
+  }
+  const auto& types = s_.types();
+  const auto derived = types.rec(d.type);
+  const auto base = types.rec(overridden.type);
+  // Dependent returns and exception specifications are checked at instantiation.
+  if (types.is_dependent(derived.inner) || (!inst_ && !s_.template_scopes.empty() && d.has_noexcept)) return true;
+  const QualType derived_return = types.canonical(derived.inner);
+  const QualType base_return = types.canonical(base.inner);
+  if (derived_return != base_return && !validate_covariant_override(cls, derived_return, base_return, d.name_at))
+    return false;
+  if (!d.noexcept_tokens && base.fn_noexcept && !derived.fn_noexcept) {
+    s_.diag(d.name_at, Diag::virtual_override_noexcept);
+    return false;
+  }
+  return true;
+}
+
 auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema& c, bool fields_only, const std::optional<Program::ClassAlignment>& alignment) -> void {
   sema::Types& types = s_.types();
   const std::span<const std::pair<u32, u32>> applied = alignment ? std::span(alignment->specifiers)
@@ -4211,7 +4325,9 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
       s_.diag(d.name_at, Diag::not_supported, Tk::kw_enum);
       return bad();
     }
-    const sema::MemberDeclRec* overridden = function && !member_template_ ? overridden_member(c.entity, d) : nullptr;
+    const auto overrides = function && !member_template_ ? overridden_members(c.entity, d)
+                                                         : std::vector<const sema::MemberDeclRec*>{};
+    const auto* overridden = overrides.empty() ? nullptr : overrides.front();
     const bool is_virtual = spec.virtual_at.has_value() || overridden;
     if (is_virtual) {
       const u32 at = spec.virtual_at.value_or(d.name_at);
@@ -4244,7 +4360,8 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
         if (!d.ok) return bad();
         d.type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, nonthrowing && !dependent);
       }
-      if (overridden && !validate_override(d, *overridden, spec.is_consteval)) return bad();
+      for (const auto* member : overrides)
+        if (!validate_override(c.entity, d, *member, spec.is_consteval)) return bad();
     }
     std::optional<u32> final_at;
     if (function) {
