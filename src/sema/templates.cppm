@@ -78,6 +78,14 @@ struct Allowance {
 
 enum class AliasSubstitution { ordinary, type_default, signature };
 
+// An argument that the receiving template parameter supplies to the supplied template.
+// A missing kind means the corresponding argument or parameter does not exist.
+struct TemplateHeadMismatch {
+  std::size_t position;
+  std::optional<TemplateArgKind> supplied;
+  std::optional<TemplateArgKind> required;
+};
+
 // The explicit binder can return evidence to a caller that will report a committed failure.
 // The indices refer to the original argument list and the template's parameter list.
 struct TemplateArgumentFailure {
@@ -86,6 +94,7 @@ struct TemplateArgumentFailure {
   std::size_t argument;
   std::size_t parameter;
   std::optional<QualType> target = std::nullopt;
+  std::optional<TemplateHeadMismatch> head = std::nullopt;
 };
 
 class Templates {
@@ -2420,8 +2429,12 @@ public:
         a = type_arg(a.type);
       if (a.kind != p.kind) return reject(Reason::kind, j, i);
       if (p.kind == TemplateArgKind::type) return a;
-      if (p.kind == TemplateArgKind::template_)
-        return template_matches(p, a) ? std::optional(a) : reject(Reason::template_head, j, i);
+      if (p.kind == TemplateArgKind::template_) {
+        std::optional<TemplateHeadMismatch> mismatch;
+        if (template_matches(p, a, failure ? &mismatch : nullptr)) return a;
+        if (failure) *failure = TemplateArgumentFailure{Reason::template_head, j, i, std::nullopt, mismatch};
+        return std::nullopt;
+      }
       if (p.placeholder != ast::Placeholder::none) {
         if (deferred(a))
           return types().is_integral(a.type) || types().is_dependent(a.type) ? std::optional(a) : reject(Reason::value, j, i);
@@ -2552,7 +2565,8 @@ public:
   // Whether template `a` is an argument template template parameter `p` takes ([temp.arg.template]/4,
   // P0522): p's own parameters, made unique, are arguments a's head takes, with a's defaults. A
   // template template parameter (dependent) is checked when it is bound.
-  bool template_matches(const ast::TemplateParamSema& p, const TemplateArg& a) {
+  bool template_matches(const ast::TemplateParamSema& p, const TemplateArg& a,
+                        std::optional<TemplateHeadMismatch>* mismatch) {
     if (p.concept_template != a.concept_template) return false;
     if (a.templ == EntityId::none) return true;
     if (!template_decl) return false;
@@ -2577,7 +2591,10 @@ public:
       TemplateArg pack = synth.back();
       synth.pop_back();
       for (std::size_t j = synth.size(); j < as.size(); ++j) {
-        if (as[j].kind != ps.back().kind) return false;
+        if (as[j].kind != ps.back().kind) {
+          if (mismatch) *mismatch = TemplateHeadMismatch{j, ps.back().kind, as[j].kind};
+          return false;
+        }
         if (as[j].pack) {
           synth.push_back(pack);
           break;
@@ -2592,8 +2609,22 @@ public:
     }
     std::vector<std::optional<TemplateArg>> out(as.size());
     std::set<u16> saved = std::exchange(explicit_packs_, {});
-    bool ok = explicit_into(as, synth, out) && complete(*decl, as, out).has_value();
+    std::optional<TemplateArgumentFailure> failure;
+    auto* evidence = mismatch ? &failure : nullptr;
+    const bool ok = explicit_into(as, synth, out, false, evidence) &&
+                    complete(*decl, as, std::move(out), evidence).has_value();
     explicit_packs_ = std::move(saved);
+    if (failure) {
+      const auto argument = failure->argument;
+      const auto parameter = failure->parameter;
+      using Reason = TemplateArgumentFailure::Reason;
+      switch (failure->reason) {
+        case Reason::extra: *mismatch = TemplateHeadMismatch{argument, synth[argument].kind, std::nullopt}; break;
+        case Reason::missing: *mismatch = TemplateHeadMismatch{parameter, std::nullopt, as[parameter].kind}; break;
+        case Reason::kind: *mismatch = TemplateHeadMismatch{parameter, synth[argument].kind, as[parameter].kind}; break;
+        default: break;
+      }
+    }
     return ok;
   }
 

@@ -1082,7 +1082,7 @@ GeneratorSources generator_sources(const fs::path& cwd, Fp128 stamp, std::string
     const auto entry = std::ranges::find(*outputs, output.name, &Record::value_type::first);
     if (entry == outputs->end()) return std::nullopt;
     const auto* filename = std::get_if<std::string>(&entry->second.data);
-    const auto& range = entry->second.written_string;
+    const auto range = entry->second.written_string();
     if (!filename || *filename != output.filename || !range) return std::nullopt;
     return place(range->first, range->end);
   };
@@ -2106,8 +2106,8 @@ std::optional<pipeline::Message> planning_message(std::optional<UnknownManifestF
   if (planning_error) return std::move(planning_error);
   if (!field) return std::nullopt;
 
-  pipeline::Message message{
-      .offset = std::nullopt, .text = std::move(field->message), .where = "ycxx", .code = "build.unknown_field"};
+  pipeline::Message message{.offset = std::nullopt, .text = diagnostics::display_diagnostic_text(field->message),
+                            .where = "ycxx", .code = "build.unknown_field"};
   if (field->snapshot) {
     const pipeline::LineTable lines(*field->snapshot);
     const auto offset = static_cast<std::uint32_t>(field->range ? field->range->first : field->location.offset);
@@ -2137,7 +2137,9 @@ std::expected<PlanInspection, std::string> inspect_built_project(
   RuleCompilerFingerprints fingerprints;
   const auto current = current_expansions(cwd, toolchain, snapshot, fingerprints, native_triple);
   ProjectPlan plan;
-  auto inspection = inspect_project(cwd, target, current, native_triple, plan, syntax, planning_error);
+  std::optional<UnknownManifestField> field;
+  auto inspection = inspect_project(cwd, target, current, native_triple, plan, field, syntax, planning_error);
+  if (field) planning_error = planning_message(field, syntax, planning_error);
   if (dependencies_only) return inspection;
   const auto* native_target = selected_target ? selected_target : pp::native_target;
   if (inspection && native_target) {

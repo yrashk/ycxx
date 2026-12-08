@@ -669,14 +669,73 @@ def check_manifest_field_diagnostic(ycxx):
             assert event['span'] == {'file': 'build.ycxx', 'line': 2, 'column': 5,
                                      'end_line': 2, 'end_column': 12}, event
 
+            for options in ((), ('--tree',), ('--format=html',)):
+                shown = run_client(ycxx, scope, env, 'show', 'app', *options)
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == expected, shown
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': expected}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, output, report = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output, (status, output, report)
+            assert b'\x1b[1;31m^~~~~~~\x1b[0m' in report and b'\x1b[1;32mhelp\x1b[0m' in report, report
+            status, output, report = terminal_command(ycxx, scope, colored, 'show', 'app')
+            assert status == 1 and not output, (status, output, report)
+            assert all(style in report for style in (b'\x1b[1;31merror\x1b[0m', b'\x1b[1;31m^~~~~~~\x1b[0m',
+                                                      b'\x1b[1;32mhelp\x1b[0m')), report
+            assert '\n'.join(plain_lines(report.decode().splitlines())) + '\n' == expected, report
+
+            trace = Tui(str(ycxx), scope, colored, size=(40, 270),
+                        command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected_manifest_field(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('ProjectPlan' in rows and ' '.join(expected.split()) in ' '.join(' '.join(rows).split())
+                        and any('\x1b[1;31m' in row and "unknown field 'soruces'" in row for row in pane)
+                        and any('\x1b[1;31m' in row and '^~~~~~~' in row for row in pane)
+                        and any('\x1b[1;32m' in row and "did you mean 'sources'?" in row for row in pane))
+
+            try:
+                assert trace.read_until(lambda out: any('ProjectPlan' in row and 'soruces' in row.partition('│')[0]
+                                                        for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                trace.send(b'x')
+                assert trace.read_until(selected_manifest_field, timeout=15), plain_lines(trace.last_frame())
+            finally:
+                trace.send(b'q')
+                status, cooked = trace.wait()
+                os.close(trace.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
             manifest.write_text(text.replace('}\n', '    sources = ["main.cpp"]\n}\n'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 1 and result.stderr.startswith(
                 expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('
             ), result.stderr
+            status, output, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not output and b'\x1b[1;31m^~~~~~~\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' not in styled, styled
+            assert '\n'.join(plain_lines(styled.decode().splitlines())).startswith(
+                expected.removesuffix("help: did you mean 'sources'?\n") + 'Build failed · app ('), styled
+            for spelling, printable in ((rb'bad\nkey', r'bad\u{a}key'), ('bad\u202ekey'.encode(), r'bad\u{202e}key')):
+                manifest.write_bytes(b'cpp.executable "app" {\n    "' + spelling + b'" = []\n}\n')
+                summary, events = traced_build(ycxx, scope, env, 'escaped unknown field in manifest', succeeds=False)
+                [field] = [item for item in events if item.get('kind') == 'ProjectPlan']
+                [report] = summary['diagnostics']
+                assert field['errors'] == report and report.startswith(
+                    f"build.ycxx:2:5: error: unknown field '{printable}' for cpp.executable\n"), report
+                shown = run_client(ycxx, scope, env, 'show', 'app')
+                assert shown.returncode == 1 and not shown.stdout and shown.stderr == report, shown
+                shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+                assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+                status, output, styled = terminal_command(ycxx, scope, colored, 'show', 'app')
+                assert status == 1 and not output and b'\x1b[1;31merror\x1b[0m' in styled, styled
+                assert '\n'.join(plain_lines(styled.decode().splitlines())) + '\n' == report, styled
             manifest.write_text(text.replace('soruces', 'sources'))
             result = run_client(ycxx, scope, env, 'build', 'app')
             assert result.returncode == 0 and result.stderr.startswith('Built app ('), result.stderr
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--tree')
+            assert shown.returncode == 0 and shown.stdout and not shown.stderr, shown
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
@@ -1134,6 +1193,12 @@ int main() { return device::poll() + use_permit(false); }
                     'coverageNote': 'Requires a source review.',
                     'check': {'kind': 'unavailable', 'reason': 'manual-review'},
                 },
+                {
+                    'id': 'unsupported-rule',
+                    'title': 'Check remote calls',
+                    'coverageNote': 'Requires interprocedural analysis.',
+                    'check': {'kind': 'unavailable', 'reason': 'unsupported'},
+                },
             ],
         }
 
@@ -1156,6 +1221,67 @@ cpp.executable "app" {{
         def build(label, succeeds=True):
             report, _ = traced_build(ycxx, scope, env, label, succeeds=succeeds)
             return '\n'.join(report['diagnostics'])
+
+        def check_configuration(label, written, cause, help_text, catalog_reason=None):
+            line, source = next((line, source) for line, source in enumerate(manifest.read_text().splitlines(), 1)
+                                if written in source)
+            column = source.index(written) + 1
+            summary, events = traced_build(ycxx, scope, env, label, succeeds=False)
+            [report] = summary['diagnostics']
+            [plan] = [event for event in events if event.get('kind') == 'ProjectPlan' and event.get('error_here')]
+            assert plan['outcome'] == 'failed' and plan['errors'] == report, plan
+            assert plan['span'] == {'file': 'build.ycxx', 'line': line, 'column': column,
+                                    'end_line': line, 'end_column': column + len(written)}, plan
+            assert report.startswith(f'build.ycxx:{line}:{column}: error: {cause}\n'), report
+            assert f'help: {help_text}\n' in report and '#run-source-checks-and-policies' in report, report
+            if catalog_reason:
+                token = f'"{catalog_reason}"'
+                row, excerpt = next((row, text) for row, text in enumerate(catalog.read_text().splitlines(), 1)
+                                    if f'"reason": {token}' in text)
+                start = excerpt.index(token)
+                note_caret = '^' + '~' * (len(token) - 1)
+                note = (f"checks.json:{row}:{start + 1}: note: the catalog marks this rule '{catalog_reason}'\n"
+                        f'  {row} | {excerpt}\n'
+                        f'  {" " * len(str(row))} | {" " * start}{note_caret}\n')
+                assert note in report, report
+            shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+            assert shown.returncode == 1 and not shown.stdout and json.loads(shown.stderr) == {'error': report}, shown
+
+            colored = dict(env, TERM='xterm-256color', NO_COLOR='')
+            status, stdout, styled = terminal_build(ycxx, scope, colored)
+            assert status == 1 and not stdout, (status, stdout, styled)
+            caret = b'^' + b'~' * (len(written) - 1)
+            assert b'\x1b[1;31merror\x1b[0m' in styled and b'\x1b[1;31m' + caret + b'\x1b[0m' in styled, styled
+            assert b'\x1b[1;32mhelp\x1b[0m' in styled, styled
+            assert ('\n'.join(plain_lines(styled.decode().splitlines())) + '\n').startswith(report), styled
+            if catalog_reason:
+                assert b'\x1b[1;36mnote\x1b[0m' in styled, styled
+                assert b'\x1b[1;36m' + note_caret.encode() + b'\x1b[0m' in styled, styled
+
+            return report
+
+        def check_selected_configuration(cause, help_text, report):
+            view = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''), size=(39, 325),
+                       command=['build', 'app', '--trace-engine=interactive'])
+
+            def selected(out):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+                text = ' '.join(' '.join(plain_lines(pane)).split())
+                return (' '.join(report.split()) in text
+                        and any('\x1b[1;31m' in row and cause in row for row in pane)
+                        and any('\x1b[1;36m' in row and 'manual-review' in row for row in pane)
+                        and any('\x1b[1;32m' in row and help_text in row for row in pane))
+
+            try:
+                assert view.read_until(lambda out: any('ProjectPlan(app)' in row and cause in row
+                                                       for row in plain_lines(Tui.frame_of(out))), timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                status, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
 
         executable = scope / '.ycxx/out/app'
         spent = "affine resource 'p' may already have been consumed"
@@ -1201,11 +1327,41 @@ cpp.executable "app" {{
             callee['callee'] = 'device::poll'
             catalog.write_text(json.dumps(catalog_data))
             assert poll in build('resident build rereads changed catalog', succeeds=False)
+            before_configuration_errors = executable.read_bytes()
 
-            configure('warning', 'off', rule='missing')
-            assert "unknown check rule 'project/missing'" in build('unknown rule', succeeds=False)
+            configure('warning', 'off', rule='pol-in-loop')
+            check_configuration('misspelled check rule', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'", "did you mean 'project/poll-in-loop'?")
+            manifest.write_text(manifest.read_text().replace('    check_catalogs = ["checks.json"]\n', ''))
+            check_configuration('unloaded check catalog', '"project/pol-in-loop"',
+                                "unknown check rule 'project/pol-in-loop'",
+                                "load a catalog that declares this rule through 'check_catalogs'")
+
+            configure('warnng', 'off')
+            level_help = "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication"
+            check_configuration('invalid source check level', '"warnng"', "unknown check level 'warnng'", level_help)
+            manifest.write_text(manifest.read_text().replace('"warnng"', '[]'))
+            check_configuration('non-string source check level', '[]', 'the check level must be a string', level_help)
+            configure('off', 'errror')
+            check_configuration('invalid policy level', '"errror"', "unknown policy level 'errror'", level_help)
+            manifest.write_text(manifest.read_text().replace('"errror"', '[]'))
+            check_configuration('non-string policy level', '[]', 'the policy level must be a string', level_help)
+
+            catalog.write_text(json.dumps(catalog_data, indent=2) + '\n')
             configure('error', 'off', rule='manual-rule')
-            assert "check rule 'project/manual-rule' is unavailable" in build('manual rule', succeeds=False)
+            manual_cause = "check rule 'project/manual-rule' requires manual review"
+            manual_help = "review this rule manually and set its level to 'off'"
+            manual = check_configuration('manual rule', '"project/manual-rule"', manual_cause, manual_help,
+                                         catalog_reason='manual-review')
+            check_selected_configuration(manual_cause, manual_help, manual)
+            configure('error', 'off', rule='unsupported-rule')
+            check_configuration('unsupported rule', '"project/unsupported-rule"',
+                                "check rule 'project/unsupported-rule' has no supported query",
+                                "set this rule to 'off' or choose a supported check", catalog_reason='unsupported')
+            assert executable.read_bytes() == before_configuration_errors
+            configure('off', 'off', rule='manual-rule')
+            assert not build('leave the manual rule disabled')
+            check_program(executable, 0)
             configure('error', 'off')
             callee['callee'] = 42
             malformed = json.dumps(catalog_data, indent=2) + '\n'
