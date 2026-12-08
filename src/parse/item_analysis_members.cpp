@@ -3860,7 +3860,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
   return std::move(out_);
 }
 
-auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, EntityId inherited_from) -> Result<ast::BodySema> {
+auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Result<ast::BodySema> {
   at_->own_class_complete = true;
   if (inst_) {
     for (auto& head : p_->enclosing_heads(k_)) s_.template_scopes.push_back(std::move(head));
@@ -3875,7 +3875,8 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, Entit
   s_.this_type = p_->this_type(ctor);
   s_.push_scope();
   ConstructorInitializers inits;
-  if (inherited_from != EntityId::none) {
+  if (const auto inherited = p_->inherited_ctor_targets_.find(ctor.entity);
+      inherited != p_->inherited_ctor_targets_.end()) {
     // [class.inhctor.init]/1: the base is initialized from the parameters, each forwarded as the
     // inherited constructor's own parameter would be.
     sema::Types& types = s_.types();
@@ -3885,19 +3886,33 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, Entit
       const Ex name = s_.name_expr(param.name, 0, 0);
       args.push_back(s_.static_cast_to(name, types.is_reference(param.type) ? param.type : types.rvalue_ref(param.type), 0));
     }
+    const auto& target = inherited->second;
+    const auto init_base = [&](EntityId base, EntityId callee) -> Ex {
+      const QualType bt = types.class_type(base);
+      if (p_->inheriting_constructor_omits_parameters(callee)) {
+        // The complete object initializes the inherited virtual subobject. This base-object
+        // entry initializes its remaining subobjects without forwarding those arguments.
+        if (p_->inheriting_constructor_deleted(callee)) {
+          s_.diag(0, Diag::deleted_constructor, bt);
+          return {};
+        }
+        const sema::ExprInfo info{bt, ast::ValueCategory::prvalue, 0};
+        return s_.node(ast::CtorCall{info, callee, 0, b_.list({})}, 0, 0, info);
+      }
+      const auto* record = p_->classes_.find(base);
+      s_.inherited_target_ = {callee, target.origin};
+      return s_.construct(bt, args, 0, 0, sema::Construction::direct,
+                          record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
+                                                    : sema::ConstructorDestination::object);
+    };
     const sema::ClassRec& rec = p_->classes_.rec(s_.current_class);
-    const auto direct = std::ranges::find(rec.bases, inherited_from, &sema::BaseRec::cls);
-    if (direct == rec.bases.end() || (direct->virtual_ && rec.vbase_layout)) {
-      s_.diag(0, Diag::not_supported, Tk::kw_using);
-    } else {
-      const QualType bt = types.class_type(inherited_from);
-      const auto* record = p_->classes_.find(inherited_from);
-      s_.inherited_target_ = {p_->inherited_ctor_targets_.at(ctor.entity).base_ctor, p_->inherited_constructor_origin(ctor.entity)};
-      const Ex init = s_.construct(bt, std::move(args), 0, 0, sema::Construction::direct,
-                                   record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
-                                                             : sema::ConstructorDestination::object);
-      inits.subobjects.emplace(u32(rec.fields.size() + (direct - rec.bases.begin())), init);
+    for (const auto& [base, callee] : target.direct_bases) {
+      const auto direct = std::ranges::find(rec.bases, base, &sema::BaseRec::cls);
+      inits.subobjects.emplace(u32(rec.fields.size() + (direct - rec.bases.begin())), init_base(base, callee));
     }
+    if (!target.virtual_bases.empty() && !rec.vbase_layout) s_.diag(0, Diag::not_supported, Tk::kw_using);
+    else for (const auto& [base, callee] : target.virtual_bases)
+      inits.subobjects.emplace(virtual_base_initializer_key(rec, base), init_base(base, callee));
   }
   Ex body = s_.node(ast::Compound{b_.list({})}, 0, 0);
   Ex root = constructor_body(std::move(inits), body, s_.types().rec(ctor.type).fn_noexcept);
@@ -4359,13 +4374,8 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
-    for (const EntityId base : rec.vbase_layout->construction_order) {
-      const auto& order = rec.vbase_layout->virtual_bases;
-      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
-      const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
-      base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
-                                                : u32(rec.fields.size() + rec.bases.size() + k), true);
-    }
+    for (const EntityId base : rec.vbase_layout->construction_order)
+      base_init(base, virtual_base_initializer_key(rec, base), true);
   for (std::size_t i = 0; i < rec.bases.size(); ++i)
     if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i), false);
   for (u32 i = 0; i < rec.fields.size(); ++i) {

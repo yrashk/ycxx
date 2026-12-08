@@ -248,7 +248,7 @@ public:
   // The constructor of class `cls` that inherits base constructor `base_ctor` (a specialization's
   // for a template), of function type `type` ([class.inhctor.init]): declared on first use, its
   // definition initializing the base from the parameters. None when it cannot be declared.
-  virtual EntityId inheriting_constructor(EntityId /*cls*/, EntityId /*base*/, EntityId /*base_ctor*/, QualType /*type*/) {
+  virtual EntityId inheriting_constructor(EntityId, EntityId, std::span<const std::vector<EntityId>>, QualType) {
     return EntityId::none;
   }
   // Whether that constructor's definition is ill-formed, so that using it is an error.

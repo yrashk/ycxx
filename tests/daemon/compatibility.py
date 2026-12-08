@@ -2794,7 +2794,7 @@ INHERITING_CONSTRUCTOR_SYMBOLS = {
 }
 
 
-def inheriting_constructor_symbols(world, _gxx):
+def inheriting_constructors(world, _gxx):
     scope = world.scope
     (scope / 'inheriting-constructors.cpp').write_text(INHERITING_CONSTRUCTOR_NAMES)
     for mode in MODES:
@@ -2808,6 +2808,18 @@ def inheriting_constructor_symbols(world, _gxx):
                 for symbol in INHERITING_CONSTRUCTOR_SYMBOLS[mode]:
                     expected = (prefix + symbol).encode()
                     assert expected in symbols, (mode, target, expected, [s for s in symbols if b'CI' in s])
+
+    source = (Path(__file__).resolve().parents[1] / 'own' / 'inherited-constructors' /
+              'virtual-base-skipped-arguments.run.cpp')
+    executable = scope / 'virtual-base-skipped-arguments'
+    for mode in (*MODES, 'spec'):
+        arguments = [f'-fcompat={mode}', f'-DEXPECT_ARGUMENT_EVALUATION={int(mode == "clang")}',
+                     str(source), '-o', str(executable)]
+        for env in (world.cold, world.daemon):
+            result = world.cxx(arguments, scope, env, timeout=40)
+            assert result == (0, b'', b''), (mode, result)
+            run = subprocess.run([executable], cwd=scope, capture_output=True, timeout=20)
+            assert run.returncode == 0, (mode, run.returncode, run.stderr)
 
 
 # #209: a dependent conditional template argument whose true alternative names a variable and whose
@@ -6024,7 +6036,7 @@ def general_template_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
-    inheriting_constructor_symbols(world, gxx)
+    inheriting_constructors(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)
@@ -6079,7 +6091,7 @@ def general_mode_tests(world, gxx):
     pack_index_symbols(world, gxx)
     bound_pack_index_symbols(world, gxx)
     dependent_operator_symbols(world, gxx)
-    inheriting_constructor_symbols(world, gxx)
+    inheriting_constructors(world, gxx)
     conditional_argument_symbols(world, gxx)
     null_argument_symbols(world, gxx)
     trailing_decltype_symbols(world, gxx)

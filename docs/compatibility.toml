@@ -3623,9 +3623,22 @@ spec = "Name the inheriting constructor `CI1 <base class type>`, for the class t
 gcc = "Same as spec."
 gcc_observed = "GCC 16.2 emits CI1 and CI2 and makes the base type and the template prefix candidates: `_ZN1DCI11BEPS0_i`, `_ZN1DCI11BIiEEPT_S2_PS0_`. It refuses to pass arguments to an inherited constructor's ellipsis ('sorry, unimplemented')."
 clang = "Make neither the base type nor the constructor template's prefix a candidate, but keep the candidates within the base type, such as its template-name and namespace: `_ZN1DCI11BEP1Bi`, `_ZN1DCI11BIiEEPT_S0_P1B`, `_ZN1XCI11WIiEIlEET_PS0_IiE`, `_ZN1MIiECI1N2ns1NIiEEEiPNS2_IiEES4_`."
-clang_observed = "Clang 23 emits only CI2, which complete-object calls use, with the same encoding after the entry. It passes arguments to an inherited constructor's ellipsis."
-limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors, virtual bases and by-value class parameters (moved once more than GCC and Clang do) are #2690."
+clang_observed = "Clang 23 uses CI2 for complete-object calls in the nonvirtual probes, with the same encoding after the entry. The virtual-base probe emits CI1 and CI2. Clang passes arguments to an inherited constructor's ellipsis."
+limits = "ycxx emits CI1, and CI2 for a base subobject, in every mode. C-variadic base constructors and by-value class parameters (moved once more than GCC and Clang do) are #2690."
 evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/through-bases.run.cpp", "tests/own/inherited-constructors/template-constructor.run.cpp"]
+
+[[divergence]]
+id = "inherited-virtual-constructor-arguments"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[class.inhctor.init]/1, Itanium C++ ABI §3.3.2, #2690"
+prior = "The inherited constructor of a virtual base could not be called."
+spec = "The most derived entry initializes the virtual base. Base-object entries that leave this initialization to the most derived entry omit evaluation of the inherited arguments and have no user parameters."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux skips the argument expression in a written base initializer when the virtual base has already been initialized."
+clang = "Evaluate the written inherited arguments for their effects when calling a base-object entry that leaves the virtual base to the most derived entry. The base-object entry takes no user parameters."
+clang_observed = "Clang 23 on x86-64 Linux evaluates the argument expression between construction of the virtual base and the other base subobjects, even though it omits the inherited constructor call."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherited-constructors/virtual-base-initialization.run.cpp", "tests/own/inherited-constructors/virtual-base-skipped-arguments.run.cpp", "tests/own/inherited-constructors/virtual-base-distinct-subobjects.reject.cpp"]
 
 [[divergence]]
 id = "qualified-friend-template-adl"

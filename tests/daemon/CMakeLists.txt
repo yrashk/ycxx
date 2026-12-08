@@ -109,6 +109,8 @@ add_test(NAME daemon.policy_link_diagnostics
 
 add_test(NAME daemon.policy_registry_diagnostics
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_registry_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.policy_default_effect_arguments
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_default_effect_arguments.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.engine_snapshot
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py
