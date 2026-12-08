@@ -998,6 +998,15 @@ pipeline::Message link_input_problem(std::string text) {
           .code = "driver.link_input"};
 }
 
+constexpr std::string_view elf_magic = "\x7f" "ELF";
+
+pipeline::Message malformed_elf_input(std::string reason, bool configured = false) {
+  auto problem = link_input_problem(std::move(reason));
+  problem.help = configured ? "check the toolchain installation and the selected sysroot for an intact file"
+                            : "rebuild this link input for the selected target, or replace it with an intact file";
+  return problem;
+}
+
 pipeline::Message unreadable_link_input(std::string_view kind, std::string_view path,
                                         std::error_code error, std::string help = {}) {
   const bool directory = error == std::errc::is_a_directory;
@@ -1843,6 +1852,14 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           hosted->files.push_back({*input_kind, std::move(*file), as_needed});
           return true;
         }
+        if (const auto contents = file->bytes(); contents.starts_with(elf_magic)) {
+          const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(contents.data()), contents.size());
+          auto object = obj::elf::read_object(bytes, path);
+          auto reason = object ? std::format("{}: expected an ELF relocatable object or shared object", path)
+                               : std::move(object.error());
+          bad_input = malformed_elf_input(std::move(reason), configured);
+          return false;
+        }
         auto listed = hl::read_script(file->bytes());
         if (!listed || depth > 4) {
           bad_input = link_input_problem(
@@ -2106,7 +2123,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
                          ? obj::wasm::read_object(bytes, path)
                          : obj::macho::read_object(bytes, path);
       if (!o) {
-        bad_input = link_input_problem(std::move(o.error()));
+        bad_input = config.target->object_format == ast::ObjectFormat::elf && text->starts_with(elf_magic)
+            ? malformed_elf_input(std::move(o.error())) : link_input_problem(std::move(o.error()));
         break;
       }
       if (config.target->is_wasm() && o->arch != pipeline::object_target(*config.target)) {
