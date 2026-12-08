@@ -104,6 +104,27 @@ class C23Fixtures(unittest.TestCase):
             self.assertEqual(code, 'UNSUPPORTED')
             self.assertIn('c23-syntax', output)
 
+    def test_c23_cross_target_runtime_requirements(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
+            repo = Path(tmp)
+            (repo / 'features').write_text('c23-syntax\nc23-run wasm64-wasip1 wasm64-unknown\n')
+            emulator = toolchain.normalize_emulator(('wasmtime',), 'wasm64-wasip1')
+            with (mock.patch.object(toolchain, 'load_toolchains_env'),
+                  mock.patch.object(toolchain, '_find', side_effect=lambda var, names: (var, '')),
+                  mock.patch.object(toolchain, '_version', return_value='version')):
+                hosted = toolchain.discover(repo, 'wasm64-wasi', '/wasi', emulator, standard='c23')
+                bare = toolchain.discover(repo, 'wasm64-unknown-unknown', None, emulator, standard='c23')
+                no_emulator = toolchain.discover(repo, 'wasm64-wasi', '/wasi', standard='c23')
+            self.assertEqual(emulator, ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+            self.assertEqual(hosted['clang'].syntax('case.c')[:4],
+                             ['YCXX_CLANG', '-std=c23', '--target=wasm64-wasi', '--sysroot=/wasi'])
+            self.assertFalse(hosted['gcc'].available)
+            self.assertFalse(hosted['ycxx'].lacks('c23-run'))
+            self.assertFalse(bare['ycxx'].lacks('c23-syntax'))
+            self.assertIn('freestanding', bare['ycxx'].lacks('c23-run'))
+            self.assertIn('freestanding', bare['clang'].lacks('c23-run'))
+            self.assertIn('without an emulator', no_emulator['ycxx'].lacks('c23-run'))
+
 
 class OpenMpExternalOracles(unittest.TestCase):
     def test_rejections_and_observations_are_distinct_from_passes(self):
