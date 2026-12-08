@@ -1085,6 +1085,180 @@ def check_cached_link_diagnostic(ycxx):
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 
 
+def check_source_checks_and_policies(ycxx):
+    with tempfile.TemporaryDirectory(prefix='ycxx-project-checks-') as workspace, \
+         tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        scope = Path(workspace).resolve()
+        env = env_for(runtime)
+        root = Path(__file__).resolve().parents[2]
+        headers = scope / 'include' / 'ycxx'
+        headers.mkdir(parents=True)
+        shutil.copyfile(root / 'packages/ycxx-policies/include/ycxx/ownership.hpp', headers / 'ownership.hpp')
+        shutil.copyfile(root / 'examples/affine/permit.hpp', scope / 'permit.hpp')
+        body = '''\
+#include "permit.hpp"
+namespace device { int poll() { return 0; } }
+int use_permit(bool early) {
+    using namespace ycxx_affine;
+    while (early) { device::poll(); break; }
+    auto p = issue();
+    if (early) redeem(static_cast<Permit&&>(p));
+    redeem(static_cast<Permit&&>(p));
+    return 0;
+}
+'''
+        (scope / 'core.cc').write_text(body)
+        (scope / 'idle.cc').write_text('int unused() { return 0; }\n')
+        (scope / 'main.cc').write_text('''\
+namespace device { int poll(); }
+int use_permit(bool);
+int main() { return device::poll() + use_permit(false); }
+''')
+        manifest = scope / 'build.ycxx'
+        catalog = scope / 'checks.json'
+        catalog_data = {
+            'schemaVersion': 1,
+            'catalog': 'project',
+            'rules': [
+                {
+                    'id': 'poll-in-loop',
+                    'title': 'Keep poll outside loops',
+                    'message': 'Move poll outside the loop.',
+                    'check': {'kind': 'match', 'query': {'all': [
+                        {'callee': 'device::poll'}, {'ancestor': {'kind': 'while'}},
+                    ]}},
+                },
+                {
+                    'id': 'manual-rule',
+                    'title': 'Review devices',
+                    'coverageNote': 'Requires a source review.',
+                    'check': {'kind': 'unavailable', 'reason': 'manual-review'},
+                },
+            ],
+        }
+
+        def configure(level, policies, rule='poll-in-loop'):
+            manifest.write_text(f'''\
+cpp.library "core" {{
+    sources = ["core.cc", "idle.cc"]
+    public_include_dirs = ["include"]
+    check_catalogs = ["checks.json"]
+    checks = {{ "project/{rule}" = "{level}" }}
+    policies = "{policies}"
+}}
+cpp.executable "app" {{
+    sources = ["main.cc"]
+    deps = ["core"]
+    policies = "off"
+}}
+''')
+
+        def build(label, succeeds=True):
+            report, _ = traced_build(ycxx, scope, env, label, succeeds=succeeds)
+            return '\n'.join(report['diagnostics'])
+
+        executable = scope / '.ycxx/out/app'
+        spent = "affine resource 'p' may already have been consumed"
+        poll = 'Move poll outside the loop. [project/poll-in-loop]'
+        catalog.write_text(json.dumps(catalog_data))
+        try:
+            configure('off', 'off')
+            assert not build('checks disabled')
+            original = executable.read_bytes()
+
+            configure('warning', 'warning')
+            warnings = build('advisory catalog and policies')
+            assert f'core.cc:5:21: warning: {poll}' in warnings, warnings
+            assert f'warning: {spent}' in warnings, warnings
+            assert warnings.count(poll) == 1 and 'main.cc:' not in warnings, warnings
+            assert build('cached advisory diagnostics') == warnings
+            check_program(executable, 0)
+            (scope / 'core.cc').write_text('\n' + body)
+            moved, events = traced_build(ycxx, scope, env, 'moving a checked source range')
+            assert any(f'core.cc:6:21: warning: {poll}' in entry for entry in moved['diagnostics']), moved
+            rerun = {Path(event['span']['file']).name for event in events if event.get('kind') == 'CheckSourceUnit'
+                     and event.get('outcome') in ('executed', 'recomputed')}
+            assert rerun == {'core.cc'}, rerun
+            (scope / 'core.cc').write_text(body)
+
+            configure('error', 'warning')
+            failure = build('catalog blocks publication', succeeds=False)
+            assert f'error: {poll}' in failure and f'warning: {spent}' in failure, failure
+            assert executable.read_bytes() == original
+
+            configure('off', 'error')
+            failure = build('library requires checked policies', succeeds=False)
+            assert f'error: {spent}' in failure and poll not in failure, failure
+            assert executable.read_bytes() == original
+            (scope / 'core.cc').write_text(body.replace('    if (early) redeem(static_cast<Permit&&>(p));\n', ''))
+            assert not build('checked build after fixing policy violation')
+
+            configure('error', 'off')
+            callee = catalog_data['rules'][0]['check']['query']['all'][0]
+            callee['callee'] = 'device::other'
+            catalog.write_text(json.dumps(catalog_data))
+            assert not build('updated catalog allows build')
+            callee['callee'] = 'device::poll'
+            catalog.write_text(json.dumps(catalog_data))
+            assert poll in build('resident build rereads changed catalog', succeeds=False)
+
+            configure('warning', 'off', rule='missing')
+            assert "unknown check rule 'project/missing'" in build('unknown rule', succeeds=False)
+            configure('error', 'off', rule='manual-rule')
+            assert "check rule 'project/manual-rule' is unavailable" in build('manual rule', succeeds=False)
+            configure('error', 'off')
+            callee['callee'] = 42
+            malformed = json.dumps(catalog_data, indent=2) + '\n'
+            catalog.write_text(malformed)
+            line, text = next((i, line) for i, line in enumerate(malformed.splitlines(), 1) if '"callee": 42' in line)
+            column = text.index('42') + 1
+            schema_error, events = traced_build(ycxx, scope, env, 'schema validation of a nested query', succeeds=False)
+            diagnostic = '\n'.join(schema_error['diagnostics'])
+            assert f'checks.json:{line}:{column}: error:' in diagnostic, diagnostic
+            assert '/rules/0/check/query/all/0/callee' in diagnostic and '^~' in diagnostic, diagnostic
+            [rejected] = [event for event in events if event.get('kind') == 'ProjectPlan'
+                          and event.get('outcome') == 'failed']
+            assert rejected['span'] == {'file': 'checks.json', 'line': line, 'column': column,
+                                        'end_line': line, 'end_column': column + 2}, rejected
+
+            callee['callee'] = 'device::poll'
+            catalog.write_text(json.dumps(catalog_data))
+            (scope / 'scanner.cc').write_text('''\
+namespace device { int poll() { return 0; } }
+int main() { while (true) { device::poll(); break; } return 0; }
+''')
+            (scope / 'main.cc').write_text('#include "config.h"\nint main() { return READY - 1; }\n')
+            script = 'set -e\n"$1"\nprintf "%s\\n" "#define READY 1" > "$2"\n'
+            host_project = f'''\
+cpp.host_executable "scanner" {{
+    sources = ["scanner.cc"]
+    check_catalogs = ["checks.json"]
+    checks = {{ "project/poll-in-loop" = "warning" }}
+}}
+generate "config" {{
+    tool = "/bin/sh"
+    args = ["-c", {json.dumps(script)}, "generator", input("scanner"), output("header")]
+    inputs = {{ scanner = artifact("scanner", "executable") }}
+    outputs = {{ header = "config.h" }}
+}}
+cpp.executable "app" {{
+    sources = ["main.cc"]
+    generated_headers = [artifact("config", "header")]
+}}
+'''
+            manifest.write_text(host_project)
+            host_warning = build('host tool check in warning mode')
+            assert 'scanner.cc:' in host_warning and f'warning: {poll}' in host_warning, host_warning
+            check_program(executable, 0)
+            host_output = executable.read_bytes()
+            manifest.write_text(host_project.replace('= "warning"', '= "error"'))
+            host_error = build('host tool check blocks its consumer', succeeds=False)
+            assert 'scanner.cc:' in host_error and f'error: {poll}' in host_error, host_error
+            assert executable.read_bytes() == host_output
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-project-') as workspace:
@@ -1117,6 +1291,7 @@ def main():
     check_manifest_syntax_diagnostic(ycxx)
     check_missing_project_targets(ycxx)
     check_cached_link_diagnostic(ycxx)
+    check_source_checks_and_policies(ycxx)
 
 
 if __name__ == '__main__':

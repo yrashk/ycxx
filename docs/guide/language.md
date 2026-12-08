@@ -316,6 +316,9 @@ placement argument and a visible written reserved allocation function.
 
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
+- On targets with landing pads, a throwing initializer's cleanup reuses the evaluated by-value
+  class placement arguments. Nontrivial argument objects stay alive through the cleanup call
+  and are destroyed afterward during unwinding ([#2558](https://github.com/yrashk/ycxx/issues/2558)).
 - A new-placement can pass several arguments to a user-declared global placement allocation
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments

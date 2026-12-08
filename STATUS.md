@@ -1281,6 +1281,13 @@ one import `ycxx.ast`; unit tests in `tests/unit/ast` (run by ctest, see docs/TE
   (§9.3). Lists of records that hold nodes are drafts; other lists are interned eagerly.
 - **Red view** (`red.cppm`): a stack cursor with item-relative offsets and the parent chain, and
   `find(offset)` for descent.
+- **Semantic node queries** (`ycxx.sema.query`): JSON predicates for node kinds,
+  resolved callees, boolean composition, and tree relations over an analyzed root.
+  The SDK validates predicates with Draft 2020-12 JSON Schema and reports
+  each matching occurrence at its item-relative token range.
+  [Project builds](docs/guide/projects.md#run-source-checks-and-policies) can
+  load catalogs, select rules by ID, and enforce ownership and effect policies
+  at warning or error level.
 - **Compaction** (`compact.cppm`): holders mark live values, the survivors are renumbered with
   their fingerprints kept, and holders rewrite their values with the returned `Remap`. Covers
   `ast` and `seqs`.
@@ -1737,8 +1744,12 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   last call. The frame gets an FDE with the `zPLR` CIE and a cleanup-only LSDA with one
   call-site row per call; this includes weak (inline) definitions. Noexcept functions get no
   pads, so their exceptions terminate. A function in which something the stacks do not record
-  could throw is generated without pads. A throwing destructor while other objects end is
-  refused (#2162); a rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
+  could throw is generated without pads. When a destructor throws on a normal exit, its pad
+  ends the objects still live in the protected region, including array elements and subobjects.
+  If a destructor throws during unwinding, its pad calls `std::terminate` (#2162).
+  The draft return-cleanup test observes the completed result's destruction separately from its
+  surrounding locals and temporaries, with GCC and Clang behavior recorded in `docs/compatibility.toml`.
+  A rethrow with pending objects lowers since #2184. #1932 gave pads to constructor and destructor
   bodies, partly built aggregates and class arrays, a class `new` and a guarded static's
   initializer, and #2162 to throw-expressions. How frames without pads are
   described is below (#1931). arm64 Darwin has the same pads, throw-expressions, class
@@ -7821,8 +7832,10 @@ for calls and for selection against a static function-pointer target.
   function ([expr.new]/28). On Linux, an initializer that throws calls it with the storage and
   the placement argument values the allocation function received, each evaluated once; storage
   reuse releases nothing (#1135, `tests/own/placement-new/release.run.cpp`, and `placed` in
-  `unit.linux_local_unwind`). Such a release with a class-type placement argument is not
-  supported yet (#2558). Class-type placement arguments for arrays are diagnosed as not supported
+  `unit.linux_local_unwind`). The release call uses the by-value ABI for a class placement
+  argument. Unwinding then destroys any nontrivial argument (#2558,
+  `tests/own/placement-new/by-value-release.run.cpp`).
+  Class-type placement arguments for arrays are diagnosed as not supported
   yet (#293).
 - A single object's global placement cleanup can name a function template specialization.
   Sema fills defaults, checks associated constraints, and demands the selected specialization
