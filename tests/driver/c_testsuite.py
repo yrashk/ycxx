@@ -112,10 +112,11 @@ def run_one(case, root, compiler, timeout, compatibility, emulator):
                 verdict = 'output-mismatch'
     # A pass reaches the end of all three stages with zero exits and byte equality.
     evidence = 'verified-output' if verdict == 'pass' else verdict
-    if verdict in ('compile-fail', 'link-fail') and (
-            has_unlocated_process_error(result.stderr, compiler.name, link_stage=verdict == 'link-fail') or
-            'internal compiler error:' in result.stderr or 'internal compiler error:' in result.stdout):
-        evidence = 'process-error'
+    if verdict in ('compile-fail', 'link-fail'):
+        diagnostics = result.stderr + '\n' + result.stdout
+        if ('internal compiler error:' in diagnostics or
+                has_unlocated_process_error(diagnostics, compiler.name, link_stage=verdict == 'link-fail')):
+            evidence = 'process-error'
     return {'verdict': verdict, 'evidence': evidence, 'exit_status': statuses, 'transcript': transcript.output()}
 
 

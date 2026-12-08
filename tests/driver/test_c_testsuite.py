@@ -147,19 +147,20 @@ class CTestsuite(unittest.TestCase):
             ('gcc', 'link', "collect2: fatal error: cannot find 'ld'"),
             ('gcc', 'compile', 'fixture.c:1:1: internal compiler error: assertion'),
         )
-        for name, phase, stderr in controls:
+        for name, phase, diagnostic in controls:
             compiler = StubCompiler()
             compiler.name = name
-            stages = [Run(0, '', '', 0)] if phase == 'link' else []
-            stages.append(Run(1, '', stderr, 0))
-            with self.subTest(phase=phase, compiler=name, stderr=stderr):
-                with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
-                    result = self.run_cases(compiler)
-                self.assertEqual(result['totals']['ycxx'], {f'{phase}-fail': 1})
-                self.assertEqual(result['evidence_totals']['ycxx'], {'process-error': 1})
-                row = result['cases'][0]['compilers']['ycxx']
-                statuses = {'compile': 0, 'link': 1} if phase == 'link' else {'compile': 1}
-                self.assertEqual(row['exit_status'], statuses)
+            for failure in (Run(1, '', diagnostic, 0), Run(1, diagnostic, '', 0)):
+                stages = [Run(0, '', '', 0)] if phase == 'link' else []
+                stages.append(failure)
+                with self.subTest(phase=phase, compiler=name, stdout=failure.stdout):
+                    with mock.patch.object(c_testsuite.Transcript, 'run', side_effect=stages):
+                        result = self.run_cases(compiler)
+                    self.assertEqual(result['totals']['ycxx'], {f'{phase}-fail': 1})
+                    self.assertEqual(result['evidence_totals']['ycxx'], {'process-error': 1})
+                    row = result['cases'][0]['compilers']['ycxx']
+                    statuses = {'compile': 0, 'link': 1} if phase == 'link' else {'compile': 1}
+                    self.assertEqual(row['exit_status'], statuses)
 
     def test_linker_diagnostics_keep_link_failure_evidence(self):
         self.add('00002')
