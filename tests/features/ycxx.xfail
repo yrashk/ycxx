@@ -58,8 +58,6 @@ draft/dcl/dcl.array-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.attr.annotation-3.accept.cpp 'template' not supported yet
 draft/dcl/dcl.attr.annotation-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/dcl/dcl.attr.fallthrough-1.reject.cpp errors elsewhere: '(' not supported yet
-draft/dcl/dcl.attr.grammar-1.reject.cpp errors elsewhere: '[' not supported yet
-draft/dcl/dcl.attr.grammar-2.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.nodiscard-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'	first-error: expected ';'
 draft/dcl/dcl.contract.func-3.reject.cpp errors elsewhere: 'template' not supported yet
