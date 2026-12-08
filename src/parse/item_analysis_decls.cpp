@@ -1389,9 +1389,32 @@ void ItemAnalysis::conflicting_type(Diag kind, u32 at, NameId name, const ast::D
   const bool returns = kind == Diag::conflicting_function_return;
   const auto before = returns ? s_.types().rec(earlier.type).inner : earlier.type;
   const auto after = returns ? s_.types().rec(written).inner : written;
+  auto previous = s_.types().spell(before);
+  auto attempted = s_.types().spell(after);
+  if (previous == attempted) {
+    // Unqualified names can hide the distinction between types from different scopes.
+    previous.clear();
+    attempted.clear();
+    if (s_.append_pretty_type(previous, before) && s_.append_pretty_type(attempted, after) && previous != attempted) {
+      if (previous.starts_with("::")) previous.erase(0, 2);
+      if (attempted.starts_with("::")) attempted.erase(0, 2);
+    } else {
+      switch (kind) {
+        case Diag::conflicting_object_type: kind = Diag::conflicting_object_type_unspelled; break;
+        case Diag::conflicting_function_return: kind = Diag::conflicting_function_return_unspelled; break;
+        case Diag::conflicting_alias_type: kind = Diag::conflicting_alias_type_unspelled; break;
+        default: std::unreachable();
+      }
+      previous.clear();
+      attempted.clear();
+    }
+  }
   const auto location = s_.diagnostic_location(at);
-  engine::Diagnostic report{location, sema::diag_id(kind), {s_.arg(name), s_.arg(after), s_.arg(before)},
-                            engine::DiagnosticRange{location, 1}};
+  engine::Diagnostic report{location, sema::diag_id(kind), {s_.arg(name)}, engine::DiagnosticRange{location, 1}};
+  if (!previous.empty() && !attempted.empty()) {
+    report.args.push_back(s_.arg(s_.ins().names.intern(attempted)));
+    report.args.push_back(s_.arg(s_.ins().names.intern(previous)));
+  }
   if (const auto prior = p_->diagnostic_declaration(earlier.entity, earlier.type, k_))
     report.notes.push_back({engine::DiagnosticRange{*prior, 1}, sema::diag_id(Diag::earlier_declaration), {}});
   const auto help = returns ? Diag::conflicting_return_help : Diag::conflicting_type_help;
