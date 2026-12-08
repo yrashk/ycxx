@@ -7,6 +7,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Orchestration and sessions
 
+- **A rewrite must own the temporary file it cleans up.** A predictable sibling name can
+  already point to someone else's file. Stage the replacement in a private directory beside
+  the destination and carry the failing stage separately from its path spelling. Test missing
+  parents, existing directories, and a pre-existing symlink at the old name. Learned on #3166.
+
 - **Merges by several agents race; one operator batches them into a train.** On 2026-12-04 and
   12-05, several agents gated and merged PRs at once, and each gate tested a `main` that had moved
   by the time it merged. One driver then held the merge lock for 50 minutes while it waited for a
@@ -1078,10 +1083,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: stop the active build before changing module edges, let CMake regenerate, and use an
     implementation partition for a helper imported only by the primary module.
   - Learned on #1255.
-- **Include `<unistd.h>` for `mkdtemp` in host tests.** The new publication test found
+- **Include `<unistd.h>` for `mkdtemp` in host code and tests.** The new publication test found
   the declaration through `<stdlib.h>` on Linux, and the macOS build required
-  `<unistd.h>`. The existing build-action test includes both.
-  - Learned on #1329.
+  `<unistd.h>`. The standalone rewrite's in-place staging needs both headers too.
+  - Learned on #1329 and #3166.
 - **A watcher test that passes at once may not test the race.** The FSEvents test of "an edit
   between the read and the new stream" passed with the replay removed: a stream created "since
   now" still saw an event `fseventsd` had not journaled yet.
@@ -2305,6 +2310,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the planner triggered a GCC 16.2 module crash while instantiating its file reader.
   Learned on #3409.
 
+- **An out-of-class definition can supply a static member array's bound.** Class lookup finds
+  the in-class declaration, whose array type still has an unknown bound. Read the definition at
+  the point where the member is used. For a class template, reuse its static member
+  instantiation. Test `sizeof` on each side of the definition and test an element address taken
+  before it. Learned on #1773.
+
 ## Evidence and tests
 
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
@@ -3358,6 +3369,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   snapshot and related ranges through build and watch as well as inspection. Compare the
   diagnostic text inside each command's output format, and test that repair resumes the build.
 
+- **Keep planner evidence when inspecting a previously resolved rule.** `ycxx show` had
+  the unknown-field error string while build and preview had the written field range and
+  spelling help. Preserve that evidence through inspection and use the same planner message
+  to render it. Check the ordinary, tree and JSON views against the build report (#3389).
+
 - **A library cycle closes at a dependency, away from the declaration header.** Keep the
   traversed edges in order and carry their authored tokens to the planning report. Identify the
   rule output for an edge whose authored token is uncertain.
@@ -3442,6 +3458,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - The discarded-cast and `noexcept` probes exercise both paths. OpenMP full unroll in #2836
     also probes committed loop controls. Read an adopted literal through the interner and
     adopt an interned child before recursively probing it.
+- **A written cast can start before its typed conversion.** A conversion to `void` created
+  at its operand must retain that operand's relative offset when the parser attaches the
+  earlier cast spelling. A later diagnostic can then point to the allocation inside the cast.
+  - Learned on #3011.
+
 - **A trait that answers "no conversion" must find every conversion the language provides,
   recorded or not.** The first #1680 version answered `__is_convertible(closure, int (*)(int))`
   false. A closure's conversion function is not a recorded member, so the class looked like it

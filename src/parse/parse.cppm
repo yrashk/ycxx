@@ -1830,6 +1830,15 @@ public:
     bool diagnosed_failure = false;
   };
   const std::deque<VarInstance>& variable_instances() const { return var_instances_; }
+  std::optional<QualType> completed_static_member_array(EntityId v, u32 point) {
+    if (const auto decl = declaration(v, point);
+        decl && w_->types.is_array(decl->type) && w_->types.rec(decl->type).bound_value != ConstId::none)
+      return decl->type;
+    if (const auto* instance = variable_instance(v, point))
+      for (const auto& decl : w_->ins.seqs.elements(instance->cell.value.decls))
+        if (decl.entity == v) return decl.type;
+    return std::nullopt;
+  }
   bool variable_instantiation_failed(EntityId v, u32 point) const {
     if (const auto a = ambiguous_.find(std::to_underlying(v)); a != ambiguous_.end() && a->second <= point) return true;
     const auto it = var_index_.find(std::to_underlying(v));
@@ -3226,6 +3235,9 @@ public:
   bool use_static_member(EntityId v, bool unevaluated) override {
     return p_->use_member(v, member_demand(value_point(v)), unevaluated);
   }
+  std::optional<QualType> completed_static_member_array(EntityId v) override {
+    return p_->completed_static_member_array(v, value_point(v));
+  }
   std::vector<EntityId> defining_bases(EntityId c) override {
     std::vector<EntityId> r;
     if (auto b = p_->class_bases_.find(std::to_underlying(c)); b != p_->class_bases_.end())
@@ -4535,6 +4547,9 @@ public:
   }
   bool use_static_member(EntityId v, bool unevaluated) override {
     return p_->use_member(v, {p_->end()}, unevaluated);
+  }
+  std::optional<QualType> completed_static_member_array(EntityId v) override {
+    return p_->completed_static_member_array(v, p_->end());
   }
   void static_local(EntityId v, QualType t, std::optional<ConstId> value, bool usable) override {
     p_->static_locals_[std::to_underlying(v)] = {t, value, usable};

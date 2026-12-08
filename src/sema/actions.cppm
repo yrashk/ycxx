@@ -398,6 +398,8 @@ public:
   virtual bool value_dependent_member(EntityId /*v*/) { return false; }
   // False when its initializer was in error, which was reported: what uses it says nothing more.
   virtual bool use_static_member(EntityId /*v*/, bool /*unevaluated*/ = false) { return true; }
+  // A definition visible at this use may complete the static member's array type ([dcl.array]).
+  virtual std::optional<QualType> completed_static_member_array(EntityId) { return std::nullopt; }
   // A static local declared ([stmt.dcl]/3), for constant evaluation's questions about it
   // (`global`): its type, its constant if constant-initialized, and whether it is usable in
   // constant expressions ([expr.const]).
@@ -5645,9 +5647,13 @@ public:
       diag(begin, Diag::variable_template_without_arguments, w_->entities.rec(v).name);
       return {NodeId::none, begin, end};
     }
-    bool dep = types().is_dependent(types().class_type(c)) && q_->value_dependent_member(v);
-    if (!dep && !types().is_dependent(types().class_type(c)) && !q_->use_static_member(v, unevaluated != 0))
-      return {NodeId::none, begin, end};
+    const bool dependent_class = types().is_dependent(types().class_type(c));
+    const bool incomplete_array = types().is_array(t) && types().rec(t).bound_value == ConstId::none;
+    const bool dep = dependent_class && (incomplete_array || q_->value_dependent_member(v));
+    if (!dependent_class) {
+      if (incomplete_array) t = q_->completed_static_member_array(v).value_or(t);
+      if (!q_->use_static_member(v, unevaluated != 0)) return {NodeId::none, begin, end};
+    }
     ExprInfo info{t, ValueCategory::lvalue, dep ? expr_flag::dependent : u8(0)};
     return node(ast::DeclRef{info, v}, begin, end, info);
   }
