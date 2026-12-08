@@ -2912,7 +2912,10 @@ def conflicting_namespace_declarations(env):
                 assert origin['errors'] == final['diagnostics'] == report, (origin, final)
 
             editor.open(unit, source)
-            [diagnostic] = editor.diagnostics(unit, 1, case.name)
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri() and item['params'].get('version') == 1,
+                                    case.name)
+            [diagnostic] = published['params']['diagnostics']
             assert diagnostic['code'] == case.code and case.cause in diagnostic['message'], diagnostic
             assert diagnostic['range'] == ownership_source_range(1, column, case.identifier), diagnostic
             [related] = diagnostic['relatedInformation']
