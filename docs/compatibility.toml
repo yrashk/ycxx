@@ -113,9 +113,9 @@ reference = "Itanium C++ ABI §1.1 and §2.4, #308"
 prior = "Used the modern trivial and standard-layout approximation on both targets."
 spec = "Use the ABI's C++03 POD rule for supported record layouts. An all-private or all-protected data layout allows reuse of base tail padding."
 gcc = "Same as spec."
-clang = "Use the C++03 rule on x86-64 Linux and the modern rule on arm64 Darwin. The private-base probe reserves the padding on Darwin."
-limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
-evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp"]
+clang = "Use the C++03 rule on x86-64 Linux and the C++11 POD-for-layout rule on arm64 Darwin and WebAssembly (wasm32, wasm64). The private-base probe reserves the padding on Darwin and WebAssembly."
+limits = "Covers uniform private or protected access, mixed access, default member initializers, const and reference members, arrays of records, non-default user constructors with defaulted default constructors, first-member-same-as-base, ancestor-hierarchy and multiple-base NSDM rules, and a base with an empty ancestor. Mixed-object tests cover first-declaration defaulting and late defaulting of scalar constructors, copy and move constructors, copy assignment, and destructors. See class-tail-padding-overlapping-member for the separate attribute case."
+evidence = ["tests/daemon/compatibility.py", "tests/own/inherit/layout.accept.cpp", "tests/own/targets/wasm-pod-layout.accept.cpp"]
 
 [[divergence]]
 id = "class-tail-padding-ineligible-assignment"
@@ -137,10 +137,10 @@ reference = "[class.bit], Itanium C++ ABI §1.1 and §2.4"
 prior = "Limit named int and unsigned int bit-fields to the declared type's width."
 spec = "Allocate the written width with the alignment of the largest integral POD allocation unit that fits. The low bits of the declared type represent the value. Preserve the final aligned size in an otherwise POD base."
 gcc = "For a 128-bit wide field of type unsigned long long, GCC 16.2 uses 16-byte alignment and a 32-byte base on x86-64 Linux and arm64 Darwin. The derived tail begins at offset 32."
-clang = "Uses an 8-byte allocation unit on x86-64 Linux, giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
-limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on both targets. The warning controls are tracked separately."
+clang = "Uses an 8-byte allocation unit on x86-64 Linux and WebAssembly (wasm32, wasm64), giving a 24-byte base. Uses a 16-byte unit on arm64 Darwin, giving a 32-byte base."
+limits = "The probes also cover 40-bit wide named fields, signed reads and writes, derived tail transport, and private base tail padding. Native mixed objects verify the layout on x86-64 Linux and arm64 Darwin; syntax-only checks cover wasm32 and wasm64. The warning controls are tracked separately."
 probe = 'struct Base { unsigned long long field : 128; char byte; }; struct Derived : Base { char last; };'
-evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6 x86-64 Linux and arm64 Darwin layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
+evidence = ["tests/daemon/compatibility.py", "https://itanium-cxx-abi.github.io/cxx-abi/abi.html#class-types", "GCC 16.2 x86-64 Linux and upstream Clang 23.1.6/23.1.8 x86-64 Linux, arm64 Darwin, wasm32, and wasm64 layout probes", "Native arm64 Darwin mixed-object tests with GCC 16.2.0 and upstream Clang 23.1.5 in https://github.com/yrashk/ycxx/actions/runs/45886630209/job/140138830657"]
 
 [[divergence]]
 id = "over-width-bit-field-diagnostic"
@@ -606,13 +606,13 @@ status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[cpp.predefined]/1 and [lex.name]/3 (reserved names), #1914"
 prior = "No _GNU_SOURCE on any target, so glibc hid strfromd, strfromf and strfroml from libycxx's <cstdlib>."
-spec = "Predefine _GNU_SOURCE as 1 for Linux targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc and libycxx need the macro."
+spec = "Predefine _GNU_SOURCE as 1 for Linux and WebAssembly targets, hosted or freestanding, and not for Darwin. The draft leaves reserved names to the implementation, and glibc, WASI, and libycxx need the macro."
 gcc = "Same as spec."
 clang = "Same as spec."
 gcc_observed = "GCC 16.2 on Linux x86-64 defines _GNU_SOURCE 1 for C++, including with -ffreestanding and -nostdinc, and not for C. -U_GNU_SOURCE removes it, and a later #define _GNU_SOURCE 1 is accepted silently."
-clang_observed = "Clang 23.1.5 with --target=x86_64-pc-linux-gnu or aarch64-linux-gnu defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
+clang_observed = "Clang 23.1 with --target=x86_64-pc-linux-gnu, aarch64-linux-gnu, wasm32-unknown-unknown, wasm32-wasip1, wasm64-unknown-unknown, or wasm64-wasip1 defines _GNU_SOURCE 1 for C++, including with -ffreestanding, and not for C. With --target=arm64-apple-macos it leaves it undefined."
 probe = 'echo | g++ -std=c++26 -dM -E -x c++ - | grep _GNU_SOURCE'
-evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
+evidence = ["tests/own/pp/predefined-target-linux.pp.cpp", "tests/own/pp/predefined-target-wasm32.pp.cpp", "tests/own/pp/predefined-target-wasm32-wasip1.pp.cpp", "tests/own/pp/predefined-target-wasm64.pp.cpp", "tests/own/pp/predefined-target-wasm64-wasip1.pp.cpp", "tests/own/pp/predefined-target.pp.cpp", "tests/own/headers/glibc-strfrom.accept.cpp"]
 
 [[divergence]]
 id = "gnu-named-variadic-macro"

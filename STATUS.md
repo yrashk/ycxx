@@ -3,6 +3,37 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## WebAssembly targets: wasm32 and wasm64, freestanding and hosted WASI (#2548, #2816, 2026-12-06)
+
+- Targets `wasm32-unknown-unknown` (`wasm32`), `wasm32-wasip1` (`wasm32-wasi`), `wasm64-unknown-unknown`
+  (`wasm64`), and `wasm64-wasip1` (`wasm64-wasi`), covering ILP32 and LP64 (Memory64 / Table64)
+  with dedicated per-target `sema::World`s and Clang-compatible macros, layouts, and calling
+  conventions (`docs/design/wasm-target.md`).
+- Standard WebAssembly 3.0 relocatable object format (`src/obj/wasm`), deterministic GNU `ar`
+  archive production (`ycxx archive -o`), native static WebAssembly linker (`src/link/wasm`) with
+  multi-pass archive rescanning, structured-CFG code generation (`src/target/wasm/`), and
+  bidirectional Clang 23 / `wasm-ld` mixed-object interoperability.
+- Hosted WASI Preview 1 linking (`src/pipeline/runtime.cppm.in`, `src/client/compile.cppm`):
+  - `wasm32-wasip1`: links WASI sysroot startup (`crt1-command.o` or `crt1-reactor.o` with
+    `-mexec-model=reactor`), `libycxx.a` and `libycxx-abi.a` (`YCXX_PAL=wasi`,
+    `YCXX_EXCEPTIONS=OFF`), `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and
+    `libclang_rt.builtins.a`; `-nostdlib++`, `-nostartfiles`, `-nodefaultlibs`, and `-nostdlib`
+    are honored.
+  - `wasm64-wasip1`: links `libycxx`'s raw `wasi_snapshot_preview1` no-`clib` hosted layers
+    (`libycxx.a`, `libycxx-abi.a`, `libycxx-wasi-crt.a`) without requiring a C sysroot, and
+    synthesizes a guarded `_initialize` reactor entry for `-mexec-model=reactor`.
+  - Zero-argument `int main()` emits `__original_main`, `__main_void`, and a 2-arg `main` thunk;
+    `int main(int, char**)` emits `__main_argc_argv`.
+- Test driver supports `tools/test --target wasm32-wasip1 --sysroot DIR --emulator wasmtime` and
+  `tools/test --target wasm64-wasip1 --emulator wasmtime` (`tests/driver/toolchain.py`,
+  `tests/driver/kinds.py`).
+- Covered by `tests/own/targets/wasm*`, `tests/own/pp/predefined-target-wasm*`, `unit.wasm_obj`,
+  `unit.wasm_link`, `unit.wasm_freestanding`, `unit.wasm_clang_abi_oracle`, and
+  `unit.wasm_wasi_hosted`.
+- Deferred follow-ups tracked in #2548 and `docs/design/wasm-target.md`: WebAssembly exception
+  handling (`try_table`/`throw`), multithreaded Wasm (`-matomics`), SIMD128 (`v128`), and
+  PIC/dynamic linking (`dylink.0`).
+
 ## Expansion statements (#325, 2026-12-07)
 
 - `template for` enumerates expression lists and parameter packs. It also destructures arrays

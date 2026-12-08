@@ -72,5 +72,14 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   ([#1991](https://github.com/yrashk/ycxx/issues/1991)): ycxx builds on arm64 Linux and links
   hosted and freestanding executables for `aarch64-unknown-linux-gnu`, and its own test suite
   runs there.
+- WebAssembly targets ([#2548](https://github.com/yrashk/ycxx/issues/2548)): Slices 1–4
+  ([#2549](https://github.com/yrashk/ycxx/issues/2549),
+  [#2604](https://github.com/yrashk/ycxx/issues/2604),
+  [#2670](https://github.com/yrashk/ycxx/issues/2670),
+  [#2816](https://github.com/yrashk/ycxx/issues/2816)) implement `wasm32` and `wasm64`
+  (freestanding and WASI Preview 1) front-end targets, relocatable `.o` / GNU archives / native
+  static linker, structured-CFG code generation with bidirectional Clang 23 / `wasm-ld`
+  interoperability, and hosted WASI linking with `libycxx` and `tools/test --emulator wasmtime`.
+  WebAssembly exception handling, `-matomics`, SIMD128, and PIC/dynamic linking remain deferred.
 
 Next come exceptions ([#89](https://github.com/yrashk/ycxx/issues/89)).
