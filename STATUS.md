@@ -2040,7 +2040,8 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
 `YCXX_NO_DAEMON=1`, `--no-daemon` or `YCXX_DAEMON=0` turn it off, and any failure to use it falls
 back to running the same handler in-process. Requests run in it at once. The test driver runs
 ycxx in-process unless `YCXX_TEST_DAEMON=1`; the daemon's own tests and the `.incr` suite start
-private daemons.
+private daemons. On Linux, daemon CTests and `tools/test` run under a child subreaper that
+cleans up detached test descendants, including after interruption or a CTest timeout (#1079).
 
 - `ycxx.compile` (`src/client/compile.cppm`): the c++-compatible request handler, which was the
   body of `client::cxx`. It takes argv, cwd, the environment table and the client's clock. It
