@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 81%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 81.0% to 81.0% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 97 partial, 14 missing · unmeasured partial rows (hatched) count as ½: 81.1% to 81.1% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -221,8 +221,8 @@
 <rect x="354.3" y="449.0" width="15.9" height="19.2" rx="2" fill="#3987e5"/>
 <text x="362.2" y="461.2" font-size="7.5" font-weight="600" text-anchor="middle" fill="#ffffff">181</text>
 </g>
-<text x="19.0" y="485.1" font-size="11" font-weight="600" fill="#f0f6fc">Classes<tspan dx="5" font-weight="400" fill="#9198a1">84%</tspan></text>
-<g><title>#8 Constructors, destructors and member initializer lists: done, coverage 100% (draft examples 7/9), core</title>
+<text x="19.0" y="485.1" font-size="11" font-weight="600" fill="#f0f6fc">Classes<tspan dx="5" font-weight="400" fill="#9198a1">85%</tspan></text>
+<g><title>#8 Constructors, destructors and member initializer lists: done, coverage 100% (draft examples 8/9), core</title>
 <rect x="19.0" y="490.1" width="87.7" height="92.0" rx="2" fill="#3987e5"/>
 <text x="22.0" y="505.1" font-size="13.0" font-weight="600" fill="#ffffff">8</text>
 <text x="22.0" y="517.1" font-size="10" fill="#ffffff">Constructors,</text>
@@ -256,8 +256,8 @@
 <text x="22.0" y="795.0" font-size="10" fill="#ffffff">single and</text>
 <text x="22.0" y="806.0" font-size="10" fill="#ffffff">multiple …</text>
 </g>
-<g><title>#35 Virtual functions, abstract classes, `override` and `final`: partial, coverage 64% (draft examples 9/14), usage 4.35</title>
-<rect x="108.7" y="490.1" width="87.4" height="71.2" rx="2" fill="#495c72"/>
+<g><title>#35 Virtual functions, abstract classes, `override` and `final`: partial, coverage 79% (draft examples 11/14), usage 4.35</title>
+<rect x="108.7" y="490.1" width="87.4" height="71.2" rx="2" fill="#466e9f"/>
 <text x="111.7" y="505.1" font-size="13.0" font-weight="600" fill="#ffffff">35</text>
 <text x="111.7" y="517.1" font-size="10" fill="#ffffff">Virtual</text>
 <text x="111.7" y="528.1" font-size="10" fill="#ffffff">functions,</text>
