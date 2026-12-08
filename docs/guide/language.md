@@ -423,6 +423,10 @@ Programs can use:
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
   works.
 
+An attribute list with a namespace prefix uses unqualified names, as in
+`[[using vendor: opt(1), debug]]`. Parenthesize a lambda call used as a subscript index, as in
+`values[([] { return 0; }())]`, to keep its opening bracket separate from the subscript's.
+
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
 for cv `void`, function types, and arrays of unknown bound. A complete class or class template

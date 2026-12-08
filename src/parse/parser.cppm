@@ -1794,14 +1794,19 @@ public:
           else if (is(close)) --depth;
           bump();
         } while (depth > 0 && !at_end());
-        closed = depth == 0;
+        closed = !std_attr && depth == 0;
+        // Bracket depth alone also matches a subscript containing a lambda.
+        if (std_attr && depth == 0) s_->diag(begin - begin_, Diag::attribute_missing_close);
       }
       if ((annotations || annotation_type_context) && std_attr && closed) {
         if (auto mixed = annotation_in_attribute_list(begin, index()))
           s_->diag(*mixed - begin_, Diag::annotation_mixed_list);
       }
-      if (declaration && (form & declaration_forms) && closed)
-        read_decl_attributes(*declaration, *r_, begin, index(), std_attr);
+      DeclAttributes* retained = (form & declaration_forms) ? declaration : nullptr;
+      if (closed && (retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
+        if (auto scoped = read_decl_attributes(retained, *r_, begin, index(), std_attr))
+          s_->diag(*scoped - begin_, Diag::qualified_attribute_with_using_prefix);
+      }
     }
   }
 
@@ -1852,8 +1857,9 @@ public:
     if (!expect(Tk::r_square) || !expect(Tk::r_square)) seek(limit);
   }
 
-  static void read_decl_attributes(DeclAttributes& attributes, const pp::Region& region,
-                                   u32 begin, u32 end, bool scoped) {
+  // Return the first explicit namespace qualifier in an attribute-using list, if any.
+  static std::optional<u32> read_decl_attributes(DeclAttributes* retained, const pp::Region& region,
+                                                u32 begin, u32 end, bool scoped) {
     using enum ast::GnuVisibility;
     enum class Scope : u8 { unscoped, gnu, clang, other };
     auto token = [&](u32 at) { return region.tokens[at].kind; };
@@ -1887,20 +1893,30 @@ public:
       if (lit.bad || lit.overflow || lit.ud_suffix != lex::no_name || lit.value > 65535u) return std::nullopt;
       return static_cast<u32>(lit.value);
     };
-    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
+    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return std::nullopt;
 
     u32 entry = begin + 2;
     const u32 limit = end - 2;
     Scope using_scope = Scope::unscoped;
-    if (scoped && entry + 2 < limit && token(entry) == Tk::kw_using && token(entry + 2) == Tk::colon) {
+    if (scoped && entry + 2 < limit && token(entry) == Tk::kw_using && token(entry + 1) == Tk::identifier &&
+        token(entry + 2) == Tk::colon) {
       if (named(entry + 1, "gnu", "__gnu__")) using_scope = Scope::gnu;
       else if (named(entry + 1, "clang", "__clang__")) using_scope = Scope::clang;
       else using_scope = Scope::other;
       entry += 3;
     }
 
+    std::optional<u32> qualified;
     auto read = [&](u32 first, u32 lim) {
       if (first >= lim) return;
+      if (using_scope != Scope::unscoped && lim - first >= 3 &&
+          token(first) == Tk::identifier && token(first + 1) == Tk::coloncolon &&
+          token(first + 2) == Tk::identifier) {
+        if (!qualified) qualified = first;
+        return;
+      }
+      if (!retained) return;
+      DeclAttributes& attributes = *retained;
       Scope scope = Scope::unscoped;
       if (scoped) {
         if (using_scope != Scope::unscoped) {
@@ -1981,7 +1997,7 @@ public:
       case Tk::l_brace: closing.push_back(Tk::r_brace); break;
       case Tk::l_splice: closing.push_back(Tk::r_splice); break;
       case Tk::r_square: case Tk::r_paren: case Tk::r_brace: case Tk::r_splice:
-        if (closing.empty() || closing.back() != kind) return;
+        if (closing.empty() || closing.back() != kind) return qualified;
         closing.pop_back();
         break;
       case Tk::comma:
@@ -1994,6 +2010,7 @@ public:
       }
     }
     if (closing.empty()) read(entry, limit);
+    return qualified;
   }
 
   u32 past_attribute_specifier(u32 ahead) const {
@@ -6732,6 +6749,8 @@ public:
       case Tk::l_square: {
         // [expr.sub]: `postfix-expression [ expression-list(opt) ]`, whose initializer-clauses
         // may be braced-init-lists and pack expansions.
+        // [dcl.attr.grammar] reserves adjacent '[' tokens for attribute-specifiers.
+        if (kind(1) == Tk::l_square) s_->diag(at, Diag::attributes_not_allowed);
         bump();
         Unangle u{angle_};
         std::vector<Ex> args;

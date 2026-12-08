@@ -43,6 +43,8 @@ enum class Diag : std::uint32_t {
   using_not_base [[=message{Severity::error, "a member using-declaration names '{0:t}', which is not a base class of '{1:t}'"}]],
   using_namespace_member [[=message{Severity::error, "a member using-declaration names the namespace member '{0:n}'"}]],
   attributes_not_allowed [[=message{Severity::error, "an attribute-specifier cannot appear here"}]],
+  attribute_missing_close [[=message{Severity::error, "an attribute-specifier must end with ']]'"}]],
+  qualified_attribute_with_using_prefix [[=message{Severity::error, "an attribute using-prefix cannot be combined with an explicitly qualified attribute"}]],
   array_initializer [[=message{Severity::error, "an array is initialized by a braced list or, for characters, a string literal"}]],
   asm_label_conflict [[=message{Severity::error, "'{0:n}' is given another asm label"}]],
   asm_label_string [[=message{Severity::error, "an asm label is an ordinary string literal"}]],
