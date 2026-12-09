@@ -1043,6 +1043,10 @@ std::string linux_glibc_startup_elf(bool is_aarch64) {
   startup.arch = is_aarch64 ? obj::target::aarch64_linux : obj::target::x86_64_linux;
   const auto text = startup.add_section(obj::standard_section::text);
   startup.define("_start", obj::binding::global, text);
+  const auto data = startup.add_section(obj::standard_section::data);
+  startup.sections[data].align(3);
+  startup.define("__dso_handle", obj::binding::global, data);
+  startup.sections[data].emit(std::array<std::uint8_t, 8>{});
   auto& code = startup.sections[text];
   const auto sym_main = startup.reference("main");
   const auto sym_start_main = startup.reference("__libc_start_main");
