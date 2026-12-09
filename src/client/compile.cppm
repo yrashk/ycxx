@@ -1990,7 +1990,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         if (!bad_input && found->synthesize_reactor_init) {
           final_operands.push_back({Kind::object, objects.size()});
-          objects.push_back(pipeline::wasm64_reactor_startup());
+          objects.push_back(
+              pipeline::wasm_reactor_startup(config.target->architecture == ast::Architecture::wasm64));
         }
         // User operands in CLI order.
         const std::filesystem::path own_wasi = [&] {
