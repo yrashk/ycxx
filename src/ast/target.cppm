@@ -60,6 +60,36 @@ enum class Architecture : u8 { aarch64, x86_64, wasm32, wasm64 };
 enum class OperatingSystem : u8 { darwin, linux_, none, wasi };
 enum class ObjectFormat : u8 { macho, elf, wasm };
 
+// The C/OS runtime environment selected by a target triple (#3676):
+// - `gnu`: Linux with glibc (`*-linux-gnu[.M.m[.p]]`)
+// - `ycxx`: Linux static zero-libc target (`*-linux-ycxx`)
+// - `darwin`: Apple Darwin / macOS (`arm64-apple-darwin`, `arm64-apple-macos<ver>`)
+// - `wasip1`: WASI Preview 1 (`wasm{32,64}-wasip1`)
+// - `none`: bare freestanding (`wasm{32,64}-unknown-unknown`)
+enum class TargetEnvironment : u8 { none, gnu, ycxx, darwin, wasip1 };
+
+// Optional minimum OS or C-library version parsed from `--target` (#3676).
+// Zeroed means unspecified (use the target's default baseline).
+struct TargetVersion {
+  u16 major = 0;
+  u16 minor = 0;
+  u16 patch = 0;
+
+  constexpr bool empty() const noexcept { return major == 0 && minor == 0 && patch == 0; }
+  constexpr auto operator<=>(const TargetVersion&) const = default;
+
+  std::string format() const {
+    if (empty()) return {};
+    if (patch != 0) return std::format("{}.{}.{}", major, minor, patch);
+    return std::format("{}.{}", major, minor);
+  }
+
+  // Apple's `__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__` encoding for macOS 11+: MMmmpp.
+  constexpr u32 darwin_min_required_macro() const noexcept {
+    return static_cast<u32>(major) * 10000u + static_cast<u32>(minor) * 100u + static_cast<u32>(patch);
+  }
+};
+
 // Native operations the compiler implements for a target. Their source and ABI
 // preconditions are checked by each operation's own analysis.
 enum class NativeOperation : std::uint64_t {
@@ -977,10 +1007,225 @@ inline constexpr std::array<const Target*, 7> supported_targets = {
     &wasm64_wasip1,
 };
 
+inline constexpr std::array<std::string_view, 9> supported_target_triples = {
+    x86_64_linux.triple,
+    "x86_64-unknown-linux-ycxx",
+    aarch64_linux.triple,
+    "aarch64-unknown-linux-ycxx",
+    aarch64_darwin.triple,
+    wasm32_unknown.triple,
+    wasm32_wasip1.triple,
+    wasm64_unknown.triple,
+    wasm64_wasip1.triple,
+};
+
+constexpr TargetEnvironment default_environment(const Target& t) noexcept {
+  switch (t.operating_system) {
+    case OperatingSystem::linux_: return TargetEnvironment::gnu;
+    case OperatingSystem::darwin: return TargetEnvironment::darwin;
+    case OperatingSystem::wasi: return TargetEnvironment::wasip1;
+    case OperatingSystem::none: return TargetEnvironment::none;
+  }
+  std::unreachable();
+}
+
+struct TargetSpec {
+  const Target* target = nullptr;
+  TargetEnvironment environment = TargetEnvironment::none;
+  TargetVersion version{};
+  bool deprecated_triple = false;
+
+  constexpr bool operator==(const TargetSpec&) const = default;
+};
+
+enum class TargetParseErrorKind : u8 { unknown_target, invalid_version, version_not_supported };
+
+struct TargetParseError {
+  TargetParseErrorKind kind = TargetParseErrorKind::unknown_target;
+  std::string message;
+  std::string help;
+};
+
+inline std::string format_supported_targets() {
+  std::string out;
+  for (std::size_t i = 0; i < supported_target_triples.size(); ++i) {
+    if (i > 0) out += (i + 1 == supported_target_triples.size()) ? " or " : ", ";
+    out.push_back('\'');
+    out += supported_target_triples[i];
+    out.push_back('\'');
+  }
+  return out;
+}
+
+inline std::string format_target_spec(const TargetSpec& spec) {
+  if (!spec.target) return {};
+  if (spec.target->operating_system == OperatingSystem::linux_) {
+    if (spec.environment == TargetEnvironment::ycxx) {
+      return spec.target->architecture == Architecture::x86_64 ? "x86_64-unknown-linux-ycxx"
+                                                               : "aarch64-unknown-linux-ycxx";
+    }
+    if (!spec.version.empty()) return std::format("{}.{}", spec.target->triple, spec.version.format());
+    return std::string(spec.target->triple);
+  }
+  if (spec.target->operating_system == OperatingSystem::darwin) {
+    if (!spec.version.empty()) return std::format("arm64-apple-macos{}", spec.version.format());
+    return std::string(spec.target->triple);
+  }
+  return std::string(spec.target->triple);
+}
+
+constexpr bool is_deprecated_target_triple(std::string_view triple) noexcept {
+  return triple == "wasm32-wasi" || triple == "wasm32-unknown-wasi" ||
+         triple == "wasm64-wasi" || triple == "wasm64-unknown-wasi";
+}
+
+namespace detail {
+
+constexpr std::optional<u16> parse_u16_digits(std::string_view s) noexcept {
+  if (s.empty()) return std::nullopt;
+  std::uint32_t v = 0;
+  for (char c : s) {
+    if (c < '0' || c > '9') return std::nullopt;
+    v = v * 10u + static_cast<std::uint32_t>(c - '0');
+    if (v > 65535u) return std::nullopt;
+  }
+  return static_cast<u16>(v);
+}
+
+// Parse `MAJOR[.MINOR[.PATCH]]`. When `require_minor` is true, at least two components are required.
+constexpr std::optional<TargetVersion> parse_dotted_version(std::string_view s, bool require_minor) noexcept {
+  if (s.empty()) return std::nullopt;
+  const std::size_t dot1 = s.find('.');
+  if (dot1 == std::string_view::npos) {
+    if (require_minor) return std::nullopt;
+    auto maj = parse_u16_digits(s);
+    if (!maj) return std::nullopt;
+    return TargetVersion{*maj, 0, 0};
+  }
+  auto maj = parse_u16_digits(s.substr(0, dot1));
+  if (!maj) return std::nullopt;
+  const std::string_view rest1 = s.substr(dot1 + 1);
+  const std::size_t dot2 = rest1.find('.');
+  if (dot2 == std::string_view::npos) {
+    auto min = parse_u16_digits(rest1);
+    if (!min) return std::nullopt;
+    return TargetVersion{*maj, *min, 0};
+  }
+  auto min = parse_u16_digits(rest1.substr(0, dot2));
+  auto pat = parse_u16_digits(rest1.substr(dot2 + 1));
+  if (!min || !pat) return std::nullopt;
+  return TargetVersion{*maj, *min, *pat};
+}
+
+}  // namespace detail
+
+inline std::expected<TargetSpec, TargetParseError> parse_target(std::string_view triple) {
+  auto unknown = [&]() -> std::unexpected<TargetParseError> {
+    return std::unexpected(TargetParseError{
+        TargetParseErrorKind::unknown_target,
+        std::format("unsupported target '{}'", triple),
+        std::format("use {} (or run '--print-targets')", format_supported_targets()),
+    });
+  };
+  auto bad_ver = [&](std::string msg, std::string help) -> std::unexpected<TargetParseError> {
+    return std::unexpected(TargetParseError{TargetParseErrorKind::invalid_version, std::move(msg), std::move(help)});
+  };
+  auto no_ver = [&](std::string_view base) -> std::unexpected<TargetParseError> {
+    return std::unexpected(TargetParseError{
+        TargetParseErrorKind::version_not_supported,
+        std::format("target '{}' does not support a version suffix", triple),
+        std::format("use '{}' without a version suffix", base),
+    });
+  };
+
+  // Linux zero-libc static environments (`*-linux-ycxx`).
+  for (std::string_view prefix : {"x86_64-unknown-linux-ycxx", "x86_64-pc-linux-ycxx", "x86_64-linux-ycxx"}) {
+    if (triple == prefix) return TargetSpec{&x86_64_linux, TargetEnvironment::ycxx, {}, false};
+    if (triple.starts_with(prefix) && triple[prefix.size()] == '.') return no_ver("x86_64-unknown-linux-ycxx");
+  }
+  for (std::string_view prefix : {"aarch64-unknown-linux-ycxx", "aarch64-linux-ycxx"}) {
+    if (triple == prefix) return TargetSpec{&aarch64_linux, TargetEnvironment::ycxx, {}, false};
+    if (triple.starts_with(prefix) && triple[prefix.size()] == '.') return no_ver("aarch64-unknown-linux-ycxx");
+  }
+
+  // Linux glibc targets with optional `.MAJOR.MINOR[.PATCH]` version suffix.
+  auto check_linux_gnu = [&](std::initializer_list<std::string_view> prefixes,
+                             const Target& target) -> std::optional<std::expected<TargetSpec, TargetParseError>> {
+    for (std::string_view prefix : prefixes) {
+      if (triple == prefix) return TargetSpec{&target, TargetEnvironment::gnu, {}, false};
+      if (triple.starts_with(prefix) && triple[prefix.size()] == '.') {
+        const std::string_view ver_str = triple.substr(prefix.size() + 1);
+        auto ver = detail::parse_dotted_version(ver_str, true);
+        if (!ver || ver->major < 2) {
+          return bad_ver(std::format("invalid glibc version '{}' in target '{}'", ver_str, triple),
+                         std::format("use a glibc version such as '{}.2.28' or '{}.2.34'", prefix, prefix));
+        }
+        return TargetSpec{&target, TargetEnvironment::gnu, *ver, false};
+      }
+    }
+    return std::nullopt;
+  };
+  if (auto r = check_linux_gnu({"x86_64-pc-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-linux-gnu"}, x86_64_linux))
+    return *r;
+  if (auto r = check_linux_gnu({"aarch64-unknown-linux-gnu", "aarch64-linux-gnu"}, aarch64_linux)) return *r;
+
+  // Apple arm64 Darwin / macOS targets with optional version suffix.
+  for (std::string_view prefix : {"arm64-apple-macosx", "aarch64-apple-macosx", "arm64-apple-macos",
+                                  "aarch64-apple-macos"}) {
+    if (triple == prefix) return TargetSpec{&aarch64_darwin, TargetEnvironment::darwin, {}, false};
+    if (triple.starts_with(prefix)) {
+      const std::string_view ver_str = triple.substr(prefix.size());
+      auto ver = detail::parse_dotted_version(ver_str, false);
+      if (!ver || ver->major < 11 || ver->minor > 99 || ver->patch > 99) {
+        return bad_ver(std::format("invalid macOS version '{}' in target '{}'", ver_str, triple),
+                       "use a macOS 11+ version for arm64 Darwin, such as 'arm64-apple-macos13.0' or 'arm64-apple-macos14'");
+      }
+      return TargetSpec{&aarch64_darwin, TargetEnvironment::darwin, *ver, false};
+    }
+  }
+  for (std::string_view prefix : {"arm64-apple-darwin", "aarch64-apple-darwin"}) {
+    if (triple == prefix) return TargetSpec{&aarch64_darwin, TargetEnvironment::darwin, {}, false};
+    if (triple.starts_with(prefix)) {
+      const std::string_view ver_str = triple.substr(prefix.size());
+      auto ver = detail::parse_dotted_version(ver_str, false);
+      if (!ver || ver->major < 20 || ver->minor > 99 || ver->patch > 99) {
+        return bad_ver(std::format("invalid Darwin version '{}' in target '{}'", ver_str, triple),
+                       "use Darwin 20+ for arm64 (for example 'arm64-apple-darwin23' for macOS 14.0)");
+      }
+      return TargetSpec{&aarch64_darwin, TargetEnvironment::darwin,
+                        TargetVersion{static_cast<u16>(ver->major - 9u), ver->minor, ver->patch}, false};
+    }
+  }
+
+  // WebAssembly targets (freestanding and WASI Preview 1).
+  if (triple == "wasm32" || triple == "wasm32-unknown-unknown")
+    return TargetSpec{&wasm32_unknown, TargetEnvironment::none, {}, false};
+  if (triple == "wasm32-wasip1" || triple == "wasm32-unknown-wasip1" || triple == "wasm32-wasi" ||
+      triple == "wasm32-unknown-wasi")
+    return TargetSpec{&wasm32_wasip1, TargetEnvironment::wasip1, {}, is_deprecated_target_triple(triple)};
+  if (triple == "wasm64" || triple == "wasm64-unknown-unknown")
+    return TargetSpec{&wasm64_unknown, TargetEnvironment::none, {}, false};
+  if (triple == "wasm64-wasip1" || triple == "wasm64-unknown-wasip1" || triple == "wasm64-wasi" ||
+      triple == "wasm64-unknown-wasi")
+    return TargetSpec{&wasm64_wasip1, TargetEnvironment::wasip1, {}, is_deprecated_target_triple(triple)};
+
+  for (std::string_view base : {"wasm32-unknown-unknown", "wasm32-wasip1", "wasm64-unknown-unknown", "wasm64-wasip1"}) {
+    if (triple.starts_with(base) && triple[base.size()] == '.') return no_ver(base);
+  }
+  return unknown();
+}
+
 constexpr const Target* target_for_triple(std::string_view triple) {
   for (const Target* target : supported_targets) {
     if (triple == target->triple || (!target->multiarch.empty() && triple == target->multiarch)) return target;
   }
+  if (triple == "x86_64-unknown-linux-gnu" || triple == "x86_64-unknown-linux-ycxx" ||
+      triple == "x86_64-pc-linux-ycxx" || triple == "x86_64-linux-ycxx")
+    return &x86_64_linux;
+  if (triple == "aarch64-unknown-linux-ycxx" || triple == "aarch64-linux-ycxx") return &aarch64_linux;
+  if (triple == "aarch64-apple-darwin" || triple == "arm64-apple-macos" || triple == "aarch64-apple-macos" ||
+      triple == "arm64-apple-macosx" || triple == "aarch64-apple-macosx")
+    return &aarch64_darwin;
   if (triple == "wasm32") return &wasm32_unknown;
   if (triple == "wasm32-wasi" || triple == "wasm32-unknown-wasip1" || triple == "wasm32-unknown-wasi")
     return &wasm32_wasip1;
@@ -988,22 +1233,6 @@ constexpr const Target* target_for_triple(std::string_view triple) {
   if (triple == "wasm64-wasi" || triple == "wasm64-unknown-wasip1" || triple == "wasm64-unknown-wasi")
     return &wasm64_wasip1;
   return nullptr;
-}
-
-inline std::string format_supported_targets() {
-  std::string out;
-  for (std::size_t i = 0; i < supported_targets.size(); ++i) {
-    if (i > 0) out += (i + 1 == supported_targets.size()) ? " or " : ", ";
-    out.push_back('\'');
-    out += supported_targets[i]->triple;
-    out.push_back('\'');
-  }
-  return out;
-}
-
-constexpr bool is_deprecated_target_triple(std::string_view triple) noexcept {
-  return triple == "wasm32-wasi" || triple == "wasm32-unknown-wasi" ||
-         triple == "wasm64-wasi" || triple == "wasm64-unknown-wasi";
 }
 
 }  // namespace ycxx::ast
