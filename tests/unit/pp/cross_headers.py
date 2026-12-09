@@ -222,6 +222,44 @@ int marker() { return YCXX_CUSTOM_SYSROOT_MARKER; }
             "-c", str(sysroot_src), "-o", str(td / "sr.o"),
         ])
 
+        # 4. libycxx C wrapper headers (<cstdio> including std::tmpnam, <cstdlib>, <cmath>, etc.)
+        # compile cleanly against the bundled clean-room cross headers on Linux and Darwin.
+        cheaders_src = td / "libycxx_cheaders.cpp"
+        cheaders_src.write_text(
+            """
+#include <cctype>
+#include <cerrno>
+#include <cfenv>
+#include <cfloat>
+#include <cinttypes>
+#include <climits>
+#include <clocale>
+#include <cmath>
+#include <csetjmp>
+#include <csignal>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <cuchar>
+#include <cwchar>
+#include <cwctype>
+
+int hello_cross() {
+  char buf[L_tmpnam];
+  (void)std::tmpnam(buf);
+  return std::printf("ok\\n");
+}
+""",
+            encoding="utf-8",
+        )
+        run_cmd([ycxx, "cxx", f"--target={glibc_cross}", "-c", str(cheaders_src), "-o", str(td / "c_linux.o")])
+        if sys.platform != "darwin":
+            run_cmd([ycxx, "cxx", "--target=arm64-apple-macos14", "-c", str(cheaders_src), "-o", str(td / "c_darwin.o")])
+
     print("pp_cross_headers: PASS")
     return 0
 

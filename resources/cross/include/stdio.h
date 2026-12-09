@@ -42,6 +42,7 @@ extern FILE* stderr;
 int remove(const char*);
 int rename(const char*, const char*);
 FILE* tmpfile(void);
+char* tmpnam(char*);
 FILE* fopen(const char*, const char*);
 FILE* freopen(const char*, const char*, FILE*);
 FILE* fdopen(int, const char*);

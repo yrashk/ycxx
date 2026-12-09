@@ -4,11 +4,21 @@
 
 #include <ycxx_abi/target_abi.h>
 
-#define HUGE_VAL (__builtin_huge_val())
-#define HUGE_VALF (__builtin_huge_valf())
-#define HUGE_VALL (__builtin_huge_vall())
-#define INFINITY (__builtin_inff())
-#define NAN (__builtin_nanf(""))
+#ifndef HUGE_VAL
+#  define HUGE_VAL (__builtin_huge_val())
+#endif
+#ifndef HUGE_VALF
+#  define HUGE_VALF (__builtin_huge_valf())
+#endif
+#ifndef HUGE_VALL
+#  define HUGE_VALL (__builtin_huge_vall())
+#endif
+#ifndef INFINITY
+#  define INFINITY (__builtin_inff())
+#endif
+#ifndef NAN
+#  define NAN (__builtin_nanf(""))
+#endif
 
 #define FP_NAN 0
 #define FP_INFINITE 1
