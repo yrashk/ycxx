@@ -4039,16 +4039,16 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
     if (args.size() == 3) last.offset = static_cast<std::uint32_t>(args[2]);
     m.source = locations.range(at, last, false);
     describe_lexical_diagnostic(m, *kind);
-    if (*kind == lex::LexDiag::include_not_found && unit_source.config.target != pp::native_target) {
-      m.help = (m.help.empty() ? std::string() : m.help + ". ") +
-               "For cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>";
-    }
     for (const auto& note : d.notes) {
       const auto note_kind = lex::lex_diag_of(note.id);
       if (!note_kind || !note.range) continue;
       const auto definition = note.range->first;
       const pp::TokLoc token{static_cast<std::uint16_t>(lex::file_level - definition.item), 0, definition.offset};
       m.notes.push_back({lex::render(*note_kind, {}), locations.range(token, token, false)});
+    }
+    if (*kind == lex::LexDiag::include_not_found && unit_source.config.target != pp::native_target) {
+      m.notes.push_back(
+          {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
     }
     // The first token at or after the position in its file, else (a header of only directives)
     // the first token of a file included after it (files are numbered as they are first met).

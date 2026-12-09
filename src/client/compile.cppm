@@ -1137,13 +1137,13 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
     if (rich_diagnostics) {
       placed.source = range(primary);
       pipeline::describe_lexical_diagnostic(placed, kind);
-      if (kind == lex::LexDiag::include_not_found && options.pp.target != pp::native_target) {
-        placed.help = (placed.help.empty() ? std::string() : placed.help + ". ") +
-                      "For cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>";
-      }
       if (definition) {
         if (auto source = range(*definition))
           placed.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
+      }
+      if (kind == lex::LexDiag::include_not_found && options.pp.target != pp::native_target) {
+        placed.notes.push_back(
+            {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
       }
     }
     errors |= render.diagnostic(placed);
