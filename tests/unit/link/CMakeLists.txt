@@ -20,7 +20,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
             -P ${CMAKE_CURRENT_SOURCE_DIR}/elf_exec.cmake)
 endif()
 ycxxc_unit_test(elf_aarch64_link elf_aarch64_test.cpp ycxxc_link)
-
+ycxxc_unit_test(abi_manifest abi_manifest_test.cpp ycxxc_link)
 ycxxc_unit_test(wasm_link wasm_test.cpp ycxxc_link)
 
 find_program(YCXX_WASM_VALIDATE wasm-validate)

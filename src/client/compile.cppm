@@ -847,13 +847,10 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
       return bad(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
-  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
-  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
-  if (o.hosted_linux && o.pp.effective_target_env() == ast::TargetEnvironment::ycxx)
-    return bad_target_mode(
-        std::format("hosted linking for '{}' is not implemented yet (#3678)",
-                    ast::format_target_spec(o.pp.target_spec())),
-        "use '-nostdlib' for a freestanding link, or '-c', '-fsyntax-only' or '-E'");
+  const bool linux_ycxx = o.pp.effective_target_env() == ast::TargetEnvironment::ycxx;
+  // Without '-nostdlib', a Linux glibc executable links the target C runtime (#390, #1991).
+  // `*-linux-ycxx` links as a self-contained static zero-libc ELF executable (#3678).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared && !linux_ycxx;
   if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
       o.pp.target != &ast::x86_64_linux)
     return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
@@ -1999,7 +1996,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         if (!bad_input && found->synthesize_reactor_init) {
           final_operands.push_back({Kind::object, objects.size()});
-          objects.push_back(pipeline::wasm64_reactor_startup());
+          objects.push_back(
+              pipeline::wasm_reactor_startup(config.target->architecture == ast::Architecture::wasm64));
         }
         // User operands in CLI order.
         const std::filesystem::path own_wasi = [&] {

@@ -74,6 +74,7 @@ target_sources(ycxxc_lib PUBLIC FILE_SET CXX_MODULES
     driver/driver.cppm
     driver/archive.cppm
     driver/rewrite.cppm
+    driver/runtime.cppm
     client/client.cppm)
 target_link_libraries(ycxxc_lib PUBLIC ycxxc_options ycxxc_daemon ycxxc_obj)
 add_dependencies(ycxxc_lib ycxxc_version)

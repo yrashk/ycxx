@@ -630,10 +630,11 @@ export function buildInteractiveTraceInvocation({ entry, target, watch = true })
 }
 
 export class InteractiveTraceTerminal {
-  constructor(container, { getVm, engine } = {}) {
+  constructor(container, { getVm, engine, onActivity } = {}) {
     this.container = container;
     this.getVm = getVm;
     this.engine = engine;
+    this.onActivity = onActivity || null;
     this.body = container?.querySelector('.sb-itrace-body') || null;
     this.metaEl = container?.querySelector('.sb-itrace-meta') || null;
     this.term = null;
@@ -643,8 +644,10 @@ export class InteractiveTraceTerminal {
     this.visible = false;
     this.fontSize = 11;
     this.sessionKey = null;
+    this.sessionPath = null;
     this.statusLabel = 'idle';
     this._launchSeq = 0;
+    this._activityTimer = 0;
     this._fitRaf = 0;
     this._lastW = 0;
     this._lastH = 0;
@@ -750,9 +753,14 @@ export class InteractiveTraceTerminal {
 
   stop(label = 'stopped · click Restart') {
     this._launchSeq += 1;
+    if (this._activityTimer) {
+      clearTimeout(this._activityTimer);
+      this._activityTimer = 0;
+    }
     const prev = this.pty;
     this.pty = null;
     this.sessionKey = null;
+    this.sessionPath = null;
     this.statusLabel = label;
     if (prev) {
       try { prev.close?.().catch?.(() => {}); } catch { /* ignore */ }
@@ -809,6 +817,7 @@ export class InteractiveTraceTerminal {
 
       this.pty = pty;
       this.sessionKey = key;
+      this.sessionPath = entry?.path || null;
       this.statusLabel = watch ? `watching ${inv.label}` : `tracing ${inv.label}`;
       this._updateMeta();
 
@@ -817,6 +826,7 @@ export class InteractiveTraceTerminal {
         pty.resize?.(this.term.cols, this.term.rows);
       }
 
+      const startedAt = performance.now();
       const reader = pty.output.getReader();
       const text = this.engine.wantsText ? new TextDecoder() : null;
       (async () => {
@@ -827,6 +837,14 @@ export class InteractiveTraceTerminal {
             if (seq !== this._launchSeq) break;
             const chunk = text ? text.decode(value, { stream: true }) : value;
             await new Promise((resolve) => this.term.write(chunk, resolve));
+            if (watch && this.onActivity && performance.now() - startedAt > 1200) {
+              if (this._activityTimer) clearTimeout(this._activityTimer);
+              const path = this.sessionPath;
+              this._activityTimer = setTimeout(() => {
+                this._activityTimer = 0;
+                if (seq === this._launchSeq) this.onActivity?.(path);
+              }, 450);
+            }
           }
         } catch { /* pty closed */ }
       })();
@@ -836,6 +854,8 @@ export class InteractiveTraceTerminal {
           if (this.pty !== pty) return;
           this.pty = null;
           this.sessionKey = null;
+          this.sessionPath = null;
+          if (this._activityTimer) { clearTimeout(this._activityTimer); this._activityTimer = 0; }
           this.statusLabel = 'exited · click Restart';
           this._updateMeta();
           this.term?.write('\r\n\x1b[2m── interactive trace exited (click Restart to relaunch) ──\x1b[0m\r\n');
