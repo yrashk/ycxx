@@ -7,12 +7,20 @@ export const HOST_TARGET = 'aarch64-unknown-linux-gnu';
 
 export const TARGETS = [
   { id: 'aarch64-unknown-linux-gnu', label: 'aarch64-unknown-linux-gnu (VM native)', kind: 'native' },
-  { id: 'x86_64-pc-linux-gnu', label: 'x86_64-pc-linux-gnu', kind: 'cross' },
-  { id: 'arm64-apple-darwin', label: 'arm64-apple-darwin', kind: 'cross' },
+  { id: 'aarch64-linux-ycxx', label: 'aarch64-linux-ycxx (static ELF, VM native)', kind: 'native' },
+  { id: 'x86_64-pc-linux-gnu', label: 'x86_64-pc-linux-gnu (cross ELF)', kind: 'cross' },
+  { id: 'x86_64-linux-ycxx', label: 'x86_64-linux-ycxx (cross static ELF)', kind: 'cross' },
+  { id: 'arm64-apple-darwin', label: 'arm64-apple-darwin (cross Mach-O)', kind: 'cross' },
   { id: 'wasm32-unknown-unknown', label: 'wasm32-unknown-unknown (browser)', kind: 'wasm' },
   { id: 'wasm64-unknown-unknown', label: 'wasm64-unknown-unknown (browser)', kind: 'wasm' },
   { id: 'wasm32-wasip1', label: 'wasm32-wasip1', kind: 'wasm' },
   { id: 'wasm64-wasip1', label: 'wasm64-wasip1', kind: 'wasm' },
+];
+
+export const HOSTED_CROSS_TARGETS = [
+  HOST_TARGET,
+  'x86_64-pc-linux-gnu',
+  'arm64-apple-darwin',
 ];
 
 const dec = new TextDecoder();
@@ -302,9 +310,9 @@ export function allowedTargetsFor(meta) {
   const allIds = TARGETS.map((t) => t.id);
   const spec = meta?.targets;
   if (!spec || spec === 'all') return allIds;
-  if (spec === 'host') return [HOST_TARGET];
+  if (spec === 'host') return [...HOSTED_CROSS_TARGETS];
   if (Array.isArray(spec)) return spec.filter((t) => allIds.includes(t));
-  return [HOST_TARGET];
+  return [...HOSTED_CROSS_TARGETS];
 }
 
 export function defaultTargetFor(meta) {
@@ -317,6 +325,7 @@ export function buildCompilerInvocation({ entry, action, target, srcPath, outPat
   const meta = entry.try || {};
   const isWasm = target.startsWith('wasm');
   const isHost = target === HOST_TARGET;
+  const isLinuxYcxx = target.endsWith('-linux-ycxx');
   const extraFlags = [...(meta.flags || [])];
 
   if (action === 'policy') {
@@ -348,7 +357,7 @@ export function buildCompilerInvocation({ entry, action, target, srcPath, outPat
     return { args, mode: action, link, isWasm: true };
   }
 
-  if (isHost && !meta.compile_only) {
+  if ((isHost || isLinuxYcxx) && !meta.compile_only) {
     const args = ['cxx', `--target=${target}`, ...extraFlags, '--trace-engine=json', srcPath, '-o', outPath];
     return { args, mode: action, link: true, isWasm: false };
   }
@@ -375,11 +384,13 @@ export async function runCompilerInVm({ getVm, entry, action, target }) {
   const relPath = entry.path;
   const stem = relPath.split('/').pop().replace(/\.[^.]+$/, '');
   const isWasm = target.startsWith('wasm');
+  const isLinuxYcxx = target.endsWith('-linux-ycxx');
   const srcPath = `/home/user/samples/${relPath}`;
 
   const outDir = isWasm ? '/mnt/browser' : '/tmp/ycxx-explorer/out';
   if (!isWasm) await vm.exec('/bin/mkdir', ['-p', outDir]);
-  const ext = isWasm ? '.wasm' : (target === HOST_TARGET ? '' : '.o');
+  const linkedElf = (target === HOST_TARGET || isLinuxYcxx) && !(entry.try || {}).compile_only;
+  const ext = isWasm ? '.wasm' : (linkedElf ? (isLinuxYcxx ? `.${target}.elf` : '') : `.${target}.o`);
   const outPath = `${outDir}/${stem}${ext}`;
 
   const inv = buildCompilerInvocation({ entry, action, target, srcPath, outPath });
@@ -399,11 +410,16 @@ export async function runCompilerInVm({ getVm, entry, action, target }) {
   }
 
   let wasmBytes = null;
-  if (exitCode === 0 && isWasm && action !== 'syntax' && action !== 'policy') {
+  let artifactBytes = null;
+  let artifactName = outPath.split('/').pop();
+  if (exitCode === 0 && action !== 'syntax' && action !== 'policy') {
     const cat = await vm.exec('/bin/cat', [outPath], { encoding: 'buffer' });
-    if (cat.exitCode === 0 && cat.stdout?.byteLength >= 8) {
-      wasmBytes = cat.stdout;
-      attachWasmDisasm(parsed, wasmBytes);
+    if (cat.exitCode === 0 && cat.stdout?.byteLength > 0) {
+      artifactBytes = cat.stdout;
+      if (isWasm && cat.stdout.byteLength >= 8) {
+        wasmBytes = cat.stdout;
+        attachWasmDisasm(parsed, wasmBytes);
+      }
     }
   }
 
@@ -415,6 +431,8 @@ export async function runCompilerInVm({ getVm, entry, action, target }) {
     outPath,
     srcPath,
     wasmBytes,
+    artifactBytes,
+    artifactName,
     parsed,
     link: inv.link,
   };

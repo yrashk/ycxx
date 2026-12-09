@@ -583,7 +583,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const isHostOnly = meta.targets === 'host';
     const isWasmOnly = Array.isArray(meta.targets) && meta.targets.every((x) => x.startsWith('wasm'));
 
-    // Populate target selector (show all 7 targets; explain why disabled ones aren't available).
+    // Populate target selector (show all targets; explain why disabled ones aren't available).
     targetSel.innerHTML = '';
     for (const t of TARGETS) {
       const opt = document.createElement('option');
@@ -593,7 +593,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       if (ok) {
         opt.textContent = t.label;
       } else if (isHostOnly) {
-        opt.textContent = `${t.id} (needs target C headers)`;
+        opt.textContent = `${t.id} (freestanding / WASI runtime sample)`;
       } else if (isWasmOnly) {
         opt.textContent = `${t.id} (Wasm sample)`;
       } else {
@@ -604,7 +604,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     targetSel.value = defTarget;
     targetSel.disabled = actions.length === 0 || (actions.length === 1 && actions[0] === 'project');
     targetSel.title = isHostOnly
-      ? 'This sample uses hosted C headers (e.g. <cstdio>); the VM only ships native AArch64 Linux C headers. Freestanding samples like shapes.cpp cross-compile to all 7 targets.'
+      ? 'Cross-compile to x86_64-pc-linux-gnu or arm64-apple-darwin to inspect L1/L2/ASM and download the ELF/Mach-O object. Run executes on the native AArch64 Linux VM.'
       : '';
 
     const primary = actions[0] || '';
@@ -620,11 +620,15 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const runBtn = actBtns.run;
     if (!runBtn || runBtn.hidden) return;
     const target = targetSel.value;
-    const canRun = target === HOST_TARGET || target === 'wasm32-unknown-unknown' || target === 'wasm64-unknown-unknown';
+    const canRun =
+      target === HOST_TARGET ||
+      target === 'aarch64-linux-ycxx' ||
+      target === 'wasm32-unknown-unknown' ||
+      target === 'wasm64-unknown-unknown';
     runBtn.disabled = !canRun || busy;
     runBtn.title = canRun
       ? (target.startsWith('wasm') ? 'Compile to WebAssembly and run in your browser' : 'Compile and run in the explorer split terminal')
-      : `Cross-target ${target} cannot execute directly here; use Compile to inspect L1/L2/ASM`;
+      : `Cross-target ${target} cannot execute directly here; use Compile to inspect L1/L2/ASM and download the ELF/object file`;
   }
 
   async function selectFile(filePath, { scrollTree = false, updateHash = false } = {}) {
@@ -934,10 +938,18 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (runNote) {
       blocks.push(`<div class="sb-out-sec"><h5>Execution</h5><pre class="sb-run-pre">${escapeHtml(runNote)}</pre></div>`);
     }
+    const outActionBtns = [];
     if (wasmCanvasReady) {
-      blocks.push(
-        `<div class="sb-out-actions"><button type="button" class="sb-act sb-act-pri" data-sb-scroll-wasm>View live Browser Wasm Runner ↓</button></div>`,
+      outActionBtns.push('<button type="button" class="sb-act sb-act-pri" data-sb-scroll-wasm>View live Browser Wasm Runner ↓</button>');
+    }
+    if (ok && result.artifactBytes?.byteLength > 0) {
+      const fname = result.artifactName || 'output.bin';
+      outActionBtns.push(
+        `<button type="button" class="sb-act" data-sb-download-artifact>Download ${escapeHtml(fname)} (${formatBytes(result.artifactBytes.byteLength)})</button>`,
       );
+    }
+    if (outActionBtns.length) {
+      blocks.push(`<div class="sb-out-actions">${outActionBtns.join(' ')}</div>`);
     }
     if (ok && !result.parsed?.diagnostics && !runNote) {
       const fns = result.parsed?.functions?.length || 0;
@@ -1145,8 +1157,8 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
             runNote = `Loaded ${label} into the Browser Wasm Runner below.`;
             wasmCanvasReady = true;
           }
-        } else if (target === HOST_TARGET && result.link) {
-          // Run native executable in the embedded bottom split terminal (never touching the top terminal!).
+        } else if ((target === HOST_TARGET || target === 'aarch64-linux-ycxx') && result.link) {
+          // Run native AArch64 executable in the embedded bottom split terminal (never touching the top terminal!).
           termToggleBtn?.setAttribute('aria-expanded', 'true');
           await splitTerm.runCommand(`${shellQuote(result.outPath)}; printf "\\n[exit %d]\\n" $?`);
           runNote = `Executed ${result.outPath} in the Explorer Terminal below.`;
@@ -1549,6 +1561,22 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   inspectBodyEl?.addEventListener('click', (e) => {
     if (e.target.closest('[data-sb-scroll-wasm]')) {
       document.getElementById('pg-bridge')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (e.target.closest('[data-sb-download-artifact]')) {
+      const bytes = lastRun?.result?.artifactBytes;
+      if (bytes?.byteLength) {
+        const name = lastRun.result.artifactName || 'output.bin';
+        const blob = new Blob([bytes], { type: 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
       return;
     }
     const pick = e.target.closest('[data-fn-select]');
