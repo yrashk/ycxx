@@ -175,7 +175,8 @@ std::string resource_include_dir(const ast::Target& target, std::string_view res
 // `DIR/include/<multiarch>` and `DIR/include`, and freestanding targets search `DIR/include`.
 std::vector<std::string> system_dirs(const ast::Target& target, std::string_view sdkroot = {}, bool include_libycxx = true,
                                      std::string_view resource_dir = {}, std::string_view target_include_dir = {},
-                                     std::string_view sysroot = {}, bool include_wasm_generated = true) {
+                                     std::string_view sysroot = {}, bool include_wasm_generated = true,
+                                     ast::TargetEnvironment target_env = ast::TargetEnvironment::none) {
   const DefaultPaths& defaults = default_paths();
   std::vector<std::string> dirs;
   if (target.is_wasm()) {
@@ -209,6 +210,9 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
   } else if (include_libycxx) {
     if (!target_include_dir.empty()) {
       dirs.push_back(normalize_dir(fs::path(target_include_dir)));
+    } else if (target_env == ast::TargetEnvironment::ycxx) {
+      // Zero-libc Linux target: only libycxx's target-independent include/ root, never host generated/include/.
+      if (!defaults.target_includes.empty()) dirs.push_back(defaults.target_includes.front());
     } else {
       for (const std::string& inc : defaults.target_includes) dirs.push_back(inc);
     }
@@ -223,11 +227,13 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
       const fs::path root(sysroot);
       if (!target.multiarch.empty()) dirs.push_back(normalize_dir(root / "usr/include" / target.multiarch));
       dirs.push_back(normalize_dir(root / "usr/include"));
-    // Use the host C library only for the configured native target.
-    } else if (const auto* host = native_target; host && host->triple == target.triple) {
-      if (!target.multiarch.empty())
-        dirs.push_back(std::format("/usr/include/{}", target.multiarch));
-      dirs.push_back("/usr/include");
+    // Use the host C library only for the configured native target (never for zero-libc *-linux-ycxx).
+    } else if (target_env != ast::TargetEnvironment::ycxx) {
+      if (const auto* host = native_target; host && host->triple == target.triple) {
+        if (!target.multiarch.empty())
+          dirs.push_back(std::format("/usr/include/{}", target.multiarch));
+        dirs.push_back("/usr/include");
+      }
     }
   } else if (target.operating_system == ast::OperatingSystem::darwin) {
     auto sdk = fs::path(sdkroot.empty() ? std::string_view("@CMAKE_OSX_SYSROOT@") : sdkroot).lexically_normal();

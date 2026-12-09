@@ -718,7 +718,7 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   }
   if (!std::exchange(cfg.nostdinc, false))
     dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot,
-                       include_wasm_generated);
+                       include_wasm_generated, cfg.target_env.value_or(ast::TargetEnvironment::none));
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory
