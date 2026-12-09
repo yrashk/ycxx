@@ -672,7 +672,7 @@ jobs:
   # playground-image artifact that the pages workflow's --fetch serves at ycxx.org/try. Main only;
   # a failure never fails the run, and the page keeps the last image.
   playground-image:
-    needs: [playground-ycxx, playground-base]
+    needs: [playground-ycxx, playground-base, release-build]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -688,6 +688,13 @@ jobs:
         with:
           name: playground-ycxx
           path: build/playground
+
+      - name: The x86-64 libycxx runtime of release-build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: playground-ycxx-x86_64-runtime
+          path: build/playground/x86_64-runtime
 
       - name: zig, for unkernel's mkfs.erofs
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -707,6 +714,10 @@ jobs:
       - name: Build and check the image (tools/site/playground/image/build-image)
         run: |
           tar -xzf build/playground/ycxx.tar.gz -C build/playground
+          if [ -f build/playground/x86_64-runtime/libycxx.a ]; then
+            mkdir -p build/playground/ycxx/lib/ycxx/x86_64-pc-linux-gnu
+            cp -R build/playground/x86_64-runtime/. build/playground/ycxx/lib/ycxx/x86_64-pc-linux-gnu/
+          fi
           tools/site/playground/image/build-image build/playground/base.tar build/playground/ycxx build/playground/image
 
       - name: Playground image
@@ -739,6 +750,14 @@ jobs:
         env:
           YCXX_BUILD_TYPE: Release
         run: tools/build -j 4 --no-smoke
+
+      - name: x86-64 libycxx runtime for playground-image
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playground-ycxx-x86_64-runtime
+          path: build/lib/ycxx/x86_64-pc-linux-gnu
+          retention-days: 7
 
   policies-package:
     name: policies-package (${{ matrix.compiler }})

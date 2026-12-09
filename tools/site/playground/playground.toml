@@ -3,19 +3,19 @@
 [unkernel]
 # The SDK's browser build: unkernel.wasm and its loader, served from /try/unkernel/<version>/. The build
 # downloads the npm tarball and checks it against `integrity` (npm's dist.integrity).
-version = "0.3.0-261202-b033dc7"
-integrity = "sha512-j09cYr6iNkv9sNRKbfXKmZx1JFe2E8VY4rOPB8pMw1zOg/vAIl6Mm51CRRfqr+xyhFYkZ8x6CuEvJQmzO9kfaw=="
+version = "0.3.0-261208-e33fa0c"
+integrity = "sha512-6+to7Y3fOcTYrIeR5dzPgK3lRAcPTcl1NeNhL39yTIuWvCXGcv9DSfIYG0dAMlgvGYcsYO5afTVQcGSrYNs0CQ=="
 # The playground image is built with the guest scripts of the same unkernel commit: an image's
 # ABI follows the kernel bundle's (distros.json `abi`, `base`).
 repository = "https://github.com/pithings/unkernel"
-commit = "b033dc7b5026b31c3eb8491ccb36559e5f2fc306"
+commit = "e33fa0cd7c874eda0f3d586eb58832b14ccea7b1"
 
 [preview]
 # Until CI publishes the playground image, the page boots unkernel's own Alpine image, which has
 # no ycxx and no GCC: the terminals, the layouts and the keys can be tried, the steps cannot.
 name = "alpine"
-url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/alpine.erofs"
-sha256 = "2826402c876e22d1ac0fa07d9324eb66273234aaaf8e81b8b8521db517e3c395"
+url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261208-e33fa0c/alpine.erofs"
+sha256 = "dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a"
 size = 4046848
 
 # The guide beside the terminals: [[sample]] rows describe what is in ~/samples (every sample in

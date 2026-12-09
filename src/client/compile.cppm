@@ -2086,6 +2086,19 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
             ok = ok && add((base / "libycxx.a").native(), "C++ runtime input", true, false, 0);
             if (std::filesystem::is_regular_file(base / "libycxx-abi.a", ec))
               ok = ok && add((base / "libycxx-abi.a").native(), "C++ runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libgcc_eh.a", ec))
+              ok = ok && add((base / "libgcc_eh.a").native(), "runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libgcc.a", ec))
+              ok = ok && add((base / "libgcc.a").native(), "runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "link-options", ec)) {
+              std::ifstream options(base / "link-options");
+              for (std::string line; std::getline(options, line);) {
+                if (line.starts_with("-Wl,-u,"))
+                  hosted->options.undefined.push_back(line.substr(7));
+                else if (line.starts_with("-Wl,--export-dynamic-symbol="))
+                  hosted->options.export_dynamic.push_back(line.substr(28));
+              }
+            }
             break;
           }
         }
