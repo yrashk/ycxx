@@ -84,11 +84,17 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   const statsEl = root.querySelector('.sb-stats');
   const editorHost = root.querySelector('.sb-editor-host');
   const saveStateEl = root.querySelector('.sb-save-state');
+  const autoSaveChk = root.querySelector('[data-sb-autosave]');
+  const saveBtn = root.querySelector('[data-sb-save]');
   const resetBtn = root.querySelector('[data-sb-reset]');
   const copyBtn = root.querySelector('[data-sb-copy]');
   const ghLink = root.querySelector('[data-sb-gh]');
   const filesToggleBtn = root.querySelector('[data-sb-files]');
   const termToggleBtn = root.querySelector('[data-sb-term]');
+  const layoutBtn = root.querySelector('[data-sb-layout]');
+  const fullscreenBtn = root.querySelector('[data-sb-fullscreen]');
+  const workEl = root.querySelector('.sb-work');
+  const splitterEl = root.querySelector('.sb-splitter');
   const keymapBtns = [...root.querySelectorAll('[data-sb-keymap]')];
 
   const targetSel = root.querySelector('.sb-target');
@@ -128,8 +134,40 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   // Per-file editor buffers and save state
   const buffers = new Map();
   const dirtyPaths = new Set();
+  const unsavedPaths = new Set();
   let saveTimer = null;
   let savingPromise = Promise.resolve();
+  let autoSave = true;
+  try {
+    if (localStorage.getItem('ycxx-samples-autosave') === 'false') autoSave = false;
+  } catch { /* optional */ }
+  if (autoSaveChk) autoSaveChk.checked = autoSave;
+
+  // Full-bleed breakout on desktop so the Explorer isn't squeezed beside the 264 px docs sidebar.
+  const samplesSec = root.closest('#samples');
+  function isFullscreen() {
+    return document.fullscreenElement === root || root.classList.contains('sb-fs');
+  }
+  function placeFullBleed() {
+    if (!samplesSec) return;
+    if (window.innerWidth < 861 || isFullscreen()) {
+      samplesSec.style.removeProperty('--sb-bleed-left');
+      samplesSec.style.removeProperty('--sb-bleed-width');
+      return;
+    }
+    const secRect = samplesSec.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const pad = 20;
+    const width = Math.min(vw - pad * 2, 1680);
+    const desiredLeft = Math.round((vw - width) / 2);
+    samplesSec.style.setProperty('--sb-bleed-left', `${Math.round(desiredLeft - secRect.left)}px`);
+    samplesSec.style.setProperty('--sb-bleed-width', `${Math.round(width)}px`);
+  }
+  placeFullBleed();
+  window.addEventListener('resize', () => {
+    placeFullBleed();
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+  });
 
   // Inspector state
   let activeTab = 'output';
@@ -158,6 +196,11 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
   }
   updateKeymapUi();
+
+  function syncSaveButton() {
+    if (!saveBtn) return;
+    saveBtn.hidden = !unsavedPaths.has(activePath);
+  }
 
   function setSaveState(state, text) {
     if (!saveStateEl) return;
@@ -223,7 +266,11 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     setSaveState('saving', 'saving to VM…');
     const op = saveSampleToVm(getVm, path, text)
       .then(() => {
-        if (path === activePath && !pendingSaves.has(path)) setSaveState('saved', 'saved to VM');
+        unsavedPaths.delete(path);
+        if (path === activePath && !pendingSaves.has(path)) {
+          setSaveState('saved', 'saved to VM');
+          syncSaveButton();
+        }
       })
       .catch((err) => {
         if (path === activePath) setSaveState('error', `save failed: ${err.message}`);
@@ -238,8 +285,18 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   }
 
   function scheduleSave(path) {
-    if (saveTimer) clearTimeout(saveTimer);
+    unsavedPaths.add(path);
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (!autoSave) {
+      setSaveState('pending', 'unsaved (⌘S / :w)');
+      syncSaveButton();
+      return;
+    }
     setSaveState('pending', 'modified · saving…');
+    syncSaveButton();
     saveTimer = setTimeout(() => {
       saveTimer = null;
       flushSave(path);
@@ -585,7 +642,12 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       });
     }
     updateDirtyIndicators();
-    setSaveState(dirtyPaths.has(filePath) ? 'saved' : 'synced', dirtyPaths.has(filePath) ? 'saved to VM' : 'synced with VM');
+    if (unsavedPaths.has(filePath)) {
+      setSaveState('pending', autoSave ? 'modified · saving…' : 'unsaved (⌘S / :w)');
+    } else {
+      setSaveState(dirtyPaths.has(filePath) ? 'saved' : 'synced', dirtyPaths.has(filePath) ? 'saved to VM' : 'synced with VM');
+    }
+    syncSaveButton();
 
     if (updateHash && location.hash.startsWith('#sample=')) {
       history.replaceState(null, '', `#sample=${encodeURIComponent(entry.path)}`);
@@ -601,7 +663,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   async function launchInteractiveTrace({ force = false } = {}) {
     if (!activeEntry && activePath) await selectFile(activePath);
     if (!activeEntry) return;
-    await flushSave(activePath);
+    if (autoSave) await flushSave(activePath);
     const target = targetSel.value || defaultTargetFor(activeEntry.try || {});
     const watch = itraceWatchChk ? itraceWatchChk.checked : true;
     await interactiveTrace.launch({ entry: activeEntry, target, watch, force });
@@ -617,7 +679,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
     const isInteractive = tabName === 'interactive';
     if (isInteractive) {
-      if (window.innerWidth > 980 && window.innerWidth < 1480 && root.dataset.sidebar === 'open') {
+      if (window.innerWidth > 980 && window.innerWidth < 1680 && root.dataset.sidebar === 'open') {
         root.dataset.sidebar = 'closed';
         filesToggleBtn?.setAttribute('aria-expanded', 'false');
         sidebarAutoCollapsed = true;
@@ -1114,11 +1176,29 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (!activeEntry) return;
     buffers.set(activePath, activeEntry.raw);
     dirtyPaths.delete(activePath);
+    unsavedPaths.delete(activePath);
     updateDirtyIndicators();
+    syncSaveButton();
     if (cmView) setEditorContent(activeEntry.raw, activeEntry.ext);
     await flushSave(activePath);
     setSaveState('synced', 'reset & synced');
   });
+
+  autoSaveChk?.addEventListener('change', () => {
+    autoSave = Boolean(autoSaveChk.checked);
+    try { localStorage.setItem('ycxx-samples-autosave', String(autoSave)); } catch { /* optional */ }
+    if (autoSave) {
+      if (unsavedPaths.has(activePath)) flushSave(activePath);
+    } else {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (unsavedPaths.has(activePath)) setSaveState('pending', 'unsaved (⌘S / :w)');
+      syncSaveButton();
+    }
+  });
+  saveBtn?.addEventListener('click', () => { flushSave(activePath); });
 
   copyBtn?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(currentSource()); } catch { return; }
@@ -1139,6 +1219,139 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   root.querySelector('[data-sb-term-hide]')?.addEventListener('click', () => {
     splitTerm.hide();
     termToggleBtn?.setAttribute('aria-expanded', 'false');
+  });
+
+  // Side-by-side vs Stacked (top/bottom) workspace layout
+  function setLayoutMode(stacked) {
+    root.dataset.layout = stacked ? 'stacked' : 'side';
+    if (layoutBtn) {
+      layoutBtn.setAttribute('aria-pressed', String(stacked));
+      const lbl = layoutBtn.querySelector('span');
+      if (lbl) lbl.textContent = stacked ? 'Side' : 'Stack';
+    }
+    if (splitterEl) splitterEl.setAttribute('aria-orientation', stacked ? 'horizontal' : 'vertical');
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+  }
+  try {
+    if (localStorage.getItem('ycxx-samples-layout') === 'stacked') setLayoutMode(true);
+  } catch { /* optional */ }
+  layoutBtn?.addEventListener('click', () => {
+    const stacked = root.dataset.layout !== 'stacked';
+    setLayoutMode(stacked);
+    try { localStorage.setItem('ycxx-samples-layout', stacked ? 'stacked' : 'side'); } catch { /* optional */ }
+  });
+
+  // Explorer fullscreen toggle (native Fullscreen API with CSS overlay fallback)
+  function syncFullscreenUi() {
+    const on = isFullscreen();
+    if (fullscreenBtn) {
+      fullscreenBtn.setAttribute('aria-pressed', String(on));
+      const lbl = fullscreenBtn.querySelector('span');
+      if (lbl) lbl.textContent = on ? 'Exit' : 'Full';
+    }
+    placeFullBleed();
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+    if (splitTerm.isOpen()) splitTerm._scheduleFit(true);
+  }
+  fullscreenBtn?.addEventListener('click', async () => {
+    if (document.fullscreenElement === root) {
+      try { await document.exitFullscreen(); } catch { /* ignore */ }
+      syncFullscreenUi();
+      return;
+    }
+    if (root.classList.contains('sb-fs')) {
+      root.classList.remove('sb-fs');
+      syncFullscreenUi();
+      return;
+    }
+    if (typeof root.requestFullscreen === 'function') {
+      try {
+        await root.requestFullscreen();
+        syncFullscreenUi();
+        return;
+      } catch { /* fall back to CSS fullscreen */ }
+    }
+    root.classList.add('sb-fs');
+    syncFullscreenUi();
+  });
+  document.addEventListener('fullscreenchange', syncFullscreenUi);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && root.classList.contains('sb-fs') &&
+        !e.target?.closest?.('.cm-editor, .sb-itrace-body, .sb-term-body')) {
+      root.classList.remove('sb-fs');
+      syncFullscreenUi();
+    }
+  });
+
+  // Draggable splitter between CodeMirror editor and Compiler Inspector
+  let splitRatioX = null;
+  let splitRatioY = null;
+  function applySplitRatio(axis, ratio) {
+    const clamped = Math.max(0.2, Math.min(0.8, ratio));
+    if (axis === 'y') {
+      splitRatioY = clamped;
+      root.style.setProperty('--sb-top-fr', `${(clamped * 2).toFixed(4)}fr`);
+      root.style.setProperty('--sb-bot-fr', `${((1 - clamped) * 2).toFixed(4)}fr`);
+    } else {
+      splitRatioX = clamped;
+      root.style.setProperty('--sb-left-fr', `${(clamped * 2).toFixed(4)}fr`);
+      root.style.setProperty('--sb-right-fr', `${((1 - clamped) * 2).toFixed(4)}fr`);
+    }
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+  }
+  function resetSplitRatio() {
+    if (root.dataset.layout === 'stacked') {
+      splitRatioY = null;
+      root.style.removeProperty('--sb-top-fr');
+      root.style.removeProperty('--sb-bot-fr');
+    } else {
+      splitRatioX = null;
+      root.style.removeProperty('--sb-left-fr');
+      root.style.removeProperty('--sb-right-fr');
+    }
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+  }
+  splitterEl?.addEventListener('dblclick', resetSplitRatio);
+  splitterEl?.addEventListener('keydown', (e) => {
+    const stacked = root.dataset.layout === 'stacked';
+    const step = 0.04;
+    if (!stacked && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      const cur = splitRatioX ?? (activeTab === 'interactive' ? 0.38 : 0.51);
+      applySplitRatio('x', cur + (e.key === 'ArrowRight' ? step : -step));
+    } else if (stacked && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const cur = splitRatioY ?? 0.41;
+      applySplitRatio('y', cur + (e.key === 'ArrowDown' ? step : -step));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      resetSplitRatio();
+    }
+  });
+  splitterEl?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !workEl) return;
+    e.preventDefault();
+    const stacked = root.dataset.layout === 'stacked';
+    const sideEl = root.querySelector('.sb-side');
+    const sideW = (!stacked && sideEl && root.dataset.sidebar !== 'closed') ? sideEl.getBoundingClientRect().width : 0;
+    const rect = workEl.getBoundingClientRect();
+    const startEdge = stacked ? rect.top : rect.left + sideW;
+    const avail = Math.max(100, (stacked ? rect.height : rect.width - sideW) - 6);
+    root.classList.add('sb-resizing');
+    try { splitterEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    const onMove = (ev) => {
+      const pos = stacked ? ev.clientY : ev.clientX;
+      applySplitRatio(stacked ? 'y' : 'x', (pos - startEdge) / avail);
+    };
+    const onUp = () => {
+      root.classList.remove('sb-resizing');
+      splitterEl.removeEventListener('pointermove', onMove);
+      splitterEl.removeEventListener('pointerup', onUp);
+      splitterEl.removeEventListener('pointercancel', onUp);
+    };
+    splitterEl.addEventListener('pointermove', onMove);
+    splitterEl.addEventListener('pointerup', onUp);
+    splitterEl.addEventListener('pointercancel', onUp);
   });
 
   itraceWatchChk?.addEventListener('change', () => {
