@@ -794,6 +794,10 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
             message.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
       }
       diagnostics::describe_lexical_diagnostic(message, d.kind);
+      if (d.kind == lex::LexDiag::include_not_found && src.config.target != native_target) {
+        message.notes.push_back(
+            {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
+      }
       message.append_trace_error(result.region.error_details, nullptr);
     }
     return result;
