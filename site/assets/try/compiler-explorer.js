@@ -73,86 +73,93 @@ const STAGE_MAP = {
   Codegen: 'code',
 };
 
+const TRACE_RELEVANT_RE = /"(?:FunctionIr|Lower|Codegen|summary|exit_status|restart|CheckPolicies|CheckEffect|EffectBound|EffectCalls|PolicyDeclarations|PolicyRegistry|Invocation)"|"outcome":"(?:failed|cutoff)"/;
+const STAGE_LINE_RE = /"(?:FunctionIr|Lower|Codegen)"/;
+
 export function parseEngineTrace(text, sourceName = '') {
-  const events = [];
+  const byFn = new Map();
+  const queryLog = [];
   let summary = null;
   let result = null;
+  let eventCount = 0;
+  const baseName = sourceName ? sourceName.split('/').pop() : '';
 
-  for (const raw of String(text || '').split('\n')) {
-    const line = raw.trim();
+  const src = String(text || '');
+  let start = 0;
+  while (start < src.length) {
+    let end = src.indexOf('\n', start);
+    if (end === -1) end = src.length;
+    const line = src.slice(start, end).trim();
+    start = end + 1;
     if (!line.startsWith('{')) continue;
+    eventCount += 1;
+    if (!TRACE_RELEVANT_RE.test(line)) continue;
+    // Skip JSON.parse on giant IR/Codegen blobs belonging to system headers.
+    if (baseName && STAGE_LINE_RE.test(line) && line.includes('"file":"') && !line.includes(baseName)) {
+      continue;
+    }
+
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
     if ('kind' in obj && 'outcome' in obj) {
-      events.push(obj);
+      const kind = shortKind(obj.kind);
+      const stage = STAGE_MAP[kind];
+      const span = obj.span || {};
+      const inSource = !baseName || !span.file || span.file.endsWith(baseName);
+
+      if (stage && obj.value && inSource) {
+        const lineNo = span.line || 0;
+        const id = `${obj.key}@${lineNo}`;
+        let fn = byFn.get(id);
+        if (!fn) {
+          fn = {
+            id,
+            name: obj.key,
+            line: lineNo,
+            endLine: span.end_line || lineNo,
+            l1: null,
+            l2: null,
+            code: null,
+            outcomes: {},
+            durations: {},
+            _cache: {},
+          };
+          byFn.set(id, fn);
+        }
+        if (span.end_line && span.end_line > fn.endLine) fn.endLine = span.end_line;
+        fn[stage] = stage === 'code' ? cleanCodegenValue(obj.value) : String(obj.value).trimEnd();
+        fn.outcomes[stage] = obj.outcome;
+        fn.durations[stage] = obj.duration_ns || 0;
+      }
+
+      if (obj.outcome !== 'input' && queryLog.length < 120) {
+        if (obj.outcome === 'executed' || obj.outcome === 'cutoff' || obj.outcome === 'failed' ||
+            (stage && inSource) || kind.includes('Policy') || kind.includes('Effect')) {
+          queryLog.push({
+            kind,
+            key: String(obj.key || '').slice(0, 120),
+            outcome: obj.outcome,
+            line: inSource ? (span.line || 0) : 0,
+            ns: obj.duration_ns || 0,
+          });
+        }
+      }
     } else if ('summary' in obj) {
       summary = obj.summary;
     } else if ('exit_status' in obj) {
       result = obj;
     } else if ('restart' in obj) {
-      events.length = 0;
+      byFn.clear();
+      queryLog.length = 0;
       summary = null;
     }
   }
 
-  const byFn = new Map();
-  const baseName = sourceName ? sourceName.split('/').pop() : '';
-
-  for (const e of events) {
-    const kind = shortKind(e.kind);
-    const stage = STAGE_MAP[kind];
-    if (!stage || !e.value) continue;
-    const span = e.span || {};
-    if (baseName && span.file && !span.file.endsWith(baseName)) continue;
-    const line = span.line || 0;
-    const id = `${e.key}@${line}`;
-    let fn = byFn.get(id);
-    if (!fn) {
-      fn = {
-        id,
-        name: e.key,
-        line,
-        endLine: span.end_line || line,
-        l1: null,
-        l2: null,
-        l2Opt: null,
-        code: null,
-        outcomes: {},
-        durations: {},
-      };
-      byFn.set(id, fn);
-    }
-    if (span.end_line && span.end_line > fn.endLine) fn.endLine = span.end_line;
-    fn[stage] = stage === 'code' ? cleanCodegenValue(e.value) : String(e.value).trimEnd();
-    fn.outcomes[stage] = e.outcome;
-    fn.durations[stage] = e.duration_ns || 0;
-  }
-
   const functions = [...byFn.values()].sort((a, b) => (a.line - b.line) || a.name.localeCompare(b.name));
-  // Disambiguate overloaded names (e.g. `area` on line 10 vs line 11) with line numbers.
   const nameCounts = new Map();
   for (const f of functions) nameCounts.set(f.name, (nameCounts.get(f.name) || 0) + 1);
   for (const f of functions) {
     f.label = (nameCounts.get(f.name) > 1 && f.line) ? `${f.name} (L${f.line})` : f.name;
-  }
-
-  // Interesting queries for the Engine Trace tab (executed/cutoff/failed + policy checks + functions).
-  const queryLog = [];
-  for (const e of events) {
-    const kind = shortKind(e.kind);
-    if (e.outcome === 'input') continue;
-    const span = e.span || {};
-    const inSource = !baseName || !span.file || span.file.endsWith(baseName);
-    if (e.outcome === 'executed' || e.outcome === 'cutoff' || e.outcome === 'failed' ||
-        (STAGE_MAP[kind] && inSource) || kind.includes('Policy') || kind.includes('Effect')) {
-      queryLog.push({
-        kind,
-        key: String(e.key || '').slice(0, 120),
-        outcome: e.outcome,
-        line: inSource ? (span.line || 0) : 0,
-        ns: e.duration_ns || 0,
-      });
-    }
   }
 
   return {
@@ -161,7 +168,7 @@ export function parseEngineTrace(text, sourceName = '') {
     exitStatus: result ? result.exit_status : null,
     diagnostics: result?.diagnostics || '',
     queryLog,
-    eventCount: events.length,
+    eventCount,
   };
 }
 
@@ -180,12 +187,35 @@ export function attachWasmDisasm(parsed, wasmBytes) {
 
 // ---- Syntax highlighters for IR, ASM, WAT, and Diagnostics --------------------------------------
 
+export const MAX_PREVIEW_CHARS = 48 * 1024;
+export const MAX_HIGHLIGHT_CHARS = 128 * 1024;
+
+export function renderStageCode(raw, highlighter, { full = false } = {}) {
+  if (!raw) return { html: '<span class="t-c">; not emitted</span>', truncated: false, totalChars: 0 };
+  const totalChars = raw.length;
+  if (!full && totalChars > MAX_PREVIEW_CHARS) {
+    let cut = raw.lastIndexOf('\n', MAX_PREVIEW_CHARS);
+    if (cut < MAX_PREVIEW_CHARS / 2) cut = MAX_PREVIEW_CHARS;
+    return {
+      html: highlighter(raw.slice(0, cut)),
+      truncated: true,
+      shownChars: cut,
+      totalChars,
+    };
+  }
+  // Above 128 KB, render plain escaped text so a giant function never injects 100k+ <span> nodes.
+  const html = totalChars > MAX_HIGHLIGHT_CHARS ? escapeHtml(raw) : highlighter(raw);
+  return { html, truncated: false, shownChars: totalChars, totalChars };
+}
+
 const IR_TOKEN = /(?<c>;[^\n]*)|(?<lbl>\^\d+)|(?<val>%\d+)|(?<sym>\[[@#][^\]]+\])|(?<ty>!state\b|\b(?:i1|i8|i16|i32|i64|f32|f64|ptr|void|T\d+)\b)|(?<kw>\b(?:func|alloca|alloc|load|store|call|ret|br|cond_br|switch|phi|const|add|sub|mul|sdiv|udiv|srem|urem|and|or|xor|shl|ashr|lshr|icmp|fcmp|trunc|zext|sext|bitcast|ptr_member|gep|select|unreachable|not_constexpr|nsw|nuw|obj\.begin|obj\.end|automatic|indeterminate)\b)|(?<n>\b-?\d+\b)/g;
 
 export function highlightIr(text) {
-  let out = '', pos = 0;
-  for (const m of String(text || '').matchAll(IR_TOKEN)) {
-    out += escapeHtml(text.slice(pos, m.index));
+  const s = String(text || '');
+  const out = [];
+  let pos = 0;
+  for (const m of s.matchAll(IR_TOKEN)) {
+    if (m.index > pos) out.push(escapeHtml(s.slice(pos, m.index)));
     const g = m.groups;
     let cls = null;
     if (g.c) cls = 't-c';
@@ -193,18 +223,21 @@ export function highlightIr(text) {
     else if (g.val) cls = 't-v';
     else if (g.ty || g.sym) cls = 't-s';
     else if (g.n) cls = 't-n';
-    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    out.push(cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]));
     pos = m.index + m[0].length;
   }
-  return out + escapeHtml(text.slice(pos));
+  if (pos < s.length) out.push(escapeHtml(s.slice(pos)));
+  return out.join('');
 }
 
 const ASM_TOKEN = /(?<c>;[^\n]*|\/\/[^\n]*)|(?<addr>^\s*[0-9a-f]+:)|(?<imm>#-?(?:0x[0-9a-f]+|\d+))|(?<reg>\b(?:x(?:[0-9]|[12][0-9]|30|zr)|w(?:[0-9]|[12][0-9]|30|zr)|[sdqhv](?:[0-9]|[12][0-9]|3[01])|sp|lr|fp|pc|r(?:ax|bx|cx|dx|si|di|bp|sp|[89]|1[0-5])|e(?:ax|bx|cx|dx|si|di|bp|sp)|xmm\d+)\b)|(?<op>\b(?:stp|ldp|str[bh]?|ldr[bh]?|stur|ldur|add[s]?|sub[s]?|mul|sdiv|udiv|madd|msub|mov[zk]?|orr|and|eor|lsl|lsr|asr|cmp|cmn|tst|cset|csel|adrp?|bl[r]?|br|ret|cbn?z|tbn?z|b(?:\.[a-z]{2})?|fadd|fsub|fmul|fdiv|fcmp|fmov|scvtf|fcvtzs|push|pop|lea|call|jmp|j[a-z]{1,2}|nop)\b)|(?<sym><[^>]+>)/gm;
 
 export function highlightAsm(text) {
-  let out = '', pos = 0;
-  for (const m of String(text || '').matchAll(ASM_TOKEN)) {
-    out += escapeHtml(text.slice(pos, m.index));
+  const s = String(text || '');
+  const out = [];
+  let pos = 0;
+  for (const m of s.matchAll(ASM_TOKEN)) {
+    if (m.index > pos) out.push(escapeHtml(s.slice(pos, m.index)));
     const g = m.groups;
     let cls = null;
     if (g.c || g.addr) cls = 't-c';
@@ -212,18 +245,21 @@ export function highlightAsm(text) {
     else if (g.reg) cls = 't-v';
     else if (g.imm) cls = 't-n';
     else if (g.sym) cls = 't-s';
-    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    out.push(cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]));
     pos = m.index + m[0].length;
   }
-  return out + escapeHtml(text.slice(pos));
+  if (pos < s.length) out.push(escapeHtml(s.slice(pos)));
+  return out.join('');
 }
 
 const WAT_TOKEN = /(?<c>;;[^\n]*)|(?<sym>\$[A-Za-z0-9_.$:<>\-]+)|(?<ty>\b(?:i32|i64|f32|f64|v128|funcref|externref)(?![.\w]))|(?<op>\b(?:func|param|result|local|block|loop|if|else|end|br|br_if|br_table|return|call|call_indirect|drop|select|nop|unreachable|local\.[a-z]+|global\.[a-z]+|memory\.[a-z]+|(?:i32|i64|f32|f64)\.[a-z0-9_]+)\b)|(?<n>\b-?(?:0x[0-9a-f]+|\d+(?:\.\d+)?)\b)/g;
 
 export function highlightWat(text) {
-  let out = '', pos = 0;
-  for (const m of String(text || '').matchAll(WAT_TOKEN)) {
-    out += escapeHtml(text.slice(pos, m.index));
+  const s = String(text || '');
+  const out = [];
+  let pos = 0;
+  for (const m of s.matchAll(WAT_TOKEN)) {
+    if (m.index > pos) out.push(escapeHtml(s.slice(pos, m.index)));
     const g = m.groups;
     let cls = null;
     if (g.c) cls = 't-c';
@@ -231,10 +267,11 @@ export function highlightWat(text) {
     else if (g.sym) cls = 't-v';
     else if (g.ty) cls = 't-s';
     else if (g.n) cls = 't-n';
-    out += cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]);
+    out.push(cls ? `<span class="${cls}">${escapeHtml(m[0])}</span>` : escapeHtml(m[0]));
     pos = m.index + m[0].length;
   }
-  return out + escapeHtml(text.slice(pos));
+  if (pos < s.length) out.push(escapeHtml(s.slice(pos)));
+  return out.join('');
 }
 
 export function highlightDiagnostics(text) {
@@ -398,6 +435,9 @@ export class SplitTerminal {
     this.readyPromise = null;
     this.resizeObs = null;
     this.openState = false;
+    this._fitRaf = 0;
+    this._lastW = 0;
+    this._lastH = 0;
   }
 
   isOpen() { return this.openState; }
@@ -407,7 +447,7 @@ export class SplitTerminal {
     this.openState = true;
     this.container.hidden = false;
     this.ensureStarted();
-    this._scheduleFit();
+    this._scheduleFit(true);
   }
 
   hide() {
@@ -426,9 +466,18 @@ export class SplitTerminal {
     if (this.pty) this.pty.write('\x0c');
   }
 
-  _scheduleFit() {
-    if (!this.fit) return;
-    requestAnimationFrame(() => {
+  _scheduleFit(force = false) {
+    if (!this.fit || !this.openState || !this.body) return;
+    if (this._fitRaf) return;
+    this._fitRaf = requestAnimationFrame(() => {
+      this._fitRaf = 0;
+      if (!this.openState || !this.body) return;
+      const w = this.body.clientWidth;
+      const h = this.body.clientHeight;
+      if (!w || !h) return;
+      if (!force && w === this._lastW && h === this._lastH) return;
+      this._lastW = w;
+      this._lastH = h;
       try {
         this.fit.fit();
         if (this.pty && this.term) this.pty.resize?.(this.term.cols, this.term.rows);

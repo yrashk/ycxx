@@ -15,6 +15,7 @@ import {
   highlightDiagnostics,
   highlightIr,
   highlightWat,
+  renderStageCode,
   runCompilerInVm,
   saveSampleToVm,
   shellQuote,
@@ -192,21 +193,33 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     });
   }
 
+  const inFlightSaves = new Map();
+  const pendingSaves = new Set();
+
   async function flushSave(path = activePath) {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
     if (!path || !buffers.has(path) || !getVm) return;
+    if (inFlightSaves.has(path)) {
+      pendingSaves.add(path);
+      return inFlightSaves.get(path);
+    }
     const text = buffers.get(path);
     setSaveState('saving', 'saving to VM…');
     const op = saveSampleToVm(getVm, path, text)
       .then(() => {
-        if (path === activePath) setSaveState('saved', 'saved to VM');
+        if (path === activePath && !pendingSaves.has(path)) setSaveState('saved', 'saved to VM');
       })
       .catch((err) => {
         if (path === activePath) setSaveState('error', `save failed: ${err.message}`);
+      })
+      .finally(() => {
+        inFlightSaves.delete(path);
+        if (pendingSaves.delete(path)) flushSave(path);
       });
+    inFlightSaves.set(path, op);
     savingPromise = savingPromise.then(() => op, () => op);
     return op;
   }
@@ -217,7 +230,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     saveTimer = setTimeout(() => {
       saveTimer = null;
       flushSave(path);
-    }, 450);
+    }, 600);
   }
 
   function langExtFor(ext) {
@@ -475,19 +488,32 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const actions = meta.actions || [];
     const allowed = allowedTargetsFor(meta);
     const defTarget = defaultTargetFor(meta);
+    const isHostOnly = meta.targets === 'host';
+    const isWasmOnly = Array.isArray(meta.targets) && meta.targets.every((x) => x.startsWith('wasm'));
 
-    // Populate target selector (show all 7 targets; disable unsupported ones with explanation).
+    // Populate target selector (show all 7 targets; explain why disabled ones aren't available).
     targetSel.innerHTML = '';
     for (const t of TARGETS) {
       const opt = document.createElement('option');
       opt.value = t.id;
       const ok = allowed.includes(t.id);
       opt.disabled = !ok;
-      opt.textContent = ok ? t.label : `${t.id} (unavailable for this sample)`;
+      if (ok) {
+        opt.textContent = t.label;
+      } else if (isHostOnly) {
+        opt.textContent = `${t.id} (needs target C headers)`;
+      } else if (isWasmOnly) {
+        opt.textContent = `${t.id} (Wasm sample)`;
+      } else {
+        opt.textContent = `${t.id} (not configured for this sample)`;
+      }
       targetSel.append(opt);
     }
     targetSel.value = defTarget;
     targetSel.disabled = actions.length === 0 || (actions.length === 1 && actions[0] === 'project');
+    targetSel.title = isHostOnly
+      ? 'This sample uses hosted C headers (e.g. <cstdio>); the VM only ships native AArch64 Linux C headers. Freestanding samples like shapes.cpp cross-compile to all 7 targets.'
+      : '';
 
     const primary = actions[0] || '';
     for (const [name, btn] of Object.entries(actBtns)) {
@@ -584,9 +610,45 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       opt.textContent = f.label;
       fnSelEl.append(opt);
     }
-    if (!functions.some((f) => f.id === selectedFnId)) selectedFnId = '__all__';
+    if (!functions.some((f) => f.id === selectedFnId)) {
+      // Never dump dozens of huge functions into the DOM by default: pick one function
+      // (preferring the first non-main helper or main) when there are > 4 functions or large IR.
+      const totalChars = functions.reduce((s, f) => s + (f.l1?.length || 0) + (f.l2?.length || 0) + (f.code?.length || 0), 0);
+      if (functions.length <= 4 && totalChars <= 32 * 1024) {
+        selectedFnId = '__all__';
+      } else {
+        const mainFn = functions.find((f) => f.name === 'main');
+        selectedFnId = (mainFn || functions[0]).id;
+      }
+    }
     fnSelEl.value = selectedFnId;
   }
+
+  function getCachedStageHtml(f, stageKey, isWasm, full = false) {
+    const cacheKey = `${stageKey}:${full ? 'full' : 'prev'}`;
+    if (f._cache?.[cacheKey]) return f._cache[cacheKey];
+    let res;
+    if (stageKey === 'l1') {
+      res = renderStageCode(f.l1, highlightIr, { full });
+    } else if (stageKey === 'l2') {
+      res = renderStageCode(f.l2, highlightIr, { full });
+    } else if (stageKey === 'asm') {
+      if (isWasm && f.wat) {
+        const metaHead = f.code ? `<span class="t-c">${escapeHtml(f.code.split('\n').map((l) => `;; ${l}`).join('\n'))}</span>\n` : '';
+        const watRes = renderStageCode(f.wat, highlightWat, { full });
+        res = { ...watRes, html: metaHead + watRes.html };
+      } else {
+        res = renderStageCode(f.code, highlightAsm, { full });
+      }
+    } else {
+      res = { html: '', truncated: false, totalChars: 0 };
+    }
+    if (!f._cache) f._cache = {};
+    f._cache[cacheKey] = res;
+    return res;
+  }
+
+  const expandedFull = new Set();
 
   function renderFunctionsStage(stageKey) {
     const fns = lastRun?.result?.parsed?.functions || [];
@@ -606,34 +668,46 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
 
     fnBarEl.hidden = false;
     const shown = selectedFnId === '__all__' ? fns : fns.filter((f) => f.id === selectedFnId);
+    const stageField = stageKey === 'asm' ? 'code' : stageKey;
+
     if (shown.length === 1 && shown[0].line) {
       const f = shown[0];
-      fnMetaEl.innerHTML = `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''} ${outcomeBadge(f.outcomes[stageKey === 'asm' ? 'code' : stageKey])}`;
+      fnMetaEl.innerHTML = `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''} ${outcomeBadge(f.outcomes[stageField])}`;
     } else {
-      fnMetaEl.textContent = `${fns.length} function${fns.length === 1 ? '' : 's'} · click a header to highlight source`;
+      fnMetaEl.textContent = `${fns.length} function${fns.length === 1 ? '' : 's'} · pick one to inspect`;
+    }
+
+    // If "All functions" is chosen on a large program (> 4 functions or > 48 KB total), show
+    // lightweight click-to-inspect summary rows instead of injecting megabytes of HTML at once.
+    const totalStageChars = shown.reduce((s, f) => s + ((stageKey === 'asm' && isWasm && f.wat ? f.wat.length : f[stageField]?.length) || 0), 0);
+    if (shown.length > 4 || (shown.length > 1 && totalStageChars > 48 * 1024)) {
+      const rows = shown.map((f) => {
+        const len = (stageKey === 'asm' && isWasm && f.wat ? f.wat.length : f[stageField]?.length) || 0;
+        const lineTag = f.line ? `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''}` : '';
+        return (
+          `<button type="button" class="sb-fn-pick-row" data-fn-select="${escapeHtml(f.id)}">` +
+          `<span class="sb-fn-name">${escapeHtml(f.label)}</span>` +
+          `<span class="sb-fn-right">${lineTag ? `<span class="sb-fn-loc">${lineTag}</span>` : ''}` +
+          `${outcomeBadge(f.outcomes[stageField])}` +
+          `<span class="sb-fn-time">${formatBytes(len)}</span></span></button>`
+        );
+      });
+      inspectBodyEl.innerHTML = `<div class="sb-fn-summary">${rows.join('')}</div>`;
+      return;
     }
 
     const cards = [];
     for (const f of shown) {
-      const stageOutcome = f.outcomes[stageKey === 'asm' ? 'code' : stageKey];
-      const stageNs = f.durations[stageKey === 'asm' ? 'code' : stageKey];
-      let codeHtml = '';
-      if (stageKey === 'l1') {
-        codeHtml = f.l1 ? highlightIr(f.l1) : '<span class="t-c">; not emitted</span>';
-      } else if (stageKey === 'l2') {
-        const body = f.l2Opt || f.l2;
-        codeHtml = body ? highlightIr(body) : '<span class="t-c">; not emitted</span>';
-      } else if (stageKey === 'asm') {
-        if (isWasm && f.wat) {
-          const metaHead = f.code ? `<span class="t-c">${escapeHtml(f.code.split('\n').map((l) => `;; ${l}`).join('\n'))}</span>\n` : '';
-          codeHtml = metaHead + highlightWat(f.wat);
-        } else if (f.code) {
-          codeHtml = highlightAsm(f.code);
-        } else {
-          codeHtml = '<span class="t-c">; not emitted</span>';
-        }
-      }
+      const stageOutcome = f.outcomes[stageField];
+      const stageNs = f.durations[stageField];
+      const fullKey = `${f.id}:${stageKey}`;
+      const isFull = expandedFull.has(fullKey);
+      const rendered = getCachedStageHtml(f, stageKey, isWasm, isFull);
       const lineTag = f.line ? `L${f.line}${f.endLine > f.line ? `–${f.endLine}` : ''}` : '';
+      const truncBar = rendered.truncated
+        ? `<div class="sb-trunc-bar"><span>Showing first ${formatBytes(rendered.shownChars)} of ${formatBytes(rendered.totalChars)}</span>` +
+          `<button type="button" class="sb-act" data-fn-full="${escapeHtml(fullKey)}">Show full output</button></div>`
+        : '';
       cards.push(
         `<div class="sb-fn-card" data-fn-line="${f.line}" data-fn-end="${f.endLine}">` +
         `<button type="button" class="sb-fn-head" data-fn-focus="${escapeHtml(f.id)}">` +
@@ -642,7 +716,8 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
         `${outcomeBadge(stageOutcome)}` +
         `${stageNs ? `<span class="sb-fn-time">${formatNs(stageNs)}</span>` : ''}</span>` +
         `</button>` +
-        `<pre class="sb-ir-pre"><code>${codeHtml}</code></pre>` +
+        `<pre class="sb-ir-pre"><code>${rendered.html}</code></pre>` +
+        truncBar +
         `</div>`,
       );
     }
@@ -747,8 +822,11 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   }
 
   async function runAction(action) {
-    if (busy || !activeEntry) return;
+    if (busy) return;
+    if (!activeEntry && activePath) await selectFile(activePath);
+    if (!activeEntry) return;
     await flushSave(activePath);
+    expandedFull.clear();
 
     const meta = activeEntry.try || {};
     if (action === 'project') {
@@ -1028,6 +1106,21 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       document.getElementById('pg-bridge')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
+    const pick = e.target.closest('[data-fn-select]');
+    if (pick) {
+      selectedFnId = pick.dataset.fnSelect;
+      fnSelEl.value = selectedFnId;
+      renderInspector();
+      const fn = lastRun?.result?.parsed?.functions?.find((f) => f.id === selectedFnId);
+      if (fn?.line) highlightEditorLines(fn.line, fn.endLine);
+      return;
+    }
+    const fullBtn = e.target.closest('[data-fn-full]');
+    if (fullBtn) {
+      expandedFull.add(fullBtn.dataset.fnFull);
+      renderInspector();
+      return;
+    }
     const head = e.target.closest('[data-fn-focus]');
     if (head) {
       const card = head.closest('.sb-fn-card');
@@ -1046,10 +1139,32 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     return true;
   }
 
-  window.addEventListener('hashchange', applyHash);
-  if (!applyHash() && activePath) {
-    // Hydrate the default SSR file into live CodeMirror once manifest loads.
+  let hydrated = false;
+  function hydrateOnce() {
+    if (hydrated || !activePath) return;
+    hydrated = true;
     selectFile(activePath);
+  }
+
+  window.addEventListener('hashchange', applyHash);
+  if (applyHash()) {
+    hydrated = true;
+  } else if (activePath) {
+    // Defer fetching samples JSON and importing the 783 KB CodeMirror bundle until the explorer
+    // approaches the viewport or is interacted with, keeping initial VM boot snappy.
+    root.addEventListener('pointerdown', hydrateOnce, { once: true, capture: true });
+    root.addEventListener('focusin', hydrateOnce, { once: true, capture: true });
+    if (typeof IntersectionObserver === 'function') {
+      const obs = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          obs.disconnect();
+          hydrateOnce();
+        }
+      }, { rootMargin: '250px' });
+      obs.observe(root);
+    } else {
+      setTimeout(hydrateOnce, 1200);
+    }
   }
 
   return { selectFile, runAction, splitTerm };
