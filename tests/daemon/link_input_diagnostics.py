@@ -103,7 +103,10 @@ def main(compiler):
         check_link_input_failure(env, hosted, 'bad\\u{a}format.o: truncated ELF header', repair)
         assert env.cxx((linux, '-c', 'shared.cpp', '-o', malformed), env.scope, env.cold) == (0, b'', b'')
         assert env.cxx(hosted, env.scope, env.daemon) == (0, b'', b'')
-        assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+        import platform
+        is_native_x86_64_linux = platform.system() == 'Linux' and platform.machine().lower() in ('x86_64', 'amd64')
+        if is_native_x86_64_linux:
+            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
         (env.scope / 'app').unlink()
 
         # A text input can still be a real linker script even when the extension is ".o".
@@ -114,7 +117,8 @@ def main(compiler):
             (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
             scripted = env.cxx(hosted, env.scope, env.cold)
             assert scripted == (0, b'', b''), scripted
-            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+            if is_native_x86_64_linux:
+                assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
     finally:
         env.close()
 

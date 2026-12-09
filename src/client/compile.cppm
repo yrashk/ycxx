@@ -871,8 +871,6 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   if (o.hosted_linux && linux_link && !o.sysroot.empty())
     return bad("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
                            "ycxx was built with");
-  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
-    return bad("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)
     return bad("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
@@ -1989,16 +1987,25 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
     } else if (opts->hosted_linux) {
       hosted.emplace();
+      const bool is_aarch64 = config.target == &ast::aarch64_linux;
+      const std::string exe_path = pp::detail::executable_path().value_or("");
       // AArch64's runtime is found at run time, beside this binary and under the sysroot.
       const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
       std::expected<pipeline::LinuxRuntime, std::string> found =
-          config.target == &ast::aarch64_linux
-              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+          is_aarch64
+              ? pipeline::aarch64_linux_runtime(exe_path, sysroot)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
-      if (!found) bad_input = link_input_problem(std::move(found.error()));
+      const bool use_abi_manifest = sysroot.empty() && (!found || found->interpreter.empty());
+      if (!use_abi_manifest && !found) bad_input = link_input_problem(std::move(found.error()));
       const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
-      hosted->options.interpreter = runtime.interpreter;
-      if (!opts->nostdlibxx) {
+      hosted->options.interpreter = use_abi_manifest ? std::string() : runtime.interpreter;
+      if (use_abi_manifest) {
+        hosted->options.manifest = is_aarch64 ? link::abi_manifest_kind::glibc_aarch64
+                                              : link::abi_manifest_kind::glibc_x86_64;
+        hosted->options.target_version = {
+            config.target_version.major, config.target_version.minor, config.target_version.patch};
+      }
+      if (!use_abi_manifest && !opts->nostdlibxx) {
         hosted->options.undefined = runtime.undefined;
         hosted->options.export_dynamic = runtime.export_dynamic;
       }
@@ -2042,7 +2049,16 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         return true;
       };
       bool ok = !bad_input;
-      for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
+      if (use_abi_manifest) {
+        if (!opts->nostartfiles) {
+          std::string crt = pipeline::linux_glibc_startup_elf(is_aarch64);
+          hosted->operands.push_back({false, hosted->files.size()});
+          hosted->files.push_back({hl::input_kind::object,
+                                   obj::archive::input{"<ycxx glibc startup>", std::move(crt)}, false});
+        }
+      } else {
+        for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
+      }
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
         if (kind == Kind::source) hosted->operands.push_back({true, index});
@@ -2051,7 +2067,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       for (const auto& path : opts->libraries) ok = ok && add(path, "linker input", false, false, 0);
       if (ok && config.openmp) {
-        auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
+        auto path = pipeline::openmp_runtime_archive(exe_path);
         if (path.empty()) {
           bad_input = link_input_problem("this build of ycxx has no OpenMP runtime archive");
           ok = false;
@@ -2059,10 +2075,26 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           ok = add(path, "OpenMP runtime archive", true, false, 0);
         }
       }
-      if (!opts->nostdlibxx)
-        for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
-      for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
-      for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
+      if (use_abi_manifest) {
+        if (ok && !opts->nostdlibxx) {
+          std::error_code ec;
+          for (const std::filesystem::path& base :
+               {pipeline::installed_runtime_dir(exe_path, config.target->triple),
+                pipeline::cached_runtime_dir(config.target->triple)}) {
+            if (base.empty()) continue;
+            if (!std::filesystem::is_regular_file(base / "libycxx.a", ec)) continue;
+            ok = ok && add((base / "libycxx.a").native(), "C++ runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libycxx-abi.a", ec))
+              ok = ok && add((base / "libycxx-abi.a").native(), "C++ runtime input", true, false, 0);
+            break;
+          }
+        }
+      } else {
+        if (!opts->nostdlibxx)
+          for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
+        for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
+        for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
+      }
     }
     std::vector<pipeline::LinkOperand> final_operands;
     std::vector<std::string> wasi_runtime_undefined;
