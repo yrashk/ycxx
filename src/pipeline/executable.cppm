@@ -67,6 +67,7 @@ struct ProgramId {
 void trace_describe(std::string& out, ProgramId p);
 // Synthesizes a minimal WebAssembly 64-bit reactor startup object exporting `_initialize`,
 // calling `__wasm_call_ctors` once with a double-initialization trap guard.
+obj::object wasm_reactor_startup(bool is_wasm64);
 obj::object wasm64_reactor_startup();
 
 struct LinkOperand {
@@ -941,7 +942,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   co_return out;
 }
 
-obj::object wasm64_reactor_startup() {
+obj::object wasm_reactor_startup(bool is_wasm64) {
   namespace ow = obj::wasm;
   ow::module m;
   m.types.push_back(ow::func_type{{}, {}});
@@ -950,7 +951,7 @@ obj::object wasm64_reactor_startup() {
   mem_imp.module_name = "env";
   mem_imp.field_name = "__linear_memory";
   mem_imp.kind = ow::external_kind::memory;
-  mem_imp.memory = ow::limits::make_64(0);
+  mem_imp.memory = is_wasm64 ? ow::limits::make_64(0) : ow::limits::make_32(0);
   m.imports.push_back(std::move(mem_imp));
 
   ow::import_entry ctors_imp;
@@ -985,7 +986,7 @@ obj::object wasm64_reactor_startup() {
 
   ow::linking_info linking;
   linking.version = ow::linking_version;
-  linking.target_arch = "wasm64";
+  linking.target_arch = is_wasm64 ? "wasm64" : "wasm32";
   linking.symbols.push_back(ow::symbol_info{
       .kind = ow::symbol_kind::function,
       .flags = ow::symbol_flags::binding_global | ow::symbol_flags::exported | ow::symbol_flags::no_strip,
@@ -1006,10 +1007,10 @@ obj::object wasm64_reactor_startup() {
   });
   m.linking = std::move(linking);
 
-  m.target_features = std::vector<ow::target_feature>{
-      {ow::feature_prefix::used, "memory64"},
-      {ow::feature_prefix::used, "mutable-globals"},
-  };
+  std::vector<ow::target_feature> features;
+  if (is_wasm64) features.push_back({ow::feature_prefix::used, "memory64"});
+  features.push_back({ow::feature_prefix::used, "mutable-globals"});
+  m.target_features = std::move(features);
 
   const ow::section_layout sl = ow::compute_section_layout(m);
   const auto cl = ow::compute_code_layout(m);
@@ -1026,9 +1027,11 @@ obj::object wasm64_reactor_startup() {
 
   obj::object o;
   o.name = "<ycxx WASI reactor startup>";
-  o.arch = obj::target::wasm64;
+  o.arch = is_wasm64 ? obj::target::wasm64 : obj::target::wasm32;
   o.wasm = std::move(m);
   return o;
 }
+
+obj::object wasm64_reactor_startup() { return wasm_reactor_startup(true); }
 
 }  // namespace ycxx::pipeline

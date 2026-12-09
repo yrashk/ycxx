@@ -1069,8 +1069,8 @@ class Renderer {
     if (m.code == "pp.include_not_found" && options_.pp.target != pp::native_target && options_.sysroot.empty() &&
         options_.sdk.empty()) {
       copy = m;
-      copy.help = "check the header name and file permissions. For cross-target vendor headers, supply "
-                  "--sysroot=<path> or --sdk=<bundle> (or add its directory with -I)";
+      copy.help = (m.help.empty() ? std::string() : m.help + ". ") +
+                  "For cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>";
       effective = &copy;
     }
     if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, *effective, path_, true, false, false);
@@ -2144,7 +2144,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         if (!bad_input && found->synthesize_reactor_init) {
           final_operands.push_back({Kind::object, objects.size()});
-          objects.push_back(pipeline::wasm64_reactor_startup());
+          objects.push_back(
+              pipeline::wasm_reactor_startup(config.target->architecture == ast::Architecture::wasm64));
         }
         // User operands in CLI order.
         const std::filesystem::path own_wasi = [&] {
