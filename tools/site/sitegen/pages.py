@@ -381,7 +381,12 @@ def pipeline_page(pipes):
                 f'(<a href="{gh("tools/site/pipeline-trace")}"><code>tools/site/pipeline-trace</code></a>), and the next deploy shows it.</div>')
         return Page(path='pipeline/', title='Pipeline', description='One program followed through ycxx from source to machine code.',
                     nav='pipeline', body=body, markdown='\n'.join(md + ['No recorded trace in this build.', '']))
-    hosts = sorted(pipes)
+    order = [
+        'darwin-arm64', 'linux-x86_64', 'linux-arm64',
+        'linux-x86_64-ycxx', 'linux-arm64-ycxx',
+        'wasm32', 'wasm32-wasip1', 'wasm64', 'wasm64-wasip1',
+    ]
+    hosts = [h for h in order if h in pipes] + sorted(h for h in pipes if h not in order)
     first = pipes[hosts[0]]
     src = first['source']
     tabs = '<nav class="tabs" aria-label="Target">' + ''.join(

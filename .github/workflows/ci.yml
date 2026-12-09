@@ -83,12 +83,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Site pipeline trace for WebAssembly (tools/site/pipeline-trace --target wasm32-unknown-unknown)
+      - name: Site pipeline trace for WebAssembly and zero-libc Linux (tools/site/pipeline-trace)
         if: github.event_name == 'push'
         continue-on-error: true
         run: |
           apt-get install -y -qq wabt >/dev/null || true
-          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm32-unknown-unknown --host wasm32 --out build/site-data/pipeline-wasm32.json
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target x86_64-linux-ycxx --host linux-x86_64-ycxx --out build/site-data/pipeline-linux-x86_64-ycxx.json || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm32-unknown-unknown --host wasm32 --out build/site-data/pipeline-wasm32.json || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm32-wasip1 --host wasm32-wasip1 --out build/site-data/pipeline-wasm32-wasip1.json || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm64-unknown-unknown --host wasm64 --out build/site-data/pipeline-wasm64.json || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target wasm64-wasip1 --host wasm64-wasip1 --out build/site-data/pipeline-wasm64-wasip1.json || true
+
+      - name: Site pipeline trace file (linux-x86_64-ycxx)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-linux-x86_64-ycxx
+          path: build/site-data/pipeline-linux-x86_64-ycxx.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Site pipeline trace file (wasm32)
         if: github.event_name == 'push'
@@ -96,6 +109,33 @@ jobs:
         with:
           name: site-pipeline-wasm32
           path: build/site-data/pipeline-wasm32.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Site pipeline trace file (wasm32-wasip1)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-wasm32-wasip1
+          path: build/site-data/pipeline-wasm32-wasip1.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Site pipeline trace file (wasm64)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-wasm64
+          path: build/site-data/pipeline-wasm64.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Site pipeline trace file (wasm64-wasip1)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-wasm64-wasip1
+          path: build/site-data/pipeline-wasm64-wasip1.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -587,6 +627,31 @@ jobs:
           else
             tools/test -x failed affected core wider rest -j 4
           fi
+
+      - name: Site pipeline traces (linux-arm64 and linux-arm64-ycxx)
+        if: github.event_name == 'push'
+        continue-on-error: true
+        run: |
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --host linux-arm64 --out build/site-data/pipeline-linux-arm64.json || true
+          tools/site/pipeline-trace --ycxx build/bin/ycxx --target aarch64-linux-ycxx --host linux-arm64-ycxx --out build/site-data/pipeline-linux-arm64-ycxx.json || true
+
+      - name: Site pipeline trace file (linux-arm64)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-linux-arm64
+          path: build/site-data/pipeline-linux-arm64.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Site pipeline trace file (linux-arm64-ycxx)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-pipeline-linux-arm64-ycxx
+          path: build/site-data/pipeline-linux-arm64-ycxx.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Save test state
         if: always()
