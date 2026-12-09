@@ -240,7 +240,17 @@ def main():
     pipe_dir = args.pipeline
     if args.fetch and not pipe_dir:
         pipe_dir = cache / 'pipeline'
-        fetch_artifacts(args.repo, pipe_dir, ['site-pipeline-darwin-arm64', 'site-pipeline-linux-x86_64', 'site-pipeline-wasm32'])
+        fetch_artifacts(args.repo, pipe_dir, [
+            'site-pipeline-darwin-arm64',
+            'site-pipeline-linux-x86_64',
+            'site-pipeline-linux-arm64',
+            'site-pipeline-linux-x86_64-ycxx',
+            'site-pipeline-linux-arm64-ycxx',
+            'site-pipeline-wasm32',
+            'site-pipeline-wasm32-wasip1',
+            'site-pipeline-wasm64',
+            'site-pipeline-wasm64-wasip1',
+        ])
     pipes = load_pipelines(pipe_dir)
     demo = Path(args.demo) if args.demo else None
     if args.fetch and not demo:
