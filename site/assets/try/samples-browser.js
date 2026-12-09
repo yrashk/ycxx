@@ -176,10 +176,361 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     samplesSec.style.setProperty('--sb-bleed-width', `${Math.round(width)}px`);
   }
   placeFullBleed();
-  window.addEventListener('resize', () => {
-    placeFullBleed();
-    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
-  });
+
+  // Auto-detaching, movable, resizable, minimizable/maximizable viewport window on desktop (>= 861px).
+  const viewportWin = (() => {
+    const MIN_W = 540;
+    const MIN_H = 360;
+    const STORAGE_KEY = 'ycxx-samples-wingeom';
+    let detached = false;
+    let state = 'normal'; // 'normal' | 'max' | 'min'
+    let userDocked = false;
+    let userPositioned = false;
+    let geom = null; // { x, y, w, h }
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (saved && typeof saved.x === 'number' && typeof saved.y === 'number' &&
+          typeof saved.w === 'number' && typeof saved.h === 'number') {
+        geom = saved;
+      }
+    } catch { /* optional */ }
+
+    const placeholder = document.createElement('div');
+    placeholder.className = 'sb-placeholder';
+    placeholder.hidden = true;
+    root.parentNode?.insertBefore(placeholder, root);
+
+    const winbar = document.createElement('div');
+    winbar.className = 'sb-winbar';
+    winbar.innerHTML =
+      '<div class="sb-winbar-left">' +
+        '<span class="sb-winbar-dot" aria-hidden="true"></span>' +
+        '<span class="sb-winbar-title">Samples Explorer</span>' +
+        '<span class="sb-winbar-file"></span>' +
+        '<span class="sb-winbar-badge">inline</span>' +
+      '</div>' +
+      '<div class="sb-winbar-btns">' +
+        '<button type="button" class="sb-wb sb-wb-dock" data-sb-wact="dock" title="Pop out into a movable viewport window">Float</button>' +
+        '<button type="button" class="sb-wb" data-sb-wact="min" title="Minimize to corner dock" aria-label="Minimize">&minus;</button>' +
+        '<button type="button" class="sb-wb" data-sb-wact="max" title="Maximize to viewport" aria-label="Maximize">&#9633;</button>' +
+      '</div>';
+    root.prepend(winbar);
+
+    const fileEl = winbar.querySelector('.sb-winbar-file');
+    const badgeEl = winbar.querySelector('.sb-winbar-badge');
+    const dockBtn = winbar.querySelector('[data-sb-wact="dock"]');
+    const minBtn = winbar.querySelector('[data-sb-wact="min"]');
+    const maxBtn = winbar.querySelector('[data-sb-wact="max"]');
+
+    const edges = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+    for (const dir of edges) {
+      const h = document.createElement('div');
+      h.className = `sb-rz sb-rz-${dir}`;
+      h.dataset.dir = dir;
+      root.append(h);
+    }
+
+    const minPill = document.createElement('button');
+    minPill.type = 'button';
+    minPill.className = 'sb-min-pill';
+    minPill.hidden = true;
+    minPill.title = 'Restore Samples Explorer window';
+    minPill.innerHTML =
+      '<span class="sb-winbar-dot" aria-hidden="true"></span>' +
+      '<span>Samples Explorer</span>' +
+      '<span class="sb-min-pill-file"></span>' +
+      '<span class="sb-min-pill-act">Restore</span>';
+    document.body.append(minPill);
+    const pillFileEl = minPill.querySelector('.sb-min-pill-file');
+
+    function isDesktop() {
+      return window.innerWidth >= 861;
+    }
+
+    function clampGeom(g) {
+      const vw = document.documentElement.clientWidth;
+      const vh = window.innerHeight;
+      const maxW = Math.max(MIN_W, vw - 16);
+      const maxH = Math.max(MIN_H, vh - 16);
+      const w = Math.min(Math.max(Math.round(g.w), MIN_W), maxW);
+      const h = Math.min(Math.max(Math.round(g.h), MIN_H), maxH);
+      const x = Math.min(Math.max(Math.round(g.x), 120 - w), vw - 120);
+      const y = Math.min(Math.max(Math.round(g.y), 0), Math.max(0, vh - 40));
+      return { x, y, w, h };
+    }
+
+    function defaultGeom(inlineRect) {
+      const vw = document.documentElement.clientWidth;
+      const vh = window.innerHeight;
+      const pad = 14;
+      const w = Math.min(vw - pad * 2, Math.max(inlineRect?.width || 1280, 960), 1560);
+      const h = Math.min(vh - pad * 2, Math.max(inlineRect?.height || 680, 560), 860);
+      return clampGeom({ x: (vw - w) / 2, y: pad, w, h });
+    }
+
+    function saveGeom() {
+      if (!geom) return;
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(geom)); } catch { /* optional */ }
+    }
+
+    function notifyLayout() {
+      cmView?.requestMeasure();
+      if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+      if (splitTerm.isOpen()) splitTerm._scheduleFit(true);
+    }
+
+    function applyGeometry() {
+      if (!detached) {
+        root.style.removeProperty('left');
+        root.style.removeProperty('top');
+        root.style.removeProperty('width');
+        root.style.removeProperty('height');
+        root.classList.remove('sb-win', 'sb-win-max', 'sb-win-min');
+        minPill.hidden = true;
+        badgeEl.textContent = 'inline';
+        dockBtn.textContent = 'Float';
+        dockBtn.title = 'Pop out into a movable viewport window';
+        maxBtn.innerHTML = '&#9633;';
+        maxBtn.title = 'Maximize to viewport';
+        return;
+      }
+
+      root.classList.add('sb-win');
+      root.classList.toggle('sb-win-max', state === 'max');
+      root.classList.toggle('sb-win-min', state === 'min');
+      minPill.hidden = state !== 'min';
+      badgeEl.textContent = state === 'max' ? 'maximized' : 'viewport window';
+      dockBtn.textContent = 'Dock';
+      dockBtn.title = 'Re-attach inline in the page';
+      maxBtn.innerHTML = state === 'max' ? '&#10064;' : '&#9633;';
+      maxBtn.title = state === 'max' ? 'Restore window size' : 'Maximize to viewport';
+
+      if (state === 'max') {
+        const pad = 10;
+        root.style.left = `${pad}px`;
+        root.style.top = `${pad}px`;
+        root.style.width = `${Math.max(MIN_W, document.documentElement.clientWidth - pad * 2)}px`;
+        root.style.height = `${Math.max(MIN_H, window.innerHeight - pad * 2)}px`;
+      } else {
+        geom = clampGeom(geom || defaultGeom());
+        root.style.left = `${geom.x}px`;
+        root.style.top = `${geom.y}px`;
+        root.style.width = `${geom.w}px`;
+        root.style.height = `${geom.h}px`;
+      }
+      requestAnimationFrame(notifyLayout);
+    }
+
+    function detach({ explicit = false, initialGeom = null } = {}) {
+      if (detached || !isDesktop() || isFullscreen()) return;
+      const rect = root.getBoundingClientRect();
+      placeholder.style.height = `${Math.max(420, Math.round(rect.height))}px`;
+      placeholder.hidden = false;
+      detached = true;
+      if (explicit) userDocked = false;
+      if (initialGeom) {
+        geom = clampGeom(initialGeom);
+      } else if (!geom) {
+        geom = defaultGeom(rect);
+      }
+      applyGeometry();
+    }
+
+    function dock({ explicit = false } = {}) {
+      if (!detached) return;
+      detached = false;
+      state = 'normal';
+      if (explicit) {
+        userDocked = true;
+        userPositioned = false;
+      }
+      placeholder.hidden = true;
+      placeholder.style.removeProperty('height');
+      applyGeometry();
+      placeFullBleed();
+      requestAnimationFrame(notifyLayout);
+    }
+
+    function toggleMax() {
+      if (!isDesktop() || isFullscreen()) return;
+      if (!detached) detach({ explicit: true });
+      state = state === 'max' ? 'normal' : 'max';
+      userPositioned = true;
+      applyGeometry();
+    }
+
+    function minimize() {
+      if (!isDesktop() || isFullscreen()) return;
+      if (!detached) detach({ explicit: true });
+      state = 'min';
+      userPositioned = true;
+      applyGeometry();
+    }
+
+    function restore() {
+      if (!detached) return;
+      state = 'normal';
+      applyGeometry();
+    }
+
+    dockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (detached) dock({ explicit: true });
+      else detach({ explicit: true });
+    });
+    minBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state === 'min') restore();
+      else minimize();
+    });
+    maxBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMax();
+    });
+    minPill.addEventListener('click', () => restore());
+    winbar.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      toggleMax();
+    });
+
+    // Drag to move (detaches automatically if dragged while inline)
+    winbar.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button') || !isDesktop() || isFullscreen()) return;
+      e.preventDefault();
+      if (!detached) {
+        const rect = root.getBoundingClientRect();
+        detach({ explicit: true, initialGeom: { x: rect.left, y: Math.max(0, rect.top), w: rect.width, h: Math.min(rect.height, window.innerHeight - 24) } });
+      } else if (state === 'max') {
+        const ratio = e.clientX / Math.max(1, document.documentElement.clientWidth);
+        state = 'normal';
+        geom = clampGeom(geom || defaultGeom());
+        geom.x = Math.round(e.clientX - geom.w * ratio);
+        geom.y = Math.max(0, e.clientY - 16);
+        applyGeometry();
+      }
+      userPositioned = true;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const orig = { ...geom };
+      root.classList.add('sb-win-moving');
+      winbar.setPointerCapture(e.pointerId);
+      const onMove = (ev) => {
+        geom = clampGeom({ x: orig.x + (ev.clientX - startX), y: orig.y + (ev.clientY - startY), w: orig.w, h: orig.h });
+        root.style.left = `${geom.x}px`;
+        root.style.top = `${geom.y}px`;
+      };
+      const onUp = (ev) => {
+        root.classList.remove('sb-win-moving');
+        try { winbar.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+        winbar.removeEventListener('pointermove', onMove);
+        winbar.removeEventListener('pointerup', onUp);
+        winbar.removeEventListener('pointercancel', onUp);
+        saveGeom();
+      };
+      winbar.addEventListener('pointermove', onMove);
+      winbar.addEventListener('pointerup', onUp);
+      winbar.addEventListener('pointercancel', onUp);
+    });
+
+    // 8-edge resize handles
+    root.addEventListener('pointerdown', (e) => {
+      const handle = e.target.closest('.sb-rz');
+      if (!handle || e.button !== 0 || !detached || state !== 'normal' || isFullscreen()) return;
+      e.preventDefault();
+      userPositioned = true;
+      const dir = handle.dataset.dir;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const orig = { ...geom };
+      root.classList.add('sb-win-moving');
+      handle.setPointerCapture(e.pointerId);
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const vw = document.documentElement.clientWidth;
+        const vh = window.innerHeight;
+        let { x, y, w, h } = orig;
+        if (dir.includes('e')) w = Math.min(Math.max(orig.w + dx, MIN_W), vw - orig.x - 4);
+        if (dir.includes('s')) h = Math.min(Math.max(orig.h + dy, MIN_H), vh - orig.y - 4);
+        if (dir.includes('w')) {
+          const nw = Math.min(Math.max(orig.w - dx, MIN_W), orig.x + orig.w - 4);
+          x = orig.x + (orig.w - nw);
+          w = nw;
+        }
+        if (dir.includes('n')) {
+          const nh = Math.min(Math.max(orig.h - dy, MIN_H), orig.y + orig.h - 4);
+          y = orig.y + (orig.h - nh);
+          h = nh;
+        }
+        geom = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+        root.style.left = `${geom.x}px`;
+        root.style.top = `${geom.y}px`;
+        root.style.width = `${geom.w}px`;
+        root.style.height = `${geom.h}px`;
+      };
+      const onUp = (ev) => {
+        root.classList.remove('sb-win-moving');
+        try { handle.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+        saveGeom();
+        notifyLayout();
+      };
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
+
+    // Auto-detach when scrolling to #samples; smoothly re-dock above #samples unless manually moved/min/max
+    function onScroll() {
+      if (!isDesktop() || isFullscreen()) return;
+      if (!detached) {
+        if (userDocked) return;
+        const top = root.getBoundingClientRect().top;
+        if (top <= 16) detach();
+      } else if (!userPositioned && state === 'normal') {
+        const top = placeholder.getBoundingClientRect().top;
+        if (top > 48) dock();
+      }
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', () => {
+      if (!isDesktop()) {
+        if (detached) dock();
+      } else if (detached) {
+        applyGeometry();
+      }
+      placeFullBleed();
+      if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && detached && state === 'max' &&
+          !e.target?.closest?.('.cm-editor, .sb-itrace-body, .sb-term-body')) {
+        restore();
+      }
+    });
+
+    // Run once on load in case the page opened scrolled to #samples
+    requestAnimationFrame(onScroll);
+
+    return {
+      setFile(path) {
+        const label = path || '';
+        if (fileEl) fileEl.textContent = label ? `· ${label}` : '';
+        if (pillFileEl) pillFileEl.textContent = label;
+      },
+      detach,
+      dock,
+      minimize,
+      restore,
+      toggleMax,
+      isDetached: () => detached,
+    };
+  })();
+  if (activePath) viewportWin.setFile(activePath);
 
   // Inspector state
   const defaultEmptyHtml = inspectBodyEl ? inspectBodyEl.innerHTML : '';
@@ -660,6 +1011,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (activePath !== filePath) return true;
 
     activeEntry = entry;
+    viewportWin.setFile(entry.path);
     bcEl.innerHTML = renderBreadcrumb(entry.path);
     descEl.innerHTML = entry.shows_html;
     statsEl.textContent = `${entry.lang} · ${entry.lines} ${entry.lines === 1 ? 'line' : 'lines'} · ${formatBytes(entry.bytes)}`;
@@ -1642,5 +1994,5 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
   }
 
-  return { selectFile, runAction, splitTerm, interactiveTrace };
+  return { selectFile, runAction, splitTerm, interactiveTrace, viewportWin };
 }
