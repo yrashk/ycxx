@@ -1044,7 +1044,7 @@ std::string linux_glibc_startup_elf(bool is_aarch64) {
   const auto text = startup.add_section(obj::standard_section::text);
   startup.define("_start", obj::binding::global, text);
   const auto data = startup.add_section(obj::standard_section::data);
-  startup.sections[data].alignment = 8;
+  startup.sections[data].align(3);
   startup.define("__dso_handle", obj::binding::global, data);
   startup.sections[data].emit(std::array<std::uint8_t, 8>{});
   auto& code = startup.sections[text];
