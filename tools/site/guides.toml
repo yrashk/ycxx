@@ -40,6 +40,11 @@ path = 'docs/guide/linking.md'
 summary = 'Mach-O, ELF and WebAssembly objects, static and dynamic links, calling conventions, and mixing ycxx objects with GCC and Clang ones.'
 
 [[guide]]
+slug = 'cross-compilation'
+path = 'docs/guide/cross-compilation.md'
+summary = 'Zero-sysroot Linux, macOS and WebAssembly/WASI cross-compilation, in-memory ABI manifests, portable SDK bundles, and how ycxx compares to Zig.'
+
+[[guide]]
 slug = 'resident'
 path = 'docs/guide/resident.md'
 summary = 'The daemon, watch mode, shared source preparation and the engine trace.'
