@@ -8,8 +8,8 @@ export const HOST_TARGET = 'aarch64-unknown-linux-gnu';
 export const TARGETS = [
   { id: 'aarch64-unknown-linux-gnu', label: 'aarch64-unknown-linux-gnu (VM native)', kind: 'native' },
   { id: 'aarch64-linux-ycxx', label: 'aarch64-linux-ycxx (static ELF, VM native)', kind: 'native' },
-  { id: 'x86_64-pc-linux-gnu', label: 'x86_64-pc-linux-gnu (cross ELF)', kind: 'cross' },
-  { id: 'x86_64-linux-ycxx', label: 'x86_64-linux-ycxx (cross static ELF)', kind: 'cross' },
+  { id: 'x86_64-pc-linux-gnu', label: 'x86_64-pc-linux-gnu (cross ELF, box64)', kind: 'cross' },
+  { id: 'x86_64-linux-ycxx', label: 'x86_64-linux-ycxx (cross static ELF, box64)', kind: 'cross' },
   { id: 'arm64-apple-darwin', label: 'arm64-apple-darwin (cross Mach-O)', kind: 'cross' },
   { id: 'wasm32-unknown-unknown', label: 'wasm32-unknown-unknown (browser)', kind: 'wasm' },
   { id: 'wasm64-unknown-unknown', label: 'wasm64-unknown-unknown (browser)', kind: 'wasm' },
@@ -357,12 +357,13 @@ export function buildCompilerInvocation({ entry, action, target, srcPath, outPat
     return { args, mode: action, link, isWasm: true };
   }
 
-  if ((isHost || isLinuxYcxx) && !meta.compile_only) {
+  const isLinuxX86 = target === 'x86_64-pc-linux-gnu';
+  if ((isHost || isLinuxYcxx || isLinuxX86) && !meta.compile_only) {
     const args = ['cxx', `--target=${target}`, ...extraFlags, '--trace-engine=json', srcPath, '-o', outPath];
     return { args, mode: action, link: true, isWasm: false };
   }
 
-  // Cross target (e.g. x86_64-pc-linux-gnu or arm64-apple-darwin) or library translation unit: -c
+  // Cross target (e.g. arm64-apple-darwin) or library translation unit: -c
   const args = ['cxx', `--target=${target}`, ...extraFlags.filter((f) => !f.startsWith('-Wl,')), '-c', '--trace-engine=json', srcPath, '-o', outPath];
   return { args, mode: action, link: false, isWasm: false };
 }

@@ -34,6 +34,9 @@ Suites: trixie-security
 Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
 EOF
+# Enable amd64 multiarch before installing packages so box64's amd64 runtime libraries
+# (libc6:amd64, libgcc-s1:amd64, libstdc++6:amd64) come from the exact pinned snapshot.
+dpkg --add-architecture amd64
 apt=(apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -q)
 "${apt[@]}" update
 # shellcheck disable=SC2086
@@ -50,11 +53,13 @@ update-alternatives --install /usr/bin/cc cc /usr/local/bin/gcc 999
 update-alternatives --install /usr/bin/c++ c++ /usr/local/bin/g++ 999
 for t in gcc g++ cpp; do ln -sfn "$t" "/usr/local/bin/$t-16"; done
 
-# What the image promises, checked here once: GCC builds and runs C++26, the editors highlight.
+# What the image promises, checked here once: GCC builds and runs C++26, the editors highlight,
+# and box64 is ready for unkernel's x86_64 binfmt_misc handler.
 work=$(mktemp -d)
 printf '#include <print>\nint main() { std::println("{}", __cplusplus); }\n' > "$work/t.cpp"
 g++ -std=c++26 -o "$work/t" "$work/t.cpp"
 "$work/t"
 rm -rf "$work"
 "$def/check-editors"
+box64 --version | head -1
 g++ --version | head -1

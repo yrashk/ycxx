@@ -604,7 +604,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     targetSel.value = defTarget;
     targetSel.disabled = actions.length === 0 || (actions.length === 1 && actions[0] === 'project');
     targetSel.title = isHostOnly
-      ? 'Cross-compile to x86_64-pc-linux-gnu or arm64-apple-darwin to inspect L1/L2/ASM and download the ELF/Mach-O object. Run executes on the native AArch64 Linux VM.'
+      ? 'Cross-compile to x86_64-pc-linux-gnu (runs via box64), x86_64-linux-ycxx (runs via box64), or arm64-apple-darwin (compile + ASM + Mach-O download).'
       : '';
 
     const primary = actions[0] || '';
@@ -623,12 +623,19 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const canRun =
       target === HOST_TARGET ||
       target === 'aarch64-linux-ycxx' ||
+      target === 'x86_64-pc-linux-gnu' ||
+      target === 'x86_64-linux-ycxx' ||
       target === 'wasm32-unknown-unknown' ||
       target === 'wasm64-unknown-unknown';
+    const isBox64 = target === 'x86_64-pc-linux-gnu' || target === 'x86_64-linux-ycxx';
     runBtn.disabled = !canRun || busy;
     runBtn.title = canRun
-      ? (target.startsWith('wasm') ? 'Compile to WebAssembly and run in your browser' : 'Compile and run in the explorer split terminal')
-      : `Cross-target ${target} cannot execute directly here; use Compile to inspect L1/L2/ASM and download the ELF/object file`;
+      ? (target.startsWith('wasm')
+        ? 'Compile to WebAssembly and run in your browser'
+        : (isBox64
+          ? 'Cross-compile to x86_64 Linux ELF and run transparently via binfmt_misc + box64'
+          : 'Compile and run in the explorer split terminal'))
+      : `Cross-target ${target} cannot execute on Linux; use Compile to inspect L1/L2/ASM and download the object file`;
   }
 
   async function selectFile(filePath, { scrollTree = false, updateHash = false } = {}) {
