@@ -571,7 +571,6 @@ export class SplitTerminal {
     const ok = await this.ensureStarted();
     if (!ok || !this._send) return false;
     this._send(`${cmd}\r`);
-    this.term?.focus?.();
     return true;
   }
 }
