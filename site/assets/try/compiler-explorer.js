@@ -390,8 +390,9 @@ export async function runCompilerInVm({ getVm, entry, action, target }) {
 
   const outDir = isWasm ? '/mnt/browser' : '/tmp/ycxx-explorer/out';
   if (!isWasm) await vm.exec('/bin/mkdir', ['-p', outDir]);
-  const linkedElf = (target === HOST_TARGET || isLinuxYcxx) && !(entry.try || {}).compile_only;
-  const ext = isWasm ? '.wasm' : (linkedElf ? (isLinuxYcxx ? `.${target}.elf` : '') : `.${target}.o`);
+  const isCrossLinkedElf = isLinuxYcxx || target === 'x86_64-pc-linux-gnu';
+  const linkedElf = (target === HOST_TARGET || isCrossLinkedElf) && !(entry.try || {}).compile_only;
+  const ext = isWasm ? '.wasm' : (linkedElf ? (isCrossLinkedElf ? `.${target}.elf` : '') : `.${target}.o`);
   const outPath = `${outDir}/${stem}${ext}`;
 
   const inv = buildCompilerInvocation({ entry, action, target, srcPath, outPath });
