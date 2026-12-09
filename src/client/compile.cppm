@@ -695,13 +695,17 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       if (a == "--target" && i + 1 == args.size())
         return bad("argument to '--target' is missing", "supply a target triple after '--target'", "driver.missing_argument");
       auto triple = a == "--target" ? args[++i] : a.substr(9);
-      const ast::Target* target = ast::target_for_triple(triple);
-      if (!target)
-        return bad(std::format("unsupported target '{}'", triple),
-                   std::format("use {} (or run '--print-targets')", ast::format_supported_targets()),
-                   "driver.unsupported_target");
-      o.pp.target = target;
-      o.deprecated_target_triple = ast::is_deprecated_target_triple(triple) ? std::string(triple) : std::string{};
+      auto parsed = ast::parse_target(triple);
+      if (!parsed) {
+        const std::string_view code = parsed.error().kind == ast::TargetParseErrorKind::unknown_target
+                                          ? "driver.unsupported_target"
+                                          : "driver.invalid_argument";
+        return bad(std::move(parsed.error().message), std::move(parsed.error().help), code);
+      }
+      o.pp.target = parsed->target;
+      o.pp.target_env = parsed->environment;
+      o.pp.target_version = parsed->version;
+      o.deprecated_target_triple = parsed->deprecated_triple ? std::string(triple) : std::string{};
     } else if (a == "-o") {
       if (i + 1 == args.size()) return bad("argument to '-o' is missing", "supply the output file path after '-o'",
                                             "driver.missing_argument");
@@ -845,6 +849,11 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
   o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  if (o.hosted_linux && o.pp.effective_target_env() == ast::TargetEnvironment::ycxx)
+    return bad_target_mode(
+        std::format("hosted linking for '{}' is not implemented yet (#3678)",
+                    ast::format_target_spec(o.pp.target_spec())),
+        "use '-nostdlib' for a freestanding link, or '-c', '-fsyntax-only' or '-E'");
   if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
       o.pp.target != &ast::x86_64_linux)
     return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
@@ -1218,15 +1227,15 @@ engine::TraceEvent tuning_input(pipeline::Session& session, std::string_view tar
 Done answer_query(const Options& options) {
   Done d;
   if (options.query == Options::Query::targets) {
-    for (const ast::Target* target : ast::supported_targets) {
-      d.out += target->triple;
+    for (std::string_view triple : ast::supported_target_triples) {
+      d.out += triple;
       d.out.push_back('\n');
     }
     return d;
   }
-  std::string_view answer = options.pp.target->triple;
+  std::string answer = ast::format_target_spec(options.pp.target_spec());
   if (options.query == Options::Query::include) {
-    answer = pp::resource_include_dir(*options.pp.target);
+    answer = std::string(pp::resource_include_dir(*options.pp.target));
     std::error_code ec;
     if (!std::filesystem::is_directory(std::filesystem::path(answer), ec)) {
       fail(d, std::format("compiler resource include directory is unavailable: '{}'", answer));

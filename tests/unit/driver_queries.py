@@ -65,6 +65,11 @@ def main():
                 assert query(*options, *ignored, *flags) == triple
 
         assert query('--target', 'x86_64-linux-gnu', DUMP_MACHINE) == LINUX
+        assert query('--target', 'x86_64-linux-gnu.2.28', DUMP_MACHINE) == f'{LINUX}.2.28'
+        assert query('--target', 'x86_64-linux-ycxx', DUMP_MACHINE) == 'x86_64-unknown-linux-ycxx'
+        assert query('--target', 'aarch64-linux-ycxx', DUMP_MACHINE) == 'aarch64-unknown-linux-ycxx'
+        assert query('--target', 'arm64-apple-macos13.2', DUMP_MACHINE) == 'arm64-apple-macos13.2'
+        assert query('--target', 'arm64-apple-darwin23', DUMP_MACHINE) == 'arm64-apple-macos14.0'
         assert query('--target', 'wasm32-wasi', DUMP_MACHINE) == 'wasm32-wasip1'
         assert query('--target=wasm32-unknown-wasi', DUMP_MACHINE) == 'wasm32-wasip1'
         assert query('--target=wasm64-wasi', DUMP_MACHINE) == 'wasm64-wasip1'
@@ -74,7 +79,8 @@ def main():
         printed = query_lines('--print-targets')
         assert printed == query_lines('-print-targets'), printed
         assert printed == query_lines('--print-targets', subcmd=()), printed
-        for expected in (LINUX, 'aarch64-unknown-linux-gnu', DARWIN,
+        for expected in (LINUX, 'x86_64-unknown-linux-ycxx', 'aarch64-unknown-linux-gnu',
+                         'aarch64-unknown-linux-ycxx', DARWIN,
                          'wasm32-unknown-unknown', 'wasm32-wasip1',
                          'wasm64-unknown-unknown', 'wasm64-wasip1'):
             assert expected in printed, (expected, printed)
@@ -85,6 +91,9 @@ def main():
         assert report['exit_status'] == 1 and "unsupported target 'invalid'\nhelp:" in report['diagnostics'], report
         for expected in printed:
             assert expected in report['diagnostics'], (expected, report['diagnostics'])
+        bad_ver = subprocess.run([ycxx, 'cxx', DUMP_MACHINE, '--target=x86_64-linux-gnu.1.0'],
+                                 cwd=scope, env=env, capture_output=True, text=True, timeout=30)
+        assert bad_ver.returncode == 1 and 'invalid glibc version' in bad_ver.stderr, bad_ver
         assert directories[LINUX] != directories[DARWIN], directories
         # PARITY: by design: these build hosts have configured native defaults.
         machine = platform.machine().lower()
