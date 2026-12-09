@@ -734,6 +734,18 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .sb-fn-right{display:inline-flex; align-items:center; gap:6px; flex:none}
 .sb-fn-loc,.sb-fn-time{font:11px/1 var(--mono); color:var(--faint)}
 .sb-fn-card .sb-ir-pre{border:0; border-radius:0}
+.sb-fn-summary{display:flex; flex-direction:column; gap:5px}
+.sb-fn-pick-row{
+  display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;
+  border:1px solid var(--rule); border-radius:7px; padding:7px 10px; background:var(--bg);
+  color:var(--fg); font:500 12px/1.3 var(--mono); text-align:left; cursor:pointer;
+}
+.sb-fn-pick-row:hover{border-color:var(--accent); background:var(--accent-soft)}
+.sb-trunc-bar{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:7px 10px; border-top:1px solid var(--rule); background:var(--surface);
+  font:12px/1.3 var(--sans); color:var(--muted);
+}
 
 .sb-oc{font:600 10px/1 var(--mono); padding:2px 6px; border-radius:999px; text-transform:lowercase}
 .sb-oc-run{background:var(--accent-soft); color:var(--accent)}
