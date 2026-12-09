@@ -69,6 +69,9 @@ void trace_describe(std::string& out, ProgramId p);
 // calling `__wasm_call_ctors` once with a double-initialization trap guard.
 obj::object wasm_reactor_startup(bool is_wasm64);
 obj::object wasm64_reactor_startup();
+// Minimal clean-room glibc CRT startup ELF64 object (`_start` -> `__libc_start_main`)
+// for zero-sysroot dynamic Linux cross-links (#3700).
+std::string linux_glibc_startup_elf(bool is_aarch64);
 
 struct LinkOperand {
   enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive, wasm_runtime_archive };
@@ -1033,5 +1036,59 @@ obj::object wasm_reactor_startup(bool is_wasm64) {
 }
 
 obj::object wasm64_reactor_startup() { return wasm_reactor_startup(true); }
+
+std::string linux_glibc_startup_elf(bool is_aarch64) {
+  obj::object startup;
+  startup.name = "<ycxx glibc startup>";
+  startup.arch = is_aarch64 ? obj::target::aarch64_linux : obj::target::x86_64_linux;
+  const auto text = startup.add_section(obj::standard_section::text);
+  startup.define("_start", obj::binding::global, text);
+  auto& code = startup.sections[text];
+  const auto sym_main = startup.reference("main");
+  const auto sym_start_main = startup.reference("__libc_start_main");
+  if (!is_aarch64) {
+    // AMD64 System V ABI: __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end).
+    code.emit(std::array<std::uint8_t, 18>{
+        0x31, 0xed,                    // xor ebp, ebp
+        0x49, 0x89, 0xd1,              // mov r9, rdx       (rtld_fini)
+        0x5e,                          // pop rsi           (argc)
+        0x48, 0x89, 0xe2,              // mov rdx, rsp      (argv)
+        0x48, 0x83, 0xe4, 0xf0,        // and rsp, -16
+        0x50,                          // push rax          (align stack)
+        0x54,                          // push rsp          (stack_end)
+        0x45, 0x31, 0xc0,              // xor r8d, r8d      (fini = nullptr)
+    });
+    code.emit(std::array<std::uint8_t, 9>{
+        0x31, 0xc9,                    // xor ecx, ecx      (init = nullptr)
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0,  // lea rdi, [rip + main]
+    });
+    code.relocate(obj::reloc_kind::x86_64_pc32, sym_main, -4);
+    code.emit(std::array<std::uint8_t, 5>{0xe8, 0, 0, 0, 0});  // call __libc_start_main
+    code.relocate(obj::reloc_kind::x86_64_plt32, sym_start_main, -4);
+    code.emit(std::array<std::uint8_t, 1>{0xf4});  // hlt
+  } else {
+    // AAPCS64 Linux ABI: __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end).
+    code.emit(std::array<std::uint8_t, 32>{
+        0x1d, 0x00, 0x80, 0xd2,  // mov x29, #0
+        0x1e, 0x00, 0x80, 0xd2,  // mov x30, #0
+        0xe5, 0x03, 0x00, 0xaa,  // mov x5, x0        (rtld_fini)
+        0xe1, 0x03, 0x40, 0xf9,  // ldr x1, [sp]      (argc)
+        0xe2, 0x23, 0x00, 0x91,  // add x2, sp, #8    (argv)
+        0xe6, 0x03, 0x00, 0x91,  // mov x6, sp        (stack_end)
+        0x03, 0x00, 0x80, 0xd2,  // mov x3, #0        (init = nullptr)
+        0x04, 0x00, 0x80, 0xd2,  // mov x4, #0        (fini = nullptr)
+    });
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x90});  // adrp x0, main
+    code.relocate(obj::reloc_kind::page21, sym_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x91});  // add x0, x0, :lo12:main
+    code.relocate(obj::reloc_kind::pageoff12, sym_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x94});  // bl __libc_start_main
+    code.relocate(obj::reloc_kind::branch26, sym_start_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x20, 0xd4});  // brk #0
+  }
+  const auto bytes = obj::elf::write_object(startup);
+  if (!bytes) return {};
+  return std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+}
 
 }  // namespace ycxx::pipeline
