@@ -114,7 +114,19 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   const itraceStopBtn = root.querySelector('[data-sb-itrace-stop]');
   const itraceWideBtn = root.querySelector('[data-sb-itrace-wide]');
   const itraceFontBtns = [...root.querySelectorAll('[data-sb-itrace-font]')];
-  const interactiveTrace = new InteractiveTraceTerminal(itraceWrap, { getVm, engine });
+  const fileRevs = new Map();
+  const getFileRev = (path) => fileRevs.get(path) || 0;
+  const bumpFileRev = (path) => {
+    if (!path) return 0;
+    const next = getFileRev(path) + 1;
+    fileRevs.set(path, next);
+    return next;
+  };
+  const interactiveTrace = new InteractiveTraceTerminal(itraceWrap, {
+    getVm,
+    engine,
+    onActivity: (path) => { bumpFileRev(path || activePath); },
+  });
 
   const termWrap = root.querySelector('.sb-term');
   const splitTerm = new SplitTerminal(termWrap, { getVm, engine });
@@ -170,10 +182,15 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   });
 
   // Inspector state
+  const defaultEmptyHtml = inspectBodyEl ? inspectBodyEl.innerHTML : '';
   let activeTab = 'output';
-  let lastRun = null; // { action, target, result, runNote, wasmBytes }
+  let lastRun = null; // { path, target, rev, action, result, runNote, wasmCanvasReady }
   let selectedFnId = '__all__';
+  let selectedFnName = null;
   let busy = false;
+  let refreshInFlight = false;
+  let refreshQueued = false;
+  let refreshSeq = 0;
 
   // CodeMirror 6 state
   let cmMod = null;
@@ -252,7 +269,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   const inFlightSaves = new Map();
   const pendingSaves = new Set();
 
-  async function flushSave(path = activePath) {
+  async function flushSave(path = activePath, { skipRefresh = false } = {}) {
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -267,9 +284,14 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const op = saveSampleToVm(getVm, path, text)
       .then(() => {
         unsavedPaths.delete(path);
+        bumpFileRev(path);
         if (path === activePath && !pendingSaves.has(path)) {
           setSaveState('saved', 'saved to VM');
           syncSaveButton();
+          if (!skipRefresh && (activeTab === 'l1' || activeTab === 'l2' || activeTab === 'asm' || activeTab === 'trace' ||
+              (activeTab === 'output' && lastRun?.path === path))) {
+            refreshInspectorInBackground();
+          }
         }
       })
       .catch((err) => {
@@ -654,16 +676,43 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
     if (activeTab === 'interactive') {
       launchInteractiveTrace({ force: false });
+    } else if (activeTab === 'l1' || activeTab === 'l2' || activeTab === 'asm' || activeTab === 'trace') {
+      if (isInspectorStale(activeTab)) {
+        renderInspector();
+        refreshInspectorInBackground();
+      } else {
+        renderInspector();
+      }
+    } else if (lastRun && lastRun.path !== entry.path) {
+      renderInspector();
     }
     return true;
   }
 
   // ---- Inspector rendering ----------------------------------------------------------------------
 
+  function isCompilableEntry(entry) {
+    return Boolean(entry?.try?.actions?.includes('compile'));
+  }
+
+  function isInspectorStale(tabName = activeTab) {
+    if (!activeEntry || !isCompilableEntry(activeEntry)) return false;
+    const target = targetSel.value || defaultTargetFor(activeEntry.try || {});
+    if (!lastRun) return true;
+    if (lastRun.path !== activeEntry.path) return true;
+    if (lastRun.target !== target) return true;
+    if (lastRun.rev !== getFileRev(activeEntry.path)) return true;
+    if ((tabName === 'l1' || tabName === 'l2' || tabName === 'asm') &&
+        (lastRun.action === 'syntax' || lastRun.action === 'policy')) {
+      return true;
+    }
+    return false;
+  }
+
   async function launchInteractiveTrace({ force = false } = {}) {
     if (!activeEntry && activePath) await selectFile(activePath);
     if (!activeEntry) return;
-    if (autoSave) await flushSave(activePath);
+    if (autoSave) await flushSave(activePath, { skipRefresh: true });
     const target = targetSel.value || defaultTargetFor(activeEntry.try || {});
     const watch = itraceWatchChk ? itraceWatchChk.checked : true;
     await interactiveTrace.launch({ entry: activeEntry, target, watch, force });
@@ -696,6 +745,12 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       launchInteractiveTrace({ force: false });
     } else {
       renderInspector();
+      if ((tabName === 'l1' || tabName === 'l2' || tabName === 'asm' || tabName === 'trace') &&
+          isInspectorStale(tabName)) {
+        refreshInspectorInBackground();
+      } else if (tabName === 'output' && lastRun?.path === activePath && isInspectorStale('output')) {
+        refreshInspectorInBackground();
+      }
     }
   }
 
@@ -717,15 +772,31 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       opt.textContent = f.label;
       fnSelEl.append(opt);
     }
-    if (!functions.some((f) => f.id === selectedFnId)) {
-      // Never dump dozens of huge functions into the DOM by default: pick one function
-      // (preferring the first non-main helper or main) when there are > 4 functions or large IR.
-      const totalChars = functions.reduce((s, f) => s + (f.l1?.length || 0) + (f.l2?.length || 0) + (f.code?.length || 0), 0);
-      if (functions.length <= 4 && totalChars <= 32 * 1024) {
-        selectedFnId = '__all__';
+    if (selectedFnId !== '__all__' && !functions.some((f) => f.id === selectedFnId)) {
+      const byName = selectedFnName ? functions.find((f) => f.name === selectedFnName) : null;
+      if (byName) {
+        selectedFnId = byName.id;
       } else {
+        // Never dump dozens of huge functions into the DOM by default: pick one function
+        // (preferring main) when there are > 4 functions or large IR.
+        const totalChars = functions.reduce((s, f) => s + (f.l1?.length || 0) + (f.l2?.length || 0) + (f.code?.length || 0), 0);
+        if (functions.length <= 4 && totalChars <= 32 * 1024) {
+          selectedFnId = '__all__';
+          selectedFnName = null;
+        } else {
+          const mainFn = functions.find((f) => f.name === 'main');
+          const picked = mainFn || functions[0];
+          selectedFnId = picked.id;
+          selectedFnName = picked.name;
+        }
+      }
+    } else if (selectedFnId === '__all__') {
+      const totalChars = functions.reduce((s, f) => s + (f.l1?.length || 0) + (f.l2?.length || 0) + (f.code?.length || 0), 0);
+      if (functions.length > 4 || totalChars > 32 * 1024) {
         const mainFn = functions.find((f) => f.name === 'main');
-        selectedFnId = (mainFn || functions[0]).id;
+        const picked = mainFn || functions[0];
+        selectedFnId = picked.id;
+        selectedFnName = picked.name;
       }
     }
     fnSelEl.value = selectedFnId;
@@ -764,12 +835,18 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
 
     if (!fns.length) {
       fnBarEl.hidden = true;
-      const why = lastRun.action === 'syntax' || lastRun.action === 'policy'
-        ? `<code>-fsyntax-only</code> stops after the front end / policy checker — click <strong>Compile</strong> or <strong>Compile &amp; Run</strong> to inspect L1 IR, L2 IR, and assembly.`
-        : lastRun.result.exitCode !== 0
-          ? `Compilation failed (exit ${lastRun.result.exitCode}); check the <strong>Output</strong> tab for diagnostics.`
-          : `No function ${stageKey.toUpperCase()} entries were emitted in this trace.`;
-      inspectBodyEl.innerHTML = `<div class="sb-empty"><p>${why}</p></div>`;
+      if (lastRun.action === 'syntax' || lastRun.action === 'policy') {
+        inspectBodyEl.innerHTML = `<div class="sb-empty"><p><code>-fsyntax-only</code> stops after the front end / policy checker — click <strong>Compile</strong> or <strong>Compile &amp; Run</strong> to inspect L1 IR, L2 IR, and assembly.</p></div>`;
+        return;
+      }
+      if (lastRun.result.exitCode !== 0) {
+        const diag = lastRun.result.parsed?.diagnostics;
+        inspectBodyEl.innerHTML = diag
+          ? `<div class="sb-out"><div class="sb-out-head"><span class="sb-badge sb-badge-err">Compile failed (exit ${lastRun.result.exitCode})</span><span class="sb-out-time">${Math.round(lastRun.result.wallMs)} ms</span></div><div class="sb-out-sec"><h5>Diagnostics</h5><pre class="sb-diag-pre">${highlightDiagnostics(diag)}</pre></div></div>`
+          : `<div class="sb-empty"><p>Compilation failed (exit ${lastRun.result.exitCode}); check the <strong>Output</strong> tab for diagnostics.</p></div>`;
+        return;
+      }
+      inspectBodyEl.innerHTML = `<div class="sb-empty"><p>No function ${stageKey.toUpperCase()} entries were emitted in this trace.</p></div>`;
       return;
     }
 
@@ -911,7 +988,20 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   }
 
   function renderInspector() {
-    if (!lastRun) return;
+    if (!lastRun || (activePath && lastRun.path && lastRun.path !== activePath)) {
+      fnBarEl.hidden = true;
+      if (inspectBodyEl) {
+        if (activeTab === 'l1' || activeTab === 'l2' || activeTab === 'asm' || activeTab === 'trace') {
+          const msg = activeEntry && !isCompilableEntry(activeEntry)
+            ? `Select a C++ sample file to inspect ${activeTab.toUpperCase()} output.`
+            : `Compiling <code>${escapeHtml(activePath || 'sample')}</code>…`;
+          inspectBodyEl.innerHTML = `<div class="sb-empty"><p>${msg}</p></div>`;
+        } else {
+          inspectBodyEl.innerHTML = defaultEmptyHtml;
+        }
+      }
+      return;
+    }
     if (activeTab === 'output') renderOutputTab();
     else if (activeTab === 'l1') renderFunctionsStage('l1');
     else if (activeTab === 'l2') renderFunctionsStage('l2');
@@ -928,12 +1018,65 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (on) setRunStatus('running', label || 'running…');
   }
 
+  async function refreshInspectorInBackground() {
+    if (!activeEntry && activePath) await selectFile(activePath);
+    if (!activeEntry || !isCompilableEntry(activeEntry)) return;
+    if (busy || refreshInFlight) {
+      refreshQueued = true;
+      return;
+    }
+    if (!isInspectorStale(activeTab)) return;
+
+    const entry = activeEntry;
+    const path = entry.path;
+    const target = targetSel.value || defaultTargetFor(entry.try || {});
+    const rev = getFileRev(path);
+    const seq = ++refreshSeq;
+    refreshInFlight = true;
+    refreshQueued = false;
+    setRunStatus('running', `refreshing (${target})…`);
+
+    try {
+      const result = await runCompilerInVm({ getVm, entry, action: 'compile', target });
+      if (seq !== refreshSeq || activePath !== path) return;
+      const curTarget = targetSel.value || defaultTargetFor(entry.try || {});
+      if (curTarget !== target) {
+        refreshQueued = true;
+        return;
+      }
+
+      expandedFull.clear();
+      lastRun = { path, target, rev, action: 'compile', result, runNote: '', wasmCanvasReady: false };
+      populateFunctionPicker(result.parsed.functions);
+
+      const ok = result.exitCode === 0;
+      const sum = result.parsed.summary;
+      const hitStr = sum?.reused ? ` · ${sum.reused} reused` : '';
+      setRunStatus(ok ? 'ok' : 'err', `${ok ? 'ok' : `exit ${result.exitCode}`} · ${Math.round(result.wallMs)} ms${hitStr}`);
+      if (activeTab !== 'interactive') renderInspector();
+    } catch (err) {
+      if (seq === refreshSeq && activePath === path) {
+        setRunStatus('err', 'refresh failed');
+      }
+    } finally {
+      refreshInFlight = false;
+      if (refreshQueued && !busy) {
+        refreshQueued = false;
+        if (activeTab !== 'interactive' && isInspectorStale(activeTab)) {
+          refreshInspectorInBackground();
+        }
+      }
+    }
+  }
+
   async function runAction(action) {
     if (busy) return;
     if (!activeEntry && activePath) await selectFile(activePath);
     if (!activeEntry) return;
-    await flushSave(activePath);
+    await flushSave(activePath, { skipRefresh: true });
     expandedFull.clear();
+    refreshSeq += 1;
+    refreshQueued = false;
 
     const meta = activeEntry.try || {};
     if (action === 'project') {
@@ -946,6 +1089,9 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       return;
     }
 
+    const entry = activeEntry;
+    const path = entry.path;
+    const rev = getFileRev(path);
     const target = targetSel.value || defaultTargetFor(meta);
     const labelMap = {
       run: 'compiling & running…',
@@ -956,7 +1102,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     setBusy(true, labelMap[action] || 'running…');
 
     try {
-      const result = await runCompilerInVm({ getVm, entry: activeEntry, action, target });
+      const result = await runCompilerInVm({ getVm, entry, action, target });
       let runNote = '';
       let wasmCanvasReady = false;
 
@@ -964,7 +1110,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
         if (target.startsWith('wasm') && result.wasmBytes) {
           const bridge = getBridge?.();
           const runSpec = meta.run || '';
-          const label = activePath.split('/').pop().replace(/\.[^.]+$/, '.wasm');
+          const label = path.split('/').pop().replace(/\.[^.]+$/, '.wasm');
           if (bridge && runSpec === 'browser-canvas') {
             await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: true });
             runNote = `Launched ${label} in the live Browser Wasm Runner below.\nSaved initial snapshot to ~/browser/${label.replace(/\.wasm$/, '')}-frame.ppm and ~/browser/${label.replace(/\.wasm$/, '')}-state.txt.`;
@@ -1007,7 +1153,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
         }
       }
 
-      lastRun = { action, target, result, runNote, wasmCanvasReady };
+      lastRun = { path, target, rev, action, result, runNote, wasmCanvasReady };
       populateFunctionPicker(result.parsed.functions);
 
       const ok = result.exitCode === 0;
@@ -1029,6 +1175,10 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       inspectBodyEl.innerHTML = `<div class="sb-out"><div class="sb-out-head"><span class="sb-badge sb-badge-err">VM error</span></div><pre class="sb-diag-pre">${escapeHtml(err.message || String(err))}</pre></div>`;
     } finally {
       setBusy(false);
+      if (refreshQueued && activeTab !== 'interactive' && isInspectorStale(activeTab)) {
+        refreshQueued = false;
+        refreshInspectorInBackground();
+      }
     }
   }
 
@@ -1374,7 +1524,11 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
 
   targetSel?.addEventListener('change', () => {
     syncRunButtonWithTarget();
-    if (activeTab === 'interactive') launchInteractiveTrace({ force: false });
+    if (activeTab === 'interactive') {
+      launchInteractiveTrace({ force: false });
+    } else if (activeTab === 'l1' || activeTab === 'l2' || activeTab === 'asm' || activeTab === 'trace') {
+      refreshInspectorInBackground();
+    }
   });
   for (const [name, btn] of Object.entries(actBtns)) {
     btn.addEventListener('click', () => runAction(name));
@@ -1385,13 +1539,11 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
 
   fnSelEl?.addEventListener('change', () => {
     selectedFnId = fnSelEl.value;
+    const fn = selectedFnId === '__all__' ? null : lastRun?.result?.parsed?.functions?.find((f) => f.id === selectedFnId);
+    selectedFnName = fn?.name || null;
     renderInspector();
-    if (selectedFnId !== '__all__') {
-      const fn = lastRun?.result?.parsed?.functions?.find((f) => f.id === selectedFnId);
-      if (fn?.line) highlightEditorLines(fn.line, fn.endLine);
-    } else {
-      highlightEditorLines(0, 0);
-    }
+    if (fn?.line) highlightEditorLines(fn.line, fn.endLine);
+    else highlightEditorLines(0, 0);
   });
 
   inspectBodyEl?.addEventListener('click', (e) => {
@@ -1403,8 +1555,9 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (pick) {
       selectedFnId = pick.dataset.fnSelect;
       fnSelEl.value = selectedFnId;
-      renderInspector();
       const fn = lastRun?.result?.parsed?.functions?.find((f) => f.id === selectedFnId);
+      selectedFnName = fn?.name || null;
+      renderInspector();
       if (fn?.line) highlightEditorLines(fn.line, fn.endLine);
       return;
     }
