@@ -1064,24 +1064,15 @@ class Renderer {
   bool diagnostic(const pipeline::Message& m) {
     if (!options_.warnings.emits(m.error, m.warning)) return false;
     const bool error = options_.warnings.is_error(m.error, m.warning);
-    pipeline::Message copy;
-    const pipeline::Message* effective = &m;
-    if (m.code == "pp.include_not_found" && options_.pp.target != pp::native_target && options_.sysroot.empty() &&
-        options_.sdk.empty()) {
-      copy = m;
-      copy.help = (m.help.empty() ? std::string() : m.help + ". ") +
-                  "For cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>";
-      effective = &copy;
-    }
-    if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, *effective, path_, true, false, false);
+    if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, m, path_, true, false, false);
     if (diagnostics_) {
-      auto& out = diagnostics_->emplace_back(*effective);
+      auto& out = diagnostics_->emplace_back(m);
       out.error = error;
       if (out.where.empty()) out.where = path_;
       return error;
     }
 
-    pipeline::render_diagnostic(err_, *effective, path_, error, options_.plain_diagnostics, colors_);
+    pipeline::render_diagnostic(err_, m, path_, error, options_.plain_diagnostics, colors_);
     return error;
   }
 
@@ -1146,6 +1137,10 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
     if (rich_diagnostics) {
       placed.source = range(primary);
       pipeline::describe_lexical_diagnostic(placed, kind);
+      if (kind == lex::LexDiag::include_not_found && options.pp.target != pp::native_target) {
+        placed.help = (placed.help.empty() ? std::string() : placed.help + ". ") +
+                      "For cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>";
+      }
       if (definition) {
         if (auto source = range(*definition))
           placed.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
