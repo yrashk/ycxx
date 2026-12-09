@@ -17,6 +17,9 @@ ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
 add_test(NAME unit.linux_ycxx_static
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_ycxx_static.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(unit.linux_ycxx_static PROPERTIES LABELS "unit;area:pipeline")
+add_test(NAME unit.linux_cross_hosted_elf
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_cross_hosted_elf.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.linux_cross_hosted_elf PROPERTIES LABELS "unit;area:pipeline")
 set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
 add_test(NAME unit.policies_ownership
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
