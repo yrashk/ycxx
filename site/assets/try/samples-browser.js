@@ -186,11 +186,15 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     const clampedEnd = Math.min(total, Math.max(startLine, endLine || startLine));
     const lineObj = cmView.state.doc.line(startLine);
     cmView.dispatch({
-      effects: [
-        setHighlightEffect.of({ from: startLine, to: clampedEnd }),
-        cmMod.EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
-      ],
+      effects: setHighlightEffect.of({ from: startLine, to: clampedEnd }),
     });
+    // Scroll only CodeMirror's own scroller (EditorView.scrollIntoView can scroll the outer page).
+    try {
+      const block = cmView.lineBlockAt(lineObj.from);
+      const scroller = cmView.scrollDOM;
+      const targetTop = Math.max(0, block.top - scroller.clientHeight / 3);
+      scroller.scrollTop = targetTop;
+    } catch { /* line geometry unavailable */ }
   }
 
   const inFlightSaves = new Map();
@@ -752,7 +756,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
     if (wasmCanvasReady) {
       blocks.push(
-        `<div class="sb-out-actions"><button type="button" class="sb-act sb-act-pri" data-sb-scroll-wasm>View live Browser Wasm Runner ↑</button></div>`,
+        `<div class="sb-out-actions"><button type="button" class="sb-act sb-act-pri" data-sb-scroll-wasm>View live Browser Wasm Runner ↓</button></div>`,
       );
     }
     if (ok && !result.parsed?.diagnostics && !runNote) {
@@ -860,7 +864,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
           const label = activePath.split('/').pop().replace(/\.[^.]+$/, '.wasm');
           if (bridge && runSpec === 'browser-canvas') {
             await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: true });
-            runNote = `Launched ${label} in the live Browser Wasm Runner above.\nSaved initial snapshot to ~/browser/${label.replace(/\.wasm$/, '')}-frame.ppm and ~/browser/${label.replace(/\.wasm$/, '')}-state.txt.`;
+            runNote = `Launched ${label} in the live Browser Wasm Runner below.\nSaved initial snapshot to ~/browser/${label.replace(/\.wasm$/, '')}-frame.ppm and ~/browser/${label.replace(/\.wasm$/, '')}-state.txt.`;
             wasmCanvasReady = true;
           } else if (bridge && runSpec.startsWith('browser-invoke')) {
             const parts = runSpec.split(/\s+/).slice(1);
@@ -884,12 +888,12 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
               runNote = `Browser WebAssembly (${target}): ${fnName}(${fnArgs.join(', ')}) => ${val} (${ms} ms)\nSaved binary to ~/browser/${label}.`;
             } else {
               await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: false });
-              runNote = `Loaded ${label} into the Browser Wasm Runner above.`;
+              runNote = `Loaded ${label} into the Browser Wasm Runner below.`;
               wasmCanvasReady = true;
             }
           } else if (bridge) {
             await bridge.loadIntoRunner(label, result.wasmBytes, { openPanel: true, autoPlay: true });
-            runNote = `Loaded ${label} into the Browser Wasm Runner above.`;
+            runNote = `Loaded ${label} into the Browser Wasm Runner below.`;
             wasmCanvasReady = true;
           }
         } else if (target === HOST_TARGET && result.link) {
@@ -1150,20 +1154,14 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   if (applyHash()) {
     hydrated = true;
   } else if (activePath) {
-    // Defer fetching samples JSON and importing the 783 KB CodeMirror bundle until the explorer
-    // approaches the viewport or is interacted with, keeping initial VM boot snappy.
+    // Now that the explorer sits above the fold, defer importing the CodeMirror bundle until first
+    // interaction or an idle tick so initial paint and VM boot start without contention.
     root.addEventListener('pointerdown', hydrateOnce, { once: true, capture: true });
     root.addEventListener('focusin', hydrateOnce, { once: true, capture: true });
-    if (typeof IntersectionObserver === 'function') {
-      const obs = new IntersectionObserver((entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          obs.disconnect();
-          hydrateOnce();
-        }
-      }, { rootMargin: '250px' });
-      obs.observe(root);
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(() => hydrateOnce(), { timeout: 1200 });
     } else {
-      setTimeout(hydrateOnce, 1200);
+      setTimeout(hydrateOnce, 450);
     }
   }
 

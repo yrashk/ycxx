@@ -478,6 +478,7 @@ def render_samples_browser(repo, cfg, info):
         f'<button type="button" class="sb-act" data-sb-files aria-expanded="true" title="Toggle file tree">{FILES_ICON}<span>Files</span></button>'
         f'<div class="sb-bc" aria-label="File path">{_render_breadcrumb(default_path)}</div>'
         f'<span class="sb-save-state" data-state="synced">synced with VM</span>'
+        f'<span class="sb-vm-state" id="sb-vm-state" data-state="boot">starting VM…</span>'
         f'</div>'
         f'<div class="sb-top-right">'
         f'<div class="sb-keymap" role="group" aria-label="Editor keymap">'
@@ -590,6 +591,15 @@ def try_page(repo, info):
 WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; each load starts a
 fresh machine, and your changes last until you reload or close the page.</p>
 {notice}
+<section id="samples" class="sb-lead-sec">
+<div class="sec-head"><span class="no">Explorer</span><h2>Browse, edit &amp; inspect <code>~/samples</code></h2><a class="more" href="#terminal">Full Linux terminal ↓</a></div>
+<p>Edit any sample in CodeMirror (Normal or Vim mode; edits auto-save straight to <code>~/samples/</code> inside the live VM), choose a target, and inspect L1 IR, L2 IR, assembly / WebAssembly WAT, diagnostics, policy checks, and incremental engine traces.</p>
+{render_samples_browser(repo, cfg, info)}
+<div id="pg-bridge" class="pg-bridge" data-open="false"></div>
+</section>
+<section id="terminal">
+<div class="sec-head"><span class="no">Terminal</span><h2>Full Linux desktop &amp; guided walkthroughs</h2></div>
+<p>For advanced workflows — multi-terminal layouts, <code>ycxx --watch --trace-engine=interactive</code>, <code>vim</code>/<code>emacs</code>/<code>tmux</code>/<code>mc</code>, GCC 16 side-by-side comparisons, and CLI commands (<code>wasm-run</code>, <code>browser-download</code>, <code>browser-upload</code>) — use the full VM desktop below.</p>
 <div class="pg-zone">
 <div class="pg-stage">
 <div id="playground" class="pg-frame" data-unkernel="{escape(info["sdk"])}/web.mjs" data-distro="{escape(info["image"])}" data-memory="1024" data-kernel-bytes="{info.get("kernel_bytes", 0)}">
@@ -604,7 +614,6 @@ fresh machine, and your changes last until you reload or close the page.</p>
   <span class="pg-timing" id="pg-timing" hidden></span>
   <div class="pg-warm" id="pg-warm" hidden><progress class="pg-warm-bar" max="1" value="0"></progress><span class="pg-warm-msg" aria-live="polite"></span><button type="button" class="pg-warm-btn" data-act="pause">Pause</button><button type="button" class="pg-warm-btn" data-act="cancel">Cancel</button></div>
 </div>
-<div id="pg-bridge" class="pg-bridge" data-open="false"></div>
 </div>
 <section id="steps">
 <div class="sec-head"><span class="no">Steps</span><h2>Things to try</h2></div>
@@ -613,10 +622,6 @@ fresh machine, and your changes last until you reload or close the page.</p>
 {"".join(groups)}
 </section>
 </div>
-<section id="samples">
-<div class="sec-head"><span class="no">Samples</span><h2>Browse, edit &amp; inspect <code>~/samples</code></h2></div>
-<p>Edit any sample right here in CodeMirror (Normal or Vim mode; edits auto-save straight to <code>~/samples/</code> inside the live VM), choose a target, and inspect L1 IR, L2 IR, assembly / WebAssembly WAT, diagnostics, policy checks, and incremental engine traces.</p>
-{render_samples_browser(repo, cfg, info)}
 </section>
 <section id="using">
 <div class="sec-head"><span class="no">Use</span><h2>Using the playground</h2></div>

@@ -16,10 +16,18 @@ const { initSamplesBrowser } = await import(`./samples-browser.js${ver}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
+const vmPill = document.getElementById('sb-vm-state');
+const setVmPill = (text, state) => {
+  if (!vmPill) return;
+  vmPill.textContent = text;
+  if (state) vmPill.dataset.state = state;
+};
 // The boot screen's step. A step that takes 2 seconds or more shows them ("… 4 seconds"), so that a slow
 // connection (the image's first megabytes, say) never looks like a page that stopped.
 let stepText = overlay?.querySelector('.pg-boot-msg')?.innerHTML ?? '', stepAt = performance.now();
 const say = (html, state) => {
+  const plain = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (plain) setVmPill(plain.length > 48 ? plain.slice(0, 47) + '…' : plain, state || 'boot');
   if (!overlay) return;
   if (html !== stepText) { stepText = html; stepAt = performance.now(); }
   overlay.querySelector('.pg-boot-msg').innerHTML = html;
@@ -60,7 +68,7 @@ function bootConsole(bytes) {
 
 let vmReady, bootMarks = null;
 const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
-vm.catch(() => {});
+vm.then(() => setVmPill('VM ready', 'ready'), () => setVmPill('VM unavailable', 'error'));
 
 // The terminals: Ghostty's emulator (ghostty-web, WebAssembly) by default, xterm.js with ?term=xterm
 // or where Ghostty's module does not start.
