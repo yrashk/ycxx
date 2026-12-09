@@ -137,12 +137,36 @@ struct WasiRuntimeOptions {
   std::span<const std::string> explicit_cxx_dirs;
 };
 
+inline std::filesystem::path runtime_cache_root(std::string_view override_dir = {}) {
+  namespace fs = std::filesystem;
+  if (!override_dir.empty()) return fs::path(override_dir);
+  if (const char* env = std::getenv("YCXX_RUNTIME_CACHE_DIR"); env && env[0] != '\0') return fs::path(env);
+  if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && xdg[0] != '\0')
+    return fs::path(xdg) / "ycxx" / "runtimes";
+  if (const char* home = std::getenv("HOME"); home && home[0] != '\0')
+    return fs::path(home) / ".cache" / "ycxx" / "runtimes";
+  return {};
+}
+
+inline std::filesystem::path cached_runtime_dir(std::string_view triple, std::string_view override_dir = {}) {
+  const auto root = runtime_cache_root(override_dir);
+  if (root.empty() || triple.empty()) return {};
+  return root / triple;
+}
+
+inline std::filesystem::path installed_runtime_dir(std::string_view executable, std::string_view triple) {
+  namespace fs = std::filesystem;
+  if (executable.empty() || triple.empty()) return {};
+  return fs::path(executable).parent_path().parent_path() / "lib/ycxx" / triple;
+}
+
 inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOptions& opt) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  const fs::path own =
-      opt.executable.empty() ? fs::path{} : (fs::path(opt.executable).parent_path().parent_path() / "lib/ycxx" / opt.triple);
+  const fs::path own = installed_runtime_dir(opt.executable, opt.triple);
   const bool has_own = !own.empty() && fs::is_directory(own, ec);
+  const fs::path cached = cached_runtime_dir(opt.triple);
+  const bool has_cached = !cached.empty() && fs::is_directory(cached, ec);
   const bool reactor = opt.exec_model == "reactor";
 
   auto find_in_dirs = [&](std::string_view name) -> std::optional<fs::path> {
@@ -154,6 +178,9 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
     }
     if (has_own) {
       if (const fs::path p = own / name; fs::is_regular_file(p, ec)) return p;
+    }
+    if (has_cached) {
+      if (const fs::path p = cached / name; fs::is_regular_file(p, ec)) return p;
     }
     return std::nullopt;
   };
