@@ -337,11 +337,13 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames a
         0x49, 0x83, 0xc4, 8,    // add r12, 8
         0xeb, 0xf1});            // jmp loop
   }
-  // Initializers may clobber argument registers. Set them just before calling main.
-  code.emit(std::array<std::uint8_t, 13>{
-      0x8b, 0x3c, 0x24,          // mov edi, [rsp]
-      0x48, 0x8d, 0x74, 0x24, 8, // lea rsi, [rsp + 8]
-      0xe8, 0, 0, 0, 0});       // call main
+  // Initializers may clobber argument registers. Set them just before calling main(argc, argv, envp).
+  code.emit(std::array<std::uint8_t, 20>{
+      0x8b, 0x3c, 0x24,              // mov edi, [rsp]          (argc)
+      0x48, 0x8d, 0x74, 0x24, 8,     // lea rsi, [rsp + 8]      (argv)
+      0x89, 0xf8,                    // mov eax, edi            (zero-extend argc)
+      0x48, 0x8d, 0x54, 0xc6, 8,     // lea rdx, [rsi + rax*8 + 8] (envp)
+      0xe8, 0, 0, 0, 0});            // call main
   code.relocate(obj::reloc_kind::x86_64_plt32, startup.reference("main"), -4);
   // The destructors and the callback take main's result from no register: keep it in a
   // callee-saved one.
@@ -372,8 +374,8 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames a
   if (dynamic || table) code.emit(std::array<std::uint8_t, 3>{0x44, 0x89, 0xe7});  // exit: mov edi, r12d
   else code.emit(std::array<std::uint8_t, 2>{0x89, 0xc7});                          // mov edi, eax
   code.emit(std::array<std::uint8_t, 7>{
-      0xb8, 60, 0, 0, 0,  // mov eax, 60 (Linux exit)
-      0x0f, 0x05});       // syscall
+      0xb8, 231, 0, 0, 0,  // mov eax, 231 (Linux exit_group)
+      0x0f, 0x05});        // syscall
   if (table) {
     // int __cxa_atexit(void (*f)(void*) in rdi, void* p in rsi, void* d in rdx).
     define_abi_function(startup, text, abi_name::atexit);
@@ -453,9 +455,11 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic, Ab
     code.emit32(0xd63f0200);  // blr x16
     code.emit32(0x17fffffc);  // b loop (-16)
   }
-  // Initializers may clobber argument registers. Set them just before calling main.
+  // Initializers may clobber argument registers. Set them just before calling main(argc, argv, envp).
   code.emit32(0xb9400260);  // done: ldr w0, [x19]: argc
   code.emit32(0x91002261);  // add x1, x19, #8: argv
+  code.emit32(0x8b000c22);  // add x2, x1, x0, lsl #3
+  code.emit32(0x91002042);  // add x2, x2, #8: envp
   code.emit32(0x94000000);  // bl main
   code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
   if (dynamic || table) code.emit32(0x2a0003f7);  // mov w23, w0
@@ -480,7 +484,7 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic, Ab
     code.emit32(0xd63f02c0);  // blr x22
   }
   if (dynamic || table) code.emit32(0x2a1703e0);  // exit: mov w0, w23
-  code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
+  code.emit32(0xd2800bc8);  // mov x8, #94 (Linux exit_group); main's result is in w0
   code.emit32(0xd4000001);  // svc #0
   if (table) {
     // int __cxa_atexit(void (*f)(void*) in x0, void* p in x1, void* d in x2).
