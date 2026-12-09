@@ -105,18 +105,19 @@ inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::strin
   return runtime;
 }
 
-// What a hosted WebAssembly WASI executable or reactor links by default (#2548):
-// - wasm32-wasip1: sysroot CRT (`crt1-command.o` / `crt1-reactor.o`), libycxx archives (`-nostdlib++`
-//   omits them), then sysroot `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and
-//   `libclang_rt.builtins.a`.
-// - wasm64-wasip1: libycxx archives and `libycxx-wasi-crt.a` (no C sysroot required), or a
-//   synthesized `_initialize` reactor startup object for `-mexec-model=reactor`.
+// What a hosted WebAssembly WASI executable or reactor links by default (#2548, #3682):
+// - wasm32-wasip1 with `--sysroot`: sysroot CRT (`crt1-command.o` / `crt1-reactor.o`), libycxx
+//   archives (`-nostdlib++` omits them), then sysroot `libc-printscan-long-double.a`, `libm.a`,
+//   `libc.a`, and `libclang_rt.builtins.a`.
+// - wasm32-wasip1 without `--sysroot` and wasm64-wasip1: libycxx raw WASI archives and
+//   `libycxx-wasi-crt.a` (no C sysroot required), or a synthesized `_initialize` reactor startup
+//   object for `-mexec-model=reactor`.
 struct WasiRuntime {
   std::vector<std::string> startup;     // CRT objects before user operands
   std::vector<std::string> cxx;         // libycxx.a, libycxx-abi.a (omitted by -nostdlib++ / -nodefaultlibs)
-  std::vector<std::string> system;      // libc/libm/builtins (wasm32) or libycxx-wasi-crt.a (wasm64)
+  std::vector<std::string> system;      // libc/libm/builtins (sysroot wasm32) or libycxx-wasi-crt.a (raw WASI)
   std::vector<std::string> undefined;   // -u symbols from link-options / ycxx-link-options
-  bool synthesize_reactor_init = false; // wasm64-wasip1 reactor mode when no crt1-reactor.o is present
+  bool synthesize_reactor_init = false; // raw WASI reactor mode when no crt1-reactor.o is present
 };
 
 struct WasiRuntimeOptions {
@@ -183,12 +184,7 @@ inline std::expected<WasiRuntime, std::string> wasi_runtime(const WasiRuntimeOpt
 
   WasiRuntime runtime;
 
-  if (!opt.is_wasm64) {
-    if ((!opt.nostartfiles || !opt.nodefaultlibs) && opt.sysroot.empty()) {
-      return std::unexpected(std::format(
-          "hosted linking for '{}' requires '--sysroot=DIR' (a WASI sysroot); use '-nostdlib' for a freestanding executable",
-          opt.triple));
-    }
+  if (!opt.is_wasm64 && !opt.sysroot.empty()) {
     if (!opt.nostartfiles) {
       std::optional<fs::path> crt;
       if (reactor) {
