@@ -521,11 +521,13 @@ def process_page(repo, renderer, graph):
 # ---- home ----------------------------------------------------------------------------------------
 
 TARGETS_TABLE = [
-    ('arm64-apple-darwin', 'AArch64', 'Mach-O', 'Native linker', 'Hosted executables &amp; dylibs, Clang/GCC interop, libycxx runtime'),
-    ('x86_64-pc-linux-gnu', 'x86-64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries (<code>-shared -fPIC</code>), Clang/GCC interop'),
-    ('aarch64-unknown-linux-gnu', 'AArch64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries, binary128 <code>long double</code>, AAPCS64 interop'),
+    ('arm64-apple-darwin', 'AArch64', 'Mach-O', 'Native linker', 'Hosted executables &amp; dylibs, zero-SDK C23/POSIX cross-compile (<code>macos&lt;ver&gt;</code>), Clang/GCC interop'),
+    ('x86_64-pc-linux-gnu', 'x86-64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries, zero-sysroot dynamic cross-links via in-memory glibc ABI manifests (<code>-gnu.&lt;ver&gt;</code>)'),
+    ('aarch64-unknown-linux-gnu', 'AArch64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries, binary128 <code>long double</code>, zero-sysroot dynamic cross-links (<code>-gnu.&lt;ver&gt;</code>)'),
+    ('x86_64-linux-ycxx', 'x86-64', 'ELF', 'Native linker', 'Zero-libc static Linux executables backed by libycxx&rsquo;s direct-syscall Linux PAL (no glibc or musl)'),
+    ('aarch64-linux-ycxx', 'AArch64', 'ELF', 'Native linker', 'Zero-libc static Linux executables backed by libycxx&rsquo;s direct-syscall Linux PAL (no glibc or musl)'),
     ('wasm32-unknown-unknown', 'Wasm32', 'WebAssembly 3.0', 'Native static linker', 'Freestanding <code>.wasm</code> modules &amp; archives, <code>linking</code> v2 relocatable objects, <code>wasm-ld</code> interop'),
-    ('wasm32-wasip1', 'Wasm32', 'WebAssembly 3.0', 'Native static linker', 'Hosted WASI Preview 1 commands &amp; reactors with <code>--sysroot</code> and libycxx WASI runtime'),
+    ('wasm32-wasip1', 'Wasm32', 'WebAssembly 3.0', 'Native static linker', 'Self-contained WASI Preview 1 commands &amp; reactors via libycxx raw-WASI PAL (zero sysroot, optional <code>--sysroot</code>)'),
     ('wasm64-unknown-unknown', 'Wasm64', 'WebAssembly 3.0', 'Native static linker', 'Freestanding Memory64 / Table64 (LP64) <code>.wasm</code> modules &amp; relocatable objects'),
     ('wasm64-wasip1', 'Wasm64', 'WebAssembly 3.0', 'Native static linker', 'Self-contained WASI Preview 1 commands &amp; reactors via libycxx raw-WASI PAL (no C sysroot)'),
 ]
@@ -538,13 +540,18 @@ def targets_section():
     )
     return (
         '<section id="targets">'
-        '<div class="sec-head"><span class="no">01</span><h2>Targets</h2><a class="more" href="guides/get-started/">Get started →</a></div>'
+        '<div class="sec-head"><span class="no">01</span><h2>Targets &amp; cross-compilation</h2><a class="more" href="guides/cross-compilation/">Cross-compilation guide →</a></div>'
         '<p>One binary compiles, assembles, archives and links for native hosts and WebAssembly without calling an external toolchain. '
-        'Cross-compile with <code>--target=&lt;triple&gt;</code> from any host; see <a href="guides/linking/">Objects, linking and the ABI</a> '
-        'and <a href="guides/wasm-target/">WebAssembly targets</a> for object formats and current limits.</p>'
+        'Cross-compile with <code>--target=&lt;triple&gt;</code> from any host — with zero sysroot setup for standard C++ and WASI, '
+        'bundled clean-room C23/POSIX headers, in-memory glibc ABI manifests for dynamic ELF links, direct-syscall static Linux binaries '
+        '(<code>*-linux-ycxx</code>), and declarative <code>--sdk=&lt;dir&gt;</code> bundles when you need vendor platform APIs.</p>'
         '<div class="table-wrap"><table class="data">'
         '<thead><tr><th>Target</th><th>Architecture</th><th>Format</th><th>Linker</th><th>What works</th></tr></thead>'
         f'<tbody>{rows}</tbody></table></div>'
+        '<p class="note">See <a href="guides/cross-compilation/">Cross-compilation</a> for the four-tier architecture, '
+        'OS/libc version-floor diagnostics, and a detailed comparison with Zig, or <a href="try/">try cross-compiling in your browser</a> '
+        '(including running cross-compiled x86-64 ELFs via <code>box64</code>). '
+        'Also see <a href="guides/linking/">Objects, linking and the ABI</a> and <a href="guides/wasm-target/">WebAssembly targets</a>.</p>'
         '</section>'
     )
 
@@ -651,6 +658,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 <div class="sec-head"><span class="no">04</span><h2>Explore</h2></div>
 <div class="cards">
   <a class="card" href="try/"><h3>Try it in your browser</h3><p>A Linux machine in the page with ycxx, GCC 16, vim and emacs: terminals as windows, on a phone too.</p></a>
+  <a class="card" href="guides/cross-compilation/"><h3>Cross-compilation</h3><p>Zero-sysroot Linux, macOS and WASI builds, in-memory ABI manifests, and how ycxx compares to Zig.</p></a>
   <a class="card" href="guides/"><h3>Guides</h3><p>What you can compile and build today, on which platform, with which commands.</p></a>
   <a class="card" href="draft/"><h3>Draft coverage</h3><p>The working draft's own examples as tests, clause by clause.</p></a>
   <a class="card" href="compatibility/"><h3>Compatibility</h3><p>spec, gcc and clang modes: where the compilers differ and what ycxx does.</p></a>
@@ -677,6 +685,7 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
                     f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
                     *targets_md,
+                    '[Cross-compilation](https://ycxx.org/guides/cross-compilation/) covers zero-sysroot Linux, macOS and WASI builds, in-memory glibc ABI manifests, portable `--sdk=` bundles, and how ycxx compares to Zig.', '',
                     '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
