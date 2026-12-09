@@ -149,6 +149,20 @@ commands = [
 ]
 
 [[group]]
+id = "cross"
+title = "Zero-sysroot cross-compilation"
+text = "Compile C++26 for x86-64 Linux (ELF) and arm64 macOS (Mach-O) directly inside the AArch64 Linux VM with no external sysroot or SDK, inspect assembly in the Compiler Explorer above, or download the produced ELF binary."
+
+[[group.step]]
+title = "Cross-compile to x86-64 ELF and arm64 Mach-O"
+text = "Hosted samples compile against ycxx's bundled clean-room C23/POSIX headers, and freestanding programs link straight into zero-libc static ELF executables (`x86_64-linux-ycxx`)."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --target=x86_64-pc-linux-gnu -c hello.cpp -o /tmp/hello-x86_64.o && readelf -h /tmp/hello-x86_64.o | head -12", needs = "image" },
+  { cmd = "cd ~/samples && ycxx cxx --target=x86_64-linux-ycxx shapes.cpp -o ~/browser/shapes-x86_64.elf && readelf -l ~/browser/shapes-x86_64.elf", needs = "image" },
+  { cmd = "cd ~/samples && ycxx cxx --target=arm64-apple-darwin -c hello.cpp -o /tmp/hello-darwin.o && ls -lh /tmp/hello-darwin.o", needs = "image" },
+]
+
+[[group]]
 id = "watch"
 title = "Watch and rebuild"
 text = "`--watch` keeps ycxx attached: each save rebuilds only what the edit reaches, and `--trace-engine=interactive` shows every query the engine ran or reused. Open a second terminal (`+`) to edit in."
