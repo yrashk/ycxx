@@ -339,6 +339,7 @@ struct Options {
   bool hosted_linux = false;   // a Linux executable with the target C runtime (#390, #1991)
   bool hosted_wasi = false;    // a WASI executable or reactor with the target WASI runtime (#2548)
   std::string sysroot;         // `--sysroot`, as written: the target's libraries too
+  std::string sdk;             // `--sdk=<path>`, portable vendor SDK bundle directory (#3681)
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   std::optional<std::string> tuning_profile;
@@ -706,6 +707,16 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       o.pp.target_env = parsed->environment;
       o.pp.target_version = parsed->version;
       o.deprecated_target_triple = parsed->deprecated_triple ? std::string(triple) : std::string{};
+    } else if (a == "--sdk" || a.starts_with("--sdk=")) {
+      if (a == "--sdk" && i + 1 == args.size())
+        return bad("argument to '--sdk' is missing", "supply an SDK bundle directory after '--sdk'",
+                   "driver.missing_argument");
+      if (!o.sdk.empty()) return bad("duplicate '--sdk' option", "pass '--sdk=<path>' once", "driver.invalid_argument");
+      const auto val = a == "--sdk" ? args[++i] : a.substr(6);
+      if (val.empty())
+        return bad("argument to '--sdk' is empty", "supply an SDK bundle directory after '--sdk='",
+                   "driver.invalid_argument");
+      o.sdk = std::string(val);
     } else if (a == "-o") {
       if (i + 1 == args.size()) return bad("argument to '-o' is missing", "supply the output file path after '-o'",
                                             "driver.missing_argument");
@@ -1053,15 +1064,24 @@ class Renderer {
   bool diagnostic(const pipeline::Message& m) {
     if (!options_.warnings.emits(m.error, m.warning)) return false;
     const bool error = options_.warnings.is_error(m.error, m.warning);
-    if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, m, path_, true, false, false);
+    pipeline::Message copy;
+    const pipeline::Message* effective = &m;
+    if (m.code == "pp.include_not_found" && options_.pp.target != pp::native_target && options_.sysroot.empty() &&
+        options_.sdk.empty()) {
+      copy = m;
+      copy.help = "check the header name and file permissions. For cross-target vendor headers, supply "
+                  "--sysroot=<path> or --sdk=<bundle> (or add its directory with -I)";
+      effective = &copy;
+    }
+    if (trace_errors_ && error) pipeline::render_diagnostic(*trace_errors_, *effective, path_, true, false, false);
     if (diagnostics_) {
-      auto& out = diagnostics_->emplace_back(m);
+      auto& out = diagnostics_->emplace_back(*effective);
       out.error = error;
       if (out.where.empty()) out.where = path_;
       return error;
     }
 
-    pipeline::render_diagnostic(err_, m, path_, error, options_.plain_diagnostics, colors_);
+    pipeline::render_diagnostic(err_, *effective, path_, error, options_.plain_diagnostics, colors_);
     return error;
   }
 
@@ -1626,6 +1646,11 @@ void checking_options(std::span<const std::string_view> args, bool std, std::vec
       ++i;
     } else if (args[i].starts_with("--target=")) {
       if (ast::target_for_triple(args[i].substr(9))) out.emplace_back(args[i]);
+    } else if (args[i] == "--sdk" && i + 1 < args.size()) {
+      out.emplace_back(args[i]);
+      out.emplace_back(args[++i]);
+    } else if (args[i].starts_with("--sdk=")) {
+      out.emplace_back(args[i]);
     } else if (args[i] == "-o" || args[i] == "--dynamic-linker" || args[i] == "-L" || args[i] == "-l" ||
                args[i] == "-e" || args[i] == "--entry" || args[i] == "--export" ||
                args[i] == "--export-if-defined" || args[i] == "-u" || args[i] == "--undefined" || args[i] == "-z" ||
@@ -1666,6 +1691,122 @@ std::optional<Request> check_one(const Request& r, std::string_view source) {
   return one;
 }
 
+namespace {
+
+// Loads a declarative portable SDK bundle (`<sdk_dir>/ycxx-sdk.json`) and merges its include
+// directories, library directories, optional sysroot, and predefined macros into `opts` (#3681).
+std::expected<void, InvocationProblem> apply_sdk_bundle(Options& opts, const Request& r) {
+  auto bad = [&](std::string text, std::string help = {}, std::string_view code = "driver.invalid_argument") {
+    return std::unexpected(InvocationProblem{
+        {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::string(code), .help = std::move(help)},
+        opts.query, opts.plain_diagnostics, opts.color_diagnostics});
+  };
+  namespace fs = std::filesystem;
+  const fs::path sdk_dir = fs::path(in_cwd(r, opts.sdk)).lexically_normal();
+  const fs::path manifest_path = sdk_dir / "ycxx-sdk.json";
+  std::error_code ec;
+  if (!fs::is_directory(sdk_dir, ec)) {
+    return bad(std::format("SDK bundle directory '{}' does not exist", opts.sdk),
+               "pass the path to a directory containing 'ycxx-sdk.json'");
+  }
+  if (!fs::is_regular_file(manifest_path, ec)) {
+    return bad(std::format("SDK bundle '{}' is missing 'ycxx-sdk.json'", opts.sdk),
+               "add a 'ycxx-sdk.json' manifest with {\"schema\": 1, \"include_dirs\": [...], \"lib_dirs\": [...]}");
+  }
+  std::ifstream in(manifest_path, std::ios::binary);
+  if (!in) return bad(std::format("cannot read SDK manifest '{}'", manifest_path.generic_string<char>()));
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  auto parsed = json::parse(text);
+  if (!parsed) {
+    return bad(std::format("invalid JSON in SDK manifest '{}': {}", manifest_path.generic_string<char>(), parsed.error()));
+  }
+  const json::Json& root = *parsed;
+  if (!root.object()) {
+    return bad(std::format("SDK manifest '{}' must be a JSON object", manifest_path.generic_string<char>()));
+  }
+  const json::Json* schema = root["schema"];
+  if (!schema || !schema->number() || *schema->number() != 1.0) {
+    return bad(std::format("SDK manifest '{}' must declare \"schema\": 1", manifest_path.generic_string<char>()));
+  }
+  if (const json::Json* target_val = root["target"]) {
+    const std::string* triple = target_val->string();
+    if (!triple || triple->empty())
+      return bad(std::format("SDK manifest '{}' field 'target' must be a non-empty string",
+                             manifest_path.generic_string<char>()));
+    auto sdk_target = ast::parse_target(*triple);
+    if (!sdk_target) {
+      return bad(std::format("SDK manifest '{}' declares unsupported target '{}'",
+                             manifest_path.generic_string<char>(), *triple));
+    }
+    if (sdk_target->target != opts.pp.target) {
+      return bad(std::format("SDK bundle '{}' targets '{}', which does not match '--target={}'",
+                             opts.sdk, sdk_target->target->triple, opts.pp.target->triple),
+                 std::format("select '--target={}' or supply an SDK bundle for '{}'",
+                             sdk_target->target->triple, opts.pp.target->triple));
+    }
+  }
+  if (const json::Json* sysroot_val = root["sysroot"]) {
+    const std::string* sr = sysroot_val->string();
+    if (!sr || sr->empty())
+      return bad(std::format("SDK manifest '{}' field 'sysroot' must be a non-empty string",
+                             manifest_path.generic_string<char>()));
+    if (opts.sysroot.empty() && opts.pp.sysroot.empty()) {
+      const std::string resolved = (sdk_dir / fs::path(*sr)).lexically_normal().generic_string<char>();
+      opts.pp.sysroot = resolved;
+      opts.sysroot = resolved;
+    }
+  }
+  if (const json::Json* inc_val = root["include_dirs"]) {
+    const json::Array* arr = inc_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'include_dirs' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* rel = item.string();
+      if (!rel || rel->empty())
+        return bad(std::format("SDK manifest '{}' field 'include_dirs' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const std::string resolved = (sdk_dir / fs::path(*rel)).lexically_normal().generic_string<char>();
+      if (!std::ranges::contains(opts.pp.angle_dirs, resolved)) opts.pp.angle_dirs.push_back(resolved);
+    }
+  }
+  if (const json::Json* lib_val = root["lib_dirs"]) {
+    const json::Array* arr = lib_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'lib_dirs' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* rel = item.string();
+      if (!rel || rel->empty())
+        return bad(std::format("SDK manifest '{}' field 'lib_dirs' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const std::string resolved = (sdk_dir / fs::path(*rel)).lexically_normal().generic_string<char>();
+      if (!std::ranges::contains(opts.library_dirs, resolved)) opts.library_dirs.push_back(resolved);
+    }
+  }
+  if (const json::Json* def_val = root["defines"]) {
+    const json::Array* arr = def_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'defines' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* def = item.string();
+      if (!def || def->empty())
+        return bad(std::format("SDK manifest '{}' field 'defines' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const auto eq = def->find('=');
+      if (eq == std::string::npos) {
+        opts.pp.macros.emplace_back(*def, std::string("1"));
+      } else {
+        opts.pp.macros.emplace_back(def->substr(0, eq), def->substr(eq + 1));
+      }
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
 // The c++-compatible front: `[-c|-fsyntax-only|-E] [-o out] [-std=c++26] a.cpp...`. Exits 0 on
 // success and 1 on any error in the input or the command line.
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
@@ -1681,6 +1822,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
   if (r.json_diagnostics) opts->color_diagnostics = false;
+  if (!opts->sdk.empty()) {
+    if (auto applied = apply_sdk_bundle(*opts, r); !applied) {
+      fail_invocation(d, applied.error(), r.color_diagnostics, r.json_diagnostics);
+      trace_driver_failure(session, tracer, "Invocation", "ycxx sdk bundle", applied.error().message);
+      return d;
+    }
+  }
   if (!opts->deprecated_target_triple.empty() && opts->warnings.emits_deprecated()) {
     if (opts->warnings.deprecated_is_error()) {
       d.err += std::format(
