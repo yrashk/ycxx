@@ -1516,11 +1516,13 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
             runNote = `Loaded ${label} into the Browser Wasm Runner below.`;
             wasmCanvasReady = true;
           }
-        } else if ((target === HOST_TARGET || target === 'aarch64-linux-ycxx') && result.link) {
-          // Run native AArch64 executable in the embedded bottom split terminal (never touching the top terminal!).
+        } else if ((target === HOST_TARGET || target === 'aarch64-linux-ycxx' || target === 'x86_64-pc-linux-gnu' || target === 'x86_64-linux-ycxx') && result.link) {
+          // Run native AArch64 or cross-compiled x86_64 (via unkernel binfmt_misc + box64) executable
+          // in the embedded bottom split terminal (never touching the top terminal!).
           termToggleBtn?.setAttribute('aria-expanded', 'true');
           await splitTerm.runCommand(`${shellQuote(result.outPath)}; printf "\\n[exit %d]\\n" $?`);
-          runNote = `Executed ${result.outPath} in the Explorer Terminal below.`;
+          const via = (target === 'x86_64-pc-linux-gnu' || target === 'x86_64-linux-ycxx') ? ' via box64' : '';
+          runNote = `Executed ${result.outPath}${via} in the Explorer Terminal below.`;
         }
       }
 
