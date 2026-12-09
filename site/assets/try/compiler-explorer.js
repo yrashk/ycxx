@@ -574,3 +574,281 @@ export class SplitTerminal {
     return true;
   }
 }
+
+// ---- Interactive engine trace terminal (--trace-engine=interactive on right inspector tab) -----
+
+export function buildInteractiveTraceInvocation({ entry, target, watch = true }) {
+  const meta = entry?.try || {};
+  const relPath = entry?.path || '';
+  const ext = (entry?.ext || '').toLowerCase();
+  const isProject = Boolean(
+    meta.project_dir &&
+    (meta.mode === 'project' || ext === 'toml' || ext === 'ycxx' || ext === 'md' || ext === 'h' || ext === 'hpp'),
+  );
+
+  if (isProject) {
+    const projDir = meta.project_dir || relPath.split('/')[0];
+    const targetExe = meta.project_targets?.[0] || 'app';
+    const args = ['build', targetExe, ...(watch ? ['--watch'] : []), '--trace-engine=interactive'];
+    const cwd = `/home/user/samples/${projDir}`;
+    return {
+      unsupported: false,
+      cwd,
+      label: `${projDir} (${targetExe})`,
+      cmdDisplay: `ycxx ${args.map(shellQuote).join(' ')}`,
+      shellCmd: `cd ${shellQuote(cwd)} && exec /usr/local/bin/ycxx ${args.map(shellQuote).join(' ')}`,
+    };
+  }
+
+  const compilableExts = new Set(['cpp', 'cc', 'cxx', 'c', 'h', 'hpp', 'hh', 'ixx', 'cppm']);
+  if (!compilableExts.has(ext)) {
+    return {
+      unsupported: true,
+      reason: 'Select a C++ sample or project file to launch --trace-engine=interactive.',
+    };
+  }
+
+  const stem = relPath.split('/').pop().replace(/\.[^.]+$/, '');
+  const isWasm = target.startsWith('wasm');
+  const srcPath = `/home/user/samples/${relPath}`;
+  const outDir = isWasm ? '/mnt/browser' : '/tmp/ycxx-explorer/out';
+  const outExt = isWasm ? '.wasm' : (target === HOST_TARGET ? '' : '.o');
+  const outPath = `${outDir}/${stem}${outExt}`;
+  const action = meta.mode === 'policy' ? 'policy' : 'compile';
+  const inv = buildCompilerInvocation({ entry, action, target, srcPath, outPath });
+  const args = inv.args.map((a) => (a === '--trace-engine=json' ? '--trace-engine=interactive' : a));
+  if (watch && args[0] === 'cxx') args.splice(1, 0, '--watch');
+
+  const prep = isWasm ? '' : `mkdir -p ${shellQuote(outDir)} && `;
+  return {
+    unsupported: false,
+    cwd: '/home/user/samples',
+    label: relPath.split('/').pop(),
+    cmdDisplay: `ycxx ${args.map(shellQuote).join(' ')}`,
+    shellCmd: `${prep}cd /home/user/samples && exec /usr/local/bin/ycxx ${args.map(shellQuote).join(' ')}`,
+  };
+}
+
+export class InteractiveTraceTerminal {
+  constructor(container, { getVm, engine } = {}) {
+    this.container = container;
+    this.getVm = getVm;
+    this.engine = engine;
+    this.body = container?.querySelector('.sb-itrace-body') || null;
+    this.metaEl = container?.querySelector('.sb-itrace-meta') || null;
+    this.term = null;
+    this.fit = null;
+    this.pty = null;
+    this.resizeObs = null;
+    this.visible = false;
+    this.fontSize = 11;
+    this.sessionKey = null;
+    this.statusLabel = 'idle';
+    this._launchSeq = 0;
+    this._fitRaf = 0;
+    this._lastW = 0;
+    this._lastH = 0;
+  }
+
+  _updateMeta() {
+    if (!this.metaEl) return;
+    const cols = this.term?.cols || 0;
+    const rows = this.term?.rows || 0;
+    const dims = cols && rows ? ` · ${cols}×${rows}` : '';
+    const hint = cols > 0 && cols < 100 ? ' (click Wide or A− for split pane)' : '';
+    this.metaEl.textContent = `${this.statusLabel}${dims}${hint}`;
+  }
+
+  _ensureTerm() {
+    if (this.term || !this.body || !this.engine) return Boolean(this.term);
+    const dark = document.documentElement.dataset.theme === 'dark' ||
+      (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    const theme = dark
+      ? { background: '#0d1116', foreground: '#dce3ea', cursor: '#ffa23a', selectionBackground: '#264f78' }
+      : { background: '#ffffff', foreground: '#14171c', cursor: '#b85800', selectionBackground: '#d7e3f5' };
+
+    const term = new this.engine.Terminal({
+      fontFamily: '"Martian Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+      fontSize: this.fontSize,
+      lineHeight: 1.15,
+      cursorBlink: true,
+      scrollback: 1000,
+      theme,
+    });
+    const fit = new this.engine.FitAddon();
+    term.loadAddon(fit);
+    term.open(this.body);
+    term.onData((data) => { if (this.pty) this.pty.write(data); });
+    term.onBinary?.((d) => {
+      if (this.pty) this.pty.write(Uint8Array.from(d, (c) => c.charCodeAt(0)));
+    });
+    term.onResize?.(({ cols, rows }) => {
+      if (this.pty) this.pty.resize?.(cols, rows);
+      this._updateMeta();
+    });
+
+    this.term = term;
+    this.fit = fit;
+
+    if (typeof ResizeObserver === 'function') {
+      this.resizeObs = new ResizeObserver(() => this.scheduleFit());
+      this.resizeObs.observe(this.body);
+    }
+    return true;
+  }
+
+  fitNow() {
+    if (!this.fit || !this.visible || !this.body) return;
+    const w = this.body.clientWidth;
+    const h = this.body.clientHeight;
+    if (!w || !h) return;
+    this._lastW = w;
+    this._lastH = h;
+    try {
+      this.fit.fit();
+      if (this.pty && this.term) this.pty.resize?.(this.term.cols, this.term.rows);
+    } catch { /* container hidden or initializing */ }
+    this._updateMeta();
+  }
+
+  scheduleFit(force = false) {
+    if (!this.fit || !this.visible || !this.body) return;
+    if (this._fitRaf) return;
+    this._fitRaf = requestAnimationFrame(() => {
+      this._fitRaf = 0;
+      if (!this.visible || !this.body) return;
+      const w = this.body.clientWidth;
+      const h = this.body.clientHeight;
+      if (!w || !h) return;
+      if (!force && w === this._lastW && h === this._lastH) return;
+      this.fitNow();
+    });
+  }
+
+  setVisible(on) {
+    this.visible = Boolean(on);
+    if (this.container) this.container.hidden = !this.visible;
+    if (this.visible) {
+      this._ensureTerm();
+      this.scheduleFit(true);
+    }
+  }
+
+  setFontSize(nextSize) {
+    const clamped = Math.max(9, Math.min(15, nextSize));
+    if (clamped === this.fontSize) return;
+    this.fontSize = clamped;
+    if (this.term) {
+      this.term.options.fontSize = clamped;
+      this.scheduleFit(true);
+    }
+  }
+
+  isRunningFor(key) {
+    return Boolean(this.pty && this.sessionKey === key);
+  }
+
+  stop(label = 'stopped · click Restart') {
+    this._launchSeq += 1;
+    const prev = this.pty;
+    this.pty = null;
+    this.sessionKey = null;
+    this.statusLabel = label;
+    if (prev) {
+      try { prev.close?.().catch?.(() => {}); } catch { /* ignore */ }
+    }
+    this._updateMeta();
+  }
+
+  async launch({ entry, target, watch = true, force = false }) {
+    if (!this.container || !this.engine) return false;
+    this._ensureTerm();
+    const key = `${entry?.path || ''}|${target || ''}|${watch ? 1 : 0}`;
+    if (!force && this.isRunningFor(key)) {
+      this.scheduleFit(true);
+      return true;
+    }
+
+    const inv = buildInteractiveTraceInvocation({ entry, target, watch });
+    this.stop('starting…');
+    const seq = this._launchSeq;
+
+    // Wait one animation frame so the widened right pane is laid out before measuring cols/rows.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (seq !== this._launchSeq) return false;
+    this.fitNow();
+
+    this.term?.reset?.();
+    if (inv.unsupported) {
+      this.statusLabel = 'select a C++ sample';
+      this.term?.write(`\x1b[2m${inv.reason}\x1b[0m\r\n`);
+      this._updateMeta();
+      return false;
+    }
+
+    this.statusLabel = `starting ${inv.label}…`;
+    this._updateMeta();
+    this.term?.write(`\x1b[2m$ ${inv.cmdDisplay}\x1b[0m\r\n`);
+
+    try {
+      const vm = await this.getVm();
+      if (seq !== this._launchSeq) return false;
+      this.fitNow();
+      const cols = Math.max(80, this.term?.cols || 110);
+      const rows = Math.max(20, this.term?.rows || 36);
+      const env = {
+        YCXX_PLAYGROUND: '1',
+        TERM: 'xterm-256color',
+        COLORTERM: 'truecolor',
+      };
+      const pty = await vm.spawn('/bin/sh', ['-c', inv.shellCmd], { cols, rows, env });
+      if (seq !== this._launchSeq) {
+        try { pty.close?.().catch?.(() => {}); } catch { /* ignore */ }
+        return false;
+      }
+
+      this.pty = pty;
+      this.sessionKey = key;
+      this.statusLabel = watch ? `watching ${inv.label}` : `tracing ${inv.label}`;
+      this._updateMeta();
+
+      // Sync dimensions in case layout settled while VM was booting/spawning.
+      if (this.term && (pty.cols !== this.term.cols || pty.rows !== this.term.rows)) {
+        pty.resize?.(this.term.cols, this.term.rows);
+      }
+
+      const reader = pty.output.getReader();
+      const text = this.engine.wantsText ? new TextDecoder() : null;
+      (async () => {
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (seq !== this._launchSeq) break;
+            const chunk = text ? text.decode(value, { stream: true }) : value;
+            await new Promise((resolve) => this.term.write(chunk, resolve));
+          }
+        } catch { /* pty closed */ }
+      })();
+
+      if (pty.ended) {
+        pty.ended.then(() => {
+          if (this.pty !== pty) return;
+          this.pty = null;
+          this.sessionKey = null;
+          this.statusLabel = 'exited · click Restart';
+          this._updateMeta();
+          this.term?.write('\r\n\x1b[2m── interactive trace exited (click Restart to relaunch) ──\x1b[0m\r\n');
+        }).catch(() => {});
+      }
+      return true;
+    } catch (err) {
+      if (seq !== this._launchSeq) return false;
+      this.statusLabel = `error: ${err.message}`;
+      this._updateMeta();
+      this.term?.write(`\r\n\x1b[31mFailed to launch interactive trace: ${err.message}\x1b[0m\r\n`);
+      return false;
+    }
+  }
+}
+
