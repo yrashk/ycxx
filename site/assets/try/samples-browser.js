@@ -5,6 +5,7 @@
 import {
   HOST_TARGET,
   TARGETS,
+  InteractiveTraceTerminal,
   SplitTerminal,
   allowedTargetsFor,
   defaultTargetFor,
@@ -101,9 +102,17 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   const fnSelEl = root.querySelector('.sb-fn-select');
   const fnMetaEl = root.querySelector('.sb-fn-meta');
   const inspectBodyEl = root.querySelector('.sb-inspect-body');
+  const itraceWrap = root.querySelector('.sb-itrace');
+  const itraceWatchChk = root.querySelector('[data-sb-itrace-watch]');
+  const itraceRestartBtn = root.querySelector('[data-sb-itrace-restart]');
+  const itraceStopBtn = root.querySelector('[data-sb-itrace-stop]');
+  const itraceWideBtn = root.querySelector('[data-sb-itrace-wide]');
+  const itraceFontBtns = [...root.querySelectorAll('[data-sb-itrace-font]')];
+  const interactiveTrace = new InteractiveTraceTerminal(itraceWrap, { getVm, engine });
 
   const termWrap = root.querySelector('.sb-term');
   const splitTerm = new SplitTerminal(termWrap, { getVm, engine });
+  let sidebarAutoCollapsed = false;
 
   const fileNodes = [...treeEl.querySelectorAll('.sb-file')];
   const dirNodes = [...treeEl.querySelectorAll('.sb-dir')];
@@ -581,19 +590,51 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (updateHash && location.hash.startsWith('#sample=')) {
       history.replaceState(null, '', `#sample=${encodeURIComponent(entry.path)}`);
     }
+    if (activeTab === 'interactive') {
+      launchInteractiveTrace({ force: false });
+    }
     return true;
   }
 
   // ---- Inspector rendering ----------------------------------------------------------------------
 
+  async function launchInteractiveTrace({ force = false } = {}) {
+    if (!activeEntry && activePath) await selectFile(activePath);
+    if (!activeEntry) return;
+    await flushSave(activePath);
+    const target = targetSel.value || defaultTargetFor(activeEntry.try || {});
+    const watch = itraceWatchChk ? itraceWatchChk.checked : true;
+    await interactiveTrace.launch({ entry: activeEntry, target, watch, force });
+  }
+
   function setActiveTab(tabName) {
     activeTab = tabName;
+    root.dataset.inspectTab = tabName;
     for (const b of tabBtns) {
       const on = b.dataset.sbTab === tabName;
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', String(on));
     }
-    renderInspector();
+    const isInteractive = tabName === 'interactive';
+    if (isInteractive) {
+      if (window.innerWidth > 980 && window.innerWidth < 1480 && root.dataset.sidebar === 'open') {
+        root.dataset.sidebar = 'closed';
+        filesToggleBtn?.setAttribute('aria-expanded', 'false');
+        sidebarAutoCollapsed = true;
+      }
+    } else if (sidebarAutoCollapsed) {
+      root.dataset.sidebar = 'open';
+      filesToggleBtn?.setAttribute('aria-expanded', 'true');
+      sidebarAutoCollapsed = false;
+    }
+    if (inspectBodyEl) inspectBodyEl.hidden = isInteractive;
+    if (isInteractive) fnBarEl.hidden = true;
+    interactiveTrace.setVisible(isInteractive);
+    if (isInteractive) {
+      launchInteractiveTrace({ force: false });
+    } else {
+      renderInspector();
+    }
   }
 
   function populateFunctionPicker(functions) {
@@ -922,6 +963,7 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       }
     } catch (err) {
       setRunStatus('err', 'error');
+      setActiveTab('output');
       inspectBodyEl.innerHTML = `<div class="sb-out"><div class="sb-out-head"><span class="sb-badge sb-badge-err">VM error</span></div><pre class="sb-diag-pre">${escapeHtml(err.message || String(err))}</pre></div>`;
     } finally {
       setBusy(false);
@@ -1036,9 +1078,22 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
   });
 
   filesToggleBtn?.addEventListener('click', () => {
+    sidebarAutoCollapsed = false;
+    if (root.dataset.interactiveWide === 'true') {
+      root.dataset.interactiveWide = 'false';
+      if (itraceWideBtn) {
+        itraceWideBtn.setAttribute('aria-pressed', 'false');
+        itraceWideBtn.textContent = 'Wide';
+      }
+      root.dataset.sidebar = 'open';
+      filesToggleBtn.setAttribute('aria-expanded', 'true');
+      interactiveTrace.scheduleFit(true);
+      return;
+    }
     const open = root.dataset.sidebar !== 'open';
     root.dataset.sidebar = open ? 'open' : 'closed';
     filesToggleBtn.setAttribute('aria-expanded', String(open));
+    if (activeTab === 'interactive') interactiveTrace.scheduleFit(true);
   });
 
   for (const btn of keymapBtns) {
@@ -1086,7 +1141,28 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     termToggleBtn?.setAttribute('aria-expanded', 'false');
   });
 
-  targetSel?.addEventListener('change', syncRunButtonWithTarget);
+  itraceWatchChk?.addEventListener('change', () => {
+    if (activeTab === 'interactive') launchInteractiveTrace({ force: true });
+  });
+  itraceRestartBtn?.addEventListener('click', () => launchInteractiveTrace({ force: true }));
+  itraceStopBtn?.addEventListener('click', () => interactiveTrace.stop());
+  for (const btn of itraceFontBtns) {
+    btn.addEventListener('click', () => {
+      interactiveTrace.setFontSize(interactiveTrace.fontSize + Number(btn.dataset.sbItraceFont || 0));
+    });
+  }
+  itraceWideBtn?.addEventListener('click', () => {
+    const wide = root.dataset.interactiveWide !== 'true';
+    root.dataset.interactiveWide = wide ? 'true' : 'false';
+    itraceWideBtn.setAttribute('aria-pressed', String(wide));
+    itraceWideBtn.textContent = wide ? 'Split' : 'Wide';
+    interactiveTrace.scheduleFit(true);
+  });
+
+  targetSel?.addEventListener('change', () => {
+    syncRunButtonWithTarget();
+    if (activeTab === 'interactive') launchInteractiveTrace({ force: false });
+  });
   for (const [name, btn] of Object.entries(actBtns)) {
     btn.addEventListener('click', () => runAction(name));
   }
@@ -1165,5 +1241,5 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     }
   }
 
-  return { selectFile, runAction, splitTerm };
+  return { selectFile, runAction, splitTerm, interactiveTrace };
 }

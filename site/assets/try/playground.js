@@ -87,7 +87,25 @@ async function engine() {
       const g = await import('../vendor/ghostty/ghostty-web.js');
       await g.init();
       root.dataset.term = 'ghostty';
-      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true, themeAtCreation: true };
+      // ghostty-web's Terminal.open() calls this.focus() unconditionally without preventScroll,
+      // which scrolls the page down to the full desktop terminal on initial load (#3685).
+      // Suppress focus inside open() (callers focus explicitly when desired) and pass
+      // preventScroll: true on explicit focus(), matching xterm.js.
+      class QuietTerminal extends g.Terminal {
+        open(parent) {
+          this._suppressOpenFocus = true;
+          try { return super.open(parent); }
+          finally { this._suppressOpenFocus = false; }
+        }
+        focus() {
+          if (this._suppressOpenFocus) return;
+          if (this.isOpen && this.element) {
+            this.element.focus({ preventScroll: true });
+            setTimeout(() => { if (this.isOpen && this.element) this.element.focus({ preventScroll: true }); }, 0);
+          }
+        }
+      }
+      return { Terminal: QuietTerminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true, themeAtCreation: true };
     } catch (err) {
       console.warn('ghostty-web did not start; using xterm.js', err);
     }
