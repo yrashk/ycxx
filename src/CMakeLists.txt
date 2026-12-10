@@ -5,6 +5,7 @@
 add_subdirectory(execution)
 add_subdirectory(memory)
 add_subdirectory(hash)
+add_subdirectory(annotations)
 add_subdirectory(json)
 add_subdirectory(fp)
 add_subdirectory(cm)
@@ -34,6 +35,8 @@ add_subdirectory(client)
 add_subdirectory(daemon)
 
 
+add_library(ycxx::annotations ALIAS ycxxc_annotations)
+set_target_properties(ycxxc_annotations PROPERTIES EXPORT_NAME annotations)
 add_library(ycxx::engine ALIAS ycxxc_engine)
 set_target_properties(ycxxc_engine PROPERTIES EXPORT_NAME engine)
 add_library(ycxx::json ALIAS ycxxc_json)

@@ -17,6 +17,7 @@
 export module ycxx.trace:view;
 
 import std;
+import ycxx.annotations;
 import ycxx.diagnostics;
 import :model;
 
@@ -943,6 +944,11 @@ class Browser {
       show_source_ = !show_source_;
       return Action{};
     }
+    if (k == "A") {
+      show_annotations_ = !show_annotations_;
+      notice_ = show_annotations_ ? "annotations shown" : "annotations hidden";
+      return Action{};
+    }
     if (k == "Y") {
       if (rows.empty()) return Action{};
       const std::int32_t n = rows[cursor_].node;
@@ -1716,8 +1722,76 @@ class Browser {
     if (e.value.empty()) {
       wrapped("no value shown for this kind", "2");
     } else if (e.value != e.errors) {
-      wrapped("value", "1;4");
-      wrapped(e.value, "");
+      if (e.value_annotations.empty() || !show_annotations_) {
+        wrapped("value", "1;4");
+        wrapped(e.value, "");
+      } else {
+        wrapped("value (A hides annotations)", "1;4");
+        const auto str_at = [&](std::uint32_t idx) -> std::string_view {
+          return idx < e.value_strings.size() ? std::string_view(e.value_strings[idx]) : std::string_view{};
+        };
+        const auto short_file = [](std::string_view path) -> std::string_view {
+          const auto slash = path.rfind('/');
+          return slash == std::string_view::npos ? path : path.substr(slash + 1);
+        };
+        std::map<std::uint32_t, std::vector<std::string>> by_line;
+        for (const annotations::SpanAnnotation& a : e.value_annotations) {
+          if (a.span.line == 0) continue;
+          auto& tags = by_line[a.span.line];
+          std::string tag;
+          std::visit(
+              [&](const auto& p) {
+                using T = std::remove_cvref_t<decltype(p)>;
+                if constexpr (std::is_same_v<T, annotations::SourceSpanAnnotation>) {
+                  const std::string_view f = p.file < e.value_files.size() ? short_file(e.value_files[p.file]) : std::string_view{};
+                  if (!f.empty() && p.line > 0) tag = std::format("{}:{}:{}", f, p.line, p.column);
+                } else if constexpr (std::is_same_v<T, annotations::OriginAnnotation>) {
+                  const std::string_view fn = str_at(p.function_sym);
+                  tag = fn.empty() ? std::format("{}#{}", annotations::stage_name(p.from_stage), p.node)
+                                   : std::format("{}:{}#{}", annotations::stage_name(p.from_stage), fn, p.node);
+                } else if constexpr (std::is_same_v<T, annotations::TuningAnnotation>) {
+                  const std::string_view lbl = !str_at(p.rule).empty() ? str_at(p.rule) : str_at(p.decision);
+                  tag = std::format("tune:{}:{}", lbl, str_at(p.outcome));
+                  if (p.saved_bytes != 0) tag += std::format("({:+}B)", -p.saved_bytes);
+                } else if constexpr (std::is_same_v<T, annotations::CodegenAnnotation>) {
+                  const std::string_view d = str_at(p.detail);
+                  tag = d.empty() ? std::string(annotations::codegen_fact_name(p.fact))
+                                  : std::format("{}:{}", annotations::codegen_fact_name(p.fact), d);
+                } else if constexpr (std::is_same_v<T, annotations::MetricAnnotation>) {
+                  const std::string_view u = p.unit == annotations::MetricUnit::bytes ? "B" : "";
+                  tag = std::format("{}={}{}", str_at(p.name), p.value, u);
+                } else if constexpr (std::is_same_v<T, annotations::NoteAnnotation>) {
+                  const std::string_view c = str_at(p.category);
+                  const std::string_view m = str_at(p.message);
+                  tag = c.empty() ? std::string(m) : std::format("{}:{}", c, m);
+                }
+              },
+              a.payload);
+          if (!tag.empty() && !std::ranges::contains(tags, tag)) tags.push_back(std::move(tag));
+        }
+        std::uint32_t line_no = 1;
+        for (auto part : e.value | std::views::split('\n')) {
+          const std::string_view text_line(part.begin(), part.end());
+          const auto it = by_line.find(line_no);
+          if (it == by_line.end() || it->second.empty()) {
+            wrapped(text_line, "");
+          } else {
+            std::string ann = "  ; ";
+            for (std::size_t i = 0; i < it->second.size(); ++i) {
+              if (i) ann += ", ";
+              ann += it->second[i];
+            }
+            const std::string plain = std::string(text_line) + ann;
+            if (columns(plain) <= rw) {
+              out.push_back({" " + std::string(text_line) + paint("2;36", ann), false});
+            } else {
+              wrapped(text_line, "");
+              wrapped(ann, "2;36");
+            }
+          }
+          ++line_no;
+        }
+      }
     }
     return out;
   }
@@ -2197,6 +2271,7 @@ class Browser {
   std::optional<TextSel> text_sel_;
   bool visual_ = false;  // V: the keys extend the selection
   bool show_source_ = false;  // the source column (S)
+  bool show_annotations_ = true;  // inline span annotations in the detail pane (A)
   std::optional<Mouse> last_drag_;  // where the pointer was last seen in a drag
   // The histogram (#637): its metrics shown (self time, time in all, allocated and runs at first),
   // grouping, scope, order, and the selected bar.

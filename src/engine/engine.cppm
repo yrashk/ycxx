@@ -12,6 +12,7 @@
 export module ycxx.engine;
 
 export import ycxx.hash;
+export import ycxx.annotations;
 export import :serial;
 export import :pool;
 export import :arena;
@@ -410,6 +411,9 @@ struct TraceEvent {
   std::int32_t worker = -1;
   std::int32_t end_worker = -1;
   std::string value;  // the kind's `show(value)`, when the tracer asks for values
+  std::vector<std::string> value_files{};
+  std::vector<std::string> value_strings{};
+  std::vector<annotations::SpanAnnotation> value_annotations{};
   std::string errors;  // the errors its value holds (`errors(value)`), or its diagnostics; empty: none
   std::uint64_t cell = 0;  // the cell's identity (its key's fingerprint), the same in every event of it
   // Memory (#274), host-specific like times: what the frame that ended here allocated while it ran
@@ -449,8 +453,10 @@ protected:
 };
 
 // A kind may render its key for traces, `static std::string describe(const Key&)`, with names the
-// key's handles stand for; and its value, `static std::string show(const Value&)`. Both run on the
-// worker that traces, with whatever the pool's scope binds.
+// key's handles stand for; and its value, `static std::string show(const Value&)` or
+// `static annotations::AnnotatedText show_annotated(const Db&, const Key&, const Value&)` (#3712).
+// Both run on the worker that traces, with whatever the pool's scope binds; `show_annotated` reads
+// other cells only via `Db::peek`, never fetching.
 template <class Q>
 concept DescribedKey = requires(const typename Q::Key& k) {
   { Q::describe(k) } -> std::convertible_to<std::string>;
@@ -458,6 +464,10 @@ concept DescribedKey = requires(const typename Q::Key& k) {
 template <class Q>
 concept ShownValue = requires(const typename Q::Value& v) {
   { Q::show(v) } -> std::convertible_to<std::string>;
+};
+template <class Q>
+concept AnnotatedShownValue = requires(const Db& db, const typename Q::Key& k, const typename Q::Value& v) {
+  { Q::show_annotated(db, k, v) } -> std::same_as<annotations::AnnotatedText>;
 };
 // A kind whose values can hold errors (a compile error is a value, not a failed execution) says
 // which, `static std::string errors(const Value&)`, empty for none: traces mark the cell.
@@ -879,7 +889,7 @@ struct KindTableBase {
   virtual memory::Snapshot provide(Db& db, CellId c) = 0;
   // For traces (#245): the key in a slot, and the value in it, if any.
   virtual std::string describe(std::uint32_t slot) = 0;
-  virtual std::string show(std::uint32_t slot) = 0;
+  virtual annotations::AnnotatedText show(const Db& db, std::uint32_t slot) = 0;
   virtual SourceSpan span(const Db& db, std::uint32_t slot) = 0;
   virtual std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags, const Tracer& tracer) = 0;
   virtual std::string warnings(std::uint32_t slot, const Tracer& tracer) = 0;
@@ -936,9 +946,11 @@ struct KindTable final : KindTableBase {
     if constexpr (SpannedKey<Q>) return Q::trace_span(db, slots[slot].key);
     else return {};
   }
-  std::string show(std::uint32_t slot) override {
-    if constexpr (ShownValue<Q>) {
-      if (const auto& v = slots[slot].value) return std::string(Q::show(*v));
+  annotations::AnnotatedText show(const Db& db, std::uint32_t slot) override {
+    if constexpr (AnnotatedShownValue<Q>) {
+      if (const auto& v = slots[slot].value) return Q::show_annotated(db, slots[slot].key, *v);
+    } else if constexpr (ShownValue<Q>) {
+      if (const auto& v = slots[slot].value) return {std::string(Q::show(*v))};
     }
     return {};
   }
@@ -2826,7 +2838,13 @@ void Db::trace(Tracer* t, const Frame* by, CellId c, Outcome o, const Span* span
     ev.cell = e.key_fp.lo ^ e.key_fp.hi;
     ev.span = table.span(*this, e.slot);
     if (settled) {
-      if (t->values()) ev.value = table.show(e.slot);
+      if (t->values()) {
+        annotations::AnnotatedText shown = table.show(*this, e.slot);
+        ev.value = std::move(shown.text);
+        ev.value_files = std::move(shown.files);
+        ev.value_strings = std::move(shown.strings);
+        ev.value_annotations = std::move(shown.annotations);
+      }
       ev.errors = table.errors(e.slot, e.diags, *t);
       ev.warnings = table.warnings(e.slot, *t);
     }

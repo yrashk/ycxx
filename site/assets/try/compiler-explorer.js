@@ -128,6 +128,7 @@ export function parseEngineTrace(text, sourceName = '') {
             l1: null,
             l2: null,
             code: null,
+            annotations: {},
             outcomes: {},
             durations: {},
             _cache: {},
@@ -136,6 +137,9 @@ export function parseEngineTrace(text, sourceName = '') {
         }
         if (span.end_line && span.end_line > fn.endLine) fn.endLine = span.end_line;
         fn[stage] = stage === 'code' ? cleanCodegenValue(obj.value) : String(obj.value).trimEnd();
+        if (obj.value_annotations && Array.isArray(obj.value_annotations.spans) && obj.value_annotations.spans.length) {
+          fn.annotations[stage] = obj.value_annotations;
+        }
         fn.outcomes[stage] = obj.outcome;
         fn.durations[stage] = obj.duration_ns || 0;
       }
@@ -198,22 +202,118 @@ export function attachWasmDisasm(parsed, wasmBytes) {
 export const MAX_PREVIEW_CHARS = 48 * 1024;
 export const MAX_HIGHLIGHT_CHARS = 128 * 1024;
 
-export function renderStageCode(raw, highlighter, { full = false } = {}) {
+function shortFileName(path) {
+  const s = String(path || '');
+  const slash = s.lastIndexOf('/');
+  return slash >= 0 ? s.slice(slash + 1) : s;
+}
+
+function formatAnnotationBadge(a, files) {
+  switch (a.kind) {
+    case 'source_span': {
+      const f = files[a.file] ? `${shortFileName(files[a.file])}:` : '';
+      const ln = a.src_line ?? a.line ?? 0;
+      const col = a.src_column ?? a.column ?? 0;
+      const endLn = a.src_end_line ?? a.end_line ?? ln;
+      const endCol = a.src_end_column ?? a.end_column ?? col;
+      const loc = ln ? (col ? `${ln}:${col}` : `${ln}`) : '';
+      return { cls: 'sb-ann-src', text: `${f}${loc}`, tip: `source ${files[a.file] || ''}:${ln}:${col}–${endLn}:${endCol}` };
+    }
+    case 'origin': {
+      const fn = a.function ? `${a.function}#` : '';
+      return { cls: 'sb-ann-orig', text: `${a.from_stage}:${fn}${a.node}`, tip: `origin ${a.from_stage} ${a.function || 'current'} node #${a.node}` };
+    }
+    case 'node_ref': {
+      const id = a.stage === 'asm' ? `@0x${Number(a.pc_begin || 0).toString(16)}` : `${a.stage}#${a.id}`;
+      return { cls: 'sb-ann-ref', text: id, tip: `${a.stage} ${a.node_kind} #${a.id}` };
+    }
+    case 'tuning': {
+      const lbl = a.rule || a.decision || 'tuning';
+      const delta = a.saved_bytes ? ` (${a.saved_bytes > 0 ? '-' : '+'}${Math.abs(a.saved_bytes)}B)` : '';
+      return { cls: 'sb-ann-tune', text: `${lbl}:${a.outcome || ''}${delta}`, tip: `tuning ${a.decision || ''} rule=${a.rule || '-'} outcome=${a.outcome || ''} saved=${a.saved_bytes || 0}B` };
+    }
+    case 'codegen': {
+      const lbl = a.detail ? `${a.fact}:${a.detail}` : a.fact;
+      return { cls: 'sb-ann-cg', text: lbl, tip: `codegen ${a.fact} ${a.detail || ''}`.trim() };
+    }
+    case 'metric': {
+      const unit = a.unit === 'bytes' ? 'B' : a.unit === 'cycles' ? 'cy' : a.unit === 'ns' ? 'ns' : '';
+      return { cls: 'sb-ann-met', text: `${a.name}=${a.value}${unit}`, tip: `metric ${a.name}: ${a.value} ${a.unit || ''}`.trim() };
+    }
+    case 'note': {
+      const cat = a.category ? `${a.category}: ` : '';
+      return { cls: `sb-ann-note sb-ann-sev-${a.severity || 'info'}`, text: `${cat}${a.message || ''}`, tip: `${a.severity || 'info'} ${cat}${a.message || ''}` };
+    }
+    default:
+      return null;
+  }
+}
+
+export function renderStageCode(raw, highlighter, { full = false, annotations = null } = {}) {
   if (!raw) return { html: '<span class="t-c">; not emitted</span>', truncated: false, totalChars: 0 };
   const totalChars = raw.length;
+  let shown = raw;
+  let truncated = false;
   if (!full && totalChars > MAX_PREVIEW_CHARS) {
     let cut = raw.lastIndexOf('\n', MAX_PREVIEW_CHARS);
     if (cut < MAX_PREVIEW_CHARS / 2) cut = MAX_PREVIEW_CHARS;
-    return {
-      html: highlighter(raw.slice(0, cut)),
-      truncated: true,
-      shownChars: cut,
-      totalChars,
-    };
+    shown = raw.slice(0, cut);
+    truncated = true;
   }
-  // Above 128 KB, render plain escaped text so a giant function never injects 100k+ <span> nodes.
-  const html = totalChars > MAX_HIGHLIGHT_CHARS ? escapeHtml(raw) : highlighter(raw);
-  return { html, truncated: false, shownChars: totalChars, totalChars };
+  const hasAnns = annotations && Array.isArray(annotations.spans) && annotations.spans.length > 0 && shown.length <= MAX_HIGHLIGHT_CHARS;
+  if (!hasAnns) {
+    const html = shown.length > MAX_HIGHLIGHT_CHARS ? escapeHtml(shown) : highlighter(shown);
+    return { html, truncated, shownChars: shown.length, totalChars };
+  }
+
+  const files = Array.isArray(annotations.files) ? annotations.files : [];
+  const byLine = new Map();
+  for (const a of annotations.spans) {
+    const ln = Number(a.line || 0);
+    if (ln <= 0) continue;
+    let list = byLine.get(ln);
+    if (!list) {
+      list = [];
+      byLine.set(ln, list);
+    }
+    list.push(a);
+  }
+
+  const lines = shown.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNo = i + 1;
+    const codeHtml = highlighter(lines[i]);
+    const list = byLine.get(lineNo);
+    if (!list || !list.length) {
+      out.push(codeHtml);
+      continue;
+    }
+    let srcLine = 0;
+    let srcEnd = 0;
+    const badges = [];
+    const seen = new Set();
+    for (const a of list) {
+      if (a.kind === 'source_span' && !srcLine && (a.src_line || a.line)) {
+        srcLine = a.src_line || a.line;
+        srcEnd = a.src_end_line || a.end_line || srcLine;
+      }
+      // Show compact badges; skip redundant node_ref when other annotations exist unless alone.
+      if (a.kind === 'node_ref' && list.length > 1) continue;
+      const b = formatAnnotationBadge(a, files);
+      if (!b) continue;
+      const key = `${b.cls}:${b.text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      badges.push(`<span class="sb-ann ${b.cls}" title="${escapeHtml(b.tip)}">${escapeHtml(b.text)}</span>`);
+    }
+    const attrs = srcLine
+      ? ` class="sb-ann-line" data-src-line="${srcLine}" data-src-end="${srcEnd}"`
+      : ' class="sb-ann-line"';
+    const badgeHtml = badges.length ? `<span class="sb-ann-group">${badges.join('')}</span>` : '';
+    out.push(`<span${attrs}><span class="sb-ann-code">${codeHtml}</span>${badgeHtml}</span>`);
+  }
+  return { html: out.join('\n'), truncated, shownChars: shown.length, totalChars };
 }
 
 const IR_TOKEN = /(?<c>;[^\n]*)|(?<lbl>\^\d+)|(?<val>%\d+)|(?<sym>\[[@#][^\]]+\])|(?<ty>!state\b|\b(?:i1|i8|i16|i32|i64|f32|f64|ptr|void|T\d+)\b)|(?<kw>\b(?:func|alloca|alloc|load|store|call|ret|br|cond_br|switch|phi|const|add|sub|mul|sdiv|udiv|srem|urem|and|or|xor|shl|ashr|lshr|icmp|fcmp|trunc|zext|sext|bitcast|ptr_member|gep|select|unreachable|not_constexpr|nsw|nuw|obj\.begin|obj\.end|automatic|indeterminate)\b)|(?<n>\b-?\d+\b)/g;
