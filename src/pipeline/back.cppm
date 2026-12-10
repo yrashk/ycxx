@@ -1122,6 +1122,7 @@ struct FunctionIr {
   using Value = FunctionIrValue;
   static engine::query_task<Value> run(engine::Ctx& cx, FnKey k);
   static std::string show(const Value& v);  // the L1 text, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.error ? v.error->detail() : std::string(); }
 };
 
@@ -1151,6 +1152,7 @@ struct Lower {
   using Value = Lowered;
   static engine::query_task<Value> run(engine::Ctx& cx, FnKey k);
   static std::string show(const Value& v);  // the L2 text, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.error ? v.error->detail() : std::string(); }
 };
 
@@ -1234,6 +1236,7 @@ struct Optimized {
   static engine::query_task<Value> run(engine::Ctx& cx, OptKey k);
   static std::string describe(const Key& k);
   static std::string show(const Value& v);  // the instruction words, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.ok() ? std::string() : v.error; }
 };
 
@@ -1291,6 +1294,7 @@ struct Codegen {
   };
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
   static std::string show(const Value& v);
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return Optimized::errors(v.machine); }
 };
 
@@ -2462,6 +2466,290 @@ std::string Codegen::show(const Value& v) {
     for (const auto byte : v.machine.linux_code->bytes)
       std::format_to(std::back_inserter(out), "{:02x}", byte);
     out += '\n';
+  }
+  return out;
+}
+
+namespace {
+
+const ir::FunctionDebug* peek_function_debug(const engine::Db& db, FnKey k) {
+  if (const ir::FunctionDebug* dbg = db.peek<FunctionDebug>(k)) return dbg;
+  if (const Generated* gen = db.peek<FunctionGen>(k); gen && gen->ir) return &gen->ir->debug;
+  return nullptr;
+}
+
+std::optional<pp::FileId> peek_tu_file(const engine::Db& db, TuId tu) {
+  const TuSource* src = db.peek<TuSourceIn>(tu);
+  if (!src || !src->file) return std::nullopt;
+  return pp::FileId{*src->file};
+}
+
+void shift_unnamed(std::string& text, std::span<annotations::RecordedSpan> spans) {
+  const std::size_t brace = text.find(" {");
+  if (!text.starts_with("func @") || brace == std::string::npos) return;
+  const std::uint32_t delta = static_cast<std::uint32_t>(brace - 4);
+  text.replace(0, brace, "func");
+  for (annotations::RecordedSpan& s : spans) {
+    if (s.span.begin >= brace) s.span.begin -= delta;
+    if (s.span.end >= brace) s.span.end -= delta;
+  }
+}
+
+void add_l1_source_span(annotations::AnnotatedText& out, const engine::Db& db, std::optional<pp::FileId> file,
+                        TuId tu, EntityId fn, std::uint32_t l1_node, annotations::TextSpan span) {
+  if (!file) return;
+  const ir::FunctionDebug* dbg = peek_function_debug(db, FnKey{tu, fn});
+  if (!dbg || l1_node >= dbg->loc.size()) return;
+  const engine::SourceSpan src = loc_span(db, *universe().in, *file, dbg->loc[l1_node]);
+  if (src.file.empty() || src.line == 0) return;
+  const std::uint32_t fi = out.intern_file(src.file);
+  const annotations::SourceSpanAnnotation ann{fi, src.line, src.column, src.end_line, src.end_column};
+  for (const auto& existing : out.annotations) {
+    if (existing.span == span && std::holds_alternative<annotations::SourceSpanAnnotation>(existing.payload) &&
+        std::get<annotations::SourceSpanAnnotation>(existing.payload) == ann)
+      return;
+  }
+  out.add(span, ann);
+}
+
+annotations::AnnotatedText annotate_machine(const Machine& m, const engine::Db* db, const FnKey* fn_key,
+                                            const Codegen::Value* cg) {
+  annotations::AnnotatedText out;
+  std::string decision;
+  switch (m.rewrites) {
+    case RewriteOutcome::none: break;
+    case RewriteOutcome::applied:
+      decision = std::format("{0}=heuristic candidates={1} applied={1} validation=passed\n",
+                             m.fused_pairs ? "prepass" : "path", m.candidates);
+      break;
+    case RewriteOutcome::no_candidates:
+      if (!m.fused_pairs && m.fusion == FusionOutcome::none) decision = "path=baseline fallback=no_candidates\n";
+      break;
+    case RewriteOutcome::rejected:
+      decision = std::format("path=baseline candidates={} applied=0 fallback=validation_or_emission_failed\n",
+                             m.candidates);
+      break;
+    case RewriteOutcome::unsupported_target: decision = "path=baseline fallback=unsupported_target\n"; break;
+  }
+  if (m.fused_pairs != 0)
+    decision = std::format("path=solver fused_pairs={} saved_bytes={} validation=passed\n", m.fused_pairs, m.saved_bytes) + decision;
+  std::string_view fusion_fallback;
+  switch (m.fusion) {
+    case FusionOutcome::none: break;
+    case FusionOutcome::no_candidates: fusion_fallback = "no_candidates"; break;
+    case FusionOutcome::invalid_model: fusion_fallback = "invalid_model"; break;
+    case FusionOutcome::budget_exhausted: fusion_fallback = "budget_exhausted"; break;
+    case FusionOutcome::rejected: fusion_fallback = "emitted_size_or_codegen_validation_failed"; break;
+  }
+  if (!fusion_fallback.empty()) {
+    if (decision.empty()) decision = "path=baseline ";
+    decision += std::format("fusion_fallback={}\n", fusion_fallback);
+  }
+
+  const auto tu_file = db && fn_key ? peek_tu_file(*db, fn_key->tu) : std::nullopt;
+  const Lowered* lowered = db && fn_key ? db->peek<Lower>(*fn_key) : nullptr;
+  const l2::Function* l2_fn = lowered && lowered->body ? &lowered->body->f : nullptr;
+
+  auto attach_l2_and_source = [&](annotations::TextSpan span, std::uint32_t l2_node) {
+    if (l2_node == annotations::no_node) return;
+    out.add(span, annotations::OriginAnnotation{annotations::CodeStage::l2, 0, l2_node});
+    if (!l2_fn || !db || !fn_key || l2_node >= l2_fn->origins.size()) return;
+    for (const ir::Origin& orig : l2_fn->origins.of(ir::NodeId(l2_node))) {
+      const std::uint32_t sym = orig.function == fn_key->fn ? 0 : out.intern_string(entity_name(orig.function));
+      out.add(span, annotations::OriginAnnotation{annotations::CodeStage::l1, sym, ir::raw(orig.node)});
+      add_l1_source_span(out, *db, tu_file, fn_key->tu, orig.function, ir::raw(orig.node), span);
+    }
+  };
+
+  auto attach_tuning_summary = [&](std::uint32_t line_end) {
+    const annotations::TextSpan hdr{0, line_end, 1, 1, 1, line_end + 1};
+    if (m.fused_pairs != 0) {
+      out.add(hdr, annotations::TuningAnnotation{
+                       out.intern_string("divrem"),
+                       cg && !cg->tuning_rules.empty() ? out.intern_string(cg->tuning_rules.front()) : 0,
+                       out.intern_string("applied"),
+                       static_cast<std::int32_t>(m.saved_bytes),
+                       0,
+                   });
+    } else if (cg && cg->tuning != TuningOutcome::none) {
+      out.add(hdr, annotations::TuningAnnotation{
+                       out.intern_string("tuning"),
+                       !cg->tuning_rules.empty() ? out.intern_string(cg->tuning_rules.front()) : 0,
+                       out.intern_string(tuning_outcome(cg->tuning)),
+                       static_cast<std::int32_t>(m.saved_bytes),
+                       0,
+                   });
+    }
+    if (!fusion_fallback.empty()) {
+      out.add(hdr, annotations::NoteAnnotation{annotations::NoteSeverity::info, out.intern_string("tuning"),
+                                               out.intern_string(fusion_fallback)});
+    }
+  };
+
+  if (m.linux_code) {
+    out.text = decision + std::format("{} bytes, {} relocations\n", m.linux_code->bytes.size(), m.linux_code->relocs.size());
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    const std::uint32_t end = nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl;
+    const annotations::TextSpan hdr{0, end, 1, 1, 1, end + 1};
+    out.add(hdr, annotations::MetricAnnotation{out.intern_string("size"),
+                                               static_cast<std::int64_t>(m.linux_code->bytes.size()),
+                                               annotations::MetricUnit::bytes});
+    attach_tuning_summary(end);
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  if (m.wasm_code) {
+    const std::string prefix = decision + std::format("{} bytes, {} relocations\n", m.wasm_code->expr.size(), m.wasm_code->relocs.size());
+    std::vector<annotations::RecordedSpan> spans;
+    const std::string body = wasm::disassemble(*m.wasm_code, [](EntityId e) { return entity_name(e); }, &spans);
+    const std::uint32_t shift = static_cast<std::uint32_t>(prefix.size());
+    out.text = prefix + body;
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    attach_tuning_summary(nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl);
+    const std::uint32_t s_size = out.intern_string("size");
+    for (const auto& rec : spans) {
+      annotations::TextSpan sp = rec.span;
+      sp.begin += shift;
+      sp.end += shift;
+      out.add(sp, annotations::NodeRefAnnotation{annotations::CodeStage::asm_, rec.kind, rec.id, rec.pc_begin, rec.pc_end});
+      if (rec.kind == annotations::NodeKind::func) {
+        out.add(sp, annotations::MetricAnnotation{s_size, static_cast<std::int64_t>(m.wasm_code->expr.size()),
+                                                  annotations::MetricUnit::bytes});
+      } else if (rec.kind == annotations::NodeKind::directive && rec.id < m.wasm_code->relocs.size()) {
+        const auto& r = m.wasm_code->relocs[rec.id];
+        const std::string sym = r.target != EntityId::none ? entity_name(r.target) : std::string();
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::reloc, out.intern_string(sym), r.offset});
+        attach_l2_and_source(sp, annotations::origin_at(m.wasm_code->origins, r.offset));
+      }
+    }
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  if (m.code) {
+    const std::string prefix = decision + std::format("{} bytes, {} relocations\n", m.code->bytes.size(), m.code->relocs.size());
+    std::vector<annotations::RecordedSpan> spans;
+    const std::string body = aarch64::disassemble(*m.code, [](EntityId e) { return entity_name(e); }, &spans);
+    const std::uint32_t shift = static_cast<std::uint32_t>(prefix.size());
+    out.text = prefix + body;
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    attach_tuning_summary(nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl);
+    const std::uint32_t s_size = out.intern_string("size");
+    for (const auto& rec : spans) {
+      annotations::TextSpan sp = rec.span;
+      sp.begin += shift;
+      sp.end += shift;
+      out.add(sp, annotations::NodeRefAnnotation{annotations::CodeStage::asm_, rec.kind, rec.id, rec.pc_begin, rec.pc_end});
+      out.add(sp, annotations::MetricAnnotation{s_size, static_cast<std::int64_t>(rec.pc_end - rec.pc_begin),
+                                                annotations::MetricUnit::bytes});
+      const std::uint32_t l2_node = annotations::origin_at(m.code->origins, rec.pc_begin);
+      attach_l2_and_source(sp, l2_node);
+      for (const obj::reloc& r : m.code->relocs) {
+        if (r.offset != rec.pc_begin) continue;
+        const std::string sym = r.symbol < m.code->targets.size() ? entity_name(m.code->targets[r.symbol]) : "?";
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::reloc, out.intern_string(sym), r.offset});
+      }
+      for (const aarch64::CallSite& c : m.code->calls) {
+        if (c.call != rec.pc_begin) continue;
+        const std::string det = c.landing ? std::format("lp=0x{:x}{}", *c.landing, c.handler ? " handler" : " cleanup")
+                                          : std::string("call");
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::call_site, out.intern_string(det),
+                                                   c.landing.value_or(0)});
+      }
+      for (const aarch64::FrameRow& fr : m.code->frame_rows) {
+        if (fr.offset != rec.pc_begin) continue;
+        const auto fact = fr.state == aarch64::FrameState::entry ? annotations::CodegenFact::epilogue
+                                                                 : annotations::CodegenFact::prologue;
+        const std::string_view st = fr.state == aarch64::FrameState::entry ? "entry"
+                                  : fr.state == aarch64::FrameState::saved_pair ? "saved_pair"
+                                  : "frame_pointer";
+        out.add(sp, annotations::CodegenAnnotation{fact, out.intern_string(st), fr.offset});
+      }
+    }
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  out.text = m.error.empty() ? decision : decision + "error: " + m.error;
+  if (!m.error.empty()) {
+    const std::uint32_t b = static_cast<std::uint32_t>(decision.size());
+    const std::uint32_t e = static_cast<std::uint32_t>(out.text.size());
+    out.add({b, e, 1, 1, 1, 1},
+            annotations::NoteAnnotation{annotations::NoteSeverity::error, out.intern_string("codegen"),
+                                        out.intern_string(m.error)});
+    annotations::recompute_line_columns(out.text, out.annotations);
+  }
+  return out;
+}
+
+}  // namespace
+
+annotations::AnnotatedText FunctionIr::show_annotated(const engine::Db& db, const FnKey& k, const FunctionIrValue& v) {
+  if (v.error) return {v.error->detail()};
+  if (!v.body) return {};
+  annotations::AnnotatedText out;
+  std::vector<annotations::RecordedSpan> spans;
+  out.text = ir::print(EntityId::none, *v.body, &spans);
+  shift_unnamed(out.text, spans);
+  const auto tu_file = peek_tu_file(db, k.tu);
+  for (const auto& rec : spans) {
+    out.add(rec.span, annotations::NodeRefAnnotation{annotations::CodeStage::l1, rec.kind, rec.id, 0, 0});
+    if (rec.kind == annotations::NodeKind::node) {
+      add_l1_source_span(out, db, tu_file, k.tu, k.fn, rec.id, rec.span);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+annotations::AnnotatedText Lower::show_annotated(const engine::Db& db, const FnKey& k, const Lowered& v) {
+  if (v.error) return {v.error->detail()};
+  if (!v.body) return {};
+  annotations::AnnotatedText out;
+  std::vector<annotations::RecordedSpan> spans;
+  out.text = l2::print(EntityId::none, v.body->f, &spans);
+  shift_unnamed(out.text, spans);
+  const auto tu_file = peek_tu_file(db, k.tu);
+  for (const auto& rec : spans) {
+    out.add(rec.span, annotations::NodeRefAnnotation{annotations::CodeStage::l2, rec.kind, rec.id, 0, 0});
+    if (rec.kind == annotations::NodeKind::node && rec.id < v.body->f.origins.size()) {
+      for (const ir::Origin& orig : v.body->f.origins.of(ir::NodeId(rec.id))) {
+        const std::uint32_t sym = orig.function == k.fn ? 0 : out.intern_string(entity_name(orig.function));
+        out.add(rec.span, annotations::OriginAnnotation{annotations::CodeStage::l1, sym, ir::raw(orig.node)});
+        add_l1_source_span(out, db, tu_file, k.tu, orig.function, ir::raw(orig.node), rec.span);
+      }
+    }
+  }
+  out.sort();
+  return out;
+}
+
+annotations::AnnotatedText Optimized::show_annotated(const engine::Db& db, const OptKey&, const Machine& m) {
+  return annotate_machine(m, &db, nullptr, nullptr);
+}
+
+annotations::AnnotatedText Codegen::show_annotated(const engine::Db& db, const Key& k, const Value& v) {
+  annotations::AnnotatedText out = annotate_machine(v.machine, &db, &k.function, &v);
+  if (!v.machine.ok()) return out;
+  if (v.tuning_fingerprint) {
+    const auto fp = *v.tuning_fingerprint;
+    out.text += std::format("tuning_fingerprint={:016x}{:016x}\n", fp.hi, fp.lo);
+    if (const auto* unit = universe().units->find(fp)) {
+      const auto graph = capture_tuning_graph(unit->body.f, *universe().in);
+      if (!graph.empty()) out.text += "tuning_graph=" + graph + '\n';
+    }
+  }
+  if (v.tuning != TuningOutcome::none) out.text += std::format("tuning={}\n", tuning_outcome(v.tuning));
+  for (const auto& id : v.tuning_rules) out.text += "tuning_rule=" + id + '\n';
+  if (v.machine.linux_code) {
+    out.text += "code_hex=";
+    for (const auto byte : v.machine.linux_code->bytes)
+      std::format_to(std::back_inserter(out.text), "{:02x}", byte);
+    out.text += '\n';
   }
   return out;
 }

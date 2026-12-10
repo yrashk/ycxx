@@ -30,6 +30,9 @@ Event to_event(const engine::TraceEvent& e, std::chrono::steady_clock::time_poin
   ev.worker = e.worker;
   ev.end_worker = e.end_worker;
   ev.value = e.value;
+  ev.value_files = e.value_files;
+  ev.value_strings = e.value_strings;
+  ev.value_annotations = e.value_annotations;
   ev.errors = e.errors;
   ev.cell = e.cell;
   ev.alloc_bytes = e.alloc_bytes;

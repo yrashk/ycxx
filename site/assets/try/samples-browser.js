@@ -1170,16 +1170,16 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
     if (f._cache?.[cacheKey]) return f._cache[cacheKey];
     let res;
     if (stageKey === 'l1') {
-      res = renderStageCode(f.l1, highlightIr, { full });
+      res = renderStageCode(f.l1, highlightIr, { full, annotations: f.annotations?.l1 });
     } else if (stageKey === 'l2') {
-      res = renderStageCode(f.l2, highlightIr, { full });
+      res = renderStageCode(f.l2, highlightIr, { full, annotations: f.annotations?.l2 });
     } else if (stageKey === 'asm') {
       if (isWasm && f.wat) {
         const metaHead = f.code ? `<span class="t-c">${escapeHtml(f.code.split('\n').map((l) => `;; ${l}`).join('\n'))}</span>\n` : '';
         const watRes = renderStageCode(f.wat, highlightWat, { full });
         res = { ...watRes, html: metaHead + watRes.html };
       } else {
-        res = renderStageCode(f.code, highlightAsm, { full });
+        res = renderStageCode(f.code, highlightAsm, { full, annotations: f.annotations?.code });
       }
     } else {
       res = { html: '', truncated: false, totalChars: 0 };
@@ -1956,6 +1956,18 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       renderInspector();
       return;
     }
+    const annLine = e.target.closest('.sb-ann-line[data-src-line]');
+    if (annLine) {
+      const line = Number(annLine.dataset.srcLine || 0);
+      const endLine = Number(annLine.dataset.srcEnd || line);
+      const card = annLine.closest('.sb-fn-card');
+      if (card) {
+        for (const el of card.querySelectorAll('.sb-ann-line.on')) el.classList.remove('on');
+        for (const el of card.querySelectorAll(`.sb-ann-line[data-src-line="${line}"]`)) el.classList.add('on');
+      }
+      if (line) highlightEditorLines(line, endLine);
+      return;
+    }
     const head = e.target.closest('[data-fn-focus]');
     if (head) {
       const card = head.closest('.sb-fn-card');
@@ -1963,6 +1975,23 @@ export function initSamplesBrowser(root, { getVm, engine, getBridge } = {}) {
       const endLine = Number(card?.dataset.fnEnd || line);
       if (line) highlightEditorLines(line, endLine);
     }
+  });
+
+  inspectBodyEl.addEventListener('mouseover', (e) => {
+    const annLine = e.target.closest('.sb-ann-line[data-src-line]');
+    if (!annLine) return;
+    const card = annLine.closest('.sb-fn-card');
+    if (!card) return;
+    const line = annLine.dataset.srcLine;
+    for (const el of card.querySelectorAll('.sb-ann-line.hover')) el.classList.remove('hover');
+    for (const el of card.querySelectorAll(`.sb-ann-line[data-src-line="${line}"]`)) el.classList.add('hover');
+  });
+  inspectBodyEl.addEventListener('mouseout', (e) => {
+    const annLine = e.target.closest('.sb-ann-line[data-src-line]');
+    if (!annLine) return;
+    const card = annLine.closest('.sb-fn-card');
+    if (!card) return;
+    for (const el of card.querySelectorAll('.sb-ann-line.hover')) el.classList.remove('hover');
   });
 
   function applyHash() {

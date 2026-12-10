@@ -20,7 +20,7 @@ add_test(NAME unit.version
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/version.py $<TARGET_FILE:ycxxc> ${CMAKE_COMMAND} ${PROJECT_SOURCE_DIR})
 
 set(_unit_subdirs
-  hash fp bench cm ast engine json lex ir items irgen interp link obj sema codegen pp pipeline trace
+  hash annotations fp bench cm ast engine json lex ir items irgen interp link obj sema codegen pp pipeline trace
   build_action daemon lsp proposals)
 foreach(_dir IN LISTS _unit_subdirs)
   add_subdirectory(${_dir})

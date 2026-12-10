@@ -1194,9 +1194,11 @@ struct Emitter {
     const auto term = f.terminator(blk);
     for (const auto nid : f.nodes_of(blk)) {
       if (nid == term) break;
+      annotations::push_code_origin(mc.origins, static_cast<std::uint32_t>(mc.expr.size()), ir::raw(nid));
       emit_node(nid);
       if (failed()) return;
     }
+    annotations::push_code_origin(mc.origins, static_cast<std::uint32_t>(mc.expr.size()), ir::raw(term));
   }
 
   // ---- Reducible CFG emission (Ramsey's dominator-tree structurer) ----
@@ -1784,8 +1786,12 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   return emitter.run();
 }
 
-std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name) {
+std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name,
+                        std::vector<annotations::RecordedSpan>* spans) {
   std::string out;
+  annotations::SpanTracker tracker;
+  annotations::TextSpan hspan;
+  if (spans) hspan = tracker.mark_begin(out);
   out += std::format("wasm{} (", m.pointer_bytes == 8 ? 64 : 32);
   for (std::size_t i = 0; i < m.signature.params.size(); ++i) {
     if (i != 0) out += ", ";
@@ -1796,7 +1802,12 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     if (i != 0) out += ", ";
     out += val_type_name(m.signature.results[i]);
   }
-  out += ")\n";
+  out += ")";
+  if (spans) {
+    tracker.mark_end(hspan, out, out.size());
+    spans->push_back({hspan, annotations::NodeKind::func, 0, 0, static_cast<std::uint32_t>(m.expr.size())});
+  }
+  out += "\n";
 
   if (!m.locals.empty()) {
     out += "  locals:";
@@ -1809,7 +1820,10 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
   out += std::format("  bytes: {} (sp={}, table={}, mem={}, bulk={})\n", m.expr.size(),
                      m.uses_stack_pointer, m.uses_indirect_table, m.uses_memory, m.uses_bulk_memory);
 
-  for (const auto& r : m.relocs) {
+  for (std::uint32_t ri = 0; ri < m.relocs.size(); ++ri) {
+    const auto& r = m.relocs[ri];
+    annotations::TextSpan rspan;
+    if (spans) rspan = tracker.mark_begin(out);
     std::string sym_label;
     if (r.kind == RelocKind::type_index_leb) {
       sym_label = std::format("type#{}", r.type_index);
@@ -1823,11 +1837,15 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
       sym_label = std::format("entity#{}", static_cast<std::uint32_t>(r.target));
     }
     if (r.addend != 0) {
-      out += std::format("  reloc +0x{:x} {} {} {:+}\n", r.offset, reloc_kind_name(r.kind), sym_label,
-                         r.addend);
+      out += std::format("  reloc +0x{:x} {} {} {:+}", r.offset, reloc_kind_name(r.kind), sym_label, r.addend);
     } else {
-      out += std::format("  reloc +0x{:x} {} {}\n", r.offset, reloc_kind_name(r.kind), sym_label);
+      out += std::format("  reloc +0x{:x} {} {}", r.offset, reloc_kind_name(r.kind), sym_label);
     }
+    if (spans) {
+      tracker.mark_end(rspan, out, out.size());
+      spans->push_back({rspan, annotations::NodeKind::directive, ri, r.offset, r.offset});
+    }
+    out += '\n';
   }
   return out;
 }

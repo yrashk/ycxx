@@ -27,6 +27,7 @@ std::optional<pp::TokLoc> source_site(ast::Interners& in, const pp::Region& regi
 // when one of them is not there. An item ending in another file than it starts (a macro) is its
 // first token.
 engine::SourceSpan item_span(const engine::Db& db, ast::Interners& in, pp::FileId file, ast::ItemId item);
+engine::SourceSpan loc_span(const engine::Db& db, ast::Interners& in, pp::FileId file, ast::Loc loc);
 
 struct SourcePosition {
   std::uint32_t offset;
@@ -106,6 +107,41 @@ engine::SourceSpan item_span(const engine::Db& db, ast::Interners& in, pp::FileI
       cache.db = &db, cache.text = text, cache.size = text->size(), cache.revision = db.revision(), cache.table.emplace(*text);
     const LineColumn from = cache.table->line_column(a.offset), to = cache.table->line_column(b.offset);
     return {main ? name : region->file_names[a.file], from.line, from.column, to.line, to.column};
+  }
+  return {};
+}
+
+engine::SourceSpan loc_span(const engine::Db& db, ast::Interners& in, pp::FileId file, ast::Loc loc) {
+  const pp::Source* source = db.peek<pp::SourceOf>(file);
+  const pp::Region* region = db.peek<pp::Pp>(file);
+  const items::Items* items = db.peek<items::RegionItems>(file);
+  if (!source || !region || !items || region->locs.empty()) return {};
+  const Fp128 wanted = in.items.fp(loc.item);
+  for (const items::Item& it : items->items) {
+    if (it.id != wanted || it.end <= it.begin) continue;
+    const auto last = static_cast<std::uint32_t>(region->locs.size() - 1);
+    const std::uint32_t tok = std::min<std::uint32_t>(it.begin + loc.offset, last);
+    const pp::TokLoc a = region->site(tok);
+    if (a.file >= region->files.size()) return {};
+    const bool main = a.file == 0;
+    const std::string& name = main ? source->path : region->files[a.file];
+    const std::string* text = nullptr;
+    if (main && source->config.view == pp::View::disk)
+      text = db.peek<pp::FileText>(file);
+    else if (name != "<built-in>")
+      text = pp::peek_source_content(db, *source, name);
+    if (!text) return {main ? name : region->file_names[a.file]};
+    thread_local struct {
+      const engine::Db* db = nullptr;
+      const std::string* text = nullptr;
+      std::size_t size = 0;
+      engine::Revision revision = 0;
+      std::optional<LineTable> table;
+    } cache;
+    if (cache.db != &db || cache.text != text || cache.size != text->size() || cache.revision != db.revision() || !cache.table)
+      cache.db = &db, cache.text = text, cache.size = text->size(), cache.revision = db.revision(), cache.table.emplace(*text);
+    const LineColumn from = cache.table->line_column(a.offset);
+    return {main ? name : region->file_names[a.file], from.line, from.column, from.line, from.column};
   }
   return {};
 }

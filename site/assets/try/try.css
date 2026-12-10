@@ -906,6 +906,22 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 .sb-oc-cut{background:color-mix(in srgb,var(--done) 15%,transparent); color:var(--done)}
 .sb-oc-err{background:color-mix(in srgb,var(--missing) 15%,transparent); color:var(--missing)}
 
+.sb-ann-line{display:inline-flex; align-items:baseline; justify-content:space-between; gap:10px; width:100%; border-radius:3px}
+.sb-ann-line[data-src-line]{cursor:pointer}
+.sb-ann-line.hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.sb-ann-line.on{background:var(--accent-soft)}
+.sb-ann-code{white-space:pre}
+.sb-ann-group{display:inline-flex; flex-wrap:nowrap; gap:4px; margin-left:auto; padding-left:10px; user-select:none}
+.sb-ann{font:500 10px/1.2 var(--mono); padding:1px 5px; border-radius:4px; white-space:nowrap; opacity:.9}
+.sb-ann-src{background:var(--accent-soft); color:var(--accent)}
+.sb-ann-orig{background:color-mix(in srgb,var(--muted) 14%,transparent); color:var(--muted)}
+.sb-ann-ref{background:color-mix(in srgb,var(--faint) 14%,transparent); color:var(--faint)}
+.sb-ann-tune{background:color-mix(in srgb,var(--ok) 15%,transparent); color:var(--ok)}
+.sb-ann-cg{background:color-mix(in srgb,var(--done) 15%,transparent); color:var(--done)}
+.sb-ann-met{background:color-mix(in srgb,var(--muted) 12%,transparent); color:var(--muted)}
+.sb-ann-note{background:color-mix(in srgb,var(--done) 12%,transparent); color:var(--done)}
+.sb-ann-sev-warning,.sb-ann-sev-error{background:color-mix(in srgb,var(--missing) 15%,transparent); color:var(--missing)}
+
 .sb-trace{display:flex; flex-direction:column; gap:12px}
 .sb-stat-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); gap:6px}
 .sb-stat-card{
