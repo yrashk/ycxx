@@ -86,7 +86,8 @@ CopyOperation Program::resolved_subobject_operation(const SubobjectContext& at, 
   if (!result.ok() || sm.has_error_since(0)) {
     constexpr std::array language{
         sema::Diag::no_viable_constructor, sema::Diag::ambiguous_constructor, sema::Diag::deleted_constructor,
-        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::deleted_function,
+        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::class_deduction_ambiguous,
+        sema::Diag::deleted_function,
         sema::Diag::private_member, sema::Diag::protected_member, sema::Diag::inaccessible_base,
         sema::Diag::const_member_assign, sema::Diag::const_member_call, sema::Diag::not_assignable,
         sema::Diag::bind_drops_qualifiers, sema::Diag::bind_to_rvalue, sema::Diag::no_conversion};

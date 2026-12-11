@@ -8,6 +8,7 @@ export import :lines;
 export import :diagnostic;
 export import :module_discovery;
 export import :mangle;
+export import :tuning;
 export import :back;
 export import :front;
 export import :executable;
