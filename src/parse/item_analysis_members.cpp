@@ -164,22 +164,75 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
   }
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
   // A class template's definition: its specializations declare the friend, with its arguments.
-  if (!inst_ && !p_->enclosing_heads(k_).empty()) {
-    ps_.expect(Tk::semi);
-    return;
+  if (!inst_) {
+    const std::vector<std::vector<ast::TemplateParamSema>> outer = p_->enclosing_heads(k_);
+    if (!outer.empty()) {
+      // [temp.friend]/9: one whose constraints name an enclosing template's parameter is a
+      // definition. A requires-clause's tokens tell; moving the enclosing parameters elsewhere
+      // changes a type-constraint that names one.
+      sema::Templates t = s_.templates();
+      sema::Bindings moved;
+      for (const std::vector<ast::TemplateParamSema>& h : outer) {
+        if (h.empty()) continue;
+        std::vector<ast::TemplateParamSema> far = h;
+        for (ast::TemplateParamSema& p : far) {
+          p.depth = u16(p.depth + 64);
+          if (p.kind == ast::TemplateArgKind::type) p.type = types.template_param(p.depth, p.index, p.pack);
+        }
+        if (moved.levels.size() <= h.front().depth) moved.levels.resize(h.front().depth + 1);
+        for (const sema::TemplateArg& a : t.own_args(far)) moved.levels[h.front().depth].push_back(a);
+      }
+      const ConstId constraints = associated_constraints();
+      const std::optional<ConstId> c = t.substitute_constraint(constraints, moved);
+      if (ps_.clause_named_outer || (c && *c != constraints)) {
+        s_.diag(d.name_at, Diag::friend_template_outer_constraint);
+        return bad();
+      }
+      ps_.expect(Tk::semi);
+      return;
+    }
   }
   const bool nested = !head.empty() && head.front().depth != 0;
-  // A type-constraint's normal form names the parameter at its depth in the class, which the
-  // namespace's declaration does not: comparing them is not supported yet (#1765).
-  if (nested && !s_.head_constraints.empty()) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
-    return bad();
-  }
   // The head and the type as the namespace's declaration has them, at depth 0 ([temp.over.link]/6).
   std::vector<ast::TemplateParamSema> own = head;
   for (ast::TemplateParamSema& p : own) {
     if (p.kind == ast::TemplateArgKind::value) p.type = s_.rebased(p.type, head);
     p.depth = 0;
+  }
+  // In a class template's specialization the head is at depth 1, and its constraints with it:
+  // they are compared ([temp.over.link]/6), checked ([temp.constr.decl]/3) and mangled
+  // (Itanium C++ ABI §5.1.5.7) as the namespace declaration has them, at depth 0 (#1765).
+  // The requires-clauses' tokens are fingerprinted at depth 0 already (`clause_depth_base`).
+  sema::Templates t = s_.templates();
+  std::vector<ast::TemplateParamSema> zero = own;  // a pack's argument is its expansion
+  for (ast::TemplateParamSema& p : zero)
+    if (p.kind == ast::TemplateArgKind::type) p.type = types.template_param(0, p.index, p.pack);
+  const std::vector<sema::TemplateArg> to = nested ? t.own_args(zero) : std::vector<sema::TemplateArg>{};
+  const sema::Bindings at_zero = sema::Bindings::of(nested ? head.front().depth : 0, to);
+  auto rebased_value = [&](ConstId& v) {
+    if (!nested || v == ConstId::none) return true;
+    const std::optional<ConstId> r = t.substitute_value(v, at_zero);
+    if (r) v = *r;
+    return r.has_value();
+  };
+  auto rebased_constraint = [&](ConstId& c) {
+    if (!nested) return true;
+    const std::optional<ConstId> r = t.substitute_constraint(c, at_zero);
+    if (r) c = *r;
+    return r.has_value();
+  };
+  auto unsupported = [&] {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
+    return bad();
+  };
+  // A type-constraint is its concept and the arguments after the parameter's own: only these move.
+  for (ast::TemplateParamSema& p : own) {
+    if (!nested || !s_.world().ins.values.is<ast::VDepConcept>(p.type_constraint)) continue;
+    auto c = s_.world().ins.values.get<ast::VDepConcept>(p.type_constraint);
+    const auto args = t.substitute_args(s_.world().ins.seqs.elements(c.args), at_zero);
+    if (!args) return unsupported();
+    c.args = s_.world().ins.intern_seq(std::span<const sema::TemplateArg>(*args));
+    p.type_constraint = s_.world().ins.intern_value(c);
   }
   const QualType type = s_.rebased(d.type, head);
   ast::DeclSema sem = class_decl(EntityId::none, false);
@@ -198,8 +251,23 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
                       p.element ? sema::param_flag::pack_element : u16(0)});
   sem.params = b_.seq(std::span<const ast::ParamSema>(params));
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(own));
-  const ConstId constraints = associated_constraints();
-  sem.constraints = nested ? ConstId::none : constraints;  // a class template's: its fingerprint only
+  const sema::Fp128 clauses_fp = constraints_fp_;
+  ConstId constraints = associated_constraints();
+  if (nested) {
+    if (!rebased_constraint(constraints)) return unsupported();
+    constraints_fp_ = clauses_fp;
+    for (const std::vector<ConstId>* list : {&s_.head_constraints, &abbreviated_constraints_})
+      for (ConstId tc : *list) {
+        if (!rebased_constraint(tc)) return unsupported();
+        constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
+      }
+  }
+  sem.constraints = constraints;
+  // What its name encodes when no namespace declaration is reachable.
+  sem.head_constraint = head_constraint_;
+  sem.trailing_constraint = trailing_constraint_;
+  if (!rebased_value(sem.head_constraint.expression) || !rebased_value(sem.trailing_constraint.expression))
+    return unsupported();
   const EntityId target = d.qualified ? *d.scope.ns : ns_entity();
   sema::EntityRec e{sema::EntityKind::function_template, d.name, type, LangLinkage::cxx, sem.linkage, {}, target};
   e.head = head_fp(own);

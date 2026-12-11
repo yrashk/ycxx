@@ -4131,8 +4131,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   identity and for symbols, which write `TnDa`/`TnDc` (`TpTnDa` for a pack) before the argument, as
   Clang and GCC do (GCC writes none for an empty pack).
 - Tests: `tests/own/templates/placeholder-parameters/`, with a Clang peer for the symbols.
-- Not yet: `C auto X` (#286), `auto* P`, `auto& R`, and `decltype(auto)` of a parenthesized lvalue
-  or a reference, which deduces the prvalue's type instead of a reference (#1401). A floating-point
+- `auto& R` and `const auto& R` (`Placeholder::lvalue_auto`, `const_lvalue_auto`), and concrete
+  lvalue-reference parameters (`const T& R`), bind a whole named namespace-scope object. The
+  argument keeps its address (`VLvalue` of a `VEntity`), and a use of `R` in the body names the
+  object. Symbols write `TnRDa`/`TnRKDa` and `L_Z<name>E` (#1401).
+- Not yet: `C auto X` (#286), `auto* P`, reference targets other than whole namespace-scope
+  variables (static members, static locals, subobjects, functions #406), and `decltype(auto)` of a
+  parenthesized lvalue or a reference, which deduces the prvalue's type instead of a reference (#1401). A floating-point
   argument is rejected (#317), and a `nullptr` argument has no symbol yet (#64). `decltype(X)` in
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
@@ -4813,6 +4818,12 @@ hit the ordinary address-of limitation. The tests in `tests/own/builtins/` cover
 address operators, dependent wrappers, qualified operands, constant evaluation on a scalar
 global, and a rejected rvalue.
 
+`__builtin_launder` implements libycxx's `std::launder` ([ptr.launder]) (#2951). It takes one
+object pointer after the array and lvalue conversions and returns it as a prvalue with the same
+type and address, evaluating the operand once. Void, function and non-pointer operands and wrong
+arity are rejected. Clang mode requires a complete pointee. The lifetime and reachability
+preconditions are not checked.
+
 ## Bit-cast expressions (#1359)
 
 `__builtin_bit_cast` reads a written destination type-id and preserves both operands through
@@ -5322,9 +5333,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   namespace declaration, before or after the class, names too. `ClassRec::befriends` grants access
   to each of its specializations. ADL finds it through the class before the namespace declares it
   (`befriended_templates_`, the first specialization's declaration). The class template's own
-  definition declares nothing. A head default argument is an error ([temp.param]/12); `inline`, a
-  head type-constraint in a class template, and qualified or template-id friends are not
-  supported yet ([#1765](https://github.com/yrashk/ycxx/issues/1765)).
+  definition declares nothing. A head default argument is an error ([temp.param]/12). In a class
+  template's specialization the head's type-constraints and requires-clauses are compared, checked
+  and mangled at depth 0, as the namespace declaration has them, so a call through the class alone
+  names the namespace template's symbol; constraints that name the class template's parameters
+  make the declaration an error ([temp.friend]/9). The remaining forms are
+  [#1765](https://github.com/yrashk/ycxx/issues/1765).
 - **Friend class templates** (`template <class U> friend class X;`, `friend_class_template` in
   parse.cppm, [temp.friend]/1, #259), in a class or a class template: `ClassRec::friends` holds
   the class template's entity, and `ClassRec::befriends` grants access to each of its

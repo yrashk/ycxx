@@ -31,12 +31,15 @@ enum class GnuVisibility : u8 { none, default_, hidden };
 // `type` ([temp.arg.template]).
 enum class TemplateArgKind : u8 { type, value, pack, template_ };
 // A non-type template parameter's placeholder type, if it has one ([dcl.spec.auto.general]).
-enum class Placeholder : u8 { none, auto_, decltype_auto };
+enum class Placeholder : u8 { none, auto_, decltype_auto, lvalue_auto, const_lvalue_auto };
+constexpr bool lvalue_placeholder(Placeholder p) { return p == Placeholder::lvalue_auto || p == Placeholder::const_lvalue_auto; }
 struct TemplateArg {
   TemplateArgKind kind;
   QualType type;
   ConstId value;              // none for a type
-  SeqId<TemplateArg> elems{};  // a pack's elements; the empty list (index 0) otherwise
+  // A pack's elements, or the single reference alternative of an unmatched written value.
+  // Other arguments have the empty list (index 0).
+  SeqId<TemplateArg> elems{};
   EntityId templ = EntityId::none;  // a template_ argument's template; none while dependent
   bool concept_template = false;
   constexpr bool operator==(const TemplateArg&) const = default;
@@ -66,8 +69,8 @@ struct TemplateParamSema {
   SeqId<TemplateParamSema> params{};
   u8 rank_type_default = 0;  // substituting the written type default can check a dependent rank
   // A non-type parameter declared with a placeholder ([temp.param]/7, [dcl.type.auto.deduct]):
-  // `auto` or `decltype(auto)`. Its `type` is then its own position's `TTemplateParam`, the type
-  // each argument deduces, which substitution reads from the bound value.
+  // Its `type` is then its own position's `TTemplateParam`, the full type each argument deduces,
+  // which substitution reads from the bound value.
   Placeholder placeholder = Placeholder::none;
   // The written type constraint or the requires-clause of a template template parameter.
   ConstId type_constraint = ConstId::none;

@@ -220,6 +220,7 @@ public:
   // current point ([expr.const]), and a namespace-scope variable as the interpreter sees it.
   virtual interp::Callee function_ir(EntityId f, bool& diagnosed_failure) = 0;
   virtual std::optional<interp::GlobalVar> global(EntityId v) = 0;
+  virtual bool static_reference_target(EntityId) { return false; }
   // A variable template's required definition has already reported an error.
   virtual bool variable_instantiation_failed(EntityId) { return false; }
   virtual bool is_immediate_function(EntityId) { return false; }
@@ -9018,6 +9019,11 @@ public:
     if (!e.ok()) return nullptr;
     auto it = braced_args_.find(std::to_underlying(e.id));
     return it == braced_args_.end() ? nullptr : it->second.get();
+  }
+  std::unique_ptr<Braced> take_braced_list(const Ex& e) {
+    auto entry = braced_args_.extract(std::to_underlying(e.id));
+    if (entry.empty()) return {};
+    return std::move(entry.mapped());
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
   // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`

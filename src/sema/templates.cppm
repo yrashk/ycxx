@@ -116,6 +116,10 @@ public:
   TemplateArg type_arg(QualType t) { return {TemplateArgKind::type, types().canonical(t), ConstId::none}; }
   TemplateArg value_arg(QualType t, ConstId v) { return {TemplateArgKind::value, types().canonical(Types::unqualified(t)), v}; }
 
+  TemplateArg reference_alternative(const TemplateArg& a) {
+    return a.kind == TemplateArgKind::value && a.elems.index != 0 ? ins().seqs.at(a.elems, 0) : a;
+  }
+
   // The supported class-valued parameter profile ([temp.param]). Use a fixed, externally named
   // class so its layout and template parameter object name agree in each translation unit.
   // Attributes on the class or its namespaces (libycxx's visibility) only change the symbols
@@ -805,16 +809,24 @@ public:
       if (!s) return std::nullopt;
       return type_arg(*s);
     }
+    if (a.kind == TemplateArgKind::value && a.elems.index != 0) {
+      const auto reference = substitute_arg(reference_alternative(a), b);
+      if (!reference) return std::nullopt;
+      auto value = substitute_arg(value_arg(a.type, a.value), b);
+      TemplateArg argument = value ? *value : value_arg(a.type, ConstId::none);
+      argument.elems = ins().intern_seq({*reference});
+      return argument;
+    }
     QualType t = a.type;
     if (types().is_dependent(t))
       if (auto st = substitute(t, b)) t = types().canonical(Types::unqualified(*st));
     if (ins().values.is<ast::VDepParam>(a.value)) {
       const auto& parameter = ins().values.get<ast::VDepParam>(a.value);
-      if (auto bound = b.at(parameter.depth, parameter.index);
-          bound && (needs_class_value_check(bound->type, t, bound->value) ||
-                    needs_class_value_check(a.type, t, a.value))) {
+      if (auto bound = b.at(parameter.depth, parameter.index)) {
         if (bound->kind != TemplateArgKind::value) return std::nullopt;
-        return converted_value(*bound, t);
+        if (types().is_reference(bound->type) || needs_class_value_check(bound->type, t, bound->value) ||
+            needs_class_value_check(a.type, t, a.value))
+          return converted_value(*bound, t);
       }
     }
     if (ins().values.is<ast::VDepMember>(a.value)) {
@@ -1632,14 +1644,14 @@ public:
     if (pattern.kind == TemplateArgKind::template_)
       return {TemplateArgKind::template_, types().pack_expansion(pattern.type), ConstId::none, {},
               EntityId::none, pattern.concept_template};
-    return {TemplateArgKind::value, pattern.type, ins().intern_value(ast::VDepExpansion{pattern.value})};
+    return {TemplateArgKind::value, pattern.type, ins().intern_value(ast::VDepExpansion{pattern.value}), pattern.elems};
   }
   // An expansion's pattern, as an argument of its kind.
   TemplateArg pattern_of(const TemplateArg& e) {
     if (e.kind == TemplateArgKind::type) return type_arg(types().rec(e.type).inner);
     if (e.kind == TemplateArgKind::template_)
       return {TemplateArgKind::template_, types().rec(e.type).inner, ConstId::none, {}, EntityId::none, e.concept_template};
-    return {TemplateArgKind::value, e.type, ins().values.get<ast::VDepExpansion>(e.value).pattern};
+    return {TemplateArgKind::value, e.type, ins().values.get<ast::VDepExpansion>(e.value).pattern, e.elems};
   }
   // The template parameters a type or value names, by (depth, index). Without `nested`, not those
   // of an expansion inside it, which that expansion expands ([temp.variadic]/5): an expansion's
@@ -1719,7 +1731,10 @@ public:
   }
   void params_in(const TemplateArg& a, std::vector<std::pair<u16, u16>>& out, bool nested = true) {
     if (a.kind == TemplateArgKind::type) params_in(a.type, out, nested);
-    else if (a.kind == TemplateArgKind::value) params_in(a.value, out, nested);
+    else if (a.kind == TemplateArgKind::value) {
+      params_in(a.value, out, nested);
+      if (a.elems.index != 0) params_in(reference_alternative(a).value, out, nested);
+    }
     else if (a.kind == TemplateArgKind::template_) {
       if (a.templ == EntityId::none) params_in(a.type, out, nested);
     }
@@ -2169,7 +2184,7 @@ private:
         if (index >= head_.size()) return false;
         // An element of a placeholder pack deduces its own type, as a placeholder parameter does.
         if (head_[index].pack && head_[index].placeholder == ast::Placeholder::none) return false;
-        auto value = head_[index].placeholder != ast::Placeholder::none ? placeholder_value(y)
+        auto value = head_[index].placeholder != ast::Placeholder::none ? placeholder_value(y, head_[index].placeholder)
                                                                         : converted_value(y, head_[index].type);
         return value && bind(out.arguments, index, *value);
       }
@@ -2450,7 +2465,7 @@ public:
     for (std::size_t i = 0; i < params.size(); ++i) {
       if (!out[i] || params[i].kind != TemplateArgKind::value || params[i].pack) continue;
       if (params[i].placeholder != ast::Placeholder::none) {  // the deduced value's own type
-        auto v = placeholder_value(*out[i]);
+        auto v = placeholder_value(*out[i], params[i].placeholder);
         if (!v) return std::nullopt;
         out[i] = *v;
         continue;
@@ -2615,7 +2630,7 @@ public:
     using Reason = TemplateArgumentFailure::Reason;
     u16 depth = params.empty() ? 0 : params[0].depth;
     auto deferred = [defer_values](const TemplateArg& a) {
-      return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none;
+      return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none && a.elems.index == 0;
     };
     auto reject = [&](Reason reason, std::size_t argument, std::size_t parameter,
                       std::optional<QualType> target = std::nullopt) -> std::optional<TemplateArg> {
@@ -2641,7 +2656,7 @@ public:
       if (p.placeholder != ast::Placeholder::none) {
         if (deferred(a))
           return types().is_integral(a.type) || types().is_dependent(a.type) ? std::optional(a) : reject(Reason::value, j, i);
-        const auto placed = placeholder_value(a);
+        const auto placed = placeholder_value(a, p.placeholder);
         return placed ? placed : reject(Reason::value, j, i);
       }
       auto pt = substitute(p.type, bindings(depth, out));
@@ -2838,8 +2853,16 @@ public:
   // `decltype(auto)` deduces the same, which is right for a prvalue or a name of a non-reference
   // object, but not for a parenthesized lvalue or a reference, whose declared type and value
   // category the argument no longer has (#1401).
-  std::optional<TemplateArg> placeholder_value(const TemplateArg& a) {
+  std::optional<TemplateArg> placeholder_value(const TemplateArg& a, ast::Placeholder placeholder = ast::Placeholder::auto_) {
     if (a.kind != TemplateArgKind::value) return std::nullopt;
+    if (ast::lvalue_placeholder(placeholder)) {
+      const QualType source = types().canonical(reference_alternative(a).type);
+      if (!types().is_reference(source) || types().rec(source).rvalue_ref) return std::nullopt;
+      auto target = types().referee(source);
+      if (placeholder == ast::Placeholder::const_lvalue_auto) target = types().add_cv(target, ast::Cv::const_);
+      return converted_value(a, types().lvalue_ref(target));
+    }
+    if (a.value == ConstId::none) return std::nullopt;
     const QualType t = types().canonical(Types::unqualified(a.type));
     if (types().is_dependent(t)) return TemplateArg{TemplateArgKind::value, t, a.value};
     if (!types().is_integral(t) && !types().is_enum(t) && !types().is_pointer(t) && !types().is_member_pointer(t) &&
@@ -2853,6 +2876,22 @@ public:
   // pointer. None when it does not convert.
   std::optional<TemplateArg> converted_value(const TemplateArg& a, QualType t) {
     t = types().canonical(Types::unqualified(t));
+    if (types().is_reference(t) && !types().rec(t).rvalue_ref) {
+      const auto reference = reference_alternative(a);
+      const QualType source = types().canonical(reference.type);
+      const ConstId address = reference.value;
+      if (!types().is_reference(source) || types().rec(source).rvalue_ref) return std::nullopt;
+      if (ins().values.is_dependent(address)) return value_arg(t, address);
+      if (!ins().values.is<ast::VLvalue>(address)) return std::nullopt;
+      const auto target = ins().values.get<ast::VLvalue>(address);
+      if (target.offset || ins().seqs.size(target.path) || !ins().values.is<ast::VEntity>(target.base)) return std::nullopt;
+      const QualType from = types().referee(source), to = types().referee(t);
+      if (Types::unqualified(from) != Types::unqualified(to) ||
+          (std::to_underlying(Types::cv(from)) & std::to_underlying(Types::cv(to))) != std::to_underlying(Types::cv(from)))
+        return std::nullopt;
+      return value_arg(t, address);
+    }
+    if (a.value == ConstId::none || types().is_reference(a.type)) return std::nullopt;
     if (needs_class_value_check(a.type, t, a.value)) {
       if (!structural_class_parameter(t)) return std::nullopt;
       if (ins().values.is<ast::VDepCall>(a.value)) {
@@ -2990,7 +3029,7 @@ public:
           auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
           auto pt = substitute(params[i].type, bindings(depth, out));
           auto v = !a                                                 ? std::nullopt
-                   : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
+                   : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a, params[i].placeholder)
                    : pt                                               ? converted_value(*a, *pt)
                                                                       : std::nullopt;
           if (!v) return std::nullopt;
@@ -3010,7 +3049,7 @@ public:
       }
       // A placeholder parameter's substituted default deduces its type ([temp.arg.nontype]/1).
       if (params[i].placeholder != ast::Placeholder::none && d.kind == TemplateArgKind::value) {
-        auto v = placeholder_value(d);
+        auto v = placeholder_value(d, params[i].placeholder);
         if (!v) return std::nullopt;
         d = *v;
       }
