@@ -680,6 +680,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
+  header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
+  `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older
+  system `libstdc++.so.6`.
+  - Do: give Clang `--gcc-toolchain=<pinned gcc-16.2.0 prefix>`, and link oracle programs with
+    `-static-libstdc++ -static-libgcc` (`tools/header-sweep --cxx gcc|clang` does both).
+  - Learned on #3714.
+
+- **Reduce a sweep failure past its first diagnostic.** In the header-used sweep, `<algorithm>`,
+  `<iterator>` and `<span>` stopped at "no matching function", a failed `static_assert` and "no
+  matching constructor". Probing the iterator concepts one by one on `std::vector<int>::iterator`
+  showed one cause behind all three: postfix `operator++(int)` on a class (#3215).
+  - Do: when a library entry point rejects a standard container, assert the concepts it needs
+    (`weakly_incrementable`, `range`, ...) and then their parts, before filing per program.
+  - Learned on #3714.
+
 - **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
   an uninitialized result after inlining floating-literal type selection at `-O3`. The
   Dev build suppresses this warning class and passed the runtime cases.
@@ -3617,6 +3633,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     compare all ycxx-XFAIL tests before and after: `tools/test --fast` skips them, so a wrong
     answer hides there.
   - Learned on #1772.
+- **A trait trial reads `false` only from the diagnostics it lists, so a new wording of a
+  deleted function hides from it.** `trial_initialization` accepts a fixed list of
+  immediate-context diagnostics. `closure_assignment` and `const_member_assign` both report a
+  deleted copy assignment, but neither was on the list, so every assignability trait on a
+  capturing closure, and on a class with a const member, said "not supported yet". That stopped
+  10 of 89 programs of the header-used sweep at `std::thread`.
+  - Do: when you add a diagnostic for a deleted, inaccessible or ambiguous function, add it to
+    `immediate_initialization_failure` too, and probe the trait forms on the class.
+  - Learned on #3715.
 - **`Classes::classes()` is a span over a growing vector: copy it before a loop that calls into
   `Program`.** #1154 added `Program::base_offsets` calls (a fresh `Sema`, which can analyse and
   publish classes on demand) to `unit_of`. An existing loop over `classes.classes()` then read a

@@ -1378,6 +1378,19 @@ limits = "The two peers both accept the direct-binding controls int* to const in
 evidence = ["tests/own/builtins/pointer_reference_related_temporary.accept.cpp", "tests/own/builtins/pointer_reference_convertibility.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "reference-temporary-array-prvalue"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[meta.unary.prop], [dcl.init.ref]/5.3, [conv.rval], #3715"
+spec = "Return true for __reference_constructs_from_temporary(const int(&)[2], int[2]) and __reference_constructs_from_temporary(int(&&)[2], int[2]): the array prvalue is materialized and the reference binds the temporary. The same holds for __reference_converts_from_temporary."
+gcc = "Return false for the same queries."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux reports false for both traits with an array prvalue source."
+clang_observed = "Clang 23.1.6 on x86-64 Linux reports true for the same queries."
+limits = "ycxx diagnoses an array prvalue source as not supported yet in every mode. Array glvalue sources, which both oracles answer false, are supported. The mode rule belongs with the rest of #218."
+evidence = ["tests/own/builtins/function-reference-temporary.accept.cpp"]
+
+[[divergence]]
 id = "reference-list-explicit-conversion"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
