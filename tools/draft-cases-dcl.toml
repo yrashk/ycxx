@@ -1,5 +1,10 @@
 # Test context for examples from the pinned draft's declarations chapter.
 
+["basic.namespace.general-1"]
+fingerprint = "5869cdd1c1fe09ce"
+reason = "Compile the example as a named module interface with module support enabled."
+translation_units = [{ blocks = [1], module = 'M' }]
+
 ["dcl.constexpr-1"]
 fingerprint = "84e17bb46f948734"
 reason = "Give constructor checks a valid class and test the invalid class specifier on its own declaration."
@@ -331,6 +336,11 @@ replace = [
     { from = "typedef int *AP[3];", to = "}\n\nnamespace array_reference {\ntypedef int *AP[3];" },
 ]
 append = "}\n"
+
+["dcl.struct.bind-2"]
+fingerprint = "67d45fe744ef43a4"
+reason = "Supply the omitted size_t alias and keep the namespace-scope and pack bindings."
+prepend = 'using size_t = decltype(sizeof(0));'
 
 ["dcl.enum-3"]
 fingerprint = "7e113ce01af55a41"

@@ -6,8 +6,8 @@
 [[guide]]
 slug = 'get-started'
 path = 'docs/guide/get-started.md'
-summary = 'Compile and run programs on macOS arm64 and x86-64 Linux, and the driver options.'
-documents = ['docs/BUILDING.md']
+summary = 'Compile and run programs on macOS arm64, x86-64 and AArch64 Linux, and WebAssembly (`wasm32` and `wasm64`), and the driver options.'
+documents = ['docs/BUILDING.md', 'docs/design/wasm-target.md']
 
 [[guide]]
 slug = 'diagnostics'
@@ -37,13 +37,23 @@ summary = 'Templates, deduction, template arguments and the type-trait built-ins
 [[guide]]
 slug = 'linking'
 path = 'docs/guide/linking.md'
-summary = 'Objects, static and dynamic links, calling conventions, and mixing ycxx objects with GCC and Clang ones.'
+summary = 'Mach-O, ELF and WebAssembly objects, static and dynamic links, calling conventions, and mixing ycxx objects with GCC and Clang ones.'
+
+[[guide]]
+slug = 'cross-compilation'
+path = 'docs/guide/cross-compilation.md'
+summary = 'Zero-sysroot Linux, macOS and WebAssembly/WASI cross-compilation, in-memory ABI manifests, portable SDK bundles, and how ycxx compares to Zig.'
 
 [[guide]]
 slug = 'resident'
 path = 'docs/guide/resident.md'
 summary = 'The daemon, watch mode, shared source preparation and the engine trace.'
 documents = ['docs/TRACE.md', 'docs/engine-storage.md']
+
+[[guide]]
+slug = 'tuning'
+path = 'docs/guide/tuning.md'
+summary = 'Capture, validate, and replay JSON tuning profiles. Inspect `ycxx tuning show`, per-rule coverage, and decisions in engine traces.'
 
 [[guide]]
 slug = 'modes'
@@ -73,6 +83,12 @@ slug = 'building'
 path = 'docs/BUILDING.md'
 title = 'Building ycxx'
 summary = 'Toolchain, CMake configurations, and the test driver.'
+
+[[document]]
+slug = 'wasm-target'
+path = 'docs/design/wasm-target.md'
+title = 'WebAssembly targets'
+summary = 'Design and status of the `wasm32` and `wasm64` freestanding and WASI Preview 1 targets.'
 
 [[document]]
 slug = 'trace-format'

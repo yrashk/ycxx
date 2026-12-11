@@ -5,6 +5,7 @@
 export module ycxx.trace:model;
 
 import std;
+import ycxx.annotations;
 import ycxx.engine;
 import ycxx.lex;
 
@@ -26,6 +27,9 @@ struct Event {
   std::int32_t worker = -1;  // the pool worker; -1 the requesting thread
   std::int32_t end_worker = -1;
   std::string value;   // the kind's `show`, when values were asked for
+  std::vector<std::string> value_files{};
+  std::vector<std::string> value_strings{};
+  std::vector<annotations::SpanAnnotation> value_annotations{};
   std::string errors;  // the errors its value holds, one a line; empty: none
   std::uint32_t repeat = 1;  // identical instants in a row under one parent, shown once (`×3`)
   std::uint64_t cell = 0;    // the cell's identity: equal in every event of one cell
@@ -39,6 +43,7 @@ struct Event {
   // A live trace's start of a frame (#939): it is running, and its outcome, end and memory come
   // with its end. A running event's `end_ns` is its start until a live view moves it to now.
   bool running = false;
+  std::string warnings{};
   bool operator==(const Event&) const = default;
 };
 
@@ -352,9 +357,11 @@ std::string stream_line(const Event& e, const Style& s, bool here = false, std::
     body += here ? t : sgr(s, "2", t);
   }
   if (e.repeat > 1) body += here ? std::format(" ×{}", e.repeat) : sgr(s, "2", std::format(" ×{}", e.repeat));
-  if (!e.errors.empty()) body += here ? " ← error here" : std::format(" (error below: {})", below);
+  if (!here && !e.errors.empty()) body += std::format(" (error below: {})", below);
   out += here ? sgr(s, error_here_sgr, body) : body;
+  if (!e.warnings.empty()) out += sgr(s, "1;33", " (warnings)");
   if (here) {
+    out += sgr(s, error_here_sgr, " ← error here");
     const bool rich = std::string_view(e.errors).substr(0, e.errors.find('\n')).contains(": error: ");
     std::string_view emphasis = error_sgr;
     for (auto line : e.errors | std::views::split('\n')) {
@@ -449,7 +456,93 @@ std::string json_line(const Event& e, bool here = false, std::optional<std::uint
                      e.alloc_bytes, e.allocs, e.peak_bytes, e.retained_bytes, r.alloc, r.retained);
   if (!request.empty()) out += ",\"request\":" + json_string(request);
   if (!e.value.empty()) out += ",\"value\":" + json_string(e.value);
+  if (!e.value_annotations.empty()) {
+    const auto str_at = [&](std::uint32_t idx) -> std::string_view {
+      return idx < e.value_strings.size() ? std::string_view(e.value_strings[idx]) : std::string_view{};
+    };
+    // Remap valid UTF-8 file paths into a compact indexed table.
+    std::vector<std::uint32_t> file_remap(e.value_files.size(), annotations::no_node);
+    std::vector<std::string_view> valid_files;
+    for (std::size_t i = 0; i < e.value_files.size(); ++i) {
+      if (!e.value_files[i].empty() && lex::unicode::valid_utf8(e.value_files[i])) {
+        file_remap[i] = static_cast<std::uint32_t>(valid_files.size());
+        valid_files.push_back(e.value_files[i]);
+      }
+    }
+    std::string spans_json;
+    for (const annotations::SpanAnnotation& a : e.value_annotations) {
+      std::string entry;
+      auto emit_header = [&](std::string_view kind) {
+        std::format_to(std::back_inserter(entry),
+                       R"({{"begin":{},"end":{},"line":{},"column":{},"end_line":{},"end_column":{},"kind":"{}")",
+                       a.span.begin, a.span.end, a.span.line, a.span.column, a.span.end_line, a.span.end_column, kind);
+      };
+      bool keep = true;
+      std::visit(
+          [&](const auto& p) {
+            using T = std::remove_cvref_t<decltype(p)>;
+            if constexpr (std::is_same_v<T, annotations::SourceSpanAnnotation>) {
+              if (p.file >= file_remap.size() || file_remap[p.file] == annotations::no_node) {
+                keep = false;
+                return;
+              }
+              emit_header("source_span");
+              std::format_to(std::back_inserter(entry),
+                             R"(,"file":{},"src_line":{},"src_column":{},"src_end_line":{},"src_end_column":{})",
+                             file_remap[p.file], p.line, p.column, p.end_line, p.end_column);
+            } else if constexpr (std::is_same_v<T, annotations::NodeRefAnnotation>) {
+              emit_header("node_ref");
+              std::format_to(std::back_inserter(entry), R"(,"stage":"{}","node_kind":"{}","id":{})",
+                             annotations::stage_name(p.stage), annotations::node_kind_name(p.kind), p.id);
+              if (p.pc_begin != 0 || p.pc_end != 0)
+                std::format_to(std::back_inserter(entry), R"(,"pc_begin":{},"pc_end":{})", p.pc_begin, p.pc_end);
+            } else if constexpr (std::is_same_v<T, annotations::OriginAnnotation>) {
+              emit_header("origin");
+              std::format_to(std::back_inserter(entry), R"(,"from_stage":"{}","node":{})",
+                             annotations::stage_name(p.from_stage), p.node);
+              if (const auto fn = str_at(p.function_sym); !fn.empty())
+                entry += ",\"function\":" + json_string(fn);
+            } else if constexpr (std::is_same_v<T, annotations::TuningAnnotation>) {
+              emit_header("tuning");
+              if (const auto d = str_at(p.decision); !d.empty()) entry += ",\"decision\":" + json_string(d);
+              if (const auto r = str_at(p.rule); !r.empty()) entry += ",\"rule\":" + json_string(r);
+              if (const auto o = str_at(p.outcome); !o.empty()) entry += ",\"outcome\":" + json_string(o);
+              if (p.saved_bytes != 0) std::format_to(std::back_inserter(entry), R"(,"saved_bytes":{})", p.saved_bytes);
+              if (p.group != 0) std::format_to(std::back_inserter(entry), R"(,"group":{})", p.group);
+            } else if constexpr (std::is_same_v<T, annotations::CodegenAnnotation>) {
+              emit_header("codegen");
+              std::format_to(std::back_inserter(entry), R"(,"fact":"{}")", annotations::codegen_fact_name(p.fact));
+              if (const auto d = str_at(p.detail); !d.empty()) entry += ",\"detail\":" + json_string(d);
+              if (p.target_offset != 0) std::format_to(std::back_inserter(entry), R"(,"target_offset":{})", p.target_offset);
+            } else if constexpr (std::is_same_v<T, annotations::MetricAnnotation>) {
+              emit_header("metric");
+              entry += ",\"name\":" + json_string(str_at(p.name));
+              std::format_to(std::back_inserter(entry), R"(,"value":{},"unit":"{}")", p.value,
+                             annotations::metric_unit_name(p.unit));
+            } else if constexpr (std::is_same_v<T, annotations::NoteAnnotation>) {
+              emit_header("note");
+              std::format_to(std::back_inserter(entry), R"(,"severity":"{}")", annotations::severity_name(p.severity));
+              if (const auto c = str_at(p.category); !c.empty()) entry += ",\"category\":" + json_string(c);
+              if (const auto m = str_at(p.message); !m.empty()) entry += ",\"message\":" + json_string(m);
+            }
+          },
+          a.payload);
+      if (!keep) continue;
+      entry += '}';
+      if (!spans_json.empty()) spans_json += ',';
+      spans_json += entry;
+    }
+    if (!spans_json.empty()) {
+      out += ",\"value_annotations\":{\"files\":[";
+      for (std::size_t i = 0; i < valid_files.size(); ++i) {
+        if (i) out += ',';
+        out += json_string(valid_files[i]);
+      }
+      out += "],\"spans\":[" + spans_json + "]}";
+    }
+  }
   if (!e.errors.empty()) out += std::format(R"(,"errors":{},"error_here":{})", json_string(e.errors), here);
+  if (!e.warnings.empty()) out += ",\"warnings\":" + json_string(e.warnings);
   if (at) out += std::format(R"(,"error_at":{})", *at);
   if (e.repeat > 1) out += std::format(R"(,"repeat":{})", e.repeat);
   // POSIX filenames can contain bytes that JSON cannot represent as a path.
@@ -1138,7 +1231,7 @@ class Tree {
   }
   bool same_instant(std::int32_t a, std::int32_t b) const {
     const Event &x = nodes_[a].ev, &y = nodes_[b].ev;
-    return x.cell == y.cell && x.kind == y.kind && x.outcome == y.outcome && x.errors == y.errors;
+    return x.cell == y.cell && x.kind == y.kind && x.outcome == y.outcome && x.errors == y.errors && x.warnings == y.warnings;
   }
   // The last child of `p` just came: it folds into the one before it if they are alike.
   void fold_last(std::int32_t p) {

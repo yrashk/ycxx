@@ -1,0 +1,144 @@
+"""Check the first native named-module slice and its Itanium object symbols."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from string_builtin_symbols import elf_symbols, macho_symbols
+
+
+INTERFACE = """\
+module;
+#include "global.h"
+export module sample.core;
+export {}
+export ;
+int helper() { return 4; }
+export {
+  const int base = 9;
+  int value() { return base + helper() + global_value(); }
+}
+namespace demo {
+  export int twice(int x) { return x + x; }
+  int local();
+  static int hidden();
+}
+int demo::local() { return 8; }
+int demo::hidden() { return 6; }
+export int local_control() { return demo::hidden(); }
+extern "C++" int global_api::value() { return 17; }
+extern "C" int global_api::c_linked() { return 18; }
+extern "C++" int global_value() { return 29; }
+export extern "C" int bridge() { return value(); }
+export extern "C++" int published();
+extern "C++" int published();
+export extern "C++" int published() { return 19; }
+"""
+
+PARTITION = """\
+module sample.core:one.two;
+const int base = 9;
+int value() { return base; }
+"""
+
+EXPORT_AFTER_UNEXPORTED = (
+    'export extern "C++" int global_value() { return 29; }',
+    'export extern "C++" int global_api::value() { return 29; }',
+)
+
+INVALID = (
+    ("int before;\nexport module invalid;\n", "module declaration must start"),
+    ("export module invalid;\nexport module repeated;\n", "only one module declaration"),
+    ("export module invalid;\nexport static int hidden;\n", "internal linkage"),
+    ("export module invalid;\nstatic int hidden();\nexport int hidden() { return 1; }\n", "internal linkage"),
+    ("export module invalid;\nstatic int hidden;\nexport extern int hidden;\n", "internal linkage"),
+    ("export module invalid;\nnamespace api { static int hidden(); }\nexport int api::hidden() { return 1; }\n",
+     "internal linkage"),
+    ("export module invalid;\nint value();\nexport int value();\n", "after a declaration with module linkage"),
+    ("export module invalid;\nnamespace api { int hidden(); }\nexport int api::hidden() { return 1; }\n",
+     "after a declaration with module linkage"),
+    ('module;\n#include "global.h"\nexport module invalid;\nint global_api::value() { return 1; }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nnamespace global_api { int value() { return 1; } }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nint global_api::c_linked() { return 1; }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nnamespace global_api { int c_linked() { return 1; } }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nint global_api::internal() { return 1; }\n',
+     "different module attachment"),
+    ('module;\n#include "global.h"\nexport module invalid;\nnamespace global_api { int internal() { return 1; } }\n',
+     "different module attachment"),
+    ("export module invalid;\nnamespace api { int hidden(); }\nexport using api::hidden;\n",
+     "names 'hidden' without external linkage"),
+    ("export module invalid;\nexport namespace N { export int value(); }\n", "in another export declaration"),
+    ("export module invalid;\nint value();\nimport other;\n", "a module import must appear"),
+    ("export module invalid;\nimport invalid;\n", "cannot import its own primary interface"),
+    ("module example;\n", "requires loading the primary interface"),
+    ("import other;\n", "loading named module 'other' is not supported"),
+)
+
+
+def main():
+    ycxx = Path(sys.argv[1]).resolve()
+    env = {key: value for key, value in os.environ.items() if key not in ("YCXX_DAEMON", "YCXX_ROOT")}
+    env.update(LC_ALL="C", YCXX_NO_DAEMON="1", YCXX_THREADS="1")
+    with tempfile.TemporaryDirectory(prefix="ycxx-named-module-") as temporary:
+        work = Path(temporary)
+        (work / "global.h").write_text(
+            'extern "C++" int global_value();\n'
+            'namespace global_api { int value(); extern "C" int c_linked(); static int internal(); }\n'
+        )
+        (work / "interface.cppm").write_text(INTERFACE)
+        (work / "partition.cppm").write_text(PARTITION)
+        object_path = work / "module.o"
+
+        def compile_(source, target, mode):
+            return subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                   "-c", source, "-o", object_path], env=env, cwd=work,
+                                  capture_output=True, text=True, timeout=60)
+
+        targets = (
+            ("x86_64-pc-linux-gnu", "", elf_symbols),
+            ("aarch64-unknown-linux-gnu", "", elf_symbols),
+            ("arm64-apple-darwin", "_", macho_symbols),
+        )
+        for target, prefix, read_symbols in targets:
+            for mode in ("spec", "gcc", "clang"):
+                for source, names in (
+                    ("interface.cppm", {"_ZGIW6sampleW4core", "_ZW6sampleW4core4base",
+                                        "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
+                                        "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
+                                        "_ZN4demo6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
+                                        "_Z9publishedv", "bridge", "c_linked"}),
+                    ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
+                                        "_ZW6sampleW4core5valuev"}),
+                ):
+                    result = compile_(source, target, mode)
+                    assert result.returncode == 0, (source, target, mode, result.stderr)
+                    definitions = {name for name, defined in read_symbols(object_path.read_bytes()) if defined}
+                    expected = {prefix + name for name in names}
+                    assert expected <= definitions, (source, target, mode, sorted(expected - definitions))
+
+        for mode in ("spec", "gcc", "clang"):
+            for code, diagnostic in INVALID:
+                (work / "invalid.cppm").write_text(code)
+                result = compile_("invalid.cppm", targets[0][0], mode)
+                assert result.returncode == 1 and diagnostic in result.stderr, (mode, code, result.stderr)
+            for declaration in EXPORT_AFTER_UNEXPORTED:
+                (work / "export_again.cppm").write_text(
+                    'module;\n#include "global.h"\nexport module export_again;\n' + declaration + '\n'
+                )
+                result = compile_("export_again.cppm", targets[0][0], mode)
+                if mode == "spec":
+                    assert result.returncode == 1 and "after a non-exported declaration" in result.stderr, (
+                        mode, declaration, result.stderr
+                    )
+                else:
+                    assert result.returncode == 0, (mode, declaration, result.stderr)
+
+
+if __name__ == "__main__":
+    main()

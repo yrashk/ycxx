@@ -57,6 +57,9 @@ public:
     return l;
   }
   inline ChildList list(std::initializer_list<Child> cs) { return list(std::span<const Child>(cs.begin(), cs.size())); }
+  std::span<const Child> children(ChildList list) const {
+    return std::span<const Child>(edges_).subspan(list.offset, list.size);
+  }
 
   // A list: a draft if its elements hold nodes, else interned at once (§3.6).
   template <class T>
