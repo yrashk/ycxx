@@ -785,6 +785,18 @@ public:
           if (auto decl = template_decl(*templ)) *templ = template_argument_entity(*decl);
         return TemplateArg{TemplateArgKind::template_, QualType{}, ConstId::none, {}, *templ};
       }
+      // The injected-class-name written as an argument whose parameter is not yet known
+      // (`typename Q::template n<C>`) is the class for a type parameter ([temp.local]/1): its
+      // class of the current instantiation is substituted with the rest ([temp.dep.type]).
+      if (a.templ != EntityId::none && types().is_class(a.type) && types().is_dependent(a.type)) {
+        auto s = substitute(a.type, b);
+        if (!s) return std::nullopt;
+        TemplateArg out = a;
+        out.type = *s;
+        if (types().is_class(*s))
+          if (const EntityId templ = w_->entities.rec(types().class_of(*s)).templ; templ != EntityId::none) out.templ = templ;
+        return out;
+      }
       if (a.templ != EntityId::none || types().kind(a.type) != TypeKind::template_param) return a;
       TypeRec r = types().rec(a.type);
       auto x = b.at(r.depth, r.index);
