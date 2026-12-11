@@ -2451,6 +2451,13 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
   static constexpr std::string_view unary_spellings[] = {"+", "-", "!", "~", "*", "&", "++", "--", "", "", "", ""};
   if (std::string_view sp = unary_spellings[std::to_underlying(op)]; !sp.empty())
     if (auto o = overloaded(sp, {e}, begin, end, op_at)) return *o;
+  // [over.inc]/1: postfix `x++` calls `x.operator++(0)` or `operator++(x, 0)`, a dummy `int`
+  // argument that keeps the postfix overloads apart from the prefix ones.
+  if (op == post_inc || op == post_dec) {
+    const QualType int_type = builtin(Builtin::int_);
+    const Ex zero = literal(int_type, w_->values.integer(int_type, 0), ValueCategory::prvalue, end, end);
+    if (auto o = overloaded(op == post_inc ? "++" : "--", {e, zero}, begin, end, op_at)) return *o;
+  }
   // `+closure`: the built-in `+` of the pointer its conversion function gives ([over.built]/9).
   if (op == plus && types().is_class(e.type()))
     if (const ClassRec* r = class_rec(types().class_of(e.type())); r && r->closure)

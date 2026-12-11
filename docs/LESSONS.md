@@ -90,6 +90,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     coordinator or the claimer before writing the shared part. Stack on their branch once it
     is pushed.
   - Learned on #209 (#2127).
+  - A sha in a comment is not a saved change either. #3215's claimer reported its fix "staged in
+    cumulative release candidate e96ab75e7" and stopped; neither that commit nor the fix's own
+    were ever pushed, so the takeover had to write it again. Push the branch before naming a
+    commit in a comment, and when taking over, try `git fetch origin <sha>` once and move on.
 
 - **A PR stacked on unmerged bases can outlive them.** #2134 sat on #2127, which sat on #2111.
   Main moved under all three until the merge driver skipped #2134 for conflicts in `src/`. By
