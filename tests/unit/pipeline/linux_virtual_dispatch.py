@@ -4,7 +4,8 @@ The run suite builds and runs those tests on macOS. Here ycxx compiles each test
 object, and every native host compiler links it, with the test's PEER objects compiled by that
 compiler, against its own C++ runtime. Each executable must exit with the test's EXIT status.
 The objects' tables and RTTI must be defined objects; a weak one has an ELF COMDAT group of its
-own (Itanium C++ ABI §5.2.3-4).
+own (Itanium C++ ABI §5.2.3-4), and a local one, of a class local to the unit, none (#1155).
+A test with DRAFT-UNIT lines is built from those units instead of its own file.
 """
 
 import os
@@ -34,7 +35,9 @@ def check_tables(readelf, scope, env, obj):
         if section == 'UND':
             continue
         assert kind == 'OBJECT' and int(size) > 0 and visibility == 'DEFAULT', f'{obj}: {line}\n{symbols}'
-        assert binding in ('GLOBAL', 'WEAK'), f'{obj}: {line}\n{symbols}'
+        assert binding in ('GLOBAL', 'WEAK', 'LOCAL'), f'{obj}: {line}\n{symbols}'
+        if binding == 'LOCAL':
+            assert name not in group_names, f'{obj}: local {name} has a COMDAT group\n{groups}'
         if binding == 'WEAK':
             assert name in group_names, f'{obj}: weak {name} has no COMDAT group\n{groups}'
 
@@ -72,9 +75,13 @@ def main():
         for test in tests:
             text = test.read_text()
             expected = int((directives(text, 'EXIT') or ['0'])[0])
-            obj = scope / f'{test.name}.o'
-            run([ycxx, 'cxx', '--target=x86_64-pc-linux-gnu', '-std=c++26', '-fno-exceptions', '-c', test, '-o', obj], scope, env)
-            check_tables(readelf, scope, env, obj)
+            objs = []
+            for unit in [suite / name for name in directives(text, 'DRAFT-UNIT')] or [test]:
+                obj = scope / f'{unit.name}.o'
+                run([ycxx, 'cxx', '--target=x86_64-pc-linux-gnu', '-std=c++26', '-fno-exceptions', '-c', unit, '-o', obj],
+                    scope, env)
+                check_tables(readelf, scope, env, obj)
+                objs.append(obj)
             for compiler in compilers:
                 tag = Path(compiler).name
                 peers = []
@@ -83,7 +90,7 @@ def main():
                     run([compiler, '-std=c++26', '-O0', '-fno-pie', '-fno-exceptions', '-c', suite / peer, '-o', peer_obj], scope, env)
                     peers.append(peer_obj)
                 exe = scope / f'{test.name}.{tag}'
-                run([compiler, '-no-pie', obj, *peers, '-o', exe], scope, env)
+                run([compiler, '-no-pie', *objs, *peers, '-o', exe], scope, env)
                 result = subprocess.run([exe], cwd=scope, env=env, capture_output=True, text=True, timeout=30)
                 assert result.returncode == expected, \
                     f'{test.name} linked by {tag} exited {result.returncode}, expected {expected}\n{result.stderr}'
