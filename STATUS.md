@@ -4658,7 +4658,8 @@ session's.*
   trait's context (#1717) (`tests/own/builtins/trait-trial-*.accept.cpp`).
 - `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
   tell whether a reference T initialized from VAL<U> binds to a temporary: a converted arithmetic
-  value or a materialized prvalue, for arithmetic operands, void and reference-related classes
+  value or a materialized prvalue, for arithmetic operands, void and reference-related classes,
+  and never for a function or array glvalue bound to a reference to function or array (#3715)
   (`tests/own/builtins/reference_temporary.run.cpp`). A supported class-template base or
   variable-template initializer replays either dependent operand. Class definitions are
   checked at the written expression for concrete queries and at demand for dependent
