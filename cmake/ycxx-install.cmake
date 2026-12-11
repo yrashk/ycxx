@@ -20,6 +20,7 @@ endfunction()
 
 ycxxc_component_targets("${PROJECT_SOURCE_DIR}/src" ycxxc_components)
 install(DIRECTORY resources/ DESTINATION "${CMAKE_INSTALL_DATADIR}/ycxx/resources")
+install(FILES docs/design/tuning-profile.schema.json DESTINATION "${CMAKE_INSTALL_DATADIR}/ycxx/schemas")
 # These files sit beside installed module interfaces that embed them when a consumer builds BMIs.
 install(FILES src/lex/unicode_names.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/ycxx/modules/ycxxc_lex")
 install(FILES src/target/aarch64/aarch64.patterns

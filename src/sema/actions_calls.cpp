@@ -58,13 +58,17 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
   if (known && known->erroneous) return std::nullopt;  // its definition's errors say it
   // Its definition is required ([temp.inst]/8): emitted, and what it requires with it.
   if (demand_definition) {
-    const bool written_demand = !unevaluated || types().has_placeholder(types().rec(*st).inner);
-    demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, written_demand ? call : std::nullopt});
+    if (unevaluated && !types().has_placeholder(types().rec(*st).inner)) call.reset();
+    demands.push_back({spec, ast::Loc{item_, loc_base_ + at_}, std::nullopt, call});
   }
   GenericBinding binding{template_args, current_function};
-  GenericResult t = q_->generic_instance(spec, known, binding);
+  FunctionTypeDeduction t = q_->generic_instance(spec, known, binding);
   if (!t.type) {
-    if (!t.diagnosed) diag(at_, Diag::auto_undeduced, w_->entities.rec(m.entity).name);
+    const auto name = w_->entities.rec(m.entity).name;
+    if (call && t.diagnosed_instance)
+      emit_diagnostic({call->first, diag_id(Diag::auto_undeduced_dependency), {arg(name), arg(spec)}, call});
+    else if (!t.diagnosed)
+      diag(at_, Diag::auto_undeduced, name);
     return std::nullopt;
   }
   return GenericCall{spec, *t.type};
@@ -244,7 +248,10 @@ auto Sema::deduce_return(const Ex* e, u32 at_) -> std::optional<QualType> {
     }
     t = types().add_cv(builtin(Builtin::void_), Types::cv(declared_return_));
   } else {
-    t = deduce_placeholder(declared_return_, *e, at_, &replaced);
+    Ex operand = *e;
+    // Give decltype the operand's category without losing the written form of the name.
+    if (implicitly_movable_local(operand)) operand.info.category = ValueCategory::xvalue;
+    t = deduce_placeholder(declared_return_, operand, at_, &replaced);
   }
   // In a discarded statement, or a branch of a dependent `if constexpr`, the operand is checked
   // against what it alone deduces.
@@ -274,6 +281,18 @@ auto Sema::immediate_invocation(Ex call) -> Ex {
       ++diagnosed_constant_calls;
     } else {
       const auto location = diagnostic_location(call.begin);
+      if (const auto outer = as<ast::Call>(call);
+          v.runtime_argument_call && outer && outer->function != EntityId::none) {
+        const auto& runtime = *v.runtime_argument_call;
+        const auto required = arg(w_->entities.rec(outer->function).name);
+        engine::Diagnostic diagnostic{runtime.range.first, diag_id(Diag::immediate_runtime_argument),
+            {arg(w_->entities.rec(runtime.function).name)}, runtime.range};
+        diagnostic.notes.push_back({engine::DiagnosticRange{location, call.width()},
+                                    diag_id(Diag::immediate_runtime_argument_context), {required}});
+        diagnostic.notes.push_back({{}, diag_id(Diag::immediate_runtime_argument_help), {required}, true});
+        emit_diagnostic(std::move(diagnostic));
+        return {NodeId::none, call.begin, call.end};
+      }
       engine::Diagnostic diagnostic{location, diag_id(Diag::not_constant), {arg(v.reason)}};
       if (call.end > call.begin) diagnostic.range = engine::DiagnosticRange{location, call.end - call.begin};
       if (v.failure_location && *v.failure_location != location)
@@ -736,7 +755,7 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
       demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt,
                          end > begin ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt});
   }
-  auto dt = deduced_function(fe, *type, begin);
+  auto dt = deduced_function(fe, *type, begin, end);
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
   const u32 invocation_at = bound.explicit_receiver ? bound.name_at : begin;
@@ -978,7 +997,7 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
       if (!unevaluated || types().has_placeholder(types().rec(*type).inner))
         demands.push_back({fe, ast::Loc{item_, loc_base_ + begin}, std::nullopt, call_site});
     }
-    dt = deduced_function(fe, *type, begin);
+    dt = deduced_function(fe, *type, begin, end);
   }
   if (!dt) return fail;
   TypeRec fr = types().rec(*dt);
@@ -1237,6 +1256,7 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
     return v;
   }
   if ((from_float && types().is_integral(to)) || (to_float && types().is_integral(from))) return {true, 2, 0};
+  if (types().is_complex(to) && types().is_arithmetic(from)) return {true, 2, 0};
   if (types().is_integral(from) && types().is_integral(to)) {
     bool promotion = builtin(sema::promoted(w_->target, *types().builtin_of(from))) == to && !types().is(from, *types().builtin_of(to));
     return {true, promotion ? 1 : 2, 0};
@@ -1789,14 +1809,41 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   // constructor a using-declaration names is a candidate as though it were this class's, unless
   // one of this class's own constructors has the same parameter-type-list (/11). A base's own
   // inherited constructors are among those it names, unless the base hides them. `inherited`
-  // maps a candidate's index to its path: the direct base first, the class declaring it last.
-  std::map<std::size_t, std::vector<EntityId>> inherited;
+  // maps a candidate's index to its paths: the direct base first, the class declaring it last.
+  struct InheritedPaths {
+    std::vector<std::vector<EntityId>> paths;
+    std::optional<std::size_t> virtual_root;
+  };
+  std::map<std::size_t, InheritedPaths> inherited;
   struct Inheriting {
     std::vector<EntityId> path;
     std::vector<const ClassRec*> hiding;  // the classes on the way, whose constructors hide
+    std::optional<std::size_t> virtual_root;
+  };
+  const auto virtual_step = [](const ClassRec& from, EntityId to) {
+    return std::ranges::any_of(from.bases, [&](const BaseRec& base) {
+      return base.cls == to && base.virtual_;
+    });
+  };
+  const auto add_inherited = [&](Candidate candidate, const Inheriting& route) {
+    if (route.virtual_root) {
+      // [class.inhctor.init]/2, [class.mi]/4: the same suffix from the last virtual base
+      // reaches one subobject. Keep each path to initialize its other bases and fields.
+      const auto suffix = std::span(route.path).subspan(*route.virtual_root);
+      for (auto& [index, existing] : inherited) {
+        if (cands[index].entity != candidate.entity || !existing.virtual_root) continue;
+        if (!std::ranges::equal(suffix, std::span(existing.paths.front()).subspan(*existing.virtual_root))) continue;
+        existing.paths.push_back(route.path);
+        return;
+      }
+    }
+    candidate.inherited = true;
+    inherited.emplace(cands.size(), InheritedPaths{{route.path}, route.virtual_root});
+    cands.push_back(std::move(candidate));
   };
   std::vector<Inheriting> work;
-  for (const EntityId base : cr->inheriting_bases) work.push_back({{base}, {cr}});
+  for (const EntityId base : cr->inheriting_bases)
+    work.push_back({{base}, {cr}, virtual_step(*cr, base) ? std::optional<std::size_t>(0) : std::nullopt});
   while (!work.empty()) {
     const Inheriting at = std::move(work.back());
     work.pop_back();
@@ -1805,6 +1852,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     if (!br) continue;
     for (const EntityId next : br->inheriting_bases) {
       Inheriting further = at;
+      if (virtual_step(*br, next)) further.virtual_root = further.path.size();
       further.path.push_back(next);
       further.hiding.push_back(br);
       work.push_back(std::move(further));
@@ -1882,9 +1930,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (k.is_explicit || sr.params.empty() || k.required(sr.params.size()) > 1)) continue;
         if (sr.params.size() == 1 && Types::unqualified(types().canonical(sr.params[0])) == bt) continue;
         k.entity = specialization(td, *targs, *st);
-        k.inherited = true;
-        inherited.emplace(cands.size(), at.path);
-        cands.push_back(std::move(k));
+        add_inherited(std::move(k), at);
       } else {
         const TypeRec fr = types().rec(m.type);
         if (hidden(fr) || excluded(fr)) continue;
@@ -1896,9 +1942,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
         if (copy_init && (m.is_explicit || fr.params.empty() || required > 1)) continue;
         if (args.size() < required || (args.size() > fr.params.size() && !fr.variadic)) continue;
         if (m.ineligible || !trailing_constraints_satisfied(m.constraints)) continue;
-        k.inherited = true;
-        inherited.emplace(cands.size(), at.path);
-        cands.push_back(std::move(k));
+        add_inherited(std::move(k), at);
       }
     }
   }
@@ -1942,7 +1986,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   if (only.ctor != EntityId::none) {
     // An inheriting constructor's body calls the constructor selected where it was used.
     std::vector<Candidate> kept;
-    std::map<std::size_t, std::vector<EntityId>> kept_paths;
+    std::map<std::size_t, InheritedPaths> kept_paths;
     for (std::size_t i = 0; i < cands.size(); ++i) {
       const auto path = inherited.find(i);
       if (cands[i].entity != (path != inherited.end() ? only.origin : only.ctor)) continue;
@@ -1988,10 +2032,6 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::delegating_constructor_cycle);
       return fail;
     }
-    if (k.entity == EntityId::none || defaulted_copy) {
-      diag(begin, Diag::delegating_copy_unsupported);
-      return fail;
-    }
   }
   if (form == Construction::copy_list && k.is_explicit) {
     diag(begin, Diag::copy_list_explicit_constructor, ut);
@@ -1999,7 +2039,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   }
   // An inherited constructor has its base constructor's access ([namespace.udecl]/19).
   const auto inherited_from = inherited.find(*chosen);
-  const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.back() : c;
+  const EntityId access_class = inherited_from != inherited.end() ? inherited_from->second.paths.front().back() : c;
   if (k.entity != EntityId::none && only.ctor == EntityId::none &&
       !check_access(access_class, k.pattern ? k.pattern->entity : k.entity, w_->entities.rec(access_class).name, begin))
     return fail;
@@ -2021,10 +2061,6 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       diag(begin, Diag::defaulted_const_uninitialized, t);
       return fail;
     }
-    if (destination == ConstructorDestination::delegation) {
-      diag(begin, Diag::defaulted_default_delegation);
-      return fail;
-    }
     // A potentially evaluated call needs the definition that uses the default member initializer
     // ([class.default.ctor], [class.base.init]/13). A type or exception-specification query does not.
     if (!unevaluated && compatibility() != ast::Compatibility::gcc) {
@@ -2043,7 +2079,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     }
   }
   // A specialization called is one whose definition the program requires ([temp.inst]/8).
-  if (k.pattern) demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}});
+  if (k.pattern) {
+    const auto written_call = !unevaluated && end > begin
+      ? std::optional(engine::DiagnosticRange{diagnostic_location(begin), end - begin}) : std::nullopt;
+    demands.push_back({k.entity, ast::Loc{item_, loc_base_ + begin}, std::nullopt, written_call});
+  }
   // The selected constructor's exception specification is needed ([except.spec]/13): a
   // templated one's deferred condition is evaluated for this specialization, and an invalid one
   // is an error here.
@@ -2137,11 +2177,7 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   if (const auto from = inherited.find(*chosen); from != inherited.end()) {
     // [class.inhctor.init]: this class's constructor that initializes the base from the
     // arguments and the rest of the object as its implicit default constructor would.
-    // Through a base that inherits it in turn, that base's inheriting constructor ([namespace.udecl]/3).
-    const std::vector<EntityId>& path = from->second;
-    for (std::size_t i = path.size() - 1; i > 0 && callee != EntityId::none; --i)
-      callee = q_->inheriting_constructor(path[i - 1], path[i], callee, k.type);
-    if (callee != EntityId::none) callee = q_->inheriting_constructor(c, path.front(), callee, k.type);
+    callee = q_->inheriting_constructor(c, callee, from->second.paths, k.type);
     if (callee == EntityId::none) {
       diag(begin, Diag::not_supported, lex::Tk::kw_using);
       return fail;
@@ -2467,8 +2503,10 @@ auto Sema::reference_conversion_ics(const Ex& e, QualType r) -> std::optional<Ic
 }
 
 auto Sema::extended(Ex e) -> Ex {
-  if (auto m = as<ast::Materialize>(e))
-    return node(ast::Materialize{m->info, m->destructor, 1, m->operand}, e.begin, e.end, m->info);
+  if (auto m = as<ast::Materialize>(e)) {
+    Ex op = extended_aggregate({m->operand.id, e.begin + m->operand.at, e.end, {}});
+    return node(ast::Materialize{m->info, m->destructor, 1, at(op, e.begin)}, e.begin, e.end, m->info);
+  }
   if (auto p = as<ast::Paren>(e)) {
     Ex inner = extended({p->operand.id, e.begin + p->operand.at, e.end, {}});
     return node(ast::Paren{p->info, at(inner, e.begin)}, e.begin, e.end, p->info);
@@ -2494,6 +2532,87 @@ auto Sema::extended(Ex e) -> Ex {
       Ex inner = extended({m->rhs.id, e.begin + m->rhs.at, e.end, {}});
       return node(ast::OrderedBinary{m->info, m->op, m->lhs, at(inner, e.begin)}, e.begin, e.end, m->info);
     }
+  }
+  if (auto c = as<ast::Conditional>(e); c && c->info.category != ValueCategory::prvalue) {
+    Ex t = extended({c->then_.id, e.begin + c->then_.at, e.end, {}});
+    Ex f = extended({c->else_.id, e.begin + c->else_.at, e.end, {}});
+    return node(ast::Conditional{c->info, c->condition, at(t, e.begin), at(f, e.begin)}, e.begin, e.end, c->info);
+  }
+  if (auto s = as<ast::Subscript>(e)) {
+    Ex base{s->base.id, e.begin + s->base.at, e.end, {}};
+    if (auto c = as<ast::ImplicitConversion>(base); c && c->conversion == ast::ConversionKind::array_to_pointer) {
+      Ex inner = extended({c->operand.id, base.begin + c->operand.at, e.end, {}});
+      Ex new_base = node(ast::ImplicitConversion{c->info, c->conversion, c->function, at(inner, base.begin)}, base.begin,
+                         base.end, c->info);
+      return node(ast::Subscript{s->info, at(new_base, e.begin), s->index}, e.begin, e.end, s->info);
+    }
+  }
+  return e;
+}
+
+auto Sema::extended_aggregate(Ex e) -> Ex {
+  if (!e.ok()) return e;
+  if (auto p = as<ast::Paren>(e)) {
+    Ex inner = extended_aggregate({p->operand.id, e.begin + p->operand.at, e.end, {}});
+    if (inner.id == p->operand.id) return e;
+    return node(ast::Paren{p->info, at(inner, e.begin)}, e.begin, e.end, p->info);
+  }
+  if (auto dmi = as<ast::DefaultMemberInit>(e)) {
+    Ex inner = extended_aggregate({dmi->init.id, e.begin + dmi->init.at, e.end, dmi->info});
+    if (inner.id == dmi->init.id) return e;
+    return node(ast::DefaultMemberInit{dmi->info, at(inner, e.begin)}, e.begin, e.end, dmi->info);
+  }
+  if (auto c = as<ast::Conditional>(e); c && c->info.category == ValueCategory::prvalue) {
+    Ex t = extended_aggregate({c->then_.id, e.begin + c->then_.at, e.end, {}});
+    Ex f = extended_aggregate({c->else_.id, e.begin + c->else_.at, e.end, {}});
+    if (t.id == c->then_.id && f.id == c->else_.id) return e;
+    return node(ast::Conditional{c->info, c->condition, at(t, e.begin), at(f, e.begin)}, e.begin, e.end, c->info);
+  }
+  if (auto m = as<ast::OrderedBinary>(e); m && m->op == ast::OrderedOp::comma &&
+      m->info.category == ValueCategory::prvalue) {
+    Ex inner = extended_aggregate({m->rhs.id, e.begin + m->rhs.at, e.end, {}});
+    if (inner.id == m->rhs.id) return e;
+    return node(ast::OrderedBinary{m->info, m->op, m->lhs, at(inner, e.begin)}, e.begin, e.end, m->info);
+  }
+  if (auto l = as<ast::InitList>(e); l && !paren_aggregates_.contains(std::to_underlying(e.id))) {
+    const std::span<const Ex> prev = list_elements(e);
+    if (prev.empty()) return e;
+    const std::vector<Element> elems = elements(l->info.type);
+    if (elems.size() != prev.size()) return e;
+    std::vector<Ex> out(prev.begin(), prev.end());
+    bool changed = false;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      Ex next = types().is_reference(elems[i].type) ? extended(out[i]) : extended_aggregate(out[i]);
+      if (next.id != out[i].id) {
+        out[i] = next;
+        changed = true;
+      }
+    }
+    if (!changed) return e;
+    return list_of(l->info.type, std::move(out), e.begin, e.end);
+  }
+  if (auto lam = as<ast::Lambda>(e)) {
+    const std::span<const Ex> prev = list_elements(e);
+    if (prev.empty()) return e;
+    std::vector<Ex> out(prev.begin(), prev.end());
+    std::vector<Child> cs;
+    cs.reserve(out.size());
+    bool changed = false;
+    for (Ex& mi_ex : out) {
+      if (auto mi = as<ast::MemberInit>(mi_ex)) {
+        Ex init{mi->init.id, mi_ex.begin + mi->init.at, mi_ex.end, {}};
+        Ex next = types().is_reference(mi->type) ? extended(init) : extended_aggregate(init);
+        if (next.id != init.id) {
+          mi_ex = node(ast::MemberInit{mi->field, mi->type, at(next, mi_ex.begin)}, mi_ex.begin, mi_ex.end);
+          changed = true;
+        }
+      }
+      cs.push_back(at(mi_ex, e.begin));
+    }
+    if (!changed) return e;
+    Ex r = node(ast::Lambda{lam->info, lam->closure, b_->list(cs)}, e.begin, e.end, lam->info);
+    list_elems_[std::to_underlying(r.id)] = std::move(out);
+    return r;
   }
   return e;
 }
@@ -2781,15 +2900,24 @@ auto Sema::constant_probe_safe(const ast::Red& expression, bool runtime_invarian
 }
 
 auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::optional<ConstId> {
-  while (const auto paren = as<ast::Paren>(operand))
-    operand = {paren->operand.id, operand.begin + paren->operand.at, operand.end, paren->info};
-  if (const auto lit = as<ast::Literal>(operand)) return lit->value;
+  if (!operand.ok()) return std::nullopt;
+  // Loop controls can come from a statement tree that the parser already committed.
+  const auto read = [&]<class T>() -> std::optional<T> {
+    if (const auto published = b_->adopted_node(operand.id); published != NodeId::none) {
+      if (ins().ast.is<T>(published)) return ins().ast.get<T>(published);
+      return std::nullopt;
+    }
+    return as<T>(operand);
+  };
+  const auto child = [&](Child expr, ExprInfo info) {
+    const auto id = b_->adopted_node(operand.id) == NodeId::none ? expr.id : b_->adopt(expr.id);
+    return Ex{id, operand.begin + expr.at, operand.end, info};
+  };
+  while (const auto paren = read.operator()<ast::Paren>()) operand = child(paren->operand, paren->info);
+  if (const auto lit = read.operator()<ast::Literal>()) return lit->value;
   if (!types().is_scalar(operand.type()) && !types().is_floating(operand.type())) return std::nullopt;
   const ExprInfo boolean{builtin(Builtin::bool_), ValueCategory::prvalue, 0};
-  const auto child = [&](Child expr, ExprInfo info) {
-    return Ex{expr.id, operand.begin + expr.at, operand.end, info};
-  };
-  if (const auto logical = as<ast::OrderedBinary>(operand);
+  if (const auto logical = read.operator()<ast::OrderedBinary>();
       logical && (logical->op == ast::OrderedOp::logical_and || logical->op == ast::OrderedOp::logical_or)) {
     const auto lhs = constant_probe_value(child(logical->lhs, boolean), runtime_invariant);
     if (lhs && ins().values.is<ast::VInt>(*lhs)) {
@@ -2799,7 +2927,7 @@ auto Sema::constant_probe_value(Ex operand, bool runtime_invariant) -> std::opti
     }
     return std::nullopt;
   }
-  if (const auto cond = as<ast::Conditional>(operand)) {
+  if (const auto cond = read.operator()<ast::Conditional>()) {
     const auto choice = constant_probe_value(child(cond->condition, boolean), runtime_invariant);
     if (!choice || !ins().values.is<ast::VInt>(*choice)) return std::nullopt;
     return constant_probe_value(child(ins().values.get<ast::VInt>(*choice).bits.lo ? cond->then_ : cond->else_, cond->info),
@@ -2953,6 +3081,15 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
                              returns_new, rhs_before_address, false, b_->list(children)}, begin, end, info);
 }
 
+auto Sema::openmp_flush(ir::MemOrder order, u32 begin, u32 end) -> Ex {
+  const auto integer = builtin(Builtin::int_);
+  const auto ordering = literal(integer, w_->values.integer(integer, std::to_underlying(order)),
+                                ValueCategory::prvalue, begin, begin);
+  std::vector<Ex> args{ordering};
+  const auto fence = builtin_atomic_call(lex::AtomicBuiltin::fence, args, begin, end);
+  return node(ast::ExprStmt{at(fence, begin)}, begin, end);
+}
+
 auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> Ex {
   using ir::MemOrder;
   if (order == MemOrder::acq_rel && compatibility() != ast::Compatibility::clang)
@@ -3001,9 +3138,9 @@ auto Sema::openmp_atomic(Ex body, bool read, ir::MemOrder order, u32 begin) -> E
   return node(ast::ExprStmt{at(result, begin)}, begin, body.end);
 }
 
-auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, u32 begin) -> Ex {
+auto Sema::openmp_atomic_update(Ex body, ir::MemOrder order, bool explicit_order, u32 begin) -> Ex {
   using enum lex::AtomicBuiltin;
-  if (compatibility() == ast::Compatibility::clang &&
+  if (explicit_order && compatibility() == ast::Compatibility::clang &&
       (order == ir::MemOrder::acquire || order == ir::MemOrder::acq_rel)) {
     diag(begin, Diag::openmp_atomic_order);
     return body;
@@ -3240,17 +3377,84 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     QualType param = types().pointer(types().add_cv(builtin(Builtin::char_), Cv::const_));
     return builtin_value_call(ast::BuiltinOp::strlen, builtin(w_->target.size_type), param, args.front(), begin, end);
   }
-  if (b.function == ctz || b.function == ctzll || b.function == clzll || b.function == clz) {
+  if (b.function == ctz || b.function == ctzl || b.function == ctzll ||
+      b.function == clz || b.function == clzl || b.function == clzll ||
+      b.function == popcount || b.function == popcountl || b.function == popcountll) {
     if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
-    const bool wide = b.function == ctzll || b.function == clzll;
-    const QualType param = builtin(wide ? Builtin::unsigned_long_long : Builtin::unsigned_int);
-    const auto op = b.function == clz     ? ast::BuiltinOp::clz
+    const Builtin param_kind =
+        (b.function == ctzll || b.function == clzll || b.function == popcountll) ? Builtin::unsigned_long_long
+        : (b.function == ctzl || b.function == clzl || b.function == popcountl)  ? Builtin::unsigned_long
+                                                                                 : Builtin::unsigned_int;
+    const QualType param = builtin(param_kind);
+    const auto op = (b.function == popcount || b.function == popcountl || b.function == popcountll)
+                        ? ast::BuiltinOp::popcountg
+                    : b.function == clz   ? ast::BuiltinOp::clz
                     : b.function == clzll ? ast::BuiltinOp::clzll
+                    : b.function == clzl  ? (w_->target[Builtin::unsigned_long].size == 8 ? ast::BuiltinOp::clzll
+                                                                                          : ast::BuiltinOp::clz)
                                           : ast::BuiltinOp::ctz_gcc_zero;
     Ex operand = args.front();
     if (!dependent(operand) && types().is_class(operand.type()))
       operand = exact_conversion_call(operand, param, operand.begin, /*allow_explicit=*/false).value_or(operand);
     return builtin_value_call(op, builtin(Builtin::int_), param, operand, begin, end);
+  }
+  if (b.function == bswap16 || b.function == bswap32 || b.function == bswap64) {
+    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return {NodeId::none, begin, end};
+    const std::size_t width_idx = b.function == bswap16 ? 1 : b.function == bswap32 ? 2 : 3;
+    const Builtin unsigned_kind = [&] {
+      switch (w_->target.exact_width_int_types[width_idx]) {
+        case Builtin::signed_char: return Builtin::unsigned_char;
+        case Builtin::short_: return Builtin::unsigned_short;
+        case Builtin::int_: return Builtin::unsigned_int;
+        case Builtin::long_: return Builtin::unsigned_long;
+        case Builtin::long_long: return Builtin::unsigned_long_long;
+        default: return Builtin::unsigned_int;
+      }
+    }();
+    const QualType ty = builtin(unsigned_kind);
+    const auto op = b.function == bswap16 ? ast::BuiltinOp::bswap16
+                  : b.function == bswap32 ? ast::BuiltinOp::bswap32
+                                          : ast::BuiltinOp::bswap64;
+    Ex operand = args.front();
+    if (!dependent(operand) && types().is_class(operand.type()))
+      operand = exact_conversion_call(operand, ty, operand.begin, /*allow_explicit=*/false).value_or(operand);
+    return builtin_value_call(op, ty, ty, operand, begin, end);
+  }
+  if (b.function == wasm_memory_size || b.function == wasm_memory_grow) {
+    const Ex invalid{NodeId::none, begin, end};
+    const bool grow = b.function == wasm_memory_grow;
+    if (!builtin_arity(grow ? 2 : 1, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    const QualType size_ty = builtin(w_->target.size_type);
+    if (any_dependent(args)) return dependent_node(args, begin, end, size_ty);
+    const Ex mem_idx = convert(args[0], builtin(Builtin::int_), args[0].begin);
+    if (!mem_idx.ok()) return invalid;
+    std::vector<Child> children{at(mem_idx, begin)};
+    if (grow) {
+      const Ex delta = convert(args[1], size_ty, args[1].begin);
+      if (!delta.ok()) return invalid;
+      children.push_back(at(delta, begin));
+    }
+    const ExprInfo info{size_ty, ValueCategory::prvalue, 0};
+    const auto op = grow ? ast::BuiltinOp::wasm_memory_grow : ast::BuiltinOp::wasm_memory_size;
+    return node(ast::BuiltinCall{info, op, b_->list(children)}, begin, end, info);
+  }
+  if (b.function == complex) {
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(2, args.size(), begin)) return invalid;
+    if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+    if (any_dependent(args)) return dependent_node(args, begin, end, builtin(Builtin::dependent));
+    const Ex r0 = rvalue(args[0]), r1 = rvalue(args[1]);
+    if (!r0.ok() || !r1.ok()) return invalid;
+    const QualType t0 = Types::unqualified(types().canonical(r0.type()));
+    const QualType t1 = Types::unqualified(types().canonical(r1.type()));
+    if (!types().is_value_floating(t0) || t0 != t1) {
+      diag(r0.begin, Diag::invalid_operands, r0.type(), r1.type());
+      return invalid;
+    }
+    const QualType cty = types().complex(t0);
+    const ExprInfo info{cty, ValueCategory::prvalue, 0};
+    return node(ast::BuiltinCall{info, ast::BuiltinOp::complex, b_->list({at(r0, begin), at(r1, begin)})}, begin, end, info);
   }
   if (b.function == fp_isnan || b.function == fp_issignaling || b.function == fp_signbit) {
     // Type-generic: the operand keeps its own floating type, without promotion.
@@ -3397,8 +3601,61 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   }
   if (b.function == operator_new || b.function == operator_delete)
     return builtin_allocation_call(b, std::move(args), begin, end, paren_at);
-  if (b.function == library)
-    return builtin_library_call(*library_function_named(lex::library_function_name(b)), std::move(args), begin, end);
+  if (b.function == library) {
+    const std::string_view lname = lex::library_function_name(b);
+    if (w_->target.is_wasm()) {
+      const Ex invalid{NodeId::none, begin, end};
+      if (lname == "memcpy" || lname == "memmove" || lname == "memset") {
+        if (!builtin_arity(3, args.size(), begin)) return invalid;
+        if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+        const QualType vp = types().pointer(builtin(Builtin::void_));
+        if (any_dependent(args)) return dependent_node(args, begin, end, vp);
+        const QualType cvp = types().pointer(types().add_cv(builtin(Builtin::void_), Cv::const_));
+        const QualType second_ty = lname == "memset" ? builtin(Builtin::int_) : cvp;
+        const QualType size_ty = builtin(w_->target.size_type);
+        const Ex a0 = convert(args[0], vp, args[0].begin);
+        const Ex a1 = convert(args[1], second_ty, args[1].begin);
+        const Ex a2 = convert(args[2], size_ty, args[2].begin);
+        if (!a0.ok() || !a1.ok() || !a2.ok()) return invalid;
+        const ExprInfo info{vp, ValueCategory::prvalue, 0};
+        const auto op = lname == "memset" ? ast::BuiltinOp::wasm_memory_fill : ast::BuiltinOp::wasm_memory_copy;
+        return node(ast::BuiltinCall{info, op, b_->list({at(a0, begin), at(a1, begin), at(a2, begin)})}, begin, end, info);
+      }
+      auto wasm_fp_op = [&](std::string_view n) -> std::optional<std::pair<ast::BuiltinOp, Builtin>> {
+        if (n == "sqrtf") return {{ast::BuiltinOp::wasm_fp_sqrt, Builtin::float_}};
+        if (n == "sqrt") return {{ast::BuiltinOp::wasm_fp_sqrt, Builtin::double_}};
+        if (n == "ceilf") return {{ast::BuiltinOp::wasm_fp_ceil, Builtin::float_}};
+        if (n == "ceil") return {{ast::BuiltinOp::wasm_fp_ceil, Builtin::double_}};
+        if (n == "floorf") return {{ast::BuiltinOp::wasm_fp_floor, Builtin::float_}};
+        if (n == "floor") return {{ast::BuiltinOp::wasm_fp_floor, Builtin::double_}};
+        if (n == "truncf") return {{ast::BuiltinOp::wasm_fp_trunc, Builtin::float_}};
+        if (n == "trunc") return {{ast::BuiltinOp::wasm_fp_trunc, Builtin::double_}};
+        if (n == "nearbyintf" || n == "rintf") return {{ast::BuiltinOp::wasm_fp_nearest, Builtin::float_}};
+        if (n == "nearbyint" || n == "rint") return {{ast::BuiltinOp::wasm_fp_nearest, Builtin::double_}};
+        if (n == "copysignf") return {{ast::BuiltinOp::wasm_fp_copysign, Builtin::float_}};
+        if (n == "copysign") return {{ast::BuiltinOp::wasm_fp_copysign, Builtin::double_}};
+        return std::nullopt;
+      };
+      if (auto fp = wasm_fp_op(lname)) {
+        const bool binary = fp->first == ast::BuiltinOp::wasm_fp_copysign;
+        if (!builtin_arity(binary ? 2 : 1, args.size(), begin)) return invalid;
+        if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return invalid;
+        const QualType fty = builtin(fp->second);
+        if (any_dependent(args)) return dependent_node(args, begin, end, fty);
+        const Ex a0 = convert(args[0], fty, args[0].begin);
+        if (!a0.ok()) return invalid;
+        std::vector<Child> children{at(a0, begin)};
+        if (binary) {
+          const Ex a1 = convert(args[1], fty, args[1].begin);
+          if (!a1.ok()) return invalid;
+          children.push_back(at(a1, begin));
+        }
+        const ExprInfo info{fty, ValueCategory::prvalue, 0};
+        return node(ast::BuiltinCall{info, fp->first, b_->list(children)}, begin, end, info);
+      }
+    }
+    return builtin_library_call(*library_function_named(lname), std::move(args), begin, end);
+  }
   if (b.function == add_overflow || b.function == sub_overflow || b.function == mul_overflow) {
     const auto op = b.function == add_overflow   ? ast::BuiltinOp::add_overflow
                     : b.function == sub_overflow ? ast::BuiltinOp::sub_overflow
@@ -3439,15 +3696,26 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     case unreachable:
     case strlen:
     case ctz:
+    case ctzl:
     case ctzg:
     case clzg:
+    case popcount:
+    case popcountl:
+    case popcountll:
     case popcountg:
     case parityg:
     case ffsg:
     case clrsbg:
     case ctzll:
     case clzll:
+    case clzl:
     case clz:
+    case bswap16:
+    case bswap32:
+    case bswap64:
+    case wasm_memory_size:
+    case wasm_memory_grow:
+    case complex:
     case fp_isnan:
     case fp_issignaling:
     case fp_signbit:
@@ -3539,12 +3807,22 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
     result = Types::unqualified(types().canonical(*fetch));
     if (!types().is_dependent(result) && !types().is_pointer(result)) {
       auto b = types().builtin_of(result);
-      // AAPCS64's va_list also reads a binary128 long double, from a floating register or a
-      // 16-byte stack slot (#1991).
-      const bool quad = b == Builtin::long_double && w_->target.va_list == ast::VaList::aapcs64;
+      // AAPCS64 and WebAssembly va_lists also read a binary128 long double (#1991, #2549),
+      // and WebAssembly reads 128-bit integers, _Complex types, and trivially-copyable records.
+      const bool wasm_va = w_->target.va_list == ast::VaList::void_pointer;
+      const bool quad = b == Builtin::long_double &&
+                        (w_->target.va_list == ast::VaList::aapcs64 || wasm_va);
+      const bool wasm_i128 = wasm_va && (b == Builtin::int128 || b == Builtin::unsigned_int128);
+      const bool wasm_complex = wasm_va && types().is_complex(result);
+      bool wasm_record = false;
+      if (wasm_va && types().is_class(result)) {
+        if (!require_complete(result, begin)) return invalid;
+        const ClassRec* record = class_rec(types().class_of(result));
+        wasm_record = record && record->trivially_copyable(compatibility()) == true;
+      }
       if (b != Builtin::int_ && b != Builtin::unsigned_int && b != Builtin::long_ &&
           b != Builtin::unsigned_long && b != Builtin::long_long && b != Builtin::unsigned_long_long &&
-          b != Builtin::double_ && !quad) {
+          b != Builtin::double_ && !quad && !wasm_i128 && !wasm_complex && !wasm_record) {
         diag(begin, Diag::va_arg_type, *fetch);
         return invalid;
       }
@@ -3553,10 +3831,9 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
 
   // System V: a local va_list decays to a pointer to its single record; an adjusted parameter
   // is already a pointer. The pointee's identity and cv-qualifiers must match in either case.
-  // Apple arm64: the va_list is itself a `char*`, and each operation takes the address of the
-  // variable that holds it, so the cursor is a pointer to a `char*` either way.
+  // Apple arm64 (`char*`), WebAssembly (`void*`), and AAPCS64 (a record): each operation takes
+  // the address of the va_list variable directly.
   const QualType va_list = w_->builtin_va_list();
-  // AAPCS64: the va_list is a record the operations take by address, as Apple's `char*`.
   const bool pointer_list = w_->target.va_list != ast::VaList::sysv_x86_64;
   const QualType pointer = types().pointer(pointer_list ? va_list : types().rec(va_list).inner);
   auto normalize = [&](Ex e) {
@@ -3715,7 +3992,7 @@ auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
 }
 
-auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end) -> Ex {
+auto Sema::numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end) -> Ex {
   Ex callee = name_expr(name, begin, end, true);
   if (!callee.ok()) return callee;
   Ex fail{NodeId::none, begin, end};
@@ -3723,10 +4000,12 @@ auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin,
     undeclared(begin, name);
     return fail;
   }
+  const bool integer = number == lex::Tk::int_lit;
+  const auto cooked_form = integer ? LiteralOperatorForm::integer : LiteralOperatorForm::floating;
   bool cooked = false, raw = false, numeric_template = false;
   auto record = [&](QualType type) {
     auto form = literal_operator_form(type);
-    cooked |= form == LiteralOperatorForm::integer;
+    cooked |= form == cooked_form;
     raw |= form == LiteralOperatorForm::raw;
   };
   if (auto it = overloads_.find(std::to_underlying(callee.id)); it != overloads_.end()) {
@@ -3737,21 +4016,27 @@ auto Sema::integer_user_literal(NameId name, const lex::Literal& lit, u32 begin,
   } else {
     record(callee.type());
   }
-  if (!cooked) {
-    if (raw && numeric_template) diag(begin, Diag::integer_literal_operator_conflict);
-    else if (raw || numeric_template) diag(begin, Diag::integer_literal_operator_unsupported);
-    else diag(begin, Diag::integer_literal_operator_missing, name);
-    return fail;
+  if (cooked) {
+    if (!integer) return call(callee, {float_literal(lit, begin, end)}, end, begin);
+    if (lit.overflow) {
+      diag(begin, Diag::integer_literal_too_large);
+      return fail;
+    }
+    lex::Literal arg;
+    arg.base = lit.base;
+    arg.int_suffix = lex::IntSuffix::ull;
+    arg.value = lit.value;
+    return call(callee, {integer_literal(arg, begin, end)}, end, begin);
   }
-  if (lit.overflow) {
-    diag(begin, Diag::integer_literal_too_large);
-    return fail;
+  if (raw && !numeric_template) {
+    const auto spelling = lex::raw_numeric_spelling(lit);
+    Ex argument = string_lvalue(Builtin::char_, std::vector<u32>(spelling.begin(), spelling.end()), begin, end);
+    return call(callee, {argument}, end, begin);
   }
-  lex::Literal arg;
-  arg.base = lit.base;
-  arg.int_suffix = lex::IntSuffix::ull;
-  arg.value = lit.value;
-  return call(callee, {integer_literal(arg, begin, end)}, end, begin);
+  if (raw && numeric_template) diag(begin, Diag::integer_literal_operator_conflict);
+  else if (numeric_template) diag(begin, Diag::integer_literal_operator_unsupported);
+  else diag(begin, integer ? Diag::integer_literal_operator_missing : Diag::floating_literal_operator_missing, name);
+  return fail;
 }
 
 auto Sema::string_user_literal(NameId name, const lex::Literal& lit, u32 begin, u32 end) -> Ex {
@@ -3912,7 +4197,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
   for (const ast::DeclSema& d : *set.decls) {
     if (!(d.flags & decl_flag::template_)) {
       if (explicit_id || !constraints_satisfied(d)) continue;
-      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity) : std::optional(d.type);
+      const auto ft = types().has_placeholder(types().rec(d.type).inner) ? q_->deduced_type(d.entity).type : std::optional(d.type);
       if (ft && matches_target(*ft)) found.push_back({d.entity, *ft, &d});
       continue;
     }
@@ -3929,7 +4214,7 @@ auto Sema::address_matches(const AddressSet& set, std::optional<QualType> fn, bo
     auto ft = t.specialization_type(d, *deduced);
     if (!ft) continue;
     EntityId f = specialization(d, *deduced, *ft);
-    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f);
+    if (types().has_placeholder(types().rec(*ft).inner)) ft = q_->deduced_type(f).type;
     // Its exception specification is needed only once it is selected (`overload_address`), so
     // its written, potentially-throwing form may stand for a non-throwing one here.
     if (ft && (matches_target(*ft) || (target && types().rec(*target).fn_noexcept && matches_target(with_noexcept(*ft)))))
@@ -4228,16 +4513,20 @@ auto Sema::convert(Ex e, QualType to, u32 at_, bool preserve_conversion_result) 
     return convert_node(e, ast::ConversionKind::null_pointer, target);
   const bool member_target = types().is_member_pointer(target);
   const bool data_member_target = member_target && !types().is_function(types().rec(target).inner);
+  const bool wasm_pmf_target = w_->target.is_wasm() && member_target && !data_member_target;
   if (member_target && is_null_pointer_constant(e)) {
-    if (data_member_target) return null_member_pointer_conversion(e, target);
+    if (data_member_target || wasm_pmf_target) return null_member_pointer_conversion(e, target);
     diag(at_, Diag::member_pointer_values);
     return {NodeId::none, e.begin, e.end};
   }
   e = rvalue(e);
   if (!e.ok()) return e;
   QualType from = e.type();
-  if (data_member_target && types().is(from, Builtin::nullptr_t))
+  if ((data_member_target || wasm_pmf_target) && types().is(from, Builtin::nullptr_t))
     return null_member_pointer_conversion(e, target);
+  if (w_->target.is_wasm() && types().is(target, Builtin::bool_) && types().is_member_pointer(from) &&
+      types().is_function(types().rec(from).inner))
+    return convert_node(e, ast::ConversionKind::boolean, target);
   if ((member_target && types().is(from, Builtin::nullptr_t)) ||
       (types().is(target, Builtin::bool_) && types().is_member_pointer(from))) {
     diag(at_, Diag::member_pointer_values);
@@ -4258,7 +4547,51 @@ auto Sema::convert(Ex e, QualType to, u32 at_, bool preserve_conversion_result) 
     diag(at_, Diag::void_value);
     return {NodeId::none, e.begin, e.end};
   }
-  if (from == target || (data_member_target && same_unqualified(from, target))) return e;
+  if (from == target || ((data_member_target || wasm_pmf_target) && same_unqualified(from, target))) return e;
+  // [conv.mem]/2: base-to-derived pointer-to-member-function conversion on WebAssembly.
+  if (wasm_pmf_target && types().is_member_pointer(from)) {
+    const TypeRec fr = types().rec(from), tr = types().rec(target);
+    if (types().canonical(fr.inner) == types().canonical(tr.inner) && is_complete(tr.member_owner)) {
+      const EntityId derived_cls = types().class_of(tr.member_owner);
+      const EntityId base_cls = types().class_of(fr.member_owner);
+      int paths = 0;
+      auto path = base_path(derived_cls, base_cls, paths);
+      if (path) {
+        if (!check_base_path(tr.member_owner, base_cls, path, paths, at_)) return {NodeId::none, e.begin, e.end};
+        // [conv.mem]/2: B shall not be a virtual base class of D or a base of one.
+        for (EntityId step = derived_cls; EntityId next : *path) {
+          const ClassRec* r = class_rec(step);
+          if (!r) break;
+          const auto edge = std::ranges::find(r->bases, next, &BaseRec::cls);
+          if (edge != r->bases.end() && edge->virtual_) {
+            diag(at_, Diag::virtual_base_cast, Types::unqualified(fr.member_owner), Types::unqualified(tr.member_owner));
+            return {NodeId::none, e.begin, e.end};
+          }
+          step = next;
+        }
+        for (std::size_t i = path->size(); i-- > 0;) {
+          const EntityId direct_base = (*path)[i];
+          const EntityId step_derived = i == 0 ? derived_cls : (*path)[i - 1];
+          const QualType step_type = types().member_pointer(types().class_type(step_derived), tr.inner);
+          const ExprInfo info{step_type, ValueCategory::prvalue, 0};
+          e = node(ast::ImplicitConversion{info, ast::ConversionKind::base_to_derived, direct_base, at(e, e.begin)},
+                   e.begin, e.end, info);
+        }
+        return e;
+      }
+    }
+  }
+  if (types().is_complex(target)) {
+    if (same_unqualified(from, target)) return e;
+    if (types().is_arithmetic(from)) {
+      const QualType elem = types().complex_elem(target);
+      Ex real_v = arithmetic_conversion(e, elem);
+      if (!real_v.ok()) return real_v;
+      return convert_node(real_v, ast::ConversionKind::real_to_complex, target);
+    }
+    diag(at_, Diag::no_conversion, from, to);
+    return {NodeId::none, e.begin, e.end};
+  }
   if (types().is_arithmetic(from) && types().is_arithmetic(target) &&
       (!types().is_floating(from) || !types().is_floating(target) ||
        ast::implicit_float_conversion(w_->target, *types().builtin_of(from), *types().builtin_of(target))))
