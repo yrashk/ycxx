@@ -50,6 +50,15 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+std::optional<QualType> Sema::function_pack_pattern(NameId name) {
+  auto src = capture_source(name);
+  if (!src || (src->second & capture_bit)) return std::nullopt;
+  auto [ctx, key] = *src;
+  const QualType type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  return types().rec(type).inner;
+}
+
 auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
   auto src = capture_source(name);
   if (!src) return std::nullopt;
@@ -4228,10 +4237,7 @@ auto Sema::captured(u32 ctx, u32 key, NameId name, u32 begin, u32 end) -> Ex {
       return {NodeId::none, begin, end};
     }
     note_pack({0, 0, name});
-    const Ex element = dependent_node({}, begin, end);
-    // `decltype(a)` of an element is its declared type, the pattern ([dcl.type.decltype]/1.3).
-    if (element.ok()) declared_types_[std::to_underlying(element.id)] = types().rec(local->type).inner;
-    return element;
+    return dependent_node({}, begin, end);
   }
   // A static local is no local entity, so it is named, never captured
   // ([expr.prim.lambda.capture]/7, [basic.pre]/7).

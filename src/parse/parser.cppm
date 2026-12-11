@@ -705,15 +705,16 @@ public:
       ++deferred_argument_checks_;
       return s_->types().decltype_of_value(written_operand);
     }
-    if (!written_function_parameters_.empty()) {
-      const auto reference = written_atom(e);
-      if (s_->ins().values.is<ast::VDepFnParam>(reference)) {
-        const std::array operands{reference, ConstId::none};
-        const auto spelling = s_->ins().intern_value(ast::VWrittenOperator{
-            u8(Tk::kw_decltype), s_->ins().intern_seq(std::span<const ConstId>(operands).first(parenthesized ? 2 : 1))});
-        written_decltypes_.insert_or_assign(at, spelling);
+    // `decltype(a)` of an element of a function parameter pack, in a trailing return type's
+    // expansion: its declared type, the pack's pattern ([dcl.type.decltype]/1.3; #1115).
+    if (writing_trailing_return_ && !parenthesized && e.width() == 1 && s_->as<ast::Dependent>(e) &&
+        written_function_packs_.contains(name_of(r_->tokens[begin_ + e.begin])))
+      if (const auto pattern = s_->function_pack_pattern(name_of(r_->tokens[begin_ + e.begin]))) {
+        record_written_decltype(at, e, parenthesized);
+        ++deferred_argument_checks_;
+        return *pattern;
       }
-    }
+    if (!written_function_parameters_.empty()) record_written_decltype(at, e, parenthesized);
     if (s_->dependent(e)) {
       ++deferred_argument_checks_;
     } else {
@@ -723,6 +724,16 @@ public:
       if (!e.ok()) return std::nullopt;
     }
     return s_->decltype_of(e, parenthesized);
+  }
+
+  // `decltype(fp)` as written, for the type's ABI spelling (#1884).
+  void record_written_decltype(u32 at, Ex e, bool parenthesized) {
+    const auto reference = written_atom(e);
+    if (!s_->ins().values.is<ast::VDepFnParam>(reference)) return;
+    const std::array operands{reference, ConstId::none};
+    const auto spelling = s_->ins().intern_value(ast::VWrittenOperator{
+        u8(Tk::kw_decltype), s_->ins().intern_seq(std::span<const ConstId>(operands).first(parenthesized ? 2 : 1))});
+    written_decltypes_.insert_or_assign(at, spelling);
   }
 
   // In an argument, a nested `<` can be an operator. Type-template names reached through

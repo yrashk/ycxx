@@ -1,4 +1,4 @@
-// CHECKS: call member forward later sfinae resolved invoke peer
+// CHECKS: call member forward later sfinae resolved invoke declared peer
 #include "../coverage-checks.h"
 // #1115 [temp.variadic]/5, [dcl.type.decltype], [temp.deduct.general]/7, Itanium C++ ABI §5.1.6
 // A trailing `decltype` whose call has a pack expansion `a...` among its arguments is read again
@@ -40,9 +40,18 @@ template <class F, class... A>
 auto invoke(F f, A... a) -> decltype(invoker<F, A...>::run(f, a...)) { return invoker<F, A...>::run(f, a...); }
 int add(int a, int b) { return a + b; }
 
+// `decltype(a)` of a pack element is the pack's declared pattern ([dcl.type.decltype]/1.3), and
+// a function parameter is the callee. (Their casts' symbols are not the oracles' yet, #3723.)
+template <class F, class... A>
+auto forward_to(F&& f, A&&... a) -> decltype(f(static_cast<decltype(a)&&>(a)...)) { return f(static_cast<decltype(a)&&>(a)...); }
+template <class... T> struct list {};
+template <class... T> auto declared(T&&... a) -> list<decltype(a)...> { return {}; }
+template <class A, class B> constexpr bool same = false;
+template <class A> constexpr bool same<A, A> = true;
+
 int peer();
 
-using Coverage = ycxx_test::Checks<8>;
+using Coverage = ycxx_test::Checks<9>;
 
 static int exercise(Coverage& checks) {
   checks.fail_if("call", (call() != 3 || call(1) != 2 || call(1, 2L) != 1) ? true : false);
@@ -54,6 +63,7 @@ static int exercise(Coverage& checks) {
   checks.fail_if("sfinae", (pick(0, 1) != 2 || pick(0, 1, 2, 3) != 9) ? true : false);
   checks.fail_if("resolved", (resolved(5) != 5) ? true : false);
   checks.fail_if("invoke", (invoke(add, 2, 3) != 5) ? true : false);
+  checks.fail_if("declared", (forward_to(add, i, 4) != 5 || !same<decltype(declared(i, 1)), list<int&, int&&>>) ? true : false);
   const int final_status = peer() == 37 ? 0 : 3;
   checks.check("peer", final_status == 0);
   return final_status;

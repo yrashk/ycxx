@@ -2667,10 +2667,7 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
             return {NodeId::none, begin, end};
           }
           note_pack({0, 0, name});
-          const Ex element = dependent_node({}, begin, end);
-          // `decltype(a)` of an element is its declared type, the pattern ([dcl.type.decltype]/1.3).
-          if (element.ok()) declared_types_[std::to_underlying(element.id)] = types().rec(l.type).inner;
-          return element;
+          return dependent_node({}, begin, end);
         }
         return local_ref(p->second, begin, end);
       }
