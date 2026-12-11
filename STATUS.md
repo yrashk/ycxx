@@ -4663,7 +4663,9 @@ session's.*
   is an ordinary assignment and `To test() { return declval<From>(); }` an ordinary
   copy-initialization, so overload resolution selects implicit, defaulted, written and template
   constructors, assignment operators and conversion functions, in class template specializations
-  too, and arrays and functions decay. Ill-formed in the immediate context gives false. The object
+  too, and arrays and functions decay. Ill-formed in the immediate context gives false, a deleted
+  copy assignment of a closure with a lambda-capture or of a class with a const member among it
+  (#3715, `tests/own/lambda/closure-assignment-traits.accept.cpp`). The object
   a construction or conversion makes needs a usable destructor. The nothrow forms read the
   selected functions' exception specifications as `noexcept` does, that destructor included, as
   Clang 23 and GCC 16 count it. The trivial form calls only trivial operations, judged from the
@@ -4674,7 +4676,8 @@ session's.*
   trait's context (#1717) (`tests/own/builtins/trait-trial-*.accept.cpp`).
 - `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
   tell whether a reference T initialized from VAL<U> binds to a temporary: a converted arithmetic
-  value or a materialized prvalue, for arithmetic operands, void and reference-related classes
+  value or a materialized prvalue, for arithmetic operands, void and reference-related classes,
+  and never for a function or array glvalue bound to a reference to function or array (#3715)
   (`tests/own/builtins/reference_temporary.run.cpp`). A supported class-template base or
   variable-template initializer replays either dependent operand. Class definitions are
   checked at the written expression for concrete queries and at demand for dependent
