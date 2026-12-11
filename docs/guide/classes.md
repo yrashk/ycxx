@@ -556,11 +556,13 @@ and run. On those targets:
 - The objects link and interoperate with Clang and GCC objects.
 - A class template can have polymorphic, dependent bases, and each specialization's table and
   virtual members are weak, instantiated where the table is used.
+- A specialization for a closure type or a class in an unnamed namespace has its own table and
+  RTTI in each unit, local to it.
 
 Not supported yet:
 
 - internal-linkage and local classes;
-- specializations for them;
+- specializations for them with virtual bases;
 - `delete` through a virtual destructor;
 - `typeid`.
 

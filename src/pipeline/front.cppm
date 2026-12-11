@@ -2305,6 +2305,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           return names_tu_local(program, arg, /*include_value_types=*/false);
         })) linkage = ast::Linkage::internal;
     if (linkage == ast::Linkage::external && fn && tu_local_class_friend(e)) linkage = ast::Linkage::internal;
+    // The table, VTT and descriptor of a class local to the unit are local too, as its
+    // constructors are below: one per unit, never shared by name ([basic.link]/4, #1155).
+    if (!fn && r.kind != sema::EntityKind::variable && linkage == ast::Linkage::external &&
+        names_tu_local(program, r.scope, /*include_value_types=*/true)) linkage = ast::Linkage::internal;
     // A constructor, destructor or ordinary class-template member binds locally when its
     // owner is TU-local, including a specialization for the value of a TU-local enum ([basic.link]).
     // So does an implicit or defaulted assignment operator, which any unit can emit.
@@ -2725,11 +2729,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       }
       c = record.dynamic && record.dynamic->primary_base ? record.bases[record.dynamic->primary].cls : EntityId::none;
     }
-    // A specialization for a TU-local type has a TU-local table, which needs local symbols (#1155).
-    if (internal_class(entity.scope) || names_tu_local(program, entity.scope, /*include_value_types=*/true)) {
-      block_virtual_emission(tu, program, *owner);
-      return false;
-    }
+    // A specialization for a TU-local type has a TU-local table, which binds locally
+    // (`symbol_linkage`, #1155).
     const auto& group = group_layout(entity.scope);
     if (!group) {
       block_virtual_emission(tu, program, *owner);
