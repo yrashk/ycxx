@@ -4549,6 +4549,10 @@ class Gen {
       delete_object(a);
       return std::nullopt;
     }
+    if (is<ast::VirtualDelete>(a)) {
+      virtual_delete(a);
+      return std::nullopt;
+    }
     if (is<ast::NewArray>(a)) return new_array(a);
     if (is<ast::DeleteArray>(a)) {
       delete_array(a);
@@ -6043,6 +6047,19 @@ class Gen {
     });
   }
 
+  void virtual_delete(At a) {
+    if (fn_.thunk) unsupported(a, "in constant evaluation");
+    const auto d = get<ast::VirtualDelete>(a);
+    const At operand = child(a, d.address);
+    const ValueId object = rvalue(operand);
+    if_nonnull(object, [&] {
+      const ast::QualType params[] = {info(operand).type};
+      const auto fn = ast::function_type(facts_.interners(), d.info.type, params, {.noexcept_ = true});
+      const ValueId args[] = {virtual_callee(object, facts_.pointer_to(fn), d.slot), object};
+      call_pointer(fn, d.info.type, args, 0, 0);
+    });
+  }
+
   void delete_array(At a) {
     if (fn_.thunk) unsupported(a, "in constant evaluation");
     auto d = get<ast::DeleteArray>(a);
@@ -6533,7 +6550,17 @@ class Gen {
     if (has_value) return b_.result(n, 1);
     return std::nullopt;
   }
-  // Itanium ABI §3.2.4: the address point sits at offset zero in this root subobject.
+  // Itanium ABI §3.2.4: the vptr of this subobject is at offset zero.
+  ValueId virtual_callee(ValueId receiver, ast::QualType callee, std::uint32_t virtual_slot) {
+    const auto table_type = facts_.pointer_to(callee);
+    const auto receiver_type = facts_.pointer_to(table_type);
+    const ValueId vptr = pure(ir::Op::ptr_cast, receiver_type, {receiver}, {word(ty(receiver_type))});
+    const ValueId table = load({vptr, table_type});
+    const ValueId index = int_constant(facts_.ptrdiff_type(), virtual_slot);
+    const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(callee))});
+    return load({slot, callee});
+  }
+
   std::optional<ValueId> virtual_member_call(At a, std::optional<ValueId> into = std::nullopt) {
     const auto c = get<ast::VirtualMemberCall>(a);
     const auto selection = in_.seqs.at(c.selection, 0);
@@ -6545,16 +6572,11 @@ class Gen {
     if (fn_.thunk) unsupported(a, "in constant evaluation");
     if (class_prvalue(c.info) && !into) unsupported(a, "of class type outside an initialization");
     const ValueId receiver = rvalue(child(a, c.object));
-    const auto table_type = facts_.pointer_to(c.callee);
-    const auto receiver_type = facts_.pointer_to(table_type);
-    const ValueId vptr = pure(ir::Op::ptr_cast, receiver_type, {receiver}, {word(ty(receiver_type))});
-    const ValueId table = load({vptr, table_type});
-    const ValueId index = int_constant(facts_.ptrdiff_type(), selection.slot);
-    const ValueId slot = pure(ir::Op::ptr_add, table_type, {table, index}, {word(ty(c.callee))});
+    const ValueId callee = virtual_callee(receiver, c.callee, selection.slot);
     // As `member_call`: the receiver, then the address of the object a class result initializes
     // ([stmt.return]), then the arguments, a class one being its argument object's address
     // ([expr.call]/7). `call_pointer`'s masks do not count the callee.
-    std::vector<ValueId> args{load({slot, c.callee}), receiver};
+    std::vector<ValueId> args{callee, receiver};
     if (into) args.push_back(*into);
     uint32_t byval = 0;
     for (ast::Child arg : ast_.children(c.args))

@@ -911,37 +911,47 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
   // [expr.delete]/5: deleting an object of incomplete class type is ill-formed.
   if (types().is_class(t) && !require_complete(t, begin)) return fail;
   EntityId destructor = EntityId::none;
+  std::optional<u32> deleting_slot;
   if (types().is_class(t)) {
-    // A virtual destructor selects the deallocation function of the dynamic type through the
-    // deleting destructor (#931, #309).
     const ClassRec* r = class_rec(types().class_of(t));
     if (!require_valid_object_layout(t, begin)) return fail;
-    if (!r || r->virtual_destructor || !supported_class_allocation(t)) {
+    if (!r || !supported_class_allocation(t)) {
       diag(begin, Diag::not_supported, lex::Tk::kw_delete);
       return fail;
     }
     if (!check_destructor_access(t, begin)) return fail;
     destructor = destructor_of(t);
+    if (r->virtual_destructor) {
+      // The native deleting entry owns destruction and deallocation of the dynamic object.
+      if (!global && r->dynamic && r->destructor_noexcept.value_or(false))
+        deleting_slot = r->dynamic->slot_of(destructor, VirtualSlotKind::deleting_destructor);
+      if (!deleting_slot) {
+        diag(begin, Diag::not_supported, lex::Tk::kw_delete);
+        return fail;
+      }
+    }
   } else if (!scalar_allocation_type(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_delete);
     return fail;
   }
+  Ex pointer = rvalue(e);
+  if (!pointer.ok()) return fail;
+  ExprInfo info{v, ValueCategory::prvalue, 0};
   // [expr.delete]/9: without a leading `::`, the usual deallocation function the class declares,
-  // or a base, before the global one ([class.free]).
+  // or a base, before the global one ([class.free]). With a virtual destructor the deleting entry
+  // releases the storage, but access and deletion are still checked in the static type ([expr.delete]).
   Deallocation release;
   if (types().is_class(t) && !global) {
     const auto found = class_deallocation(types().class_of(t), t, begin);
     if (found && !*found) return fail;
     if (found) release = **found;
   }
+  if (deleting_slot) return node(ast::VirtualDelete{info, at(pointer, begin), *deleting_slot}, begin, end, info);
   if (release.function == EntityId::none) {
     release = {w_->allocation_function(AllocationFunction::deallocate_sized).entity, true};
     q_->use_allocation_function(release.function);
   }
-  Ex pointer = rvalue(e);
-  if (!pointer.ok()) return fail;
   Ex size = size_of(t, false, begin, begin);
-  ExprInfo info{v, ValueCategory::prvalue, 0};
   return node(ast::DeleteObject{info, release.function, at(pointer, begin), release.sized ? at(size, begin) : Child{},
                                 destructor},
               begin, end, info);
