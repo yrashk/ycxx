@@ -445,6 +445,9 @@ struct VWrittenCallee {
   SeqId<TemplateArg> arguments;
   bool global;
   bool template_id;
+  // A class that qualifies the name (`S::f`), as a VType; none for a namespace's (#1115).
+  ConstId scope = ConstId::none;
+  bool builtin = false;  // a builtin function, `__builtin_strlen` (docs/EXTENSIONS.md)
 };
 
 struct VWrittenMember {

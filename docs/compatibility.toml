@@ -3069,6 +3069,25 @@ int use(int x) { Box<int> b{5}; return free_less(x, 2) + b.g(1); }
 evidence = ["tests/own/trailing-return-decltype/symbols.run.cpp", "tests/own/trailing-return-decltype/member-symbols.run.cpp"]
 
 [[divergence]]
+id = "trailing-decltype-class-qualified-callees"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.type.decltype], [temp.variadic]/5, Itanium C++ ABI §5.1.6, #1115"
+spec = "In a function template's trailing `decltype`, a pack expansion `a...` is `sp fp_`. A callee that a non-dependent class qualifies and that names more than one function or a template is the unresolved name `[gs] sr <level>+ E <name>`, each written qualifier level with its template arguments; one non-template function is `L <encoding> E`. A builtin function called with a pack is `L_Z <name> E`."
+gcc = "A class-qualified callee is `sr <class type> <name>` and ignores a leading `::`; one non-template function is `L <encoding> E`. A builtin function is its bare name."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 on Linux x86-64: `q<int>` with `-> decltype(N::S::call(a...))` is `_Z1qIJiEEDTclsrN1N1SE4callspfp_EEDpT_`, `-> decltype(::S::call(a...))` is `...DTclsr1S4callspfp_EE...`, and `-> decltype(__builtin_strlen(a...))` is `...DTcl16__builtin_strlenspfp_EE...`."
+clang_observed = "Clang 23.1.6 on Linux x86-64: `...DTclsr1N1SE4callspfp_EE...`, `...DTclgssr1SE4callspfp_EE...` and `...DTclL_Z16__builtin_strlenEspfp_EE...`. Clang writes a later expression equivalent to an earlier one in the translation unit (`::S::call(a...)` after `S::call(a...)`) as the first one."
+limits = "A class template specialization that is itself nested in a class template specialization has only the class's own arguments in Clang's form. A cast's type in the operand is written canonically (#3723)."
+probe = '''
+namespace N { struct S { template <class... A> static int call(A...) { return 0; } }; }
+template <class... A> auto q(A... a) -> decltype(N::S::call(a...)) { return 0; }
+template <class... A> auto b(A... a) -> decltype(__builtin_strlen(a...)) { return 0; }
+int use() { return q(1) + int(b("x")); }
+'''
+evidence = ["tests/own/trailing-return-decltype/pack-expansions.run.cpp", "tests/own/trailing-return-decltype/qualified-pack-symbols.run.cpp", "tests/own/builtins/pack-arguments.run.cpp"]
+
+[[divergence]]
 id = "trailing-return-this-oracle-forms"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "pending" }

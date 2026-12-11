@@ -705,15 +705,16 @@ public:
       ++deferred_argument_checks_;
       return s_->types().decltype_of_value(written_operand);
     }
-    if (!written_function_parameters_.empty()) {
-      const auto reference = written_atom(e);
-      if (s_->ins().values.is<ast::VDepFnParam>(reference)) {
-        const std::array operands{reference, ConstId::none};
-        const auto spelling = s_->ins().intern_value(ast::VWrittenOperator{
-            u8(Tk::kw_decltype), s_->ins().intern_seq(std::span<const ConstId>(operands).first(parenthesized ? 2 : 1))});
-        written_decltypes_.insert_or_assign(at, spelling);
+    // `decltype(a)` of an element of a function parameter pack, in a trailing return type's
+    // expansion: its declared type, the pack's pattern ([dcl.type.decltype]/1.3; #1115).
+    if (writing_trailing_return_ && !parenthesized && e.width() == 1 && s_->as<ast::Dependent>(e) &&
+        written_function_packs_.contains(name_of(r_->tokens[begin_ + e.begin])))
+      if (const auto pattern = s_->function_pack_pattern(name_of(r_->tokens[begin_ + e.begin]))) {
+        record_written_decltype(at, e, parenthesized);
+        ++deferred_argument_checks_;
+        return *pattern;
       }
-    }
+    if (!written_function_parameters_.empty()) record_written_decltype(at, e, parenthesized);
     if (s_->dependent(e)) {
       ++deferred_argument_checks_;
     } else {
@@ -723,6 +724,16 @@ public:
       if (!e.ok()) return std::nullopt;
     }
     return s_->decltype_of(e, parenthesized);
+  }
+
+  // `decltype(fp)` as written, for the type's ABI spelling (#1884).
+  void record_written_decltype(u32 at, Ex e, bool parenthesized) {
+    const auto reference = written_atom(e);
+    if (!s_->ins().values.is<ast::VDepFnParam>(reference)) return;
+    const std::array operands{reference, ConstId::none};
+    const auto spelling = s_->ins().intern_value(ast::VWrittenOperator{
+        u8(Tk::kw_decltype), s_->ins().intern_seq(std::span<const ConstId>(operands).first(parenthesized ? 2 : 1))});
+    written_decltypes_.insert_or_assign(at, spelling);
   }
 
   // In an argument, a nested `<` can be an operator. Type-template names reached through
@@ -2452,12 +2463,16 @@ public:
           // In a template's trailing return type, a dependent `decltype` operand is kept as
           // written for the specialization's symbol, its parameters by position (#1884).
           std::map<u32, ast::VDepFnParam> written_parameters;
+          std::map<NameId, ast::VDepFnParam> written_packs;
           for (std::size_t i = 0; i < suffix.params.size(); ++i) {
             const Param& p = suffix.params[i];
             if (p.name == s_->no_name()) continue;
             const auto local = s_->declare_local(p.name, p.type, sema::local_flag::parameter, p.at, false);
-            if (s_->types().kind(p.type) != sema::TypeKind::pack_expansion)
-              written_parameters.emplace(local, ast::VDepFnParam{0, u16(i), u8(ast::cv_of(p.type))});
+            // A function parameter pack is written as a parameter; its expansion `a...` is
+            // `sp fp_` ([temp.variadic]/5, Itanium C++ ABI §5.1.6; #1115).
+            written_parameters.emplace(local, ast::VDepFnParam{0, u16(i), u8(ast::cv_of(p.type))});
+            if (s_->types().kind(p.type) == sema::TypeKind::pack_expansion)
+              written_packs.emplace(p.name, ast::VDepFnParam{0, u16(i), u8(ast::cv_of(p.type))});
           }
           // A qualified name redeclares a function whose own declaration has the specification
           // replayed; its condition is compared with that declaration's (`define_member`).
@@ -2472,6 +2487,8 @@ public:
             const bool written = l.named && s_->templated() && (!s_->instantiating() || s_->in_template_definition());
             auto saved_parameters = std::exchange(written_function_parameters_,
                                                   written ? std::move(written_parameters) : std::map<u32, ast::VDepFnParam>{});
+            auto saved_packs = std::exchange(written_function_packs_,
+                                             written ? std::move(written_packs) : std::map<NameId, ast::VDepFnParam>{});
             const bool saved_writing = std::exchange(writing_trailing_return_, written);
             const auto object = l.named && in_params_ == 0 ? declarator_object(l, suffix) : std::nullopt;
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
@@ -2484,6 +2501,7 @@ public:
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
             written_function_parameters_ = std::move(saved_parameters);
+            written_function_packs_ = std::move(saved_packs);
             suffix.trailing_tokens = std::pair(trailing_begin, index());
             if (suffix.trailing)
               suffix.trailing = retain_type_alias_checks(*suffix.trailing, aliases.checks, aliases.type_default);
@@ -4988,6 +5006,7 @@ public:
         s_->end_pattern(true, begin, e.end);
         if (!prefix_ellipsis) accept(Tk::ellipsis);
         out.push_back(s_->dependent_node({p}, begin, pos()));
+        record_written_expansion(out.back(), p);
         return out;
       }
       for (std::size_t i = 0; i < *n; ++i) {
@@ -5011,10 +5030,19 @@ public:
       if (!prefix_ellipsis) bump();
       if (s_->end_pattern(true, begin, end).empty())
         s_->diag(prefix_ellipsis.value_or(end), Diag::expansion_without_pack);
-      return {s_->dependent_node({p}, begin, pos())};
+      const Ex expansion = s_->dependent_node({p}, begin, pos());
+      record_written_expansion(expansion, p);
+      return {expansion};
     }
     s_->end_pattern(false, begin, 0);
     return {p};
+  }
+  // A pack expansion `pattern...` as written, for a dependent operand's ABI spelling (#1115).
+  void record_written_expansion(Ex expansion, Ex pattern) {
+    if (!writing_constraint_atom_ || !expansion.ok() || !pattern.ok()) return;
+    const ConstId written = written_atom(pattern);
+    if (written == ConstId::none) return;
+    written_operators_.insert_or_assign(expansion.id, s_->ins().intern_value(ast::VDepExpansion{written}));
   }
 
   // ------------------------------------------------------------ constraints ([temp.constr])
@@ -5128,6 +5156,11 @@ public:
       const auto fn_parameter = written_function_parameters_.find(local->local);
       if (fn_parameter != written_function_parameters_.end()) return s_->ins().intern_value(fn_parameter->second);
     }
+    // A function parameter pack named in an expansion's pattern (#1115).
+    if (e.width() == 1 && s_->as<ast::Dependent>(e) && r_->tokens[begin_ + e.begin].kind == Tk::identifier)
+      if (const auto pack = written_function_packs_.find(name_of(r_->tokens[begin_ + e.begin]));
+          pack != written_function_packs_.end() && s_->is_function_pack_pattern(pack->first))
+        return s_->ins().intern_value(pack->second);
     if (auto p = s_->as<ast::Paren>(e)) {
       e.id = p->operand.id;
       return written_atom(e);
@@ -5193,12 +5226,18 @@ public:
     return s_->ins().intern_value(ast::VType{ast::without_cv(canonical), u8(ast::cv_of(canonical))});
   }
   void record_written_callee(Ex result, NameId name, u32 qualifier_end, bool template_id,
-                             std::span<const ast::TemplateArg> args = {}) {
+                             std::span<const ast::TemplateArg> args = {}, std::optional<QualType> scope = std::nullopt) {
     if (!writing_constraint_atom_ || !result.ok()) return;
+    // A function parameter is written as one, `cl fp_ ... E` (Itanium C++ ABI §5.1.6).
+    if (const auto local = s_->as<ast::LocalRef>(result);
+        local && (written_function_parameters_.contains(local->local) || written_requires_parameters_.contains(local->local)))
+      return;
     EntityId resolved = EntityId::none;
     // A trailing return type's dependent call names its callee as written: overload resolution
-    // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884).
-    if (!template_id && !writing_trailing_return_) {
+    // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884). A name a
+    // class qualifies has no argument-dependent lookup ([basic.lookup.argdep]/1): its one
+    // function is the callee already (`L_ZN1S1fEiE`, #1115).
+    if (!template_id && (!writing_trailing_return_ || scope)) {
       if (const auto direct = s_->as<ast::DeclRef>(result); direct && s_->types().is_function(result.type())) {
         resolved = direct->entity;
       } else if (const auto overload = s_->address_set(result)) {
@@ -5216,7 +5255,7 @@ public:
     const bool global = r_->tokens[begin_ + result.begin].kind == Tk::coloncolon;
     written_operators_.insert_or_assign(result.id, s_->ins().intern_value(ast::VWrittenCallee{
         name, resolved, s_->ins().intern_seq(std::span<const NameId>(qualifier)), s_->ins().intern_seq(args), global,
-        template_id}));
+        template_id, scope ? written_type(*scope) : ConstId::none}));
   }
   // Whether an operand of `&&` or `||` ends here.
   bool operand_ends(bool primaries, u32 ahead = 0) const {
@@ -7161,7 +7200,16 @@ public:
           // instantiation checks the expanded arguments.
           if (unexpanded) {
             if (std::ranges::any_of(args, [](const Ex& a) { return !a.ok(); })) return {NodeId::none, begin, pos()};
-            return s_->dependent_node(args, begin, pos());
+            const Ex result = s_->dependent_node(args, begin, pos());
+            // In a trailing return type the call is written for the symbol (#1115).
+            if (writing_trailing_return_ && writing_constraint_atom_ && result.ok()) {
+              std::vector<ConstId> operands{s_->ins().intern_value(ast::VWrittenCallee{
+                  n, EntityId::none, s_->ins().intern_seq(std::span<const NameId>{}),
+                  s_->ins().intern_seq(std::span<const ast::TemplateArg>{}), false, false, ConstId::none, true})};
+              for (const Ex& arg : args) operands.push_back(written_atom(arg));
+              record_written_operator(result, Tk::l_paren, operands);
+            }
+            return result;
           }
           Ex r = s_->builtin_call(*bf, std::move(args), begin, pos(), paren_at);
           return {r.id, begin, pos(), r.info};
@@ -7897,9 +7945,11 @@ public:
           }
           Ex result = s_->dependent_node({}, begin, pos());
           if (s->ns && is(Tk::l_paren)) record_written_callee(result, n, name_at, /*template_id=*/true, *args);
+          else if (written_class_callee(*s)) record_written_callee(result, n, name_at, true, *args, s->type);
           return result;
         }
         if (s->ns && is(Tk::l_paren)) record_written_callee(r, n, name_at, /*template_id=*/true, *args);
+        else if (written_class_callee(*s)) record_written_callee(r, n, name_at, true, *args, s->type);
         s_->explicit_template_args(r, std::move(*args));
         return r;
       }
@@ -7923,7 +7973,13 @@ public:
       }
     }
     if (s->ns && is(Tk::l_paren)) record_written_callee(result, n, name_at, /*template_id=*/false);
+    else if (written_class_callee(*s)) record_written_callee(result, n, name_at, false, {}, s->type);
     return result;
+  }
+  // A call's callee `S::f` that a non-dependent class qualifies, in a trailing return type (#1115).
+  bool written_class_callee(const sema::Sema::Scope& s) {
+    return writing_trailing_return_ && is(Tk::l_paren) && s.type && !s_->types().is_dependent(*s.type) &&
+           s_->types().is_class(*s.type);
   }
 
   // ------------------------------------------------------------ [stmt]
