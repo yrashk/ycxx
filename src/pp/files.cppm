@@ -170,12 +170,18 @@ struct Config {
   std::vector<std::pair<std::string, std::optional<std::string>>> macros;
   // The target selects predefined macros (:predefined) and system include directories (:system).
   const ast::Target* target = &ast::aarch64_darwin;
+  // Optional explicit target environment (`gnu` vs `ycxx` on Linux, #3676); unset uses target default.
+  std::optional<ast::TargetEnvironment> target_env;
+  // Optional minimum OS/libc version parsed from `--target` (#3676).
+  ast::TargetVersion target_version{};
   // `-ffreestanding` selects the hostedness predefined macro independently of the target.
   bool freestanding = false;
   // `-fno-exceptions` disables exception handling in semantic analysis and native lowering.
   bool exceptions_enabled = true;
   // `-fno-rtti` disables runtime type operations and the typeinfo word's relocation in vtables.
   bool rtti_enabled = true;
+  // `-fno-threadsafe-statics` disables `__cxa_guard_*` synchronization for local statics.
+  bool threadsafe_statics = true;
   // The root of every prefix (§6.1): regions are shared only within the same view.
   View view = View::disk;
   // A language option the unit's front end reads: `-ftemplate-depth=N`, the limit on nested
@@ -200,10 +206,21 @@ struct Config {
   std::string resource_dir;
   std::string target_include_dir;
   // `--sysroot=DIR`: the target's C library headers are DIR/usr/include/<multiarch> and
-  // DIR/usr/include (#2005). The driver also links against DIR's libraries.
+  // DIR/usr/include on Linux (#2005), or DIR/include/<multiarch> and DIR/include on WASI (#2549).
+  // The driver also links against DIR's libraries.
   std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
+
+  ast::TargetEnvironment effective_target_env() const noexcept {
+    if (target_env) return *target_env;
+    return target ? ast::default_environment(*target) : ast::TargetEnvironment::none;
+  }
+
+  ast::TargetSpec target_spec() const noexcept {
+    return ast::TargetSpec{target, effective_target_env(), target_version, false};
+  }
+
   ast::CallTriviality calls() const {
     if (call_triviality) return *call_triviality;
     if (compatibility == ast::Compatibility::gcc) return ast::CallTriviality::gcc;
@@ -237,6 +254,11 @@ struct Config {
     if (host_overlay) h.uint(u8(9)).fp(host_overlay->fingerprint());
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     if (openmp) h.uint(u8(11));
+    if (!threadsafe_statics && target->threads) h.uint(u8(12));
+    if (const auto env = effective_target_env(); env != ast::default_environment(*target))
+      h.uint(u8(13)).uint(std::to_underlying(env));
+    if (!target_version.empty())
+      h.uint(u8(14)).uint(target_version.major).uint(target_version.minor).uint(target_version.patch);
     return h.finish();
   }
 };

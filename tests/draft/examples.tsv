@@ -376,7 +376,7 @@ dcl.fct.def.delete-4	dcl.fct.def.delete	4	source/declarations.tex:7423	reject
 dcl.fct.def.coroutine-1	dcl.fct.def.coroutine	2	source/declarations.tex:7446	reject	Supply the task and promise declarations, instantiate the accepted parameter pack, and check the C variadic coroutine at its await expression.
 dcl.fct.def.coroutine-2	dcl.fct.def.coroutine	10	source/declarations.tex:7631	run	Declare the nothrow allocation overload, check the two yielded values, and observe the empty generator if frame allocation is attempted and fails.
 dcl.struct.bind-1	dcl.struct.bind	3	source/declarations.tex:7861	reject	
-dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	skip	fragment: both oracles report errors an incomplete example produces (line 7: unknown type name 'size_t')
+dcl.struct.bind-2	dcl.struct.bind	6	source/declarations.tex:7896	accept	Supply the omitted size_t alias and keep the namespace-scope and pack bindings.
 dcl.struct.bind-3	dcl.struct.bind	8	source/declarations.tex:7985	accept	
 dcl.enum-1	dcl.enum	1	source/declarations.tex:8073	reject	
 dcl.enum-2	dcl.enum	2	source/declarations.tex:8117	accept	
@@ -385,7 +385,7 @@ dcl.enum-4	dcl.enum	12	source/declarations.tex:8298	reject
 enum.udecl-1	enum.udecl	1	source/declarations.tex:8344	accept	
 enum.udecl-2	enum.udecl	3	source/declarations.tex:8368	accept	
 enum.udecl-3	enum.udecl	4	source/declarations.tex:8387	reject	
-basic.namespace.general-1	basic.namespace.general	2	source/declarations.tex:8422	accept	
+basic.namespace.general-1	basic.namespace.general	2	source/declarations.tex:8422	accept	Compile the example as a named module interface with module support enabled.
 namespace.def.general-1	namespace.def.general	3	source/declarations.tex:8507	accept	
 namespace.def.general-2	namespace.def.general	8	source/declarations.tex:8567	accept	Compile the two equivalent namespace definitions independently.
 namespace.unnamed-1	namespace.unnamed	1	source/declarations.tex:8605	reject	
@@ -432,7 +432,7 @@ module.interface-2	module.interface	5	source/modules.tex:272	reject	Build the he
 module.interface-3	module.interface	5	source/modules.tex:305	accept	
 module.interface-4	module.interface	6	source/modules.tex:320	reject	
 module.interface-5	module.interface	7	source/modules.tex:346	skip	The comment beside export void f(S) says OK. [basic.link] forbids exposing the unnamed-namespace type S. GCC rejects M at that declaration. Clang accepts M and reaches the intended incomplete-type diagnostic in the importer (#78).
-module.interface-6	module.interface	8	source/modules.tex:393	reject	
+module.interface-6	module.interface	8	source/modules.tex:393	reject	Compile the named interface and diagnose the exported using-declaration that names a module-linkage variable.
 module.import-1	module.import	8	source/modules.tex:539	skip	Pinned Clang rejects re-export of the compiled implementation partition at export import :Part. Pinned GCC accepts it. Both accept the interface-partition control.
 module.import-2	module.import	9	source/modules.tex:555	reject	Compile a primary interface for M before checking the explicit self-import in its implementation unit.
 module.import-3	module.import	10	source/modules.tex:568	skip	Pinned dependency scans show M1 imports M2, M2 imports M3, and M3 imports M1. Testing the required cycle diagnostic needs a module dependency graph. An ordered compile stops at a missing provider (#319).
@@ -513,11 +513,11 @@ class.virtual-5	class.virtual	6	source/classes.tex:3896	reject
 class.virtual-6	class.virtual	9	source/classes.tex:3942	reject	
 class.virtual-7	class.virtual	13	source/classes.tex:4014	reject	
 class.virtual-8	class.virtual	14	source/classes.tex:4049	reject	
-class.virtual-9	class.virtual	15	source/classes.tex:4079	accept	
+class.virtual-9	class.virtual	15	source/classes.tex:4079	run	Supply A and VB2 from the preceding example and observe the call reaching VB2::f through VB1a.
 class.virtual-10	class.virtual	16	source/classes.tex:4100	accept	
 class.abstract-1	class.abstract	2	source/classes.tex:4159	accept	
 class.abstract-2	class.abstract	2	source/classes.tex:4176	reject	
-class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	
+class.abstract-3	class.abstract	4	source/classes.tex:4202	accept	Supply the preceding example's pure virtual declarations and check the abstract and concrete alternatives.
 class.access.general-1	class.access.general	3	source/classes.tex:4298	accept	
 class.access.general-2	class.access.general	4	source/classes.tex:4321	accept	
 class.access.general-3	class.access.general	4	source/classes.tex:4339	reject	
@@ -567,7 +567,7 @@ class.cdtor-3	class.cdtor	3	source/classes.tex:6145	accept
 class.cdtor-4	class.cdtor	4	source/classes.tex:6189	accept	
 class.cdtor-5	class.cdtor	6	source/classes.tex:6271	accept	
 class.copy.elision-1	class.copy.elision	2	source/classes.tex:6384	reject	
-class.copy.elision-2	class.copy.elision	3	source/classes.tex:6429	reject	
+class.copy.elision-2	class.copy.elision	3	source/classes.tex:6429	reject	Allow the unrelated-context const copy required by [except.throw]/5, keep move selection observable with a deleted non-const copy, and check both deduced return types.
 class.copy.elision-3	class.copy.elision	4	source/classes.tex:6482	reject	Replace the condition placeholder with an ordinary bool expression while preserving the out-of-scope use of y.
 class.compare.default-1	class.compare.default	1	source/classes.tex:6539	reject	
 class.compare.default-2	class.compare.default	4	source/classes.tex:6604	accept	
@@ -638,7 +638,7 @@ temp.param-3	temp.param	10	source/templates.tex:475	accept
 temp.param-4	temp.param	13	source/templates.tex:544	reject	
 temp.param-5	temp.param	14	source/templates.tex:565	reject	
 temp.param-6	temp.param	15	source/templates.tex:580	accept	
-temp.param-7	temp.param	18	source/templates.tex:624	accept	
+temp.param-7	temp.param	18	source/templates.tex:624	accept	Compile the equivalent declarations separately and check that both default arguments are available.
 temp.param-8	temp.param	19	source/templates.tex:655	reject	
 temp.param-9	temp.param	20	source/templates.tex:672	reject	
 temp.param-10	temp.param	21	source/templates.tex:689	reject	
@@ -781,7 +781,7 @@ temp.inst-9	temp.inst	15	source/templates.tex:6987	reject	Check the diagnostic i
 temp.inst-10	temp.inst	18	source/templates.tex:7025	accept	
 temp.inst-11	temp.inst	19	source/templates.tex:7050	reject	
 temp.inst-12	temp.inst	19	source/templates.tex:7069	skip	ill-formed, no diagnostic required: no verdict to test
-temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	
+temp.explicit-1	temp.explicit	4	source/templates.tex:7137	accept	Supply the omitted member definition before its explicit instantiation, as required by [temp.explicit].
 temp.explicit-2	temp.explicit	6	source/templates.tex:7176	reject	
 temp.explicit-3	temp.explicit	13	source/templates.tex:7267	accept	
 temp.expl.spec-1	temp.expl.spec	1	source/templates.tex:7310	accept	
@@ -805,7 +805,7 @@ temp.deduct.general-4	temp.deduct.general	5	source/templates.tex:8004	reject
 temp.deduct.general-5	temp.deduct.general	5	source/templates.tex:8047	accept	
 temp.deduct.general-6	temp.deduct.general	7	source/templates.tex:8108	skip	ill-formed, no diagnostic required: no verdict to test
 temp.deduct.general-7	temp.deduct.general	8	source/templates.tex:8140	accept	
-temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	reject	Put the hard-error calls in functions and observe each substitution failure selecting the fallback.
+temp.deduct.general-8	temp.deduct.general	9	source/templates.tex:8171	reject	Check the errors at the lambda body expressions, exercise a valid default, and verify that substitution failures select the fallback.
 temp.deduct.general-9	temp.deduct.general	10	source/templates.tex:8202	accept	
 temp.deduct.general-10	temp.deduct.general	11	source/templates.tex:8226	reject	
 temp.deduct.general-11	temp.deduct.general	11	source/templates.tex:8235	accept	Use a distinguishable fallback to check that a nonclass qualifier discards the candidate, with a valid nested type as a control.
@@ -852,14 +852,14 @@ except.pre-2	except.pre	3	source/exceptions.tex:114	run	Check destruction order 
 except.pre-3	except.pre	4	source/exceptions.tex:166	accept	
 except.throw-1	except.throw	1	source/exceptions.tex:206	run	Connect each throw to its illustrated handler in a function and check that both handlers run.
 except.throw-2	except.throw	9	source/exceptions.tex:357	accept	
-except.ctor-1	except.ctor	2	source/exceptions.tex:403	accept	
+except.ctor-1	except.ctor	2	source/exceptions.tex:403	run	Observe the returned object's destruction relative to both locals and verify that the handler constructs a second result.
 except.handle-1	except.handle	3	source/exceptions.tex:581	run	Define the example's throwing function and check handler selection for each of the four exception types.
 except.handle-2	except.handle	7	source/exceptions.tex:650	accept	
 except.spec-1	except.spec	2	source/exceptions.tex:793	reject	
 except.spec-2	except.spec	5	source/exceptions.tex:834	reject	
 except.spec-3	except.spec	12	source/exceptions.tex:961	accept	
 cpp.pre-1	cpp.pre	2	source/preprocessor.tex:238	skip	Directive classification needs prepared <string> and "squee" header units and an oracle for the phase-four keyword tokens. Clang exposes processed keywords in -E output, while GCC prints the same spellings for directive and ordinary tokens (#320).
-cpp.pre-2	cpp.pre	3	source/preprocessor.tex:266	accept	
+cpp.pre-2	cpp.pre	3	source/preprocessor.tex:266	reject	Use the draft prose's rejection and check the resulting undeclared name with modules enabled.
 cpp.pre-3	cpp.pre	8	source/preprocessor.tex:318	pp	reviewed draft example harness
 cpp.cond-1	cpp.cond	14	source/preprocessor.tex:646	accept	
 cpp.cond-2	cpp.cond	15	source/preprocessor.tex:670	accept	

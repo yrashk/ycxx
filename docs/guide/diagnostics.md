@@ -35,6 +35,16 @@ help: did you mean 'library'?
 
 [Project builds and target selection](projects.md)
 
+A tuning profile error marks the JSON value or member that failed validation. The note
+names its path in the file, using zero-based array indices.
+
+```text
+division.tuning.json:12:29: error: expected "select-strategy"
+note: in tuning profile field /rules/0/action/kind
+```
+
+[Compiler tuning](tuning.md#keep-and-refresh-a-profile)
+
 ## Follow template failures to your code
 
 Start with the failing expression, then follow the instantiation notes to the call you wrote.

@@ -36,8 +36,49 @@ def checked_anchors(entry, candidates):
         raise ValueError("a ledger entry needs distinct baseline anchors")
     unknown = set(anchors) - candidates
     if unknown:
-        raise ValueError("unknown baseline anchor " + min(unknown))
+        raise ValueError("unknown inventory anchor " + min(unknown))
     return set(anchors)
+
+
+def candidate_anchors(ledger, main):
+    baseline = ledger["baseline"]
+    original = inventory_anchors(baseline)
+    candidates = set(original)
+    snapshots = {}
+    blobs = {}
+    supplemental_sources = set()
+
+    def source_key(revision, anchor):
+        path = anchor.rsplit(":", 2)[0]
+        key = (revision, path)
+        if key not in blobs:
+            blobs[key] = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{revision}:{path}"],
+                                                 cwd=REPOSITORY, encoding="utf-8").strip()
+        return blobs[key], anchor
+
+    for entry in ledger.get("supplemental", []):
+        revision = entry["revision"]
+        if not immutable_commit(revision):
+            raise ValueError("a supplemental inventory needs a full commit ID")
+        if revision == baseline:
+            raise ValueError("a supplemental inventory needs a revision after the baseline")
+        if revision not in snapshots:
+            kind = subprocess.check_output(["git", "cat-file", "-t", revision], cwd=REPOSITORY, encoding="utf-8").strip()
+            if kind != "commit":
+                raise ValueError(f"supplemental inventory {revision} must name a commit object")
+            for ancestor, descendant in ((baseline, revision), (revision, main)):
+                ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant],
+                                          cwd=REPOSITORY, capture_output=True)
+                if ancestry.returncode:
+                    raise ValueError(f"supplemental inventory {revision} is outside the audited history")
+            snapshots[revision] = inventory_anchors(revision)
+        for anchor in sorted(checked_anchors(entry, snapshots[revision])):
+            source = source_key(revision, anchor)
+            if source in supplemental_sources or (anchor in original and source == source_key(baseline, anchor)):
+                raise ValueError(f"duplicate supplemental anchor {revision}:{anchor}")
+            supplemental_sources.add(source)
+            candidates.add(f"{revision}:{anchor}")
+    return candidates
 
 
 def covered_surfaces(route, main, proofs, sources):
@@ -82,7 +123,7 @@ def covered_surfaces(route, main, proofs, sources):
 
 
 def audit(ledger, main):
-    candidates = inventory_anchors(ledger["baseline"])
+    candidates = candidate_anchors(ledger, main)
     mapped = set()
     excluded = set()
     names = set()
