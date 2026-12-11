@@ -46,8 +46,9 @@ The [interactive map](https://ycxx.org/features/) shows the named results behind
   interfaces are shared across translation units.
 - **Highly parallel, still deterministic.** Output (objects, diagnostics, their order) is
   bit-identical regardless of thread count or scheduling.
-- **The whole loop in one program.** No external assembler, linker or archiver. Targets in order:
-  AArch64 Mach-O (macOS), x86-64 ELF (Linux), then AArch64 ELF.
+- **The whole loop in one program.** No external assembler, linker or archiver. Targets:
+  AArch64 Mach-O (macOS), x86-64 ELF (Linux), AArch64 ELF (Linux), and WebAssembly
+  (`wasm32` and `wasm64`, freestanding and WASI Preview 1).
 - **Optimization by search, measured against the competition.** Optimized forms are memoized
   and improved while the compiler is idle. The optimizer uses equality saturation, solver-backed
   instruction selection, register allocation and scheduling, and cost models measured on real
@@ -72,7 +73,8 @@ ycxx is implemented by AI coding agents directed by the author. It uses whicheve
 deliver results; so far these are Claude (Opus, Fable), Codex (Sol, Astra) and Gemini (Nano,
 Carbon). The agents work from the C++ working draft, the CWG issues list, WG21 papers, the Itanium
 C++ ABI, the target architectures' and object formats' published specifications (Arm and Intel
-architecture manuals, AAPCS64, the System V psABI, ELF, Mach-O, DWARF) and cppreference.com. During
+architecture manuals, AAPCS64, the System V psABI, ELF, Mach-O, DWARF, WebAssembly 3.0 and WASI
+Preview 1) and cppreference.com. During
 development the agents have no access to the sources of other C++ compilers, assemblers or linkers
 (Clang/LLVM, GCC/binutils, MSVC, EDG, lld, mold, ld64, Zig's compiler) and do not read their
 generated code. Compilers are used as black-box oracles: their outputs and accept/reject behaviour

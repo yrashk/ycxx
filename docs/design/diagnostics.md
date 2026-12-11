@@ -71,6 +71,18 @@ under `route.inapplicable` when a surface cannot present that report. Classify a
 user-facing path as `inapplicable` with a reason, such as a diagnostic catalog reference that
 only filters an already reported error.
 
+For diagnostics introduced after the baseline, add a `[[supplemental]]` entry with the full
+`revision` and the specific `anchors` from its inventory. Use `revision:anchor` for those
+keys in route, review, and exclusion records. The audit validates each source coordinate at
+the named revision, requires the revision to be on the audited history after the baseline,
+and includes the selected anchors in its count. Select new producer sites individually so
+that earlier sites carried forward by the snapshot are counted once. The audit rejects an
+anchor at the same source location in an identical file that has already been included.
+
+Code and clause lookup, retained diagnostics, and reconstruction of cached text can also refer to
+an existing diagnostic. Keep the source that emitted it and any distinct presentation routes in
+the coverage ledger.
+
 Review how each producer reaches the shared diagnostic and where it can be observed. Check the
 cause and the available source or invocation context. Record conditional notes, help, and edits
 when they apply. A driver failure can identify an object or option without a C++ source range.
@@ -111,6 +123,11 @@ used by preprocessing. Terminal text, the editor, and the interactive engine tra
 notes.
 A token range can fall back to a point when its spelling cannot be mapped to the input. An edit
 requires a verified spelling in a physical file.
+
+For a directive represented by one compound token, the producer can name a slice of its
+constituent tokens. Place that slice against the current preprocessing snapshot when the
+tokens have ordered written locations in the directive's file. Fall back to the directive or
+macro invocation if the slice cannot be mapped faithfully.
 
 Preprocessor-only requests reuse the same lexical diagnostic details and excerpt renderer.
 Their headlines honor presumed locations from `#line`, and their excerpts use physical line

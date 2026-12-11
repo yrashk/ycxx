@@ -40,7 +40,32 @@ using ast::NodeId;
 struct DeclAttributes {
   ast::GnuVisibility visibility = ast::GnuVisibility::none;
   bool weak = false;
+  bool used = false;
   bool maybe_unused = false;
+  std::optional<u32> constructor_priority{};  // 65535 for bare constructor
+  std::optional<u32> init_priority{};
+  bool bad_init_priority = false;
+  std::string export_name{};
+  std::string import_module{};
+  std::string import_name{};
+
+  void merge(const DeclAttributes& later) {
+    visibility = std::max(visibility, later.visibility);
+    weak |= later.weak;
+    used |= later.used;
+    maybe_unused |= later.maybe_unused;
+    if (later.constructor_priority &&
+        (!constructor_priority || *later.constructor_priority != 65535u))
+      constructor_priority = later.constructor_priority;
+    if (later.init_priority) init_priority = later.init_priority;
+    bad_init_priority |= later.bad_init_priority;
+    if (!later.export_name.empty()) export_name = later.export_name;
+    if (!later.import_module.empty()) import_module = later.import_module;
+    if (!later.import_name.empty()) import_name = later.import_name;
+    if (later.alignas_bytes > alignas_bytes) alignas_bytes = later.alignas_bytes;
+  }
+  bool has_any_init_priority() const { return init_priority.has_value() || bad_init_priority; }
+  u32 alignas_bytes = 0;
 };
 
 // [dcl.spec]: what a decl-specifier-seq says.
@@ -52,6 +77,7 @@ struct DeclSpec {
   bool written_type_template_id = false;
   bool is_static = false;
   bool is_extern = false;
+  bool is_thread_local = false;
   bool is_inline = false;
   bool is_constexpr = false;
   bool is_consteval = false;
@@ -111,6 +137,7 @@ struct Declarator {
   // The tokens of a trailing return type ([dcl.fct]/2), read again for each specialization of a
   // function template whose return type substitution cannot form (#1884).
   std::optional<std::pair<u32, u32>> trailing_tokens;
+  bool trailing_has_lambda = false;
   // `T x[] = {…}`: the outermost array bound is left to the initializer ([dcl.array]/8); `type`
   // is then the element type.
   bool unknown_bound = false;
@@ -381,7 +408,7 @@ public:
     case Tk::l_brace: case Tk::colon:
       return true;
     case Tk::l_paren:
-      return grouped_statement_suffix(after);
+      return grouped_statement_suffix(after, statement);
     default:
       return false;
     }
@@ -389,20 +416,38 @@ public:
 
   // In a statement a second parenthesized group can be a direct initializer.
   // Otherwise it must be a parameter clause followed by declarator syntax.
-  bool grouped_statement_suffix(u32 open) {
-    const u32 after = past_parentheses(open);
+  bool grouped_statement_suffix(u32 open, bool statement = true) {
+    const u32 after = past_attributes(past_parentheses(open));
     switch (kind(after)) {
     case Tk::semi: case Tk::comma:
       return true;
+    case Tk::eof:
+      return !statement && params_ahead(open);
     case Tk::equal: case Tk::l_brace: case Tk::kw_noexcept: case Tk::kw_const: case Tk::kw_volatile:
+    case Tk::kw_requires:
       return params_ahead(open);
+    case Tk::identifier:
+      if (!statement) {
+        const std::string_view n = r_->name(tok(after));
+        if (n == "override" || n == "final") return params_ahead(open);
+      }
+      return false;
     case Tk::amp: case Tk::ampamp: {
       // A ref-qualifier must be followed by more declarator syntax or a
       // declaration boundary. An operand after it belongs to the expression.
       const u32 next = past_attributes(after + 1);
       switch (kind(next)) {
       case Tk::semi: case Tk::comma: case Tk::equal: case Tk::l_brace: case Tk::kw_noexcept:
+      case Tk::kw_requires:
         return params_ahead(open);
+      case Tk::eof:
+        return !statement && params_ahead(open);
+      case Tk::identifier:
+        if (!statement) {
+          const std::string_view n = r_->name(tok(next));
+          if (n == "override" || n == "final") return params_ahead(open);
+        }
+        return false;
       case Tk::arrow:
         return params_ahead(open) && trailing_return_type_ahead(next + 1);
       default:
@@ -421,7 +466,16 @@ public:
   // class names a type only after `typename` ([temp.res.general]/4-5); a namespace-scope or member
   // declaration may imply it. A `member` declaration declares no constructor of another class,
   // so there `N::T(x);` declares x too (#1722).
-  bool starts_declaration(bool statement = false, bool member = false) {
+  bool bitint_ahead(u32 offset = 0) const {
+    return kind(offset) == Tk::identifier && r_->name(tok(offset)) == "_BitInt" && kind(offset + 1) == Tk::l_paren;
+  }
+  bool complex_ahead(u32 offset = 0) const {
+    return kind(offset) == Tk::identifier &&
+           (r_->name(tok(offset)) == "_Complex" || r_->name(tok(offset)) == "__complex__");
+  }
+  bool starts_declaration(bool statement = false, bool /*member*/ = false) {
+    if (is(Tk::kw_alignas) && kind(1) == Tk::l_paren) return true;
+    if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
@@ -474,8 +528,7 @@ public:
       auto context = statement ? PointerLookahead::statement : PointerLookahead::declaration;
       return (kind(q->second) != Tk::l_paren || member_pointer_star(q->second + 1) ||
               function_pointer_declarator_ahead(q->second, context) ||
-              (statement && grouped_declaration_ahead(q->second, statement)) ||
-              (member && grouped_declaration_ahead(q->second, false))) &&
+              grouped_declaration_ahead(q->second, statement)) &&
              kind(q->second) != Tk::period && kind(q->second) != Tk::l_brace;
     }
     u32 next = 1;  // the token after the type's name: after `X<…>` for a class template
@@ -502,6 +555,7 @@ public:
     if (kind(next + 1) == Tk::star || kind(next + 1) == Tk::amp || kind(next + 1) == Tk::ampamp ||
         member_pointer_star(next + 1))
       return after != Tk::period && after != Tk::arrow;
+    if (grouped_declaration_ahead(next, statement)) return true;
     // In a block, `T(g)(h,2);` declares g. Another postfix operation after the
     // second group, as in `T(x)(h,2).m`, keeps the expression interpretation.
     if (statement && after == Tk::l_paren) {
@@ -744,18 +798,20 @@ public:
     bump();
     const u32 ranks = deferred_rank_checks_;
     const u32 qualified_types = deferred_qualified_type_arguments_;
-    auto args = template_argument_list();
+    std::vector<sema::WrittenTemplateArgument> written;
+    auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr, /*retain_decltype=*/false, &written);
     if (!args) return std::nullopt;
-    if (tt) return s_->template_param_id(*tt, *args, at);  // `TT<args>` ([temp.param])
+    if (tt) return s_->template_param_id(*tt, *args, at, pos(), written);  // `TT<args>` ([temp.param])
     if (s_->has_error_since(diags)) return std::nullopt;
     if (!tmpl) return s_->builtin_template_id(name, *args, at);  // `__make_integer_seq<…>`
     s_->unqualified_type_template_access(*tmpl, name, at);
     return type_template_id(*tmpl, *args, at, deferred_rank_checks_ != ranks,
-                            deferred_qualified_type_arguments_ != qualified_types);
+                            deferred_qualified_type_arguments_ != qualified_types, written);
   }
 
   std::optional<QualType> type_template_id(const ast::DeclSema& tmpl, std::span<const ast::TemplateArg> args, u32 at,
-                                          bool written_rank_check, bool written_qualified_type = false) {
+                                          bool written_rank_check, bool written_qualified_type = false,
+                                          std::span<const sema::WrittenTemplateArgument> written = {}) {
     // An alias can erase a dependent argument from the resulting type, but the written argument
     // still has to be valid when substituted ([temp.alias]).
     bool defer_alias = false;
@@ -794,7 +850,7 @@ public:
     // enclosing template's closing character is left outside the highlight.
     auto type = s_->class_template_id(tmpl, args, at, pos(), /*directly_named=*/true,
                                       alias_constraints_enabled_ ? &constraint_failed : nullptr, replay_partial_alias,
-                                      /*record_spelling=*/!in_template_id_lookahead_);
+                                      /*record_spelling=*/!in_template_id_lookahead_, written);
     if (type && defer_alias && !in_template_id_lookahead_)
       type_alias_checks_->checks.emplace_back(tmpl.entity, std::vector<ast::TemplateArg>(args.begin(), args.end()));
     alias_constraint_failures_ += constraint_failed;
@@ -828,11 +884,13 @@ public:
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
     int n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_float = 0, n_double = 0, n_int128 = 0;
+    int n_bitint = 0, n_complex = 0;
+    u16 bitint_width = 0;
     bool c = false, v = false;
     std::optional<QualType> cls;  // a class-name or elaborated-type-specifier
     auto any_type = [&] {
       return cls || n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                        n_char32 + n_wchar + n_float + n_double + n_int128 > 0;
+                        n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex > 0;
     };
     auto once = [&](bool& flag, Tk k) {
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
@@ -855,7 +913,8 @@ public:
       if (q && (in_type_id || parameter || kind(q->second) != Tk::l_paren || function_pointer_declarator_ahead(q->second) ||
                 (in_params_ > 0 && function_pointer_declarator_ahead(q->second, PointerLookahead::abstract)) ||
                 (s_->in_function_body && in_params_ == 0 && grouped_declaration_ahead(q->second, true)) ||
-                (class_member && !(friend_at && *friend_at) && grouped_declaration_ahead(q->second, false)))) {
+                (!s_->in_function_body && in_params_ == 0 && !(friend_at && *friend_at) &&
+                 grouped_declaration_ahead(q->second, false)))) {
         cls = q->first;
         d.written_type_template_id = terminal_template_id;
         take_qualified(q->second);
@@ -910,6 +969,67 @@ public:
         once(d.is_extern, k);
         break;
       case Tk::kw_inline: once(d.is_inline, k); break;
+      case Tk::kw_thread_local:
+        if (!s_->world().target.is_wasm()) {
+          s_->diag(pos(), Diag::not_supported, k);
+          d.ok = false;
+          break;
+        }
+        once(d.is_thread_local, k);
+        break;
+      case Tk::kw_alignas: {
+        if (in_type_id || class_member || parameter || kind(1) != Tk::l_paren) goto done;
+        const u32 at = pos();
+        bump();  // alignas
+        bump();  // (
+        u32 bytes = 0;
+        const u32 arg_back = i_;
+        bool parsed_type = false;
+        if (starts_type_id()) {
+          const std::size_t n_diags = s_->diag_count();
+          if (auto ty = type_id(); ty && accept(Tk::r_paren)) {
+            parsed_type = true;
+            if (!s_->types().is_dependent(*ty)) {
+              if (Ex a = s_->size_of(*ty, /*align=*/true, at, pos()); a.ok()) {
+                if (const auto lit = s_->as<ast::Literal>(a); lit && s_->ins().values.is<ast::VInt>(lit->value))
+                  bytes = u32(s_->ins().values.get<ast::VInt>(lit->value).bits.lo);
+              }
+            }
+          } else {
+            s_->truncate_diags(n_diags);
+            i_ = arg_back;
+          }
+        }
+        if (!parsed_type) {
+          Ex e = s_->promote(constant_expression());
+          if (!expect(Tk::r_paren)) {
+            d.ok = false;
+            goto done;
+          }
+          if (!e.ok()) {
+            d.ok = false;
+            goto done;
+          }
+          if (!s_->dependent(e)) {
+            const auto value = s_->types().is_integral(e.type()) ? sema::Evaluator(*s_, questions()).evaluate(e).value
+                                                                 : std::nullopt;
+            if (!value || !s_->ins().values.is<ast::VInt>(*value)) {
+              s_->diag(at, Diag::class_alignment_not_constant);
+              d.ok = false;
+              goto done;
+            }
+            const auto bits = s_->ins().values.get<ast::VInt>(*value).bits;
+            if (bits.hi != 0 || bits.lo > (u64{1} << 29) || (bits.lo != 0 && !std::has_single_bit(bits.lo))) {
+              s_->diag(at, Diag::gnu_alignment_invalid);
+              d.ok = false;
+              goto done;
+            }
+            bytes = u32(bits.lo);
+          }
+        }
+        if (bytes > d.attributes.alignas_bytes) d.attributes.alignas_bytes = bytes;
+        continue;
+      }
       case Tk::kw_explicit:
         if (!class_member || !allow_conversion_id || kind(1) == Tk::l_paren) goto done;
         if (d.explicit_at) {
@@ -1226,6 +1346,36 @@ public:
       }
       case Tk::coloncolon:
       case Tk::identifier:
+        if (complex_ahead()) {
+          ++n_complex;
+          break;
+        }
+        if (bitint_ahead()) {
+          const u32 at = pos();
+          bump();  // _BitInt
+          bump();  // (
+          Ex e = s_->promote(constant_expression());
+          if (!expect(Tk::r_paren) || !e.ok()) {
+            d.ok = false;
+            goto done;
+          }
+          const auto value = s_->types().is_integral(e.type()) ? sema::Evaluator(*s_, questions()).evaluate(e).value
+                                                               : std::nullopt;
+          if (!value || !s_->ins().values.is<ast::VInt>(*value)) {
+            s_->diag(at, Diag::not_constant);
+            d.ok = false;
+            goto done;
+          }
+          const auto bits = s_->ins().values.get<ast::VInt>(*value).bits;
+          if (bits.hi != 0 || bits.lo == 0 || bits.lo > 128) {
+            s_->diag(at, Diag::conflicting_specifiers, Tk::kw_int);
+            d.ok = false;
+            goto done;
+          }
+          ++n_bitint;
+          bitint_width = u16(bits.lo);
+          continue;
+        }
         if (!any_type()) {
           if (constrained_auto_ahead()) {
             const u32 at = pos();
@@ -1339,8 +1489,8 @@ public:
       d.ok = false;
     }
     // [dcl.typedef]/1: `typedef` is combined only with type-specifiers.
-    if (d.is_typedef && (d.is_static || d.is_extern || d.is_inline || d.is_constexpr || d.is_consteval || d.is_constinit ||
-                         d.virtual_at || d.explicit_at)) {
+    if (d.is_typedef && (d.is_static || d.is_extern || d.is_thread_local || d.is_inline || d.is_constexpr || d.is_consteval ||
+                         d.is_constinit || d.virtual_at || d.explicit_at)) {
       s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_typedef);
       d.ok = false;
     }
@@ -1350,7 +1500,7 @@ public:
     }
     // [dcl.type.general]: the combinations of simple-type-specifiers, as in its table.
     int total = n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                n_char32 + n_wchar + n_float + n_double + n_int128;
+                n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex;
     if (cls) {
       if (total > 0) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
@@ -1367,11 +1517,32 @@ public:
       d.type = s_->builtin(Builtin::int_);
       return d;
     }
+    if (n_bitint > 0) {
+      const int sign = n_signed + n_unsigned;
+      const int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar + n_char + n_short + n_int +
+                         n_long + n_float + n_double + n_int128 + n_complex;
+      const bool is_signed = n_unsigned == 0;
+      if (n_bitint != 1 || sign > 1 || others != 0 || (is_signed && bitint_width < 2)) {
+        s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
+        d.ok = false;
+        d.type = s_->builtin(Builtin::int_);
+        return d;
+      }
+      d.has_type = true;
+      d.type = s_->types().add_cv(s_->types().bit_int(bitint_width, is_signed), sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
+      return d;
+    }
     std::optional<Builtin> b;
     int sign = n_signed + n_unsigned;
     int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar;
     if (n_signed > 1 || n_unsigned > 1 || sign > 1 || n_long > 2 || n_short > 1 || n_int > 1 || n_char > 1 || others > 1 ||
-        n_int128 > 1) {
+        n_int128 > 1 || n_complex > 1) {
+    } else if (n_complex == 1) {
+      if (others + n_char + n_short + n_int + n_int128 + sign == 0) {
+        if (n_float == 1 && n_double == 0 && n_long == 0) b = Builtin::float_;
+        else if (n_float == 0 && n_double <= 1 && n_long == 1) b = Builtin::long_double;
+        else if (n_float == 0 && n_double <= 1 && n_long == 0) b = Builtin::double_;
+      }
     } else if (n_int128 == 1) {
       // `__int128` alone or with `signed` or `unsigned`, as GCC and Clang have it.
       if (others + n_char + n_short + n_int + n_long + n_float + n_double == 0)
@@ -1402,7 +1573,8 @@ public:
       b = Builtin::int_;
     }
     d.has_type = true;
-    d.type = s_->types().add_cv(s_->builtin(*b), sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
+    QualType base_ty = n_complex == 1 ? s_->types().complex(s_->builtin(*b)) : s_->builtin(*b);
+    d.type = s_->types().add_cv(base_ty, sema::Cv((c ? 1 : 0) | (v ? 2 : 0)));
     return d;
   }
 
@@ -1430,6 +1602,7 @@ public:
     std::optional<sema::ConstId> dependent_bound;
     std::optional<QualType> trailing;  // `-> T`: the trailing return type ([dcl.fct]/2)
     std::optional<std::pair<u32, u32>> trailing_tokens;  // its tokens
+    bool trailing_has_lambda = false;
     std::optional<u32> explicit_object_at;  // its first parameter's `this` ([dcl.fct]/6)
   };
   struct Level {
@@ -1552,6 +1725,7 @@ public:
       d.noexcept_condition = fn->noexcept_condition;
       d.noexcept_tokens = fn->noexcept_tokens;
       d.trailing_tokens = fn->trailing_tokens;
+      d.trailing_has_lambda = fn->trailing_has_lambda;
       d.explicit_object_at = fn->explicit_object_at;
     } else {
       d.ref_at = d.name_at;
@@ -1620,14 +1794,19 @@ public:
           else if (is(close)) --depth;
           bump();
         } while (depth > 0 && !at_end());
-        closed = depth == 0;
+        closed = !std_attr && depth == 0;
+        // Bracket depth alone also matches a subscript containing a lambda.
+        if (std_attr && depth == 0) s_->diag(begin - begin_, Diag::attribute_missing_close);
       }
       if ((annotations || annotation_type_context) && std_attr && closed) {
         if (auto mixed = annotation_in_attribute_list(begin, index()))
           s_->diag(*mixed - begin_, Diag::annotation_mixed_list);
       }
-      if (declaration && (form & declaration_forms) && closed)
-        read_decl_attributes(*declaration, *r_, begin, index(), std_attr);
+      DeclAttributes* retained = (form & declaration_forms) ? declaration : nullptr;
+      if (closed && (retained || (std_attr && r_->tokens[begin + 2].kind == Tk::kw_using))) {
+        if (auto scoped = read_decl_attributes(retained, *r_, begin, index(), std_attr))
+          s_->diag(*scoped - begin_, Diag::qualified_attribute_with_using_prefix);
+      }
     }
   }
 
@@ -1670,7 +1849,7 @@ public:
         if (expression.ok()) {
           const QualType type = sema::Types::unqualified(s_->types().canonical(expression.type()));
           if (auto value = sema::Evaluator(*s_, questions()).evaluate_annotation(expression, type)) {
-            annotations.push_back({type, *value, s_->loc_base() + at});
+            annotations.push_back({type, *value, s_->loc_base() + at, pos() - at});
           }
         }
       }
@@ -1678,44 +1857,138 @@ public:
     if (!expect(Tk::r_square) || !expect(Tk::r_square)) seek(limit);
   }
 
-  static void read_decl_attributes(DeclAttributes& attributes, const pp::Region& region,
-                                   u32 begin, u32 end, bool scoped) {
+  // Return the first explicit namespace qualifier in an attribute-using list, if any.
+  static std::optional<u32> read_decl_attributes(DeclAttributes* retained, const pp::Region& region,
+                                                u32 begin, u32 end, bool scoped) {
     using enum ast::GnuVisibility;
+    enum class Scope : u8 { unscoped, gnu, clang, other };
     auto token = [&](u32 at) { return region.tokens[at].kind; };
     auto named = [&](u32 at, std::string_view plain, std::string_view reserved) {
       if (token(at) != Tk::identifier) return false;
       const auto spelling = region.name(region.tokens[at]);
       return spelling == plain || spelling == reserved;
     };
-    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return;
-    auto read = [&](u32 first, u32 limit) {
+    auto read_string = [&](u32 first, u32 limit) -> std::optional<std::string> {
+      if (limit - first < 4 || token(first + 1) != Tk::l_paren || token(first + 2) != Tk::string_lit ||
+          token(limit - 1) != Tk::r_paren)
+        return std::nullopt;
+      for (u32 at = first + 3; at < limit - 1; ++at)
+        if (token(at) != Tk::string_lit || !region.tokens[at].has(lex::tok_flag::continued)) return std::nullopt;
+      const auto& value = region.literal(region.tokens[first + 2]);
+      if (value.encoding != lex::Encoding::ordinary || value.ud_suffix != lex::no_name || value.bad)
+        return std::nullopt;
+      std::string out;
+      out.reserve(value.units.size());
+      for (u32 unit : value.units) {
+        if (unit > 0xffu) return std::nullopt;
+        out.push_back(static_cast<char>(unit));
+      }
+      return out;
+    };
+    auto read_priority = [&](u32 first, u32 limit) -> std::optional<u32> {
+      if (limit - first != 4 || token(first + 1) != Tk::l_paren || token(first + 2) != Tk::int_lit ||
+          token(limit - 1) != Tk::r_paren)
+        return std::nullopt;
+      const auto& lit = region.literal(region.tokens[first + 2]);
+      if (lit.bad || lit.overflow || lit.ud_suffix != lex::no_name || lit.value > 65535u) return std::nullopt;
+      return static_cast<u32>(lit.value);
+    };
+    if (end - begin < 4 || token(begin + 1) != token(begin) || token(end - 2) != token(end - 1)) return std::nullopt;
+
+    u32 entry = begin + 2;
+    const u32 limit = end - 2;
+    Scope using_scope = Scope::unscoped;
+    if (scoped && entry + 2 < limit && token(entry) == Tk::kw_using && token(entry + 1) == Tk::identifier &&
+        token(entry + 2) == Tk::colon) {
+      if (named(entry + 1, "gnu", "__gnu__")) using_scope = Scope::gnu;
+      else if (named(entry + 1, "clang", "__clang__")) using_scope = Scope::clang;
+      else using_scope = Scope::other;
+      entry += 3;
+    }
+
+    std::optional<u32> qualified;
+    auto read = [&](u32 first, u32 lim) {
+      if (first >= lim) return;
+      if (using_scope != Scope::unscoped && lim - first >= 3 &&
+          token(first) == Tk::identifier && token(first + 1) == Tk::coloncolon &&
+          token(first + 2) == Tk::identifier) {
+        if (!qualified) qualified = first;
+        return;
+      }
+      if (!retained) return;
+      DeclAttributes& attributes = *retained;
+      Scope scope = Scope::unscoped;
       if (scoped) {
-        if (limit - first == 1 && named(first, "maybe_unused", "__maybe_unused__")) {
-          attributes.maybe_unused = true;
+        if (using_scope != Scope::unscoped) {
+          if (using_scope == Scope::other) return;
+          if (lim - first >= 2 && token(first + 1) == Tk::coloncolon) return;
+          scope = using_scope;
+        } else {
+          if (lim - first == 1 && named(first, "maybe_unused", "__maybe_unused__")) {
+            attributes.maybe_unused = true;
+            return;
+          }
+          if (lim - first < 2 || token(first + 1) != Tk::coloncolon) return;
+          if (named(first, "gnu", "__gnu__")) scope = Scope::gnu;
+          else if (named(first, "clang", "__clang__")) scope = Scope::clang;
+          else return;
+          first += 2;
+        }
+      }
+      if (first >= lim) return;
+      if (scope == Scope::unscoped || scope == Scope::gnu) {
+        if (lim - first == 1 && named(first, "weak", "__weak__")) {
+          attributes.weak = true;
           return;
         }
-        if (limit - first < 2 || !named(first, "gnu", "__gnu__") || token(first + 1) != Tk::coloncolon)
+        if (lim - first == 1 && named(first, "used", "__used__")) {
+          attributes.used = true;
           return;
-        first += 2;
+        }
+        if (named(first, "visibility", "__visibility__")) {
+          if (attributes.visibility == hidden) return;
+          if (auto value = read_string(first, lim)) {
+            if (*value == "hidden") attributes.visibility = hidden;
+            else if (*value == "default") attributes.visibility = default_;
+          }
+          return;
+        }
+        if (named(first, "constructor", "__constructor__")) {
+          if (lim - first == 1) {
+            if (!attributes.constructor_priority) attributes.constructor_priority = 65535u;
+          } else if (auto p = read_priority(first, lim)) {
+            attributes.constructor_priority = *p;
+          }
+          return;
+        }
+        if (named(first, "init_priority", "__init_priority__")) {
+          if (auto p = read_priority(first, lim); p && *p >= 101u)
+            attributes.init_priority = *p;
+          else
+            attributes.bad_init_priority = true;
+          return;
+        }
       }
-      if (limit - first == 1 && named(first, "weak", "__weak__")) {
-        attributes.weak = true;
-        return;
+      if (scope == Scope::unscoped || scope == Scope::clang) {
+        if (named(first, "export_name", "__export_name__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.export_name = std::move(*value);
+          return;
+        }
+        if (named(first, "import_module", "__import_module__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.import_module = std::move(*value);
+          return;
+        }
+        if (named(first, "import_name", "__import_name__")) {
+          if (auto value = read_string(first, lim); value && !value->empty())
+            attributes.import_name = std::move(*value);
+          return;
+        }
       }
-      if (attributes.visibility == hidden || limit - first < 4 || !named(first, "visibility", "__visibility__") ||
-          token(first + 1) != Tk::l_paren || token(first + 2) != Tk::string_lit || token(limit - 1) != Tk::r_paren)
-        return;
-      const auto& value = region.literal(region.tokens[first + 2]);
-      for (u32 at = first + 3; at < limit - 1; ++at)
-        if (token(at) != Tk::string_lit || !region.tokens[at].has(lex::tok_flag::continued)) return;
-      if (value.encoding != lex::Encoding::ordinary || value.ud_suffix != lex::no_name || value.bad) return;
-      if (std::ranges::equal(value.units, std::string_view("hidden"))) attributes.visibility = hidden;
-      else if (std::ranges::equal(value.units, std::string_view("default"))) attributes.visibility = default_;
     };
 
     // Only complete attributes at the list's top level affect the declaration.
-    u32 entry = begin + 2;
-    const u32 limit = end - 2;
     std::vector<Tk> closing;
     for (u32 at = entry; at < limit; ++at) {
       switch (Tk kind = token(at)) {
@@ -1724,7 +1997,7 @@ public:
       case Tk::l_brace: closing.push_back(Tk::r_brace); break;
       case Tk::l_splice: closing.push_back(Tk::r_splice); break;
       case Tk::r_square: case Tk::r_paren: case Tk::r_brace: case Tk::r_splice:
-        if (closing.empty() || closing.back() != kind) return;
+        if (closing.empty() || closing.back() != kind) return qualified;
         closing.pop_back();
         break;
       case Tk::comma:
@@ -1737,6 +2010,7 @@ public:
       }
     }
     if (closing.empty()) read(entry, limit);
+    return qualified;
   }
 
   u32 past_attribute_specifier(u32 ahead) const {
@@ -2203,7 +2477,9 @@ public:
             const auto saved_this = object ? std::exchange(s_->this_type, object) : s_->this_type;
             const bool no_object = l.named && in_params_ == 0 && (static_member_declarator || suffix.explicit_object_at);
             const bool saved_forbidden = std::exchange(s_->implicit_object_forbidden, s_->implicit_object_forbidden || no_object);
+            const u32 lambdas = lambdas_parsed_;
             suffix.trailing = type_id(/*placeholder_ok=*/true);
+            suffix.trailing_has_lambda = lambdas_parsed_ != lambdas;
             s_->implicit_object_forbidden = saved_forbidden;
             s_->this_type = saved_this;
             writing_trailing_return_ = saved_writing;
@@ -2469,9 +2745,11 @@ public:
     bool took_closer = false;
     const u32 ranks = deferred_rank_checks_;
     const u32 qualified_types = deferred_qualified_type_arguments_;
+    std::vector<sema::WrittenTemplateArgument> written;
     auto args = [&] {
       const TemplateIdLookahead lookahead{*this, !selected};
-      return template_argument_list(nullptr, &took_closer);
+      return template_argument_list(nullptr, &took_closer, /*expand_empty=*/false, nullptr,
+                                    /*retain_decltype=*/false, selected ? &written : nullptr);
     }();
     u32 after = i_ - saved;
     const bool followed_by_scope = !half_ && kind() == Tk::coloncolon;
@@ -2488,11 +2766,11 @@ public:
       if (classify_only && in && in->ns && constrained_alias && (half_ || kind() != Tk::coloncolon))
         t = s_->builtin(Builtin::dependent);
       else
-        t = tt ? s_->template_param_id(*tt, *args, 0)
+        t = tt ? s_->template_param_id(*tt, *args, name_at, pos(), written)
             : builtin ? s_->builtin_template_id(n, *args, 0)
             : dependent_member ? std::optional(s_->dependent_member_template_id(*in->type, n, *args))
                                : type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks,
-                                                  deferred_qualified_type_arguments_ != qualified_types);
+                                                  deferred_qualified_type_arguments_ != qualified_types, written);
     }
     i_ = saved;
     half_ = saved_half;
@@ -2653,6 +2931,7 @@ public:
     }
     for (u32 first = open + 1;;) {
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
+      if (complex_ahead(first) || bitint_ahead(first)) return true;
       const Tk k = kind(first), next = kind(first + 1);
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
@@ -2823,17 +3102,29 @@ public:
         // exception specification is non-throwing.
         bool nonthrowing = sema::is_deallocation_name(name) && !s->has_noexcept;
         sema::ConstId noexcept_parameter = sema::ConstId::none;
+        // [temp.deduct.type]: retain a boolean parameter in a function type's exception
+        // specification. A partial specialization can deduce it, and a type alias substitutes it.
+        if (s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok && s->noexcept_condition &&
+            (spells_type || (in_params_ && l.inner && !member_pointer_to_suffix(l)))) {
+          Ex operand = *s->noexcept_condition;
+          while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
+          if (auto literal = s_->as<ast::Literal>(operand);
+              literal && s_->types().is(literal->info.type, Builtin::bool_) &&
+              s_->ins().values.is<ast::VDepParam>(literal->value) &&
+              s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
+            noexcept_parameter = literal->value;
+        }
         const bool keep_named_exception = named_exception == NamedExceptionSpec::defaulted_assignment && name == "operator=";
         // Bare `noexcept` does not need substitution when a class template's member is used.
         const bool bare_member_exception = (named_exception == NamedExceptionSpec::class_member ||
                                             named_exception == NamedExceptionSpec::deferred_class_member) &&
                                            l.named && !s->noexcept_condition;
-        if (s->has_noexcept && !s->noexcept_tokens &&
+        if (noexcept_parameter == sema::ConstId::none && s->has_noexcept && !s->noexcept_tokens &&
             (allocation || keep_named_exception || bare_member_exception || member_pointer_to_suffix(l) ||
              (spells_type && !l.inner) || (!s->noexcept_condition && !l.named) ||
              (d.ok && !s_->templated()))) {
           nonthrowing = noexcept_value(s->noexcept_condition, d.ok);
-        } else if (s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok) {
+        } else if (noexcept_parameter == sema::ConstId::none && s->has_noexcept && !s->noexcept_tokens && !l.named && d.ok) {
           // In a templated context, the function type of a pointer, reference or other unnamed
           // declarator with a condition that is not value-dependent is decided here; a dependent
           // one, by the instantiation that replays this declarator ([temp.dep.constexpr]). A named
@@ -2841,17 +3132,6 @@ public:
           bool dependent = false;
           const bool value = noexcept_value(s->noexcept_condition, d.ok, &dependent);
           if (!dependent) nonthrowing = value;
-          if (dependent && in_params_ && l.inner && s->noexcept_condition) {
-            // [temp.deduct.type]: a boolean parameter in a function pointer's exception
-            // specification can be deduced from the argument's function type.
-            Ex operand = *s->noexcept_condition;
-            while (auto paren = s_->as<ast::Paren>(operand)) operand.id = paren->operand.id;
-            if (auto literal = s_->as<ast::Literal>(operand);
-                literal && s_->types().is(literal->info.type, Builtin::bool_) &&
-                s_->ins().values.is<ast::VDepParam>(literal->value) &&
-                s_->ins().values.get<ast::VDepParam>(literal->value).depth != sema::dependent_depth)
-              noexcept_parameter = literal->value;
-          }
         }
         const auto type_linkage = sema::function_type_linkage(linkage_, s_->compatibility());
         t = s_->types().function(t, ps, s->variadic, type_linkage, s->cv, s->ref, nonthrowing, noexcept_parameter);
@@ -3059,6 +3339,8 @@ public:
         break;
       }
       u32 at = pos();
+      DeclAttributes param_attrs;
+      skip_attributes(&param_attrs, attr_std | attr_gnu);
       // [dcl.fct]/3: `this` begins an explicit object parameter, only the first one; whether
       // the declarator may have one is its declaration's to check ([dcl.fct]/6).
       bool explicit_object = false;
@@ -3080,6 +3362,11 @@ public:
       bool saved = std::exchange(packs_in_declarators_, true);
       Declarator d = declarator(spec.type, true);
       packs_in_declarators_ = saved;
+      if (param_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+          d.attributes.has_any_init_priority()) {
+        s_->diag(d.named ? d.name_at : at, Diag::attributes_not_allowed);
+        ok = false;
+      }
       ok = ok && spec.ok && d.ok;
       QualType t = d.type;
       // [dcl.fct]/5: arrays and functions decay; top-level cv is dropped.
@@ -3442,7 +3729,15 @@ public:
   // declaration ([basic.scope.pdecl]), so later ones and their defaults may name it. Not yet:
   // template template parameters, packs and type-constraints.
   // `keyword` false: a lambda's template-parameter-list, without `template` ([expr.prim.lambda.general]).
-  bool template_head(u16 depth, bool keyword = true, bool template_parameter_head = false) {
+  struct LambdaValueDefault {
+    u16 index;
+    std::pair<u32, u32> tokens;
+  };
+
+  std::span<const LambdaValueDefault> lambda_value_defaults() const { return lambda_value_defaults_; }
+
+  bool template_head(u16 depth, bool keyword = true, bool template_parameter_head = false,
+                     bool defer_lambda_defaults = false) {
     s_->template_scopes.emplace_back();
     s_->head_constraints.clear();
     if ((keyword && !expect(Tk::kw_template)) || !expect(Tk::less)) return false;
@@ -3450,7 +3745,8 @@ public:
     ++angle_;
     if (!is(Tk::greater)) {
       do {
-        auto p = template_parameter(depth, u16(s_->template_scopes.back().size()), ok, template_parameter_head);
+        auto p = template_parameter(depth, u16(s_->template_scopes.back().size()), ok, template_parameter_head,
+                                    defer_lambda_defaults);
         if (!p) break;
         // [temp.param]: the names of a head's parameters are distinct.
         for (const ast::TemplateParamSema& q : s_->template_scopes.back())
@@ -3475,7 +3771,8 @@ public:
     return true;
   }
 
-  std::optional<ast::TemplateParamSema> template_parameter(u16 depth, u16 index, bool& ok, bool template_parameter_head) {
+  std::optional<ast::TemplateParamSema> template_parameter(u16 depth, u16 index, bool& ok, bool template_parameter_head,
+                                                           bool defer_lambda_defaults) {
     ast::TemplateParamSema p{};
     p.depth = depth;
     p.index = index;
@@ -3614,6 +3911,8 @@ public:
     if (!p.pack && accept(Tk::equal)) {
       // A default template-argument is read as a value argument is ([temp.param]/16,
       // [temp.arg.nontype]), so a value-dependent one keeps its `VDep*` form.
+      const u32 default_begin = this->index();
+      const u32 lambdas = lambdas_parsed_;
       Ex e = template_argument_expression(/*replay_layout=*/false, t);
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
@@ -3624,11 +3923,14 @@ public:
       else if (e.ok() && s_->types().is_dependent(t) && !s_->dependent(e) && !s_->types().is_class(e.type()))
         dt = sema::Types::unqualified(s_->rvalue(e).type());
       auto v = s_->types().is(dt, Builtin::bool_) ? negated_template_variable(e) : std::nullopt;
-      if (!v) v = template_value(e, dt);
+      bool deferred = false;
+      const bool defer = defer_lambda_defaults && lambdas_parsed_ != lambdas;
+      if (!v) v = template_value(e, dt, defer ? &deferred : nullptr);
       if (!v) {
         ok = false;
         return std::nullopt;
       }
+      if (deferred) lambda_value_defaults_.push_back({index, {default_begin, this->index()}});
       p.has_default = 1;
       p.default_ = {ast::TemplateArgKind::value, s_->types().canonical(dt), *v};
     }
@@ -3919,7 +4221,7 @@ public:
   // The value of a template argument for a non-type parameter of type `t`: a converted constant
   // expression ([temp.arg.nontype]/1). One that names a template parameter is value-dependent and
   // stays a `VDep*` value ([temp.dep.constexpr]).
-  std::optional<sema::ConstId> template_value(Ex e, QualType t) {
+  std::optional<sema::ConstId> template_value(Ex e, QualType t, bool* deferred_default = nullptr) {
     if (!e.ok()) return std::nullopt;
     const auto concrete_class = [&](QualType type) {
       return s_->types().is_class(type) && !s_->types().is_dependent(type);
@@ -3998,6 +4300,11 @@ public:
       // `!is_ref_v<Inner>` with `Inner` a decltype-dependent type: kept as `is_ref_v<Inner>` is
       // (#2646). A class template's member declarations are read again with its arguments.
       if (auto negated = negated_template_variable(e, /*structural=*/false)) return *negated;
+      if (deferred_default) {
+        // Read a dependent lambda default again with the earlier arguments bound.
+        *deferred_default = true;
+        return s_->ins().intern_value(ast::VDepParam{sema::dependent_depth, 0});
+      }
       s_->diag(e.begin, Diag::not_supported, Tk::kw_template);
       return std::nullopt;
     }
@@ -4149,6 +4456,8 @@ public:
     case pre_dec: return ast::DepOp::op_pre_dec;
     case post_inc: return ast::DepOp::op_post_inc;
     case post_dec: return ast::DepOp::op_post_dec;
+    case real_part:
+    case imag_part: break;
     }
     std::unreachable();
   }
@@ -4237,7 +4546,8 @@ public:
   std::optional<std::vector<ast::TemplateArg>> template_argument_list(std::optional<u32>* replay_at = nullptr,
                                                                      bool* took_closer = nullptr, bool expand_empty = false,
                                                                      VariableArgumentReplay* replay = nullptr,
-                                                                     bool retain_decltype = false) {
+                                                                     bool retain_decltype = false,
+                                                                     std::vector<sema::WrittenTemplateArgument>* written = nullptr) {
     // Any nested template-id must supply canonical arguments to its enclosing argument.
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     if (took_closer) *took_closer = false;
@@ -4250,6 +4560,7 @@ public:
     if (!is(Tk::greater) && !is(Tk::greatergreater)) {
       do {
         u32 arg_at = pos();
+        const auto previous_size = args.size();
         std::size_t diags = s_->diag_count();
         struct Unframe {
           sema::Sema* s;
@@ -4378,12 +4689,16 @@ public:
           --angle_;
           return std::nullopt;
         }
+        if (written && args.size() == previous_size + 1) written->push_back({arg_at, pos()});
       } while (accept(Tk::comma));
     }
     if (ok) {
       bool failed = false;
-      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) args = *xs;
-      else if (failed) ok = false;
+      if (auto xs = s_->expand_bound(args, expand_empty, &failed, begin)) {
+        args = *xs;
+        // Expansion can replace or reorder the arguments relative to the written tokens.
+        if (written) written->clear();
+      } else if (failed) ok = false;
     }
     --angle_;
     // [temp.names]/4: `>>` closes this list and the enclosing one.
@@ -4391,6 +4706,7 @@ public:
     else if (!expect(Tk::greater)) return std::nullopt;
     if (took_closer) *took_closer = true;
     if (!ok) return std::nullopt;
+    if (written && written->size() != args.size()) written->clear();
     if (replay_at && deferred != deferred_argument_checks_) *replay_at = begin;
     return args;
   }
@@ -4542,6 +4858,7 @@ public:
   // set when the text may also be an expression and only a tentative parse can tell
   // ([dcl.ambig.res]/2, `tentative_type_argument`).
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
+    if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead()) return true;
     if (template_argument && simple_type_keyword(kind())) {
       if (kind(1) == Tk::l_brace) return false;
@@ -4785,8 +5102,9 @@ public:
     return s_->ins().intern_value(ast::VDepConcept{c.entity, s_->ins().intern_seq(args), qualified, global});
   }
   Ex written_concept_expression(const ast::DeclSema& c, std::span<const ast::TemplateArg> args,
-                                u32 begin, bool qualified = false, bool global = false) {
-    auto full = s_->template_arguments(c, args, begin);
+                                u32 begin, bool qualified, bool global,
+                                std::span<const sema::WrittenTemplateArgument> written) {
+    auto full = s_->template_arguments(c, args, begin, pos(), written);
     if (!full) return {NodeId::none, begin, pos()};
     if (s_->compatibility() == ast::Compatibility::gcc) args = *full;
     return s_->literal(s_->builtin(Builtin::bool_), written_concept(c, args, qualified, global),
@@ -4979,7 +5297,9 @@ public:
       if (!c) return std::nullopt;
       bump();
     }
-    auto args = template_argument_list(nullptr, nullptr, false, nullptr, /*retain_decltype=*/written != nullptr);
+    std::vector<sema::WrittenTemplateArgument> argument_spans;
+    auto args = template_argument_list(nullptr, nullptr, false, nullptr, /*retain_decltype=*/written != nullptr,
+                                       &argument_spans);
     if (!args) {  // read again as an expression, which diagnoses it
       i_ = back;
       s_->truncate_diags(n);
@@ -4988,7 +5308,7 @@ public:
     auto canonical = *args;
     for (auto& argument : canonical)
       if (argument.kind == ast::TemplateArgKind::type) argument.value = ConstId::none;
-    auto normal = s_->concept_constraint(*c, canonical, at);
+    auto normal = s_->concept_constraint(*c, canonical, at, pos(), argument_spans);
     if (normal && written) {
       if (s_->compatibility() == ast::Compatibility::gcc)
         if (auto full = s_->template_arguments(*c, canonical, at)) {
@@ -5904,7 +6224,6 @@ public:
     }
   }
 
-  // cast-expression ([expr.cast]); explicit type conversion is beyond the α subset.
   // Diagnoses and abandons the item when the nesting is too deep for the stack (#187).
   void deep_enough() {
     if (!stack::deep()) return;
@@ -5912,10 +6231,18 @@ public:
     throw TooDeep{};
   }
 
+  Ex spell_discarded_cast(Ex value, u32 begin) {
+    auto conversion = s_->as<ast::ImplicitConversion>(value);
+    if (!conversion || conversion->conversion != ast::ConversionKind::to_void || value.begin <= begin) return value;
+    // The discarded conversion was built at the operand. The written cast starts before it.
+    conversion->operand.at += value.begin - begin;
+    return s_->node(*conversion, begin, pos(), value.info);
+  }
+
   Ex cast_expression() {
     deep_enough();  // parentheses and casts nest through here
     if (is(Tk::l_paren)) {
-      // `(T)e` ([expr.cast]), as static_cast performs it; a parenthesized expression otherwise.
+      // `(T)e` ([expr.cast]) or a parenthesized expression.
       u32 back = i_, begin = pos();
       bump();
       if (starts_type_id()) {
@@ -5924,7 +6251,7 @@ public:
         auto t = type_id();
         if (t && accept(Tk::r_paren) && !is(Tk::l_brace) && !is(Tk::period) && !is(Tk::arrow)) {
           Ex e = cast_expression();
-          Ex r = s_->static_cast_to(e, *t, begin);
+          Ex r = spell_discarded_cast(s_->c_style_cast_to(e, *t, begin), begin);
           if (writing_constraint_atom_) record_written_operator(r, Tk::l_paren, {written_type(*t), written_atom(e)});
           // `(T)e` is `T(e)` ([expr.type.conv]/2), and the ABI spells both `cv` (§5.1.6).
           record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_construct, s_->types().is_void(*t));
@@ -6139,6 +6466,11 @@ public:
   Ex unary_expression() {
     deep_enough();  // `++`, `--` and `sizeof` take their operands through here
     u32 begin = pos();
+    if (is(Tk::identifier) && (r_->name(tok()) == "__real__" || r_->name(tok()) == "__imag__")) {
+      const bool imag = r_->name(tok()) == "__imag__";
+      bump();
+      return s_->unary(imag ? ast::UnaryOp::imag_part : ast::UnaryOp::real_part, cast_expression(), begin, pos(), begin);
+    }
     std::optional<ast::UnaryOp> op;
     switch (kind()) {
     case Tk::kw___extension__: {
@@ -6352,7 +6684,10 @@ public:
 
   // postfix-expression ([expr.post]).
   Ex postfix_expression() {
+    const auto before_primary = s_->diag_count();
     Ex e = primary_expression();
+    const auto after_primary = s_->diag_count();
+    const auto primary_end = pos();
     for (;;) {
       u32 at = pos();
       switch (kind()) {
@@ -6370,6 +6705,16 @@ public:
           } while (accept(Tk::comma));
         }
         if (!expect(Tk::r_paren)) return {NodeId::none, e.begin, pos()};
+        // A qualified static member can fail deduction during name lookup, before its call is
+        // parsed. Add the now-known range without changing when lookup or deduction takes place.
+        if (e.failed_callee && at == primary_end) {
+          const auto name = s_->diagnostic_location(*e.failed_callee);
+          const auto start = s_->diagnostic_location(e.begin);
+          auto diagnostics = std::span(s_->diagnostics()).subspan(before_primary, after_primary - before_primary);
+          for (auto& diagnostic : diagnostics)
+            if (diagnostic.id == sema::diag_id(Diag::auto_undeduced_dependency) && diagnostic.at == name && !diagnostic.range)
+              diagnostic.range = engine::DiagnosticRange{start, pos() - e.begin};
+        }
         if ((in_template_value_argument_ || in_integral_template_default_) && !s_->unevaluated &&
             std::ranges::all_of(args, [&](Ex argument) {
               if (!argument.ok()) return false;
@@ -6405,6 +6750,8 @@ public:
       case Tk::l_square: {
         // [expr.sub]: `postfix-expression [ expression-list(opt) ]`, whose initializer-clauses
         // may be braced-init-lists and pack expansions.
+        // [dcl.attr.grammar] reserves adjacent '[' tokens for attribute-specifiers.
+        if (kind(1) == Tk::l_square) s_->diag(at, Diag::attributes_not_allowed);
         bump();
         Unangle u{angle_};
         std::vector<Ex> args;
@@ -6680,15 +7027,17 @@ public:
   Ex primary_expression(bool before_lambda_front_attributes = false) {
     u32 begin = pos();
     switch (kind()) {
-    case Tk::int_lit: {
+    case Tk::int_lit:
+    case Tk::float_lit: {
+      const Tk number = kind();
       const lex::Literal& l = literal();
       bump();
       if (l.bad) return {NodeId::none, begin, pos()};
       if (l.ud_suffix != lex::no_name) {
         auto n = s_->ins().names.intern(lex::literal_operator_name(r_->names[l.ud_suffix]));
-        return immediate(s_->integer_user_literal(n, l, begin, pos()));
+        return immediate(s_->numeric_user_literal(n, l, number, begin, pos()));
       }
-      return s_->integer_literal(l, begin, pos());
+      return number == Tk::int_lit ? s_->integer_literal(l, begin, pos()) : s_->float_literal(l, begin, pos());
     }
     case Tk::char_lit: {
       const lex::Literal& l = literal();
@@ -6880,9 +7229,11 @@ public:
         }
       if (writing_constraint_atom_ && is(Tk::less))
         if (auto c = s_->concept_named(n)) {
-          auto args = template_argument_list();
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!args) return {NodeId::none, begin, pos()};
-          return written_concept_expression(*c, *args, begin);
+          return written_concept_expression(*c, *args, begin, false, false, written);
         }
       // A name that lookup finds nothing or only functions for is a template-name too: argument-
       // dependent lookup finds the function template of `h<int>(n::S{})` ([temp.names]/3, P0846R0).
@@ -6893,28 +7244,30 @@ public:
         VariableArgumentReplay replay{{}, template_argument_replay_ == TemplateArgumentReplay::variable_initializer};
         const bool replay_values = template_argument_replay_ != TemplateArgumentReplay::none && !s_->unevaluated &&
                                    s_->variable_template(n, std::nullopt, /*initializer=*/true);
-        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr);
+        std::vector<sema::WrittenTemplateArgument> written;
+        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr,
+                                           /*retain_decltype=*/false, template_name ? &written : nullptr);
         if (!args) return {NodeId::none, begin, pos()};
         if (!replay.deferred.empty()) {
           auto v = s_->variable_template(n, begin, /*initializer=*/true);
           if (!v) return {NodeId::none, begin, pos()};
           s_->unqualified_variable_template_access(*v, n, begin);
           if (template_argument_replay_ == TemplateArgumentReplay::member_array_bound)
-            return s_->dependent_variable_template_id(*v, *args, begin, pos());
-          return s_->replayed_variable_template_id(*v, *args, replay.deferred, begin, pos());
+            return s_->dependent_variable_template_id(*v, *args, begin, pos(), false, false, {}, written);
+          return s_->replayed_variable_template_id(*v, *args, replay.deferred, begin, pos(), written);
         }
         // [temp.dep.expr]/3: a template-id with a dependent argument is type-dependent.
         if (std::ranges::any_of(*args, [&](const ast::TemplateArg& a) { return s_->dependent(a); })) {
           if (in_template_value_argument_ && !adl_only) {
             const auto diags = s_->diag_count();
             if (auto v = s_->variable_template(n, begin))
-              return s_->dependent_variable_template_id(*v, *args, begin, pos());
+              return s_->dependent_variable_template_id(*v, *args, begin, pos(), false, false, {}, written);
             if (s_->has_error_since(diags)) return {NodeId::none, begin, pos()};
             // A value-dependent concept-id ([temp.dep.constexpr]/2) keeps its value as the
             // argument, substituted when the template-id's own arguments are.
             if (auto c = s_->concept_named(n))
               return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
-                                         non_structural_concept_value());
+                                         non_structural_concept_value(), written);
             if (is(Tk::l_paren) && kind(1) == Tk::r_paren) {
               Ex callee = s_->name_expr(n, begin, pos(), true);
               if (!callee.ok()) return callee;
@@ -6938,11 +7291,11 @@ public:
           return s_->adl_template_id(callee, n, std::move(*args));
         }
         if (writing_constraint_atom_ && is(Tk::l_paren)) {
-          Ex result = s_->template_id(n, *args, begin, pos());
+          Ex result = s_->template_id(n, *args, begin, pos(), written);
           record_written_callee(result, n, begin, /*template_id=*/true, *args);
           return result;
         }
-        return s_->template_id(n, std::move(*args), begin, pos());
+        return s_->template_id(n, std::move(*args), begin, pos(), written);
       }
       const bool callee = is(Tk::l_paren);
       const bool immediate_default_call = callee && in_integral_template_default_ && !s_->unevaluated;
@@ -6995,20 +7348,11 @@ public:
       else if (cast == Tk::kw_const_cast) r = s_->const_cast_to(e, *t, begin);
       else if (cast == Tk::kw_reinterpret_cast) r = s_->reinterpret_cast_to(e, *t, begin);
       else r = s_->static_cast_to(e, *t, begin, /*named_static_cast=*/true);
+      r = spell_discarded_cast(r, begin);
       if (writing_constraint_atom_ || (writing_pack_index_ && cast == Tk::kw_static_cast))
         record_written_operator(r, cast, {written_type(*t), written_atom(e)});
       if (cast == Tk::kw_static_cast) record_dependent_construction(r, *t, std::span(&e, 1), ast::DepOp::op_static_cast);
       return {r.id, begin, pos(), r.info};
-    }
-    case Tk::float_lit: {
-      const lex::Literal& l = literal();
-      bump();
-      if (l.ud_suffix != lex::no_name) {
-        s_->diag(begin, Diag::not_supported, Tk::float_lit);
-        return {NodeId::none, begin, pos()};
-      }
-      if (l.bad) return {NodeId::none, begin, pos()};
-      return s_->float_literal(l, begin, pos());
     }
     case Tk::l_square:
       // [dcl.attr.grammar]/7: `[[` begins an attribute-specifier only, never a lambda.
@@ -7173,10 +7517,7 @@ public:
     }
     auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
-    if (list) {
-      Ex r = s_->list_init(*t, *list);
-      return {r.id, begin, pos(), r.info};
-    }
+    if (list) return s_->list_conversion_extent(s_->list_init(*t, *list), begin, pos());
     Ex r = s_->functional_cast(*t, std::move(args), begin, pos());
     return {r.id, begin, pos(), r.info};
   }
@@ -7188,6 +7529,7 @@ public:
       if (!s_->unevaluated && !s_->check_destructor_access(t, begin)) return {NodeId::none, begin, pos()};
       Ex r = s_->list_init(t, *b);
       if (!written_expansion) s_->note_explicit_aggregate_prvalue(t, *b, r, begin);
+      r = s_->list_conversion_extent(r, begin, pos());
       if (writing_constraint_atom_ && !written_expansion) {
         std::vector<ConstId> operands{written_type(t)};
         for (const auto& clause : b->clauses)
@@ -7199,7 +7541,7 @@ public:
         for (const auto& clause : b->clauses) args.push_back(clause.expr);
         record_dependent_construction(r, t, args, ast::DepOp::op_construct_list);
       }
-      return {r.id, begin, pos(), r.info};
+      return r;
     }
     if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
     std::vector<Ex> args;
@@ -7411,9 +7753,11 @@ public:
       const auto diags = s_->diag_count();
       if (auto tmpl = s_->namespace_expression_type_template(*s->ns, n, name_at)) {
         const u32 ranks = deferred_rank_checks_;
-        auto args = template_argument_list();
+        std::vector<sema::WrittenTemplateArgument> written;
+        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                           /*retain_decltype=*/false, &written);
         if (!args) return {NodeId::none, begin, pos()};
-        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks);
+        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks, false, written);
         if (!type) return {NodeId::none, begin, pos()};
         return type_conversion(*type, begin);
       }
@@ -7426,9 +7770,11 @@ public:
       if (auto tmpl = s_->member_template_scope(*s, n, keyword, dependent)) {
         s_->member_template_access(*s->type, tmpl->entity, n, name_at);
         const u32 ranks = deferred_rank_checks_;
-        auto args = template_argument_list();
+        std::vector<sema::WrittenTemplateArgument> written;
+        auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, nullptr,
+                                           /*retain_decltype=*/false, &written);
         if (!args) return {NodeId::none, begin, pos()};
-        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks);
+        auto type = type_template_id(*tmpl, *args, name_at, deferred_rank_checks_ != ranks, false, written);
         if (!type) return {NodeId::none, begin, pos()};
         return type_conversion(*type, begin);
       }
@@ -7462,14 +7808,16 @@ public:
           if (ambiguous_namespace)
             s_->diag(begin + *ambiguous_namespace, Diag::ambiguous_name,
                      ambiguous_name);
-          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/true);
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/true, nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!c || !args || ambiguous_namespace) return {NodeId::none, begin, pos()};
           if (writing_constraint_atom_) {
             const bool global = r_->tokens[begin_ + begin].kind == Tk::coloncolon;
-            return written_concept_expression(*c, *args, begin, true, global);
+            return written_concept_expression(*c, *args, begin, true, global, written);
           }
           return s_->concept_id_expr(*c, *args, begin, pos(), preserve_concept_value(),
-                                     non_structural_concept_value());
+                                     non_structural_concept_value(), written);
         }
       }
       // `N::v<args>`: a variable template of the namespace ([temp.names]/3).
@@ -7477,7 +7825,9 @@ public:
         if (auto v = s_->namespace_template(*s->ns, n, ast::DeclKind::variable)) {
           VariableArgumentReplay replay{{}, template_argument_replay_ == TemplateArgumentReplay::variable_initializer};
           const bool replay_values = template_argument_replay_ != TemplateArgumentReplay::none && !s_->unevaluated;
-          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr);
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!args) return {NodeId::none, begin, pos()};
           if (!replay.deferred.empty()) {
             if (ambiguous_namespace) {
@@ -7487,8 +7837,8 @@ public:
             auto known = s_->namespace_template(*s->ns, n, ast::DeclKind::variable, name_at);
             if (!known) return {NodeId::none, begin, pos()};
             if (template_argument_replay_ == TemplateArgumentReplay::member_array_bound)
-              return s_->dependent_variable_template_id(*known, *args, begin, pos());
-            return s_->replayed_variable_template_id(*known, *args, replay.deferred, begin, pos());
+              return s_->dependent_variable_template_id(*known, *args, begin, pos(), false, false, {}, written);
+            return s_->replayed_variable_template_id(*known, *args, replay.deferred, begin, pos(), written);
           }
           if (std::ranges::any_of(*args, [&](const ast::TemplateArg& a) { return s_->dependent(a); })) {
             std::vector<NameId> qualifier;
@@ -7498,9 +7848,9 @@ public:
                 if (token.kind == Tk::identifier) qualifier.push_back(name_of(token));
               }
             return s_->dependent_variable_template_id(*v, *args, begin, pos(), true,
-                                                       r_->tokens[begin_ + begin].kind == Tk::coloncolon, qualifier);
+                                                       r_->tokens[begin_ + begin].kind == Tk::coloncolon, qualifier, written);
           }
-          return s_->variable_template_id(*v, *args, begin, pos());
+          return s_->variable_template_id(*v, *args, begin, pos(), written);
         }
       // `C::v<args>`: a static data member template of class C ([temp.mem], [temp.names]/3).
       if (s->type)
@@ -7508,16 +7858,18 @@ public:
           s_->member_template_access(*s->type, v->entity, n, name_at);
           VariableArgumentReplay replay{{}, template_argument_replay_ == TemplateArgumentReplay::variable_initializer};
           const bool replay_values = template_argument_replay_ != TemplateArgumentReplay::none && !s_->unevaluated;
-          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr);
+          std::vector<sema::WrittenTemplateArgument> written;
+          auto args = template_argument_list(nullptr, nullptr, /*expand_empty=*/false, replay_values ? &replay : nullptr,
+                                             /*retain_decltype=*/false, &written);
           if (!args) return {NodeId::none, begin, pos()};
           if (!replay.deferred.empty()) {
             if (template_argument_replay_ == TemplateArgumentReplay::member_array_bound)
-              return s_->dependent_variable_template_id(*v, *args, begin, pos());
-            return s_->replayed_variable_template_id(*v, *args, replay.deferred, begin, pos());
+              return s_->dependent_variable_template_id(*v, *args, begin, pos(), false, false, {}, written);
+            return s_->replayed_variable_template_id(*v, *args, replay.deferred, begin, pos(), written);
           }
           if (std::ranges::any_of(*args, [&](const ast::TemplateArg& a) { return s_->dependent(a); }))
-            return s_->dependent_variable_template_id(*v, *args, begin, pos());
-          return s_->variable_template_id(*v, *args, begin, pos());
+            return s_->dependent_variable_template_id(*v, *args, begin, pos(), false, false, {}, written);
+          return s_->variable_template_id(*v, *args, begin, pos(), written);
         }
       // `S::f<args>`: a member template of class S or a function template of namespace S, with
       // explicit arguments ([temp.arg.explicit]).
@@ -7635,10 +7987,16 @@ public:
         catch_all_at = at;
       } else {
         u32 declaration_at = pos();
+        DeclAttributes catch_attrs;
+        skip_attributes(&catch_attrs, attr_std | attr_gnu, nullptr, /*annotation_type_context=*/true);
         DeclSpec spec = decl_specifiers(/*in_type_id=*/true);
         Declarator d = declarator(spec.type, /*abstract=*/true, /*typedef_=*/false, /*conversion=*/false,
                                   NamedExceptionSpec::ordinary, /*defer_ref_check=*/false,
                                   /*reject_parameter_defaults=*/s_->compatibility() != ast::Compatibility::clang);
+        if (catch_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+            d.attributes.has_any_init_priority()) {
+          s_->diag(declaration_at, Diag::attributes_not_allowed);
+        }
         if (spec.ok && d.ok) {
           type = d.type;
           if (s_->types().is_array(type)) type = s_->types().pointer(s_->types().rec(type).inner);
@@ -7696,6 +8054,7 @@ public:
   // lambda-expression ([expr.prim.lambda]): its introducer and declarator, read in the enclosing
   // context, then its compound-statement as the body of the closure's function call operator.
   Ex lambda_expression() {
+    ++lambdas_parsed_;
     // A lambda in a replayed initializer is read again with it.
     const TemplateArgumentReplayScope initializer(*this, TemplateArgumentReplay::none, /*nested=*/true);
     DisableDependentDecayCopy disable{dependent_decay_copy_body};
@@ -7983,6 +8342,7 @@ public:
     }
     u32 body_begin = pos();
     int saved = std::exchange(angle_, 0);
+    const auto body_diagnostics = s_->diag_count();
     Ex body;
     {
       sema::Sema::ImmediateReferenceScope references(*s_, /*allowed=*/false);
@@ -7997,6 +8357,12 @@ public:
     }
     angle_ = saved;
     Ex r = s_->close_lambda(body, body_begin, pos());
+    if (hard_lambda_body_diagnostics_) {
+      // The lambda body is outside the immediate context of substitution.
+      for (const auto& diagnostic : std::span(s_->diagnostics()).subspan(body_diagnostics))
+        if (!std::ranges::contains(*hard_lambda_body_diagnostics_, diagnostic))
+          hard_lambda_body_diagnostics_->push_back(diagnostic);
+    }
     if (head) {
       s_->forget_packs(s_->template_scopes.back());
       s_->template_scopes.pop_back();
@@ -8024,16 +8390,17 @@ public:
     if (is(Tk::l_brace)) return compound_statement(barrier);
     s_->push_scope();
     if (barrier) s_->jump_barrier();
-    Ex s = statement();
+    Ex s = statement(false, false, /*immediate_substatement=*/true);
     s_->pop_scope();
     return s;
   }
 
-  Ex statement(bool prefix_attributes = false, bool maybe_unused = false) {
+  Ex statement(bool prefix_attributes = false, bool maybe_unused = false, bool immediate_substatement = false,
+               const DeclAttributes& prefix_attrs = {}) {
     deep_enough();  // blocks and the statements they hold nest through here
     u32 begin = pos();
     switch (kind()) {
-    case Tk::omp_directive: return openmp_statement();
+    case Tk::omp_directive: return openmp_statement(immediate_substatement);
     case Tk::l_brace: return compound_statement();
     case Tk::semi: bump(); return s_->node(ast::ExprStmt{}, begin, pos());
     case Tk::kw_if: return if_statement();
@@ -8087,7 +8454,13 @@ public:
         NameId n = name_of(tok());
         u32 at = pos();
         bump();
-        skip_attributes();
+        DeclAttributes alias_attrs = prefix_attrs;
+        skip_attributes(&alias_attrs);
+        if (alias_attrs.has_any_init_priority()) {
+          s_->diag(at, Diag::attributes_not_allowed);
+          skip_to_semi();
+          return {NodeId::none, begin, pos()};
+        }
         bump();
         if (auto t = type_id()) s_->local_type_alias(n, *t, at);
         else {
@@ -8144,9 +8517,9 @@ public:
     if (past_attributes(0) != 0) {
       // An attribute-specifier-seq appertaining to the statement ([stmt.pre]/1), or GNU
       // attributes (docs/EXTENSIONS.md).
-      DeclAttributes attributes;
-      skip_attributes(&attributes);
-      return statement(/*prefix_attributes=*/true, attributes.maybe_unused);
+      DeclAttributes merged = prefix_attrs;
+      skip_attributes(&merged, attr_std | attr_gnu);
+      return statement(/*prefix_attributes=*/true, maybe_unused || merged.maybe_unused, immediate_substatement, merged);
     }
     if (is(Tk::identifier) && kind(1) == Tk::colon) {
       // [stmt.label]: an identifier label.
@@ -8158,7 +8531,8 @@ public:
       Ex st = labeled_statement();
       return s_->node(ast::Label{n, sema::Sema::at(st, begin)}, begin, pos());
     }
-    if (starts_declaration(true)) return declaration_statement(!prefix_attributes, maybe_unused);
+    if (starts_declaration(true))
+      return declaration_statement(!prefix_attributes, maybe_unused || prefix_attrs.maybe_unused, prefix_attrs);
     Ex e = expression();
     if (!expect(Tk::semi)) skip_to_semi();
     e = s_->discarded(e);
@@ -8180,7 +8554,7 @@ public:
 
   // The statement a label labels ([stmt.label]); none when the label ends a compound statement
   // (C++23).
-  Ex labeled_statement() { return is(Tk::r_brace) ? Ex{} : statement(); }
+  Ex labeled_statement() { return is(Tk::r_brace) ? Ex{} : statement(false, false, /*immediate_substatement=*/true); }
 
   // `case constant-expression :` and `default :` ([stmt.label], [stmt.switch]). The value is a
   // converted constant expression of the condition's promoted type ([stmt.switch]/2).
@@ -8594,8 +8968,12 @@ public:
     } else if (!v.value) {
       if (!v.diagnosed_failure()) s_->diag(e.begin, Diag::not_constant, v.reason);
     } else if (!template_definition && s_->world().values.rec(*v.value).bits == 0) {
-      if (message == sema::ConstId::none) s_->diag(begin, Diag::static_assert_failed);
-      else s_->diag(begin, Diag::static_assert_failed_message, message);
+      const auto at = s_->diagnostic_location(e.begin);
+      const auto kind = message == sema::ConstId::none ? Diag::static_assert_failed : Diag::static_assert_failed_message;
+      engine::Diagnostic diagnostic{at, sema::diag_id(kind), {}};
+      if (e.width()) diagnostic.range = engine::DiagnosticRange{at, e.width()};
+      if (message != sema::ConstId::none) diagnostic.args.push_back(s_->arg(message));
+      s_->emit_diagnostic(std::move(diagnostic));
     }
     return s_->node(ast::StaticAssert{sema::Sema::at(cond, begin), message}, begin, pos());
   }
@@ -8654,7 +9032,8 @@ public:
   // ([stmt.pre]/4–/6), whose value is the variable's.
   Ex condition_operand(CondKind k, Ex& value) {
     auto converted = [&](Ex e, u32 at) { return k == CondKind::boolean ? s_->to_bool(e, at) : s_->switch_condition(e, at); };
-    skip_attributes();  // of the declaration ([stmt.pre]/1)
+    DeclAttributes prefix_attrs;
+    skip_attributes(&prefix_attrs, attr_std | attr_gnu);  // of the declaration ([stmt.pre]/1)
     if (!condition_declaration_ahead()) {
       Ex e = expression();
       return value = converted(e, e.begin);
@@ -8671,6 +9050,12 @@ public:
     }
     Declarator d = declarator(spec.type, false);
     if (!d.ok || !spec.ok) {
+      skip_param();
+      return {NodeId::none, begin, pos()};
+    }
+    if (prefix_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+        d.attributes.has_any_init_priority()) {
+      s_->diag(d.name_at, Diag::attributes_not_allowed);
       skip_param();
       return {NodeId::none, begin, pos()};
     }
@@ -8698,7 +9083,8 @@ public:
         init = s_->list_init(d.type, *b, form, /*extend_reference=*/true);
     } else if (accept(Tk::equal)) {
       Ex e = assignment_expression();
-      init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true) : s_->convert(e, d.type, e.begin);
+      init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true)
+                                              : s_->extended_aggregate(s_->convert(e, d.type, e.begin));
     } else {
       expect(Tk::equal);  // [stmt.pre]: a declaration in a condition has an initializer
       skip_param();
@@ -8796,9 +9182,10 @@ public:
       return {NodeId::none, begin, pos()};
     }
     if (is(Tk::kw_using)) return statement();
-    DeclAttributes attributes;
-    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of the simple-declaration ([dcl.pre]/5)
-    if (starts_declaration(true)) return declaration_statement(no_prefix_attributes, attributes.maybe_unused);
+    DeclAttributes prefix_attrs;
+    const bool no_prefix_attributes = skip_attributes(&prefix_attrs, attr_std | attr_gnu) == 0;  // of the simple-declaration ([dcl.pre]/5)
+    if (starts_declaration(true))
+      return declaration_statement(no_prefix_attributes, prefix_attrs.maybe_unused, prefix_attrs);
     Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
     if (!expect(Tk::semi)) skip_to_semi();
     return s_->node(ast::ExprStmt{sema::Sema::at(e, begin)}, begin, pos());
@@ -8931,12 +9318,18 @@ public:
   struct OpenMpLoopLocals {
     u32 induction;
     std::optional<u32> reduction;
-    std::span<const u32> bound_inputs;
+    std::span<const u32> control_inputs;
+    std::optional<u32> inner_induction = std::nullopt;
   };
-  enum class OpenMpRegion { ordinary, single, masked, task, combined_loop };
+  enum class OpenMpRegion {
+    ordinary, parallel, single, sections, scope, masked, task, combined_loop, ordered_loop, ordered,
+    concurrent_loop, unroll, simd, concurrent_simd, teams
+  };
+  enum class OpenMpLoopBinding { none, parallel, teams, thread };
   NodeId openmp_value_operand(NodeId id);
+  ast::Child openmp_value_child(ast::Child expression);
   std::optional<u32> openmp_local_ref(NodeId id);
-  bool openmp_bound_inputs(NodeId id, std::vector<u32>& inputs);
+  bool openmp_control_inputs(NodeId id, std::vector<u32>& inputs);
   std::vector<u32> openmp_captures(NodeId root, u32 offset, std::optional<u32> first_local,
                                    std::optional<OpenMpLoopLocals> loop = std::nullopt,
                                    std::span<const u32> private_locals = {}, OpenMpRegion region = OpenMpRegion::ordinary,
@@ -8945,7 +9338,9 @@ public:
   EntityId openmp_worker_entity();
   EntityId openmp_runtime_entity(std::string_view name, sema::Builtin result);
   EntityId openmp_runtime_entity(std::string_view name, QualType result, std::span<const QualType> params);
-  enum class OpenMpDataConstruct { parallel, combined_loop, worksharing_loop, task };
+  enum class OpenMpDataConstruct {
+    parallel, combined_loop, combined_sections, worksharing_loop, sections, task, taskloop, simd, teams, teams_distribute
+  };
   struct OpenMpParallelContext {
     u32 first_local;
     std::span<const u32> private_locals;
@@ -8955,36 +9350,133 @@ public:
     u32 first_local;
     std::span<const u32> private_locals;
     std::span<const u32> firstprivate_locals;
+    std::optional<u32> reduction;
   };
   struct OpenMpWorkshareContext {
     const OpenMpWorkshareContext* parent;
     std::span<const u32> private_locals;
     std::optional<u32> induction;
+    bool concurrent;
   };
   struct OpenMpDataClauses {
     u32 threads = 0;
+    u32 teams = 0;
+    u32 team_thread_limit = 0;
+    std::optional<u32> distribute_chunk;
+    bool teams_default_none = false;
+    u32 task_count = 0;
+    u32 taskloop_grainsize = 0;
+    bool nowait = false;
+    bool taskloop_nogroup = false;
+    std::optional<bool> task_condition;
+    std::optional<Ex> parallel_condition;
+    bool strict_threads = false;
+    std::optional<Ex> parallel_message;
+    std::optional<bool> parallel_warning;
+    std::optional<Ex> taskloop_immediate;
+    std::optional<Ex> task_final;
+    std::optional<ast::OpenMpReductionItem> taskloop_reduction;
+    std::optional<ast::OpenMpReductionItem> task_in_reduction;
     std::vector<u32> private_locals;
     std::vector<u32> shared_locals;
     std::vector<u32> firstprivate_locals;
+    std::vector<u32> lastprivate_locals;
+    std::vector<ast::OpenMpDependence> dependences;
   };
+  enum class OpenMpUnrollMode { bare, full, partial };
+  struct OpenMpUnrollClauses {
+    OpenMpUnrollMode mode;
+    u32 factor;
+    bool fully_unroll = true;
+  };
+  std::optional<OpenMpUnrollClauses> openmp_unroll_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  bool openmp_unroll_budget(const ast::Red& node, u32 copies);
+  std::optional<std::int64_t> openmp_constant_loop_difference(Ex lower, Ex upper);
   std::optional<OpenMpDataClauses> openmp_data_clauses(u32 begin, std::span<const pp::OpenMpToken> clauses,
                                                      OpenMpDataConstruct construct);
+  bool openmp_task_dependence(u32 begin, std::span<const pp::OpenMpToken>& clauses,
+                              std::vector<ast::OpenMpDependence>& dependences, bool allow_mutex = false);
+  bool openmp_task_affinity(u32 begin, std::span<const pp::OpenMpToken>& clauses);
+  Ex openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> tokens);
+  std::optional<ast::OpenMpReductionItem> openmp_reduction_storage(Ex expression);
+  std::optional<ast::OpenMpReductionItem> openmp_task_reduction_item(
+      u32 begin, std::span<const pp::OpenMpToken>& tokens);
   bool openmp_task_shared(u32 local) const;
-  Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals);
-  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_statement();
+  bool openmp_task_value_type(QualType type) const;
+  Ex openmp_workshare_body(Ex init, std::span<const u32> private_locals, bool concurrent);
+  Ex openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool sections,
+                               std::function_ref<Ex()> parse_body);
+  Ex openmp_teams_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool distribute);
+  Ex openmp_distribute_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_distribute_loop(u32 begin, u32 chunk);
+  Ex openmp_statement(bool immediate_substatement);
+  Ex openmp_assume_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  void openmp_ignored_suffix(u32 begin, Diag warning, std::size_t count);
   Ex openmp_barrier_statement(u32 begin, bool has_operands);
+  bool openmp_flush_list(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_flush_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
-  Ex openmp_taskwait_statement(u32 begin, bool has_operands);
+  struct OpenMpCanonicalLoopParts {
+    u32 induction;
+    std::vector<u32> inputs;
+    ast::Child initial;
+    ast::Child bound;
+    ast::Child body;
+    bool inclusive;
+    u32 step;
+  };
+  struct OpenMpCanonicalControl {
+    u32 induction;
+    std::vector<u32> inputs;
+    ast::Child loop;
+    ast::Child body;
+  };
+  bool openmp_league_size_query(NodeId id);
+  std::optional<u32> openmp_positive_step(NodeId increment, u32 induction);
+  std::optional<OpenMpCanonicalLoopParts> openmp_canonical_loop_parts(NodeId root, bool allow_positive_stride,
+                                                                     bool allow_league_query = false);
+  enum class OpenMpCanonicalForm { unit, league, strided };
+  std::optional<OpenMpCanonicalControl> openmp_canonical_control(
+      NodeId root, u32 begin, u32 end, OpenMpCanonicalForm form = OpenMpCanonicalForm::unit);
+  std::optional<ast::Child> openmp_rectangular_inner(NodeId root);
+  struct OpenMpRectangle {
+    OpenMpCanonicalControl outer;
+    OpenMpCanonicalControl inner;
+    u32 inner_begin;
+  };
+  std::optional<OpenMpRectangle> openmp_rectangular_controls(NodeId root, u32 begin, u32 end);
+  std::optional<ast::OpenMpLoopSizes> openmp_transform_sizes(
+      std::span<const pp::OpenMpToken> clauses, bool allow_one_dimension);
+  Ex openmp_stripe_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_scope_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, u16 unroll_factor = 1);
+  Ex openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                           OpenMpRegion region = OpenMpRegion::unroll, u32 chunk = 0);
+  bool openmp_aligned_items(u32 begin, u32 offset, std::span<const pp::OpenMpToken> operands,
+                            std::map<NameId, u32>& aligned);
+  Ex openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_collapsed_loop(u32 begin, const OpenMpDataClauses& data,
+                           std::span<const std::string_view> lastprivate_names, bool concurrent);
+  Ex openmp_task_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, bool taskloop, bool simd = false);
+  Ex openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpReductionItem> reduction = std::nullopt);
+  Ex openmp_taskwait_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_taskyield_statement(u32 begin, std::span<const pp::OpenMpToken> operands);
+  Ex openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
   Ex openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_sections_body(u32 begin, const OpenMpDataClauses& data);
   Ex openmp_masked_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_masked_body(u32 begin, int filter, Ex body);
+  Ex openmp_masked_combination(u32 begin, std::span<const pp::OpenMpToken> clauses,
+                              bool parallel, bool taskloop, bool legacy, bool simd);
   std::optional<u64> openmp_sync_hint(u32 begin, std::span<const pp::OpenMpToken>& clauses);
-  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> clauses, pp::OpenMpMemoryOrder atomic_default);
   Ex openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
+  Ex openmp_ordered_statement(u32 begin, std::span<const pp::OpenMpToken> clauses);
 
   // [stmt.for]: `for ( init-statement condition_opt ; expression_opt ) statement`.
-  Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt) {
+  Ex for_statement(std::optional<std::span<const u32>> openmp_private = std::nullopt,
+                   bool openmp_concurrent = false) {
     u32 begin = pos();
     bump();
     expect(Tk::l_paren);
@@ -8992,12 +9484,12 @@ public:
     s_->guard_scope();  // [basic.scope.block]/2: the for-init's names are not redeclared in the body
     if (auto r = range_for_ahead()) return range_for(begin, *r);
     Ex init;
-    DeclAttributes attributes;
-    const bool no_prefix_attributes = skip_attributes(&attributes) == 0;  // of a simple-declaration ([dcl.pre]/5)
+    DeclAttributes prefix_attrs;
+    const bool no_prefix_attributes = skip_attributes(&prefix_attrs, attr_std | attr_gnu) == 0;  // of a simple-declaration ([dcl.pre]/5)
     if (is(Tk::kw_using)) {
       init = init_statement();  // an alias-declaration (C++23)
     } else if (starts_declaration(true)) {
-      init = declaration_statement(no_prefix_attributes, attributes.maybe_unused);
+      init = declaration_statement(no_prefix_attributes, prefix_attrs.maybe_unused, prefix_attrs);
     } else {
       u32 b = pos();
       Ex e = is(Tk::semi) ? Ex{} : s_->discarded(expression());
@@ -9011,7 +9503,7 @@ public:
     if (!is(Tk::r_paren)) inc = s_->discarded(expression());  // a discarded-value expression ([stmt.for])
     expect(Tk::r_paren);
     ++s_->loop_depth;
-    Ex body = openmp_private ? openmp_workshare_body(init, *openmp_private) : substatement();
+    Ex body = openmp_private ? openmp_workshare_body(init, *openmp_private, openmp_concurrent) : substatement();
     --s_->loop_depth;
     s_->pop_scope();
     return s_->node(ast::For{sema::Sema::at(init, begin), sema::Sema::at(cond, begin), sema::Sema::at(inc, begin),
@@ -9441,7 +9933,8 @@ public:
       Ex init = init_statement();
       if (init.ok()) outer.push_back(sema::Sema::at(init, begin));
     }
-    skip_attributes();
+    DeclAttributes prefix_attrs;
+    skip_attributes(&prefix_attrs, attr_std | attr_gnu);
     u32 dbegin = pos();
     DeclSpec spec = decl_specifiers();
     // [stmt.pre]/5 (as for a condition): only type-specifiers and `constexpr`.
@@ -9459,6 +9952,13 @@ public:
       d.type = spec.type;
     } else {
       d = declarator(spec.type, false);
+    }
+    if (prefix_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
+        d.attributes.has_any_init_priority()) {
+      s_->diag(d.named ? d.name_at : dbegin, Diag::attributes_not_allowed);
+      skip_rest();
+      s_->pop_scope();
+      return {NodeId::none, begin, pos()};
     }
     if (!expect(Tk::colon) || !d.ok || !spec.ok) {
       skip_rest();
@@ -9652,7 +10152,6 @@ public:
         return {NodeId::none, begin, pos()};
       }
       if (e && s_->types().is_void(rt)) value = *e;
-      else if (e && s_->types().is_reference(rt)) value = s_->bind_reference(*e, rt, e->begin);
       else if (e) value = s_->init_deduced_return(*e, rt);
       return finish();
     }
@@ -9862,7 +10361,7 @@ public:
         init = s_->bind_reference(source, type, source.begin, /*extend=*/true);
       } else {
         // For a same-type aggregate element, [dcl.init.list] uses direct-initialization.
-        init = s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form);
+        init = s_->extended_aggregate(s_->construct(type, {source}, init_at, init_end, braced ? sema::Construction::direct : form));
       }
       if (!init.ok()) return fail();
     } else {
@@ -9963,7 +10462,7 @@ public:
 
   // A block-scope simple-declaration ([stmt.dcl], [dcl.pre]): each declarator is a local
   // variable, in scope from the end of its declarator ([basic.scope.pdecl]).
-  Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused) {
+  Ex declaration_statement(bool no_prefix_attributes, bool maybe_unused = false, const DeclAttributes& prefix_attrs = {}) {
     u32 begin = pos();
     // `class-key identifier ;` declares a class in the block, unless the block has declared it
     // ([dcl.type.elab]/2, [basic.scope.pdecl]/7): a local class.
@@ -9987,10 +10486,19 @@ public:
     }
     deduced_class_ok = true;
     DeclSpec spec = decl_specifiers(false, nullptr, false, false, /*allow_constrained_auto=*/true);
+    DeclAttributes decl_attrs = prefix_attrs;
+    decl_attrs.merge(spec.attributes);
+    if (spec.is_thread_local && !spec.is_extern) spec.is_static = true;  // [basic.stc.thread]/1
     if (expansion_body_ != ExpansionBody::none && (spec.is_static || spec.defined_local_type))
       s_->diag(begin, Diag::expansion_entity_unsupported);
-    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square))
+    if (is(Tk::l_square) || ((is(Tk::amp) || is(Tk::ampamp)) && kind(1) == Tk::l_square)) {
+      if (decl_attrs.has_any_init_priority()) {
+        s_->diag(begin, Diag::attributes_not_allowed);
+        skip_to_semi();
+        return {NodeId::none, begin, pos()};
+      }
       return structured_binding(spec, begin);
+    }
     if (spec.is_extern || spec.is_inline) {
       s_->diag(begin, Diag::not_supported, spec.is_extern ? Tk::kw_extern : Tk::kw_inline);
       skip_to_semi();
@@ -10025,6 +10533,11 @@ public:
           skip_to_semi();
           return {NodeId::none, begin, pos()};
         }
+        if (decl_attrs.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+          s_->diag(d.name_at, Diag::attributes_not_allowed);
+          skip_to_semi();
+          return {NodeId::none, begin, pos()};
+        }
         if (s_->ins().names.spelling(d.name).starts_with(lex::literal_operator_prefix)) {
           s_->diag(d.name_at, Diag::literal_operator_scope);
           skip_to_semi();
@@ -10046,6 +10559,11 @@ public:
       u32 dbegin = pos();
       Declarator d = declarator(spec.type, false);
       if (!d.ok || !spec.ok || !constrained_variable_ok(spec, d)) {
+        skip_to_semi();
+        return {NodeId::none, begin, pos()};
+      }
+      if (decl_attrs.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+        s_->diag(d.name_at, Diag::attributes_not_allowed);
         skip_to_semi();
         return {NodeId::none, begin, pos()};
       }
@@ -10100,9 +10618,12 @@ public:
                                   ? sema::local_flag::name_independent : 0;
       // A placeholder type, deduced from the initializer ([dcl.type.auto.deduct]); the name is
       // declared first, so that its initializer cannot use it ([dcl.spec.auto.general]/11).
+      const u16 align_flags = ast::local_flag::encode_align(spec.attributes.alignas_bytes);
+      const u16 combined_flags = static_cast<u16>(local_flags | align_flags);
       if (s_->types().has_placeholder(d.type)) {
-        u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
-        if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+        u32 local = s_->declare_local(d.name, d.type, combined_flags, d.name_at);
+        if (!maybe_unused && !decl_attrs.maybe_unused && !d.attributes.maybe_unused &&
+            !(local_flags & sema::local_flag::name_independent))
           s_->track_unused_local(local, d.name_at);
         Ex init = placeholder_variable(spec, d, local, replaced);
         if (!init.ok()) {
@@ -10123,8 +10644,9 @@ public:
         vars.push_back(var);
         continue;
       }
-      u32 local = s_->declare_local(d.name, d.type, local_flags, d.name_at);
-      if (!maybe_unused && !d.attributes.maybe_unused && !(local_flags & sema::local_flag::name_independent))
+      u32 local = s_->declare_local(d.name, d.type, combined_flags, d.name_at);
+      if (!maybe_unused && !decl_attrs.maybe_unused && !d.attributes.maybe_unused &&
+          !(local_flags & sema::local_flag::name_independent))
         s_->track_unused_local(local, d.name_at);
       Ex init;
       bool list = is(Tk::l_brace) || (is(Tk::equal) && kind(1) == Tk::l_brace);
@@ -10166,7 +10688,7 @@ public:
           // A temporary bound to the reference lives as long as it ([class.temporary]/6).
           init = s_->bind_reference(e, d.type, e.begin, true);
         } else {
-          init = s_->convert(e, d.type, e.begin);
+          init = s_->extended_aggregate(s_->convert(e, d.type, e.begin));
           constant_local(local, d.type, spec.is_constexpr, init, replay_defaults);
         }
       } else if (is(Tk::l_paren)) {
@@ -10206,10 +10728,10 @@ public:
           } else if (aggregate_fallback || s_->has_user_ctors(d.type) || !single) {
             const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
                                                  : sema::Construction::direct;
-            init = s_->construct(d.type, std::move(args), open, pos(), form);
+            init = s_->extended_aggregate(s_->construct(d.type, std::move(args), open, pos(), form));
             memberwise = memberwise || aggregate_fallback;
           } else {
-            init = s_->convert(args[0], d.type, open);
+            init = s_->extended_aggregate(s_->convert(args[0], d.type, open));
           }
         } else if (s_->types().is_array(d.type)) {
           s_->diag(open, Diag::not_supported, Tk::l_paren);  // a parenthesized list for an array
@@ -10351,7 +10873,8 @@ public:
     }
     d.type = *t;
     s_->set_local_type(local, d.type);
-    Ex init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true) : s_->convert(e, d.type, e.begin);
+    Ex init = s_->types().is_reference(d.type) ? s_->bind_reference(e, d.type, e.begin, true)
+                                               : s_->extended_aggregate(s_->convert(e, d.type, e.begin));
     constant_local(local, d.type, spec.is_constexpr, init);
     return init;
   }
@@ -10425,17 +10948,18 @@ public:
     if (in.list) {
       init = s_->list_init(d.type, *in.list, in.form, /*extend_reference=*/true);
     } else if (in.form == sema::Construction::copy) {
-      init = s_->convert(in.args[0], d.type, in.args[0].begin);
+      init = s_->extended_aggregate(s_->convert(in.args[0], d.type, in.args[0].begin));
     } else if (types.is_dependent(d.type) || s_->any_dependent(in.args)) {
       init = s_->construct(d.type, std::move(in.args), in.open, pos());
     } else {
       const bool aggregate = !spec.is_static &&
           s_->can_parenthesize_aggregate(d.type, in.args, !spec.is_constexpr && !s_->immediate_context);
       if (!aggregate && !s_->has_user_ctors(d.type) && in.args.size() == 1)
-        init = s_->convert(in.args[0], d.type, in.open);
+        init = s_->extended_aggregate(s_->convert(in.args[0], d.type, in.open));
       else
-        init = s_->construct(d.type, std::move(in.args), in.open, pos(),
-                             aggregate ? sema::Construction::direct_paren_aggregate : sema::Construction::direct);
+        init = s_->extended_aggregate(s_->construct(
+            d.type, std::move(in.args), in.open, pos(),
+            aggregate ? sema::Construction::direct_paren_aggregate : sema::Construction::direct));
     }
     if (!init.ok()) return init;
     constant_local(local, d.type, spec.is_constexpr, init);
@@ -10449,8 +10973,13 @@ public:
     s_->constant_of = [this](Ex e) { return sema::Evaluator(*s_, questions()).evaluate(e).value; };
     s_->evaluate_immediate = [this](Ex e) {
       const auto v = sema::Evaluator(*s_, questions()).evaluate_immediate(e);
-      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure, v.failure_location};
+      return sema::Sema::Evaluation{v.value, v.reason, v.constant, v.function_instantiation_failure,
+                                    v.failure_location, v.runtime_argument_call};
     };
+  }
+
+  void preserve_lambda_body_diagnostics(std::vector<engine::Diagnostic>& diagnostics) {
+    hard_lambda_body_diagnostics_ = &diagnostics;
   }
   sema::Questions& questions() { return *q_; }
 
@@ -10463,7 +10992,10 @@ private:
   u32 openmp_ordinal_ = 0;
   const OpenMpParallelContext* openmp_parallel_context_ = nullptr;
   const OpenMpTaskContext* openmp_task_context_ = nullptr;
+  bool openmp_simd_region_ = false;
+  bool openmp_teams_region_ = false;
   const OpenMpWorkshareContext* openmp_workshare_context_ = nullptr;
+  OpenMpLoopBinding openmp_loop_default_binding_ = OpenMpLoopBinding::none;
   sema::Questions* q_ = nullptr;
   LangLinkage linkage_ = LangLinkage::cxx;
   int in_params_ = 0;
@@ -10472,6 +11004,9 @@ private:
   // nested unevaluated operands still do not require immediate invocation.
   std::optional<u32> in_template_value_argument_;  // unevaluated depth where the argument begins
   bool in_template_type_argument_ = false;
+  u32 lambdas_parsed_ = 0;
+  std::vector<LambdaValueDefault> lambda_value_defaults_;
+  std::vector<engine::Diagnostic>* hard_lambda_body_diagnostics_ = nullptr;
   bool in_integral_template_default_ = false;
   bool in_value_template_default_ = false;  // in a non-type template parameter's default
   bool in_type_requirement_ = false;

@@ -19,16 +19,17 @@ under a pseudo-terminal.
 
 The model behind the frames is unit-tested (`unit.trace`); this checks the terminal around it.
 """
-import base64, fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, json, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 from pathlib import Path
 
-from diagnostics import (MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
+from diagnostics import (EXPLICIT_TEMPLATE_DECLARATION, EXPLICIT_TEMPLATE_USE,
+                         MEMBER_CONSTRAINT_CALL, MEMBER_CONSTRAINT_HEADER,
                          MISSING_CLASS_SEMICOLON, MISSING_MACRO_SEMICOLON, OWNERSHIP_CONTROL_CASES,
-                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, OWNERSHIP_INITIALIZATION,
-                         OWNERSHIP_INITIALIZATION_NOTE, POLICIES_INCLUDE, POLICY_BUDGET,
+                         OWNERSHIP_CONTROL_FLAGS, OWNERSHIP_EXIT_CASES, POLICIES_INCLUDE, POLICY_BUDGET,
                          POLICY_BUDGET_LOOP, POLICY_BUDGET_UNCAPPED_CALL, POLICY_BUDGET_UNCAPPED_DECLARATION,
                          POLICY_EFFECT_CALLS, POLICY_EFFECT_CALL_DECLARATIONS, POLICY_EFFECT_CALL_GUIDE,
-                         budget_control_reports, ownership_control_source)
+                         budget_control_reports, ownership_control_source, terminal)
+from diagnostics import ownership_variant_cases
 from process import Env
 
 failures = []
@@ -175,8 +176,313 @@ def plain_lines(frame):
     return [SGR.sub('', l) for l in frame]
 
 
+def required_daemon_failure_pane(ycxx):
+    from diagnostics import terminal
+
+    world = Env(ycxx)
+    try:
+        scope = world.scope.resolve()
+        (scope / 'daemon.cpp').write_text('int value;\n')
+        runtime = scope / 'runtime-\nfile'
+        runtime.write_text('this path is occupied\n')
+        settings = dict(YCXX_RUNTIME_DIR=str(runtime), YCXX_DAEMON='on')
+        invalid = dict(world.base, **settings)
+        flags = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', 'daemon.cpp']
+        required = ['--daemon=require', *flags]
+        shown_runtime = str(runtime).replace('\n', r'\u{a}')
+        cause = f'cannot use the required compilation daemon ({shown_runtime} is not a directory)'
+        note = 'requiring the daemon disables the local compiler fallback'
+        help_text = 'fix the daemon setup or pass --no-daemon if local compilation is acceptable'
+        expected = f'ycxx: error: {cause}\nnote: {note}\nhelp: {help_text}\n'.encode()
+
+        assert world.cxx(required, scope, invalid) == (2, b'', expected)
+        assert world.cxx(['-fdiagnostics-plain-output', *required], scope, invalid) == (
+            2, b'', f'ycxx: error: {cause}\n'.encode())
+        status, out, data = world.cxx(['--trace-engine=json', *required], scope, invalid)
+        assert status == 2 and not out and json.loads(data) == {'error': expected.decode()}, data
+        assert world.cxx(flags, scope, invalid) == (0, b'', b'')
+        assert world.cxx(['--no-daemon', *required], scope, invalid) == (0, b'', b'')
+
+        status, styled = terminal(world, required, **settings)
+        assert status == 2 and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == expected, styled
+        browser = Tui(ycxx, scope, dict(invalid, TERM='xterm-256color', NO_COLOR=''), size=(33, 360),
+                      command=['cxx', '--trace-engine=interactive', *required])
+
+        def selected_failure(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            if 'DaemonConnection' not in [row.strip() for row in plain_lines(pane)]:
+                return False
+            for color, text in ((31, cause), (36, note), (32, help_text)):
+                painted = re.compile(rf'^(?:\x1b\[0m)? \x1b\[1;{color}m([^\x1b]*)\x1b\[0m')
+                combined = ''.join(match.group(1) if (match := painted.match(row)) else '\n' for row in pane)
+                if text not in combined:
+                    return False
+            return True
+
+        try:
+            assert browser.read_until(lambda output: b'the build has ended' in output, timeout=15)
+            browser.send(b'x')
+            assert browser.read_until(selected_failure, timeout=15), plain_lines(browser.last_frame())
+        finally:
+            browser.send(b'q')
+            status, cooked = browser.wait()
+            os.close(browser.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 2 and cooked, (status, cooked)
+        _, separator, tail = browser.out.rpartition(b'\x1b[?1049l')
+        assert separator and tail.count(styled.replace(b'\n', b'\r\n')) == 1, tail
+    finally:
+        world.close()
+
+
+def compiler_warning_events(ycxx):
+    world = Env(ycxx)
+    try:
+        unit = world.scope / 'tiny.cpp'
+        unit.write_text('constexpr float tiny = 0x1p-150f;\n')
+        args = ('-fcompat=gcc', '-ffreestanding', '-fsyntax-only', unit.name)
+        status, out, plain = world.cxx(args, world.scope, world.cold)
+        assert status == 0 and not out and b'rounds to zero' in plain, plain
+        report = plain.decode()
+        heading, excerpt, marker, help_line, reference = [line.strip() for line in report.splitlines()]
+
+        for execution, outcome in ((world.cold, 'executed'), (world.daemon, 'executed'), (world.daemon, 'reused')):
+            status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [build] = [record for record in records if record.get('kind') == 'Build']
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 0 and not out, records
+            assert build['outcome'] == outcome and build['warnings'] == final['diagnostics'] == report, records
+            assert all('errors' not in record and 'error_here' not in record for record in records), records
+            if outcome == 'executed':
+                [front] = [record for record in records if record.get('kind') == 'TuFront']
+                assert front['outcome'] == 'executed' and front['warnings'] == report, front
+
+        for settings, expected in (({'YCXX_NO_DAEMON': '1'}, [('Build', 'executed'), ('TuFront', 'executed')]),
+                                   ({}, [('Build', 'reused')])):
+            status, styled = terminal(world, ('--trace-engine=stream', *args), **settings)
+            marker_sgr = '\x1b[1;33m (warnings)\x1b[0m'
+            actual = []
+            for row in styled.decode().splitlines():
+                if marker_sgr in row:
+                    [plain_row] = plain_lines([row])
+                    name, _, result = plain_row.partition('(tiny.cpp')
+                    kind = name.split()[-1]
+                    outcome = result.split(')', 1)[1].split()[0]
+                    actual.append((kind, outcome))
+            assert status == 0 and actual == expected and b'error here' not in styled, styled
+
+        for flags, status_code in ((('-Wno-overflow',), 0), (('-Werror',), 1)):
+            status, out, stream = world.cxx(('--trace-engine=json', *flags, *args), world.scope, world.daemon)
+            records = [json.loads(line) for line in stream.splitlines()]
+            assert status == status_code and not out and all('warnings' not in record for record in records), records
+            [final] = [record for record in records if 'exit_status' in record]
+            if status_code:
+                [origin] = [record for record in records if record.get('error_here')]
+                assert final['diagnostics'] == origin['errors'] and ': error: floating-point literal' in origin['errors'], records
+            else:
+                assert not final['diagnostics'] and all('errors' not in record for record in records), records
+
+        def selected_warning(output, kind, outcome):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            rows = [row.strip() for row in plain_lines(pane)]
+            return (kind in rows and outcome in rows and 'warnings' in rows and reference in rows
+                    and any(rows[i:i + 3] == [heading, excerpt, marker]
+                            and '\x1b[1;33m' in pane[i] and '\x1b[1;33m' in pane[i + 2]
+                            for i in range(len(rows) - 2))
+                    and any(help_line in row and '\x1b[1;32m' in row for row in pane))
+
+        trace = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                    command=['cxx', '--trace-engine=interactive', *args])
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out and
+                                    selected_warning(out, 'Build', '● executed'), timeout=15)
+            unfolded = [row.partition('│')[0] for row in Tui.frame_of(trace.out)]
+            rows = plain_lines(unfolded)
+            build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
+            front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
+            assert front > build
+            trace.send(b'\x1b[B' * (front - build))
+            assert trace.read_until(lambda out: selected_warning(out, 'TuFront', '● executed'),
+                                    timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+        reused = Tui(ycxx, world.scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                     command=['cxx', '--trace-engine=interactive', *args])
+        try:
+            assert reused.read_until(lambda out: b'the build has ended' in out and
+                                     selected_warning(out, 'Build', '○ reused'),
+                                     timeout=15), plain_lines(reused.last_frame())
+        finally:
+            reused.send(b'q')
+            status, cooked = reused.wait()
+            os.close(reused.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+        unit.write_text('constexpr float tiny = 0x1p-150f;\nstatic_assert(false);\n')
+        status, out, mixed = world.cxx(('--trace-engine=json', *args), world.scope, world.cold)
+        records = [json.loads(line) for line in mixed.splitlines()]
+        [origin] = [record for record in records if record.get('error_here')]
+        [final] = [record for record in records if 'exit_status' in record]
+        assert status == final['exit_status'] == 1 and not out, records
+        assert origin['kind'] == 'TuFront' and origin['warnings'] == report, origin
+        assert ': error: static assertion failed' in origin['errors'] and ': warning:' not in origin['errors'], origin
+        assert final['diagnostics'] == origin['warnings'] + origin['errors'], final
+
+        status, out, stream = world.cxx(('--trace-engine=stream', *args), world.scope, world.cold)
+        [origin_row] = [row for row in stream.decode().splitlines() if row.endswith('← error here')]
+        assert status == 1 and not out and 'TuFront(tiny.cpp)' in origin_row and '(warnings)' in origin_row, stream
+        status, styled = terminal(world, ('--trace-engine=stream', *args), YCXX_NO_DAEMON='1')
+        [styled_origin] = [row for row in styled.decode().splitlines() if '← error here' in row]
+        assert status == 1 and styled_origin.endswith(
+            '\x1b[1;33m (warnings)\x1b[0m\x1b[1;97;41m ← error here\x1b[0m'), styled
+
+        mixed_view = Tui(ycxx, world.scope, dict(world.cold, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                         command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected_mixed(output):
+            pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+            return (selected_warning(output, 'TuFront', '● executed')
+                    and any('static assertion failed' in row and '\x1b[1;31m' in row for row in pane))
+
+        try:
+            assert mixed_view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            mixed_view.send(b'x')
+            assert mixed_view.read_until(selected_mixed, timeout=15), plain_lines(mixed_view.last_frame())
+        finally:
+            mixed_view.send(b'q')
+            status, cooked = mixed_view.wait()
+            os.close(mixed_view.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+        unit.write_text('constexpr float tiny = 0x1p-149f;\nstatic_assert(tiny > 0);\n')
+        assert world.cxx(('-Werror', *args), world.scope, world.cold) == (0, b'', b'')
+    finally:
+        world.close()
+
+
+def incremental_warning_events(ycxx):
+    from diagnostics import Editor, terminal
+
+    syntax = ('-fsyntax-only',)
+    object_file = ('-c', '-o', 'tiny.o')
+    labels = {'executed': '● executed', 'reused': '○ reused', 'cutoff': '◐ cutoff',
+              'verified': '✓ verified', 'durable': '◇ durable'}
+    for kind, outcome, build_flags, fails in (('TuFront', 'reused', object_file, False),
+                                              ('TuFront', 'reused', object_file, True),
+                                              ('Build', 'reused', syntax, True),
+                                              ('TuFront', 'cutoff', syntax, False),
+                                              ('TuFront', 'cutoff', syntax, True),
+                                              ('TuFront', 'verified', syntax, False),
+                                              ('TuFront', 'verified', syntax, True),
+                                              ('TuFront', 'durable', object_file, False),
+                                              ('TuFront', 'durable', object_file, True),
+                                              ('Build', 'durable', syntax, False),
+                                              ('Build', 'durable', syntax, True)):
+        parent_outcome = outcome if build_flags == syntax else 'executed'
+        for surface in ('json', 'stream', 'interactive'):
+            # Use a fresh daemon for each surface. A second object request reuses Build
+            # and would no longer reach the cached frontend event.
+            world = Env(ycxx)
+            try:
+                unit = world.scope / 'tiny.cpp'
+                source = 'constexpr float tiny = 0x1p-150f;\n'
+                if fails:
+                    source += 'static_assert(false);\n'
+                unit.write_text(source)
+                flags = ('-fcompat=gcc', '-ffreestanding', unit.name)
+                args = (*flags, *build_flags)
+                status, out, plain = world.cxx((*flags, *syntax), world.scope, world.daemon)
+                assert status == int(fails) and not out and b'rounds to zero' in plain, plain
+                if outcome == 'cutoff':
+                    unit.write_text(source + '\n')
+                elif outcome == 'verified':
+                    other = world.scope / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    control = ('-fcompat=gcc', '-ffreestanding', *syntax, other.name)
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                    other.write_text('int unrelated = 2;\n')
+                    assert world.cxx(control, world.scope, world.daemon) == (0, b'', b'')
+                elif outcome == 'durable':
+                    other = world.scope.resolve() / 'other.cpp'
+                    other.write_text('int unrelated = 1;\n')
+                    editor = Editor(world, world.scope)
+                    try:
+                        editor.open(other, 'int unrelated = 2;\n')
+                        assert editor.diagnostics(other, 1, 'unrelated editor revision') == []
+                    finally:
+                        assert editor.finish() == 0
+                if surface == 'json':
+                    status, out, stream = world.cxx(('--trace-engine=json', *args), world.scope, world.daemon)
+                    records = [json.loads(line) for line in stream.splitlines()]
+                    [event] = [r for r in records if r.get('kind') == kind and r.get('outcome') == outcome]
+                    [final] = [r for r in records if 'exit_status' in r]
+                    assert status == final['exit_status'] == int(fails) and not out, records
+                    assert bool(event.get('error_here')) == fails, event
+                    assert 'rounds to zero' in event['warnings'], event
+                    errors = event.get('errors', '')
+                    assert ('static assertion failed' in errors) == fails and ': warning:' not in errors, event
+                    assert event['warnings'] + errors == final['diagnostics'] == plain.decode(), final
+                    if kind == 'TuFront':
+                        [build] = [r for r in records if r.get('kind') == 'Build']
+                        assert build['outcome'] == parent_outcome and not build.get('error_here'), build
+                        assert build['warnings'] == event['warnings'] and build.get('errors', '') == errors, build
+                elif surface == 'stream':
+                    status, stream = terminal(world, ('--trace-engine=stream', *args))
+                    rows = stream.decode().splitlines()
+                    [colored] = [row for row, plain_row in zip(rows, plain_lines(rows), strict=True)
+                                 if kind + '(tiny.cpp' in plain_row and outcome in plain_row]
+                    assert status == int(fails) and '\x1b[1;33m (warnings)\x1b[0m' in colored, colored
+                    assert ('\x1b[1;97;41m ← error here\x1b[0m' in colored) == fails, colored
+                    if kind == 'TuFront':
+                        [summary] = [row for row, plain_row in zip(rows, plain_lines(rows), strict=True)
+                                     if 'Build(tiny.cpp' in plain_row and parent_outcome in plain_row]
+                        assert '\x1b[1;33m (warnings)\x1b[0m' in summary and 'error here' not in summary, summary
+                else:
+                    trace = Tui(ycxx, world.scope, dict(world.daemon, TERM='xterm-256color', NO_COLOR=''), size=(45, 400),
+                                command=['cxx', '--trace-engine=interactive', *args])
+
+                    def selected(output, event_kind, event_outcome):
+                        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                        rows = [row.strip() for row in plain_lines(pane)]
+                        return (event_kind in rows and event_outcome in rows and 'warnings' in rows
+                                and any('rounds to zero' in row and '\x1b[1;33m' in row for row in pane)
+                                and any('^~~~~~~~~' in row and '\x1b[1;33m' in row for row in pane)
+                                and any('help:' in row and '\x1b[1;32m' in row for row in pane)
+                                and any('static assertion failed' in row and '\x1b[1;31m' in row for row in pane) == fails)
+
+                    try:
+                        assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+                        if kind == 'TuFront':
+                            assert trace.read_until(lambda out: selected(out, 'Build', labels[parent_outcome]),
+                                                    timeout=15), plain_lines(trace.last_frame())
+                        if fails:
+                            trace.send(b'x')
+                        elif kind == 'TuFront':
+                            rows = plain_lines([row.partition('│')[0] for row in Tui.frame_of(trace.out)])
+                            build = next(i for i, row in enumerate(rows) if 'Build(tiny.cpp' in row)
+                            front = next(i for i, row in enumerate(rows) if 'TuFront(tiny.cpp)' in row)
+                            assert front > build
+                            trace.send(b'\x1b[B' * (front - build))
+                        assert trace.read_until(lambda out: selected(out, kind, labels[outcome]),
+                                                timeout=15), plain_lines(trace.last_frame())
+                    finally:
+                        trace.send(b'q')
+                        status, cooked = trace.wait()
+                        os.close(trace.fd)
+                    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(fails) and cooked, (status, cooked)
+            finally:
+                world.close()
+
+
 def main(ycxx):
+    compiler_warning_events(ycxx)
     resident_failure_summary(ycxx)
+    incremental_warning_events(ycxx)
+    required_daemon_failure_pane(ycxx)
     scope = Path(tempfile.mkdtemp(prefix='ycxx-tui-'))
     (scope / 'a.cpp').write_text(SOURCE)
     env = {k: v for k, v in os.environ.items() if k not in ('NO_COLOR', 'YCXX_DAEMON')}
@@ -490,12 +796,17 @@ def main(ycxx):
 
     floating_ranges = (
         ('float-overflow.cpp', 'float high = 0x1p128f;', "overflows 'float'", '-fcompat=spec'),
+        ('double-overflow.cpp', 'double high = 1e309;', "overflows 'double'", '-fcompat=spec'),
         ('extended-overflow.cpp', 'long double high = 1e5000L;', "overflows 'long double'", '-fcompat=spec'),
         ('gcc-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=gcc'),
         ('clang-underflow.cpp', 'float tiny = 0x1p-150f;', 'rounds to zero', '-fcompat=clang'),
     )
     for filename, source, cause, mode in floating_ranges:
         (scope / filename).write_text(source + '\n')
+        literal = source.partition(' = ')[2].removesuffix(';')
+        column = source.index(literal)
+        source_row = f'1 | {source}'
+        caret_row = '| ' + ' ' * column + '^' + '~' * (len(literal) - 1)
         t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode, '-Werror'))
         try:
             check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
@@ -503,11 +814,11 @@ def main(ycxx):
 
             def floating_error_visible(out):
                 pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
-                details = ' '.join(row.strip() for row in plain_lines(pane))
-                return (cause in details
-                        and any('\x1b[1;31m' in row and f'{filename}:1:' in row and 'error:' in row for row in pane)
-                        and any(source in row for row in pane)
-                        and any('\x1b[1;31m' in row and '^~~~~' in row for row in pane)
+                details = [row.strip() for row in plain_lines(pane)]
+                return ('TuFront' in details and cause in ' '.join(details)
+                        and any('\x1b[1;31m' in row and f'{filename}:1:{column + 1}:' in row and 'error:' in row for row in pane)
+                        and any(details[i:i + 2] == [source_row, caret_row] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(details) - 1))
                         and any('\x1b[1;32m' in row and 'help:' in row for row in pane))
 
             check(t.read_until(floating_error_visible, timeout=15),
@@ -517,6 +828,19 @@ def main(ycxx):
             status, cooked = t.wait()
             os.close(t.fd)
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, filename)
+
+        t = Tui(ycxx, scope, env, filename, size=(42, 234), options=(mode,))
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), filename)
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, filename)
+        _, restored, report = t.out.rpartition(b'\x1b[?1049l')
+        check(restored and b'\x1b[1;33mwarning\x1b[0m' in report and cause.encode() in report
+              and source.encode() in report and b'\x1b[1;33m^' in report and b'\x1b[1;32mhelp\x1b[0m' in report,
+              (filename, 'ordinary floating warning after restoring the terminal', report))
 
     (scope / 'arity.hpp').write_text('#define ONE(x) x\n')
     (scope / 'arity.cpp').write_text('#include "arity.hpp"\nint value = ONE(1, 345);\n')
@@ -599,6 +923,36 @@ def main(ycxx):
         os.close(t.fd)
     check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
           'the rejected budget returns the compile error and restores the terminal')
+
+    (scope / 'template-parameters.hpp').write_text(EXPLICIT_TEMPLATE_DECLARATION)
+    (scope / 'explicit-template-argument.cpp').write_text('#include "template-parameters.hpp"\n' + EXPLICIT_TEMPLATE_USE)
+    t = Tui(ycxx, scope, env, 'explicit-template-argument.cpp', size=(44, 320))
+
+    def explicit_argument_visible(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        caret = '| ' + ' ' * EXPLICIT_TEMPLATE_USE.index('char') + '^~~~'
+        return ('TuFront' in rows
+                and any("argument 2 to template 'cells' must be a constant value" in row and '\x1b[1;31m' in row
+                        for row in pane)
+                and any(row == f'2 | {EXPLICIT_TEMPLATE_USE.rstrip()}' and rows[i + 1] == caret
+                        and '\x1b[1;31m' in pane[i + 1] for i, row in enumerate(rows[:-1]))
+                and any('template-parameters.hpp:2:' in row and '\x1b[1;36m' in row for row in pane)
+                and any("names parameter 2 'Count'" in row and '\x1b[1;36m' in row for row in pane)
+                and any("help: supply a constant template argument for parameter type 'int'" in row
+                        and '\x1b[1;32m' in row for row in pane))
+
+    try:
+        check(t.read_until(lambda out: b'the build has ended' in out, timeout=15), 'the wrong template argument ends the build')
+        t.send(b'x')
+        check(t.read_until(explicit_argument_visible, timeout=15),
+              f'the template argument and declaration appear in color: {plain_lines(t.last_frame())}')
+    finally:
+        t.send(b'q')
+        status, cooked = t.wait()
+        os.close(t.fd)
+    check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+          'the wrong template argument returns the compile error and restores the terminal')
 
     arithmetic_cases = (
         (POLICY_BUDGET, 'up to 2 times', 'budget.cpp:8:10',
@@ -745,14 +1099,14 @@ def main(ycxx):
                 start = case.source_range['start']
                 line, column = start['line'] + 1, start['character']
                 marker = '^' + '~' * (len(case.span) - 1)
-                owner_marker = '^' + '~' * (len(OWNERSHIP_INITIALIZATION) - 1)
-                owner_column = case.owner_line.index(OWNERSHIP_INITIALIZATION)
+                owner_marker = '^' + '~' * (len(case.owner_span) - 1)
+                owner_column = case.owner_line.index(case.owner_span)
                 return ('Build' in lines and '● executed' in lines
                         and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
                         and any(lines[i] == f'{line} | {case.line}'
                                 and lines[i + 1] == f'| {" " * column}{marker}'
                                 and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
-                        and any('\x1b[1;36m' in pane and OWNERSHIP_INITIALIZATION_NOTE in pane for pane in panes)
+                        and any('\x1b[1;36m' in pane and case.owner_note in pane for pane in panes)
                         and any(lines[i].endswith(f'| {case.owner_line}')
                                 and lines[i + 1] == f'| {" " * owner_column}{owner_marker}'
                                 and '\x1b[1;36m' in panes[i + 1] for i in range(len(lines) - 1))
@@ -766,6 +1120,56 @@ def main(ycxx):
             os.close(t.fd)
         check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
               f'{case.name} returns the policy error and restores the terminal')
+
+    _, variant_cases = ownership_variant_cases()
+    for case in variant_cases:
+        unit = scope / 'owner-variant.cpp'
+        unit.write_text(case.source)
+        t = Tui(ycxx, scope, env, unit.name, size=(42, 340), options=OWNERSHIP_CONTROL_FLAGS)
+        try:
+            check(t.read_until(lambda out: b'the build has ended' in out, timeout=15),
+                  f'{case.name} finishes checking the variant selection')
+            t.send(b'x')
+
+            def variant_selection_is_visible(out):
+                panes = [line.partition('│')[2] for line in Tui.frame_of(out)]
+                lines = [line.strip() for line in plain_lines(panes)]
+                start = case.source_range['start']
+                line, column = start['line'] + 1, start['character']
+                marker = '^' + '~' * (len(case.expression) - 1)
+                if case.evidence and not any('\x1b[1;36m' in pane and f'note: {case.evidence}' in pane for pane in panes):
+                    return False
+                if case.related_start:
+                    previous_line, previous_column = case.related_start
+                    note_heading = f'{unit.name}:{previous_line + 1}:{previous_column + 1}: note: {case.related}'
+                    prior_notes = [i for i, row in enumerate(lines) if case.related in row and '\x1b[1;36m' in panes[i]]
+                    if len(prior_notes) != 1:
+                        return False
+                    [previous] = prior_notes
+                    previous_marker = f'| {" " * previous_column}^'
+                    if (lines[previous:previous + 2] != [note_heading, f'{previous_line + 1} | {case.related_line}']
+                            or previous + 2 >= len(lines) or '\x1b[1;36m' not in panes[previous + 2]):
+                        return False
+                    if case.evidence:
+                        if not lines[previous + 2].startswith(previous_marker):
+                            return False
+                    elif lines[previous + 2] != previous_marker + '~' * (len(case.expression) - 1):
+                        return False
+                return ('Build' in lines and '● executed' in lines
+                        and any('\x1b[1;31m' in pane and case.headline in pane for pane in panes)
+                        and any(lines[i] == f'{line} | {case.line}'
+                                and lines[i + 1] == f'| {" " * column}{marker}'
+                                and '\x1b[1;31m' in panes[i + 1] for i in range(len(lines) - 1))
+                        and any('\x1b[1;32m' in pane and case.help in pane for pane in panes))
+
+            check(t.read_until(variant_selection_is_visible, timeout=15),
+                  f'{case.name} shows the selector, evidence, and repair in color: {plain_lines(t.last_frame())}')
+        finally:
+            t.send(b'q')
+            status, cooked = t.wait()
+            os.close(t.fd)
+        check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked,
+              f'{case.name} returns the variant error and restores the terminal')
 
     t = Tui(ycxx, scope, dict(env, YCXX_THREADS='many'), options=('-Werror',))
     check(t.read_until(lambda o: b'the build has ended' in o), 'the build ends with a worker setting warning')

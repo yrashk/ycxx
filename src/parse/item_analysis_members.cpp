@@ -334,14 +334,16 @@ auto ItemAnalysis::defaulted_comparison_ok(const parse::Declarator& d, QualType 
   auto all = [&](QualType t) {
     return std::ranges::all_of(f.params, [&](QualType p) { return types.canonical(p) == t; });
   };
-  const bool ok = !f.variadic && (member ? f.params.size() == 1 && all(ref) && f.fn_cv == sema::Cv::const_ &&
+  const bool dependent_params = !inst_ && std::ranges::any_of(f.params, [&](QualType p) { return types.is_dependent(p); });
+  const bool ok = !f.variadic && (member ? f.params.size() == 1 && (all(ref) || dependent_params) && f.fn_cv == sema::Cv::const_ &&
                                                f.fn_ref != ast::RefQual::rvalue
-                                         : f.params.size() == 2 && (all(ref) || all(value)));
+                                         : f.params.size() == 2 && (all(ref) || all(value) || dependent_params));
   if (!ok) {
     s_.diag(d.name_at, Diag::defaulted_comparison_declaration, cls);
     return false;
   }
-  if (s_.ins().names.spelling(d.name) == "operator==" && types.canonical(f.inner) != types.builtin(sema::Builtin::bool_)) {
+  if (s_.ins().names.spelling(d.name) == "operator==" && (inst_ || !types.is_dependent(f.inner)) &&
+      types.canonical(f.inner) != types.builtin(sema::Builtin::bool_)) {
     s_.diag(d.name_at, Diag::defaulted_equality_return);
     return false;
   }
@@ -368,6 +370,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool has_mem = false;
   std::optional<std::string> c_namespace;
   bool linkage_conflict = false;
+  struct ReturnConflict {
+    DeclId declaration;
+    EntityId entity;
+  };
+  std::optional<ReturnConflict> return_conflict;
+  bool ambiguous_return_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
@@ -394,8 +402,25 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
         // An unspecified linkage inherits that of this redeclaration ([dcl.link]).
         auto& ins = p_->world().ins;
         auto inherited = ins.types.get<ast::TFunction>(type);
-        inherited.linkage = ins.types.get<ast::TFunction>(prior_type).linkage;
-        if (ins.intern_type(inherited) != prior_type) continue;
+        const auto declared = ins.types.get<ast::TFunction>(prior_type);
+        const bool linkage_matches = inherited.linkage == declared.linkage;
+        inherited.linkage = declared.linkage;
+        if (ins.intern_type(inherited) != prior_type) {
+          // Keep a return mismatch as evidence only if no exact declaration matches.
+          // A name exposed by a using-declaration need not be a member of this namespace.
+          if (!ambiguous_return_conflict && inherited.ret != declared.ret && (!explicit_lang || linkage_matches) &&
+              !s_.types().has_placeholder(inherited.ret) && !s_.types().has_placeholder(declared.ret) &&
+              !((ds->flags | sem.flags) & sema::decl_flag::template_)) {
+            std::string owner = target.value_or(p_->namespace_path(p_->world().entities.rec(ds->entity).scope));
+            while (owner != ns && p_->is_inline_namespace(owner, k_)) owner = Program::parent_of(owner);
+            inherited.ret = declared.ret;
+            if (owner == ns && ins.intern_type(inherited) == prior_type) {
+              if (!return_conflict) return_conflict = ReturnConflict{p, ds->entity};
+              else if (return_conflict->entity != ds->entity) ambiguous_return_conflict = true;
+            }
+          }
+          continue;
+        }
         if (explicit_lang) {
           linkage_conflict = true;
           continue;
@@ -410,6 +435,11 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
     c_namespace = std::move(target);
   }
   if (!has_mem) {
+    if (!linkage_conflict && !ambiguous_return_conflict && return_conflict)
+      if (const auto earlier = p_->decl_sema(return_conflict->declaration)) {
+        conflicting_type(Diag::conflicting_function_return, d.name_at, d.name, *earlier, sem.type);
+        return false;
+      }
     s_.diag(d.name_at, linkage_conflict ? Diag::linkage_conflict : Diag::no_namespace_member, d.name);
     return false;
   }
@@ -429,7 +459,7 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   return true;
 }
 
-auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> void {
+auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags, const DeclAttributes& attributes) -> void {
   EntityId c = s_.types().class_of(cls);
   for (u32 j = 0; j < next; ++j) ps_.bump();
   bool ctor = !ps_.is(Tk::tilde);
@@ -437,6 +467,10 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   const bool definition = it_->kind == ItemKind::function;
   const bool late_defaulted = p_->defaulted_body(k_);
   u32 name_at = ps_.pos();
+  if (attributes.has_any_init_priority()) {
+    s_.diag(name_at, Diag::attributes_not_allowed);
+    return bad();
+  }
   if (!ctor) ps_.bump();
   ps_.bump();
   EntityId owner = s_.world().entities.rec(c).scope;
@@ -542,9 +576,23 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
       return bad();
     }
   }
-  if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) && !finish_member_definition_declarator()) return bad();
+  DeclAttributes merged_attrs = attributes;
+  {
+    const u32 saved = ps_.index();
+    DeclAttributes trailing;
+    ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+    if (trailing.has_any_init_priority()) {
+      s_.diag(name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
+    merged_attrs.merge(trailing);
+    ps_.seek(saved);
+  }
+  if ((flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_)) &&
+      !finish_member_definition_declarator(&merged_attrs))
+    return bad();
   if (specialized_destructor && !m->is_virtual) {
-    if (!check_destructor_specialization(*cr, *m, fs, name_at, definition)) return bad();
+    if (!check_destructor_specialization(*cr, *m, fs, name_at, definition, &merged_attrs)) return bad();
   } else if (mem->flags & sema::decl_flag::definition) {
     s_.diag(name_at, Diag::redefinition, m->name);
     return bad();
@@ -595,7 +643,7 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
         return bad();
       }
     }
-    if (!finish_member_definition_declarator()) return bad();
+    if (!finish_member_definition_declarator(&merged_attrs)) return bad();
   }
   if (m->is_virtual) {
     if (const auto prior = p_->declaration(m->entity, k_); prior && (prior->flags & sema::decl_flag::definition)) {
@@ -649,6 +697,17 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
       }
     }
   }
+  if (!ctor && m->is_virtual) {
+    const u32 saved = ps_.index();
+    DeclAttributes trailing;
+    ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+    if (trailing.has_any_init_priority()) {
+      s_.diag(name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
+    merged_attrs.merge(trailing);
+    ps_.seek(saved);
+  }
   // Its record, rebuilt in this frame (the declaration's lists belong to the class's item).
   ast::DeclSema sem = *mem;
   if (ctor || m->is_virtual || specialized_destructor) sem.has_written_noexcept = fs.has_noexcept;
@@ -674,9 +733,28 @@ auto ItemAnalysis::out_of_class_special(QualType cls, u32 next, u16 flags) -> vo
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
+  if (sem.entity != EntityId::none) {
+    const bool allow_general = !template_ && !member_template;
+    const bool has_wasm_fn_attrs =
+        !merged_attrs.export_name.empty() || !merged_attrs.import_module.empty() || !merged_attrs.import_name.empty();
+    if ((allow_general && (merged_attrs.used || merged_attrs.constructor_priority)) || has_wasm_fn_attrs) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      if (allow_general) {
+        sa.used |= merged_attrs.used;
+        if (merged_attrs.constructor_priority &&
+            (!sa.constructor_priority || *merged_attrs.constructor_priority != 65535u))
+          sa.constructor_priority = merged_attrs.constructor_priority;
+      }
+      if (has_wasm_fn_attrs) {
+        if (!merged_attrs.export_name.empty()) sa.export_name = merged_attrs.export_name;
+        if (!merged_attrs.import_module.empty()) sa.import_module = merged_attrs.import_module;
+        if (!merged_attrs.import_name.empty()) sa.import_name = merged_attrs.import_name;
+      }
+    }
+  }
 }
 
-auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member, Parser::Suffix& suffix, u32 name_at, bool definition) -> bool {
+auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, const sema::MemberDeclRec& member, Parser::Suffix& suffix, u32 name_at, bool definition, DeclAttributes* trailing_out) -> bool {
   if (member.is_deleted || (definition && (!it_->has_body() || p_->region().tokens[it_->body_begin].kind != Tk::l_brace))) {
     s_.diag(name_at, Diag::not_supported, Tk::tilde);
     return false;
@@ -702,8 +780,14 @@ auto ItemAnalysis::check_destructor_specialization(const sema::ClassRec& cls, co
     s_.diag(name_at, Diag::conflicting_declaration, member.name);
     return false;
   }
-  if (definition) return finish_member_definition_declarator();
-  ps_.skip_attributes();
+  if (definition) return finish_member_definition_declarator(trailing_out);
+  DeclAttributes trailing;
+  ps_.skip_attributes(&trailing, Parser::attr_std | Parser::attr_gnu);
+  if (trailing.has_any_init_priority()) {
+    s_.diag(name_at, Diag::attributes_not_allowed);
+    return false;
+  }
+  if (trailing_out) trailing_out->merge(trailing);
   return ps_.expect(Tk::semi);
 }
 
@@ -793,12 +877,12 @@ auto ItemAnalysis::namespace_head_ok() -> bool {
   return true;
 }
 
-auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at, std::optional<u32>* explicit_at, parse::Parser::ExplicitSpec* explicit_spec) -> std::optional<u16> {
+auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u32>* virtual_at, std::optional<u32>* explicit_at, parse::Parser::ExplicitSpec* explicit_spec, DeclAttributes* attributes) -> std::optional<u16> {
   using namespace sema::decl_flag;
   u16 flags = 0;
   u32 end = ps_.pos() + count;
   while (ps_.pos() < end) {
-    if (ps_.skip_attributes()) continue;
+    if (ps_.skip_attributes(attributes, Parser::attr_std | Parser::attr_gnu)) continue;
     Tk kind = ps_.kind();
     if (kind == Tk::kw_consteval || kind == Tk::kw_constexpr) {
       // [dcl.spec]/2: at most one of them.
@@ -862,9 +946,13 @@ auto ItemAnalysis::constructor_flags(u32 count, bool destructor, std::optional<u
   return flags;
 }
 
-auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at, parse::Parser::ExplicitSpec explicit_spec) -> void {
+auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, std::optional<u32> virtual_at, parse::Parser::ExplicitSpec explicit_spec, const DeclAttributes& attributes) -> void {
   sema::Types& types = s_.types();
   u32 name_at = ps_.pos();
+  if (attributes.has_any_init_priority()) {
+    s_.diag(name_at, Diag::attributes_not_allowed);
+    return bad();
+  }
   if (!ctor) ps_.bump();
   NameId name = ctor ? p_->world().entities.rec(c.entity).name
                      : p_->world().ins.names.intern("~" + std::string(p_->world().ins.names.spelling(p_->world().entities.rec(c.entity).name)));
@@ -940,7 +1028,12 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
         if (!ok) return bad();
       }
     }
-    ps_.skip_attributes();
+    DeclAttributes trailing_attrs;
+    ps_.skip_attributes(&trailing_attrs, Parser::attr_std | Parser::attr_gnu);
+    if (trailing_attrs.has_any_init_priority()) {
+      s_.diag(name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
     if (!member_virt_specifiers(overrides)) return bad();
     if (is_virtual && !ps_.at_end() && !ps_.is(Tk::semi)) {
       ps_.unsupported(ps_.pos());
@@ -980,6 +1073,16 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
     return bad();
   }
   if (ctor && !member_virt_specifiers(false)) return bad();
+  if (ctor) {
+    const u32 saved = ps_.index();
+    DeclAttributes trailing_attrs;
+    ps_.skip_attributes(&trailing_attrs, Parser::attr_std | Parser::attr_gnu);
+    if (trailing_attrs.has_any_init_priority()) {
+      s_.diag(name_at, Diag::attributes_not_allowed);
+      return bad();
+    }
+    ps_.seek(saved);
+  }
   std::vector<QualType> ps;
   for (const parse::Param& p : fs.params) ps.push_back(p.type);
   // [except.spec]: a defaulted constructor's implicit specification is decided where it is
@@ -1064,6 +1167,25 @@ auto ItemAnalysis::special_member(const ast::DeclSema& c, bool ctor, u16 flags, 
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), {}, ConstId::none}, name_at, ps_.pos()));
   decls_.push_back(sem);
+  if (sem.entity != EntityId::none) {
+    const bool allow_general = !member_template_;
+    const bool has_wasm_fn_attrs =
+        !attributes.export_name.empty() || !attributes.import_module.empty() || !attributes.import_name.empty();
+    if ((allow_general && (attributes.used || attributes.constructor_priority)) || has_wasm_fn_attrs) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      if (allow_general) {
+        sa.used |= attributes.used;
+        if (attributes.constructor_priority &&
+            (!sa.constructor_priority || *attributes.constructor_priority != 65535u))
+          sa.constructor_priority = attributes.constructor_priority;
+      }
+      if (has_wasm_fn_attrs) {
+        if (!attributes.export_name.empty()) sa.export_name = attributes.export_name;
+        if (!attributes.import_module.empty()) sa.import_module = attributes.import_module;
+        if (!attributes.import_name.empty()) sa.import_name = attributes.import_name;
+      }
+    }
+  }
   if (it_->kind != ItemKind::function && !ps_.expect(Tk::semi)) bad();
 }
 
@@ -1253,7 +1375,13 @@ auto ItemAnalysis::define_member(const DeclSpec& spec, const parse::Declarator& 
       const auto f = types.rec(candidate_type);
       candidate_type = types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
     }
-    if (types.canonical(member_type) == types.canonical(candidate_type) ||
+    // [basic.link]: the definition may supply the outer bound of a static member array.
+    const bool completes_array = !fn && r.is_static && types.is_array(member_type) &&
+                                 types.is_array(candidate_type) &&
+                                 types.rec(member_type).bound_value == ConstId::none &&
+                                 types.rec(candidate_type).bound_value != ConstId::none &&
+                                 types.rec(member_type).inner == types.rec(candidate_type).inner;
+    if (completes_array || types.canonical(member_type) == types.canonical(candidate_type) ||
         (r.is_virtual && same_function_parameters(member_type, sem.type) &&
          types.canonical(types.rec(r.type).inner) == types.canonical(types.rec(sem.type).inner))) {
       if (candidate_type != sem.type && d.noexcept_condition) {
@@ -1578,7 +1706,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     // A member template's trailing return type, read again in its class for a specialization
     // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
     if (member_template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -1624,12 +1752,17 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     auto bounded_form = sema::Construction::copy_list;
     bool bounded_layout = false;  // whether the list named a dependent layout argument
     bool dependent_bound = false;
+    if (d.unknown_bound && !spec.is_inline && !spec.is_constexpr && (ps_.is(Tk::semi) || ps_.is(Tk::comma))) {
+      // This is only a declaration ([class.static.data]); the definition supplies the bound.
+      d.type = types.array_unknown(d.type);
+      d.unknown_bound = false;
+    }
     if (d.unknown_bound) {
       d.unknown_bound = false;
       const bool listed = ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace);
       if (!(spec.is_inline || spec.is_constexpr) || early ||
           !(listed || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::string_lit))) {
-        s_.diag(d.name_at, Diag::not_supported, Tk::l_square);  // a later definition's bound (#1773)
+        s_.diag(d.name_at, Diag::not_supported, Tk::l_square);
         return false;
       }
       if (!listed) {
@@ -1689,7 +1822,34 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     sem.entity = var_ ? var_->spec
                       : s_.world().entities.entity(
                             {sema::EntityKind::variable, d.name, d.type, LangLinkage::cxx, ast::Linkage::external, {}, c.entity});
+    DeclAttributes combined_static_attrs = spec.attributes;
+    combined_static_attrs.merge(d.attributes);
+    if (!member_template_ && !combined_static_attrs.export_name.empty()) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+    const QualType init_elem = types.innermost_array_element(d.type);
+    if (combined_static_attrs.bad_init_priority ||
+        (combined_static_attrs.init_priority &&
+         !types.is_dependent(init_elem) && !types.has_placeholder(init_elem) && !types.is_class(init_elem))) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+    if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::hidden)
+      sem.hidden_visibility = true;
+    else if (!member_template_ && combined_static_attrs.visibility == ast::GnuVisibility::default_)
+      sem.explicit_default_visibility = true;
     sem.flags = flags;
+    if (sem.entity != EntityId::none && (!member_template_ || var_) &&
+        ((!member_template_ && (combined_static_attrs.used || combined_static_attrs.alignas_bytes != 0)) ||
+         combined_static_attrs.init_priority)) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      if (!member_template_) {
+        sa.used |= combined_static_attrs.used;
+        if (combined_static_attrs.alignas_bytes > sa.var_align) sa.var_align = combined_static_attrs.alignas_bytes;
+      }
+      if (combined_static_attrs.init_priority) sa.init_priority = combined_static_attrs.init_priority;
+    }
     // The written list forms here apply to base-free namespace-scope owners.
     const bool braced = ps_.is(Tk::l_brace) || (ps_.is(Tk::equal) && ps_.kind(1) == Tk::l_brace);
     bool list_initialization = false;
@@ -1768,7 +1928,8 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
         if (!inst_)
           p_->set_static_initializer(k_, ordinal, {ps_.index(), ps_.dependent_layout_arguments() != layout_arguments});
         at = e.begin;
-        init = s_.convert(e, d.type, at);
+        init = types.is_reference(d.type) ? s_.convert(e, d.type, at)
+                                          : s_.extended_aggregate(s_.convert(e, d.type, at));
       }
       if (!init.ok()) {
         declare_member(ConstId::none, {});
@@ -1840,6 +2001,47 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     return true;
   }
   sem.flags = flags;
+  {
+    DeclAttributes combined = spec.attributes;
+    combined.merge(d.attributes);
+    if (combined.bad_init_priority || (sem.kind == ast::DeclKind::function && combined.init_priority)) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+    if (sem.entity != EntityId::none) {
+      const bool allow_general = !member_template_;
+      const bool has_wasm_fn_attrs =
+          sem.kind == ast::DeclKind::function &&
+          (!combined.export_name.empty() || !combined.import_module.empty() || !combined.import_name.empty());
+      if (allow_general) {
+        if (sem.kind != ast::DeclKind::function && !combined.export_name.empty()) {
+          s_.diag(d.name_at, Diag::attributes_not_allowed);
+          return false;
+        }
+        if (combined.visibility == ast::GnuVisibility::hidden) sem.hidden_visibility = true;
+        else if (combined.visibility == ast::GnuVisibility::default_) sem.explicit_default_visibility = true;
+      }
+      if ((allow_general && (combined.used || combined.alignas_bytes != 0 || combined.constructor_priority ||
+                             combined.init_priority || !combined.export_name.empty() ||
+                             !combined.import_module.empty() || !combined.import_name.empty())) ||
+          has_wasm_fn_attrs) {
+        auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+        if (allow_general) {
+          sa.used |= combined.used;
+          if (combined.alignas_bytes > sa.var_align) sa.var_align = combined.alignas_bytes;
+          if (combined.constructor_priority &&
+              (!sa.constructor_priority || *combined.constructor_priority != 65535u))
+            sa.constructor_priority = combined.constructor_priority;
+          if (sem.kind != ast::DeclKind::function && combined.init_priority) sa.init_priority = combined.init_priority;
+        }
+        if (allow_general || has_wasm_fn_attrs) {
+          if (!combined.export_name.empty()) sa.export_name = combined.export_name;
+          if (!combined.import_module.empty()) sa.import_module = combined.import_module;
+          if (!combined.import_name.empty()) sa.import_name = combined.import_name;
+        }
+      }
+    }
+  }
   s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   declarators_.push_back(s_.node(ast::Declarator{u32(decls_.size()), sema::Sema::at(init, d.begin), value}, d.begin, ps_.pos()));
@@ -1879,6 +2081,17 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
       return false;
     }
   }
+  DeclAttributes combined_static_attrs = spec.attributes;
+  combined_static_attrs.merge(d.attributes);
+  {
+    const QualType init_elem = types.innermost_array_element(d.type);
+    if (combined_static_attrs.bad_init_priority ||
+        (combined_static_attrs.init_priority &&
+         !types.is_dependent(init_elem) && !types.has_placeholder(init_elem) && !types.is_class(init_elem))) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
+  }
   sem.kind = ast::DeclKind::variable;
   sem.storage = ast::Storage::static_;
   sem.type = d.type;
@@ -1894,6 +2107,8 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
   e.constraints = constraints_fp_;
   // A partial specialization is its template's, and no member of its own ([temp.spec.partial]).
   sem.entity = partial ? *partial : s_.world().entities.entity(e);
+  if (sem.entity != EntityId::none && combined_static_attrs.init_priority)
+    p_->symbol_attrs_[std::to_underlying(sem.entity)].init_priority = combined_static_attrs.init_priority;
   if (!partial) s_.own.push_back({d.name, sem});
   p_->declared(sem, k_);
   Ex init;
@@ -1908,7 +2123,9 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     return true;
   }
   if (early) {
-    init = types.has_placeholder(d.type) ? *early : s_.convert(*early, d.type, early->begin);
+    init = types.has_placeholder(d.type) ? *early
+           : types.is_reference(d.type)  ? s_.convert(*early, d.type, early->begin)
+                                         : s_.extended_aggregate(s_.convert(*early, d.type, early->begin));
   } else if (has_init) {
     using Replay = Parser::TemplateArgumentReplay;
     const Parser::TemplateArgumentReplayScope replay(ps_, Replay::variable_initializer);
@@ -1920,7 +2137,8 @@ auto ItemAnalysis::static_member_template(const DeclSpec& spec, parse::Declarato
     } else {
       ps_.bump();
       Ex x = ps_.assignment_expression();
-      init = s_.convert(x, d.type, x.begin);
+      init = types.is_reference(d.type) ? s_.convert(x, d.type, x.begin)
+                                        : s_.extended_aggregate(s_.convert(x, d.type, x.begin));
     }
   }
   if (has_init) p_->set_static_initializer(k_, ordinal, {ps_.index(), false});
@@ -2179,6 +2397,10 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       s_.diag(spec.begin, Diag::typedef_definition);
       return false;
     }
+    if (spec.attributes.has_any_init_priority() || d.attributes.has_any_init_priority()) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
+    }
     if (d.qualified || d.unknown_bound) {  // [dcl.typedef]; arrays of unknown bound are not supported yet
       if (d.qualified) s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
       else s_.diag(d.name_at, Diag::not_supported, Tk::l_square);
@@ -2195,6 +2417,13 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // `T a[] = {…}`: the bound from the list ([dcl.array]/8), parsed here and used below.
   std::unique_ptr<sema::Braced> early;
   const bool fn = types.is_function(d.type);
+  const auto module = explicit_lang ? std::string_view{} : p_->module_name(k_);
+  const auto named_module = module.empty() ? std::optional<NameId>{} : std::optional{s_.ins().names.intern(module)};
+  const bool exported = p_->is_module_interface(k_) && p_->exported(k_);
+  if (named_module && fn && name == "main" && ns_entity() == EntityId::none) {
+    s_.diag(d.name_at, Diag::module_main);
+    return false;
+  }
   // [dcl.type.class.deduct]/3: a deduced class type is no function's return type or parameter.
   if (fn && types.deduced_class_in(types.rec(d.type).inner) != EntityId::none) {
     s_.diag(d.name_at, Diag::class_deduction_context,
@@ -2204,7 +2433,39 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // [basic.link]/3–4: static, certain const declarations, and names in unnamed namespaces.
   const auto has_internal_linkage = [&] {
     return spec.is_static || Program::unnamed(p_->ns_of(k_)) ||
-           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline && !template_ && !explicit_);
+           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline &&
+            !template_ && !explicit_ && !p_->is_module_interface(k_) && !p_->is_module_partition(k_));
+  };
+  if (exported && has_internal_linkage()) {
+    s_.diag(d.name_at, Diag::module_export_internal);
+    return false;
+  }
+  const auto redeclaration_attachment_ok = [&](const ast::DeclSema& prior) {
+    if (s_.world().entities.rec(prior.entity).named_module == named_module)
+      return true;
+    s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
+    return false;
+  };
+  const auto export_redeclaration_ok = [&](const ast::DeclSema& prior) {
+    if (!exported) return true;
+    if (prior.linkage == ast::Linkage::internal) {
+      s_.diag(d.name_at, Diag::module_export_internal);
+      return false;
+    }
+    if (prior.linkage == ast::Linkage::module) {
+      s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
+      return false;
+    }
+    if (s_.compatibility() != ast::Compatibility::spec) return true;
+    // [module.interface]/6 and CWG 2990 require the introducing declaration to be exported.
+    const auto declarations = p_->decls_.find(std::to_underlying(prior.entity));
+    if (declarations != p_->decls_.end() &&
+        std::ranges::any_of(declarations->second, [&](const auto& entry) {
+          return entry.first <= k_ && p_->is_module_interface(entry.first) && p_->exported(entry.first);
+        }))
+      return true;
+    s_.diag(d.name_at, Diag::module_export_after_unexported, d.name);
+    return false;
   };
   const auto declaration_entity = [&](sema::EntityKind kind, QualType type, ast::Linkage linkage, sema::Fp128 head) {
     sema::EntityRec record{kind, d.name, type, lang, linkage,
@@ -2212,6 +2473,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         lang == LangLinkage::c ? EntityId::none : ns_entity()};
     record.head = head;
     record.constraints = constraints_fp_;
+    record.named_module = named_module;
     return record;
   };
   // What owns the closure types of the initializer's lambdas, where the initializer is read before
@@ -2294,7 +2556,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   sem.has_written_noexcept = fn && d.has_noexcept;
   sem.has_trailing_return = fn && d.trailing_return;
   sem.storage = spec.is_static ? ast::Storage::static_ : spec.is_extern ? ast::Storage::extern_ : ast::Storage::none;
-  sem.linkage = has_internal_linkage() ? ast::Linkage::internal : ast::Linkage::external;
+  sem.linkage = has_internal_linkage() ? ast::Linkage::internal
+      : named_module && !exported ? ast::Linkage::module : ast::Linkage::external;
   sem.access = ast::Access::none;
   sem.constraint = NodeId::none;
   sem.constraints = ast::ConstId::none;
@@ -2595,6 +2858,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     if (d.qualified) {
       if (d.scope.ns) {
         if (!define_namespace_member(d, sem, fn, definition, ord, explicit_lang)) return false;
+        if (!redeclaration_attachment_ok(sem) || !export_redeclaration_ok(sem))
+          return false;
         // `R N::f(…)`: the namespace's earlier declarations' default arguments ([dcl.fct.default]/4).
         if (fn) {
           if (!merge_defaults(params, q_.namespace_members(*d.scope.ns, d.name), sem.entity, d)) return false;
@@ -2643,6 +2908,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::linkage_conflict, d.name);
         return false;
       }
+      if (!redeclaration_attachment_ok(p)) return false;
       const bool canonical_match = fn && (allocation || ordinary_friend ||
                                           (p.flags & (sema::decl_flag::friend_ | sema::decl_flag::lang_c)) ||
                                           lang == LangLinkage::c);
@@ -2654,29 +2920,32 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         if (a.params == c.params && a.variadic == c.variadic && a.inner == c.inner &&
             a.fn_noexcept == c.fn_noexcept)
           s_.diag(d.name_at, Diag::linkage_conflict, d.name);
-        else if (a.params == c.params && a.variadic == c.variadic)
-          s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        else if (a.params == c.params && a.variadic == c.variadic) {
+          const auto before = a.inner;
+          const auto after = c.inner;
+          if (types.canonical(before) != types.canonical(after))
+            conflicting_type(Diag::conflicting_function_return, d.name_at, d.name, p, sem.type);
+          else
+            s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        }
         else
           s_.diag(d.name_at, Diag::overload_not_supported, d.name);
         return false;
       }
       // [basic.link]/11: the same type, cv included, except that an array's bound may be
       // given by one declaration and not another.
-      auto bound_only = [&](QualType a, QualType b) {
-        return types.is_array(a) && types.is_array(b) && types.rec(a).inner == types.rec(b).inner &&
-               (types.rec(a).bound_value == ConstId::none || types.rec(b).bound_value == ConstId::none);
-      };
-      if (!fn && p.type != sem.type && bound_only(p.type, sem.type)) {
+      if (!fn && p.type != sem.type && types.differs_only_by_missing_array_bound(p.type, sem.type)) {
         if (types.rec(sem.type).bound_value == ConstId::none) sem.type = p.type;  // the bound known before
       } else if (!fn && p.type != sem.type) {
-        s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        conflicting_type(Diag::conflicting_object_type, d.name_at, d.name, p, sem.type);
         return false;
       }
       // [dcl.stc]: a later declaration may not give internal linkage to a name with external.
-      if (spec.is_static && p.linkage == ast::Linkage::external) {
+      if (spec.is_static && p.linkage != ast::Linkage::internal) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
+      if (!export_redeclaration_ok(p)) return false;
       sem.linkage = p.linkage;
       // [dcl.constexpr]/1: every declaration of a function says constexpr, or consteval, or neither.
       if (fn && (p.flags & sema::decl_flag::consteval_) != (flags & sema::decl_flag::consteval_)) {
@@ -2711,7 +2980,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // Its trailing return type, read again for a specialization whose substitution cannot form
     // it (#1884).
     if (fn && template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (fn) {  // for a later declarator of this declaration (`merge_defaults`)
       std::vector<NodeId>& own = s_.own_function_defaults[sem.entity];
       own.clear();
@@ -2729,20 +2998,70 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     return false;
   }
   if (fn && p_->world().ins.names.spelling(d.name) == "main") check_main(spec, sem, d, lang);
-  const auto visibility = std::max(spec.attributes.visibility, d.attributes.visibility);
+  DeclAttributes combined_attrs = spec.attributes;
+  combined_attrs.merge(d.attributes);
+  const auto visibility = combined_attrs.visibility;
   const bool ordinary_external = !template_ && !explicit_ && !ordinary_friend &&
                                  sem.linkage == ast::Linkage::external && (!d.qualified || d.scope.ns);
-  if (ordinary_external && visibility == ast::GnuVisibility::hidden &&
-      (fn || (!var_ && !(sem.flags & sema::decl_flag::inline_))))
+  const bool class_member_def = !template_ && !explicit_ && !ordinary_friend &&
+                                sem.linkage == ast::Linkage::external && d.qualified && !d.scope.ns;
+  if ((ordinary_external || class_member_def) && visibility == ast::GnuVisibility::hidden && (fn || !var_))
     sem.hidden_visibility = true;
+  if (class_member_def && visibility == ast::GnuVisibility::default_)
+    sem.explicit_default_visibility = true;
   if (ordinary_external && !(sem.flags & (sema::decl_flag::inline_ | sema::decl_flag::member))) {
+    const bool wasm_target = p_->world().target.object_format == ast::ObjectFormat::wasm;
     const bool object_reference = !fn && !var_ && !definition && !reference &&
-                                  p_->world().target.triple == ast::x86_64_linux.triple;
-    if ((fn || object_reference) && (spec.attributes.weak || d.attributes.weak)) sem.explicit_weak = true;
+                                  (p_->world().target.triple == ast::x86_64_linux.triple || wasm_target);
+    const bool wasm_weak_object = wasm_target && !fn && !var_ && !reference;
+    if ((fn || object_reference || wasm_weak_object) && combined_attrs.weak) sem.explicit_weak = true;
     if (fn) {
       sem.explicit_default_visibility = visibility == ast::GnuVisibility::default_;
       // A qualified definition uses the namespace facts from its resolved declaration.
       if (!d.qualified) sem.namespace_visibility = p_->namespace_visibility_[k_];
+    }
+  }
+  if (!template_ && !pattern && !fn && !combined_attrs.export_name.empty()) {
+    s_.diag(d.name_at, Diag::attributes_not_allowed);
+    return false;
+  }
+  if (combined_attrs.bad_init_priority || (fn && combined_attrs.init_priority)) {
+    s_.diag(d.name_at, Diag::attributes_not_allowed);
+    return false;
+  }
+  std::optional<u32> inherited_init_priority;
+  if (!fn && !pattern && sem.entity != EntityId::none) {
+    if (const auto* sa = p_->symbol_attrs(sem.entity); sa && sa->init_priority)
+      inherited_init_priority = sa->init_priority;
+    if (!inherited_init_priority && var_) {
+      if (var_->primary) {
+        const EntityId tmpl = s_.world().entities.rec(sem.entity).templ;
+        if (tmpl != EntityId::none)
+          if (const auto* sa = p_->symbol_attrs(tmpl); sa && sa->init_priority)
+            inherited_init_priority = sa->init_priority;
+        if (!inherited_init_priority && var_->primary->entity != EntityId::none)
+          if (const auto* sa = p_->symbol_attrs(var_->primary->entity); sa && sa->init_priority)
+            inherited_init_priority = sa->init_priority;
+      } else if (!var_->member) {
+        // Partial specialization instantiation: inherit only from its own earlier declarations,
+        // not from the primary template.
+        const auto decls = p_->item_sema(k_).value.decls;
+        if (s_.ins().seqs.size(decls) > 0) {
+          const EntityId partial_entity = s_.ins().seqs.at(decls, 0).entity;
+          if (partial_entity != EntityId::none)
+            if (const auto* sa = p_->symbol_attrs(partial_entity); sa && sa->init_priority)
+              inherited_init_priority = sa->init_priority;
+        }
+      }
+    }
+  }
+  const std::optional<u32> effective_init_priority =
+      combined_attrs.init_priority ? combined_attrs.init_priority : inherited_init_priority;
+  if (!fn && effective_init_priority) {
+    const QualType init_elem = types.innermost_array_element(d.type);
+    if (!types.is_dependent(init_elem) && !types.has_placeholder(init_elem) && !types.is_class(init_elem)) {
+      s_.diag(d.name_at, Diag::attributes_not_allowed);
+      return false;
     }
   }
 
@@ -2856,7 +3175,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     early_form_.reset();
     {
       Ex e = early_expr ? *early_expr : ps_.assignment_expression();
-      init = s_.convert(e, d.type, e.begin);
+      init = s_.types().is_reference(d.type) ? s_.convert(e, d.type, e.begin)
+                                             : s_.extended_aggregate(s_.convert(e, d.type, e.begin));
       if (init.ok() && !pattern && ordinary_reference) {
         evaluate_reference(e.begin);
       } else if (init.ok() && !pattern) {
@@ -2930,7 +3250,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       } else {
         const auto form = aggregate_fallback ? sema::Construction::direct_paren_aggregate
                                              : sema::Construction::direct;
-        init = s_.construct(d.type, std::move(args), open, ps_.pos(), form);
+        init = s_.extended_aggregate(s_.construct(d.type, std::move(args), open, ps_.pos(), form));
       }
     } else if (types.is_array(d.type)) {
       s_.diag(open, Diag::not_supported, Tk::l_paren);
@@ -3042,6 +3362,32 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     auto& label = p_->asm_labels_[std::to_underlying(sem.entity)];
     if (label.spelling.empty() || std::pair{k_, d.name_at} > std::pair{label.item, label.offset})
       label = {k_, d.name_at, d.asm_label};
+  }
+  if (sem.entity != EntityId::none) {
+    const bool allow_general = !template_ && !pattern;
+    const bool has_wasm_fn_attrs =
+        fn && (!combined_attrs.export_name.empty() || !combined_attrs.import_module.empty() ||
+               !combined_attrs.import_name.empty());
+    if ((allow_general && (combined_attrs.used || combined_attrs.alignas_bytes != 0 ||
+                           (fn && combined_attrs.constructor_priority))) ||
+        has_wasm_fn_attrs) {
+      auto& sa = p_->symbol_attrs_[std::to_underlying(sem.entity)];
+      if (allow_general) {
+        sa.used |= combined_attrs.used;
+        if (combined_attrs.alignas_bytes > sa.var_align) sa.var_align = combined_attrs.alignas_bytes;
+        if (fn && combined_attrs.constructor_priority &&
+            (!sa.constructor_priority || *combined_attrs.constructor_priority != 65535u))
+          sa.constructor_priority = combined_attrs.constructor_priority;
+      }
+      if (has_wasm_fn_attrs) {
+        if (!combined_attrs.export_name.empty()) sa.export_name = combined_attrs.export_name;
+        if (!combined_attrs.import_module.empty()) sa.import_module = combined_attrs.import_module;
+        if (!combined_attrs.import_name.empty()) sa.import_name = combined_attrs.import_name;
+      }
+    }
+  }
+  if (sem.entity != EntityId::none && !fn && effective_init_priority) {
+    p_->symbol_attrs_[std::to_underlying(sem.entity)].init_priority = effective_init_priority;
   }
   return true;
 }
@@ -3201,6 +3547,27 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
   return true;
 }
 
+std::optional<engine::DiagnosticNote> AtomAnalysis::integer_comparison_failure(engine::DiagnosticRange written) {
+  if (!evaluated_false_ || !comparison_) return std::nullopt;
+  const auto [predicate, type, left, right] = *comparison_;
+  const auto spelling = [predicate] {
+    using enum ir::Pred;
+    switch (predicate) {
+    case eq: return Tk::equalequal;
+    case ne: return Tk::exclaimequal;
+    case slt: case ult: case lt: return Tk::less;
+    case sle: case ule: case le: return Tk::lessequal;
+    case sgt: case ugt: case gt: return Tk::greater;
+    case sge: case uge: case ge: return Tk::greaterequal;
+    }
+    return Tk::eof;
+  }();
+  if (spelling == Tk::eof || !s_.types().builtin_of(type)) return std::nullopt;
+  auto& values = p_->world().values;
+  return engine::DiagnosticNote{written, sema::diag_id(Diag::constraint_false_integer_comparison),
+      {s_.arg(values.integer(type, left)), s_.arg(spelling), s_.arg(values.integer(type, right))}};
+}
+
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
@@ -3353,7 +3720,20 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     hard.insert(hard.end(), sink_.begin(), sink_.end());
     return false;
   }
-  sema::Evaluated v = sema::Evaluator(s_, q_).evaluate(s_.rvalue(e));
+  Ex top = e;
+  while (auto parens = s_.as<ast::Paren>(top)) top = s_.conversion_operand(top, parens->operand);
+  bool integer_comparison = false;
+  if (const auto binary = s_.as<ast::Binary>(top);
+      !fold_ && binary && !(binary->info.flags & ast::Binary::rewritten_three_way)) {
+    const auto left = s_.conversion_operand(top, binary->lhs);
+    const auto right = s_.conversion_operand(top, binary->rhs);
+    integer_comparison = left.end <= right.begin &&
+        s_.types().is_integral(left.type()) && s_.types().is_integral(right.type());
+  }
+  sema::Evaluator evaluator(s_, q_);
+  const auto value = s_.rvalue(e);
+  sema::Evaluated v = integer_comparison
+      ? evaluator.evaluate_constraint(value, comparison_) : evaluator.evaluate(value);
   if (v.type_trait_failure) return std::nullopt;
   if (!v.value) {
     s_.diag(0, Diag::constraint_not_constant, v.reason);
@@ -3503,20 +3883,24 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       return s_.node(ast::Compound{b_.list(statements)}, 0, ps_.pos());
     };
     const bool defaulted = p_->defaulted_body(k_);
-    if (defaulted && p_->defaulted_comparison(f->entity) &&
-        s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
-      root = defaulted_three_way_body(*f, param_locals);
-    } else if (defaulted && p_->defaulted_comparison(f->entity)) {
-      // [class.compare.default]: the implicit definition of a defaulted comparison that is
-      // not deleted, `return x == y;` as [class.eq] expands it.
-      if (auto result = p_->defaulted_comparison_result(s_, *f, param_locals); result && result->ok()) {
-        Ex ret = s_.node(ast::Return{sema::Sema::at(*result, 0)}, 0, 0);
-        root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(ret, 0)})}, 0, 0);
+    if (defaulted && p_->defaulted_comparison(f->entity)) {
+      if (inst_) static_cast<AtInstantiation&>(*q_).adl_at_instantiation = true;
+      if (s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator<=>") {
+        root = defaulted_three_way_body(*f, param_locals);
+      } else {
+        // [class.compare.default]: the implicit definition of a defaulted comparison that is
+        // not deleted, `return x == y;` as [class.eq] expands it.
+        if (auto result = p_->defaulted_comparison_result(s_, *f, param_locals); result && result->ok()) {
+          Ex ret = s_.node(ast::Return{sema::Sema::at(*result, 0)}, 0, 0);
+          root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(ret, 0)})}, 0, 0);
+        }
       }
     } else if (defaulted && (ctor || (f->flags & sema::decl_flag::destructor))) {
       root = s_.node(ast::Compound{b_.list(std::vector<ast::Child>{})}, 0, 0);
     } else if (defaulted && s_.ins().names.spelling(p_->world().entities.rec(f->entity).name) == "operator=") {
       root = p_->copy_assignment_body(s_, s_.current_class, s_.local_ref(param_locals.front(), 0, 0), false);
+    } else if (defaulted && keeps && p_->defaulted_comparison_body(k_)) {
+      // A class template's defaulted comparison is synthesized per specialization (#295).
     } else if (!ps_.is(lex::Tk::l_brace)) {
       // A failed class keeps its written comparison declaration without completing its body.
       const bool failed_comparison = defaulted && p_->failed_class_assertions_.contains(s_.current_class) &&
@@ -3585,7 +3969,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
   return std::move(out_);
 }
 
-auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, EntityId inherited_from) -> Result<ast::BodySema> {
+auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Result<ast::BodySema> {
   at_->own_class_complete = true;
   if (inst_) {
     for (auto& head : p_->enclosing_heads(k_)) s_.template_scopes.push_back(std::move(head));
@@ -3600,7 +3984,8 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, Entit
   s_.this_type = p_->this_type(ctor);
   s_.push_scope();
   ConstructorInitializers inits;
-  if (inherited_from != EntityId::none) {
+  if (const auto inherited = p_->inherited_ctor_targets_.find(ctor.entity);
+      inherited != p_->inherited_ctor_targets_.end()) {
     // [class.inhctor.init]/1: the base is initialized from the parameters, each forwarded as the
     // inherited constructor's own parameter would be.
     sema::Types& types = s_.types();
@@ -3610,19 +3995,33 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor, Entit
       const Ex name = s_.name_expr(param.name, 0, 0);
       args.push_back(s_.static_cast_to(name, types.is_reference(param.type) ? param.type : types.rvalue_ref(param.type), 0));
     }
+    const auto& target = inherited->second;
+    const auto init_base = [&](EntityId base, EntityId callee) -> Ex {
+      const QualType bt = types.class_type(base);
+      if (p_->inheriting_constructor_omits_parameters(callee)) {
+        // The complete object initializes the inherited virtual subobject. This base-object
+        // entry initializes its remaining subobjects without forwarding those arguments.
+        if (p_->inheriting_constructor_deleted(callee)) {
+          s_.diag(0, Diag::deleted_constructor, bt);
+          return {};
+        }
+        const sema::ExprInfo info{bt, ast::ValueCategory::prvalue, 0};
+        return s_.node(ast::CtorCall{info, callee, 0, b_.list({})}, 0, 0, info);
+      }
+      const auto* record = p_->classes_.find(base);
+      s_.inherited_target_ = {callee, target.origin};
+      return s_.construct(bt, args, 0, 0, sema::Construction::direct,
+                          record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
+                                                    : sema::ConstructorDestination::object);
+    };
     const sema::ClassRec& rec = p_->classes_.rec(s_.current_class);
-    const auto direct = std::ranges::find(rec.bases, inherited_from, &sema::BaseRec::cls);
-    if (direct == rec.bases.end() || (direct->virtual_ && rec.vbase_layout)) {
-      s_.diag(0, Diag::not_supported, Tk::kw_using);
-    } else {
-      const QualType bt = types.class_type(inherited_from);
-      const auto* record = p_->classes_.find(inherited_from);
-      s_.inherited_target_ = {p_->inherited_ctor_targets_.at(ctor.entity).base_ctor, p_->inherited_constructor_origin(ctor.entity)};
-      const Ex init = s_.construct(bt, std::move(args), 0, 0, sema::Construction::direct,
-                                   record && record->dynamic ? sema::ConstructorDestination::polymorphic_base
-                                                             : sema::ConstructorDestination::object);
-      inits.subobjects.emplace(u32(rec.fields.size() + (direct - rec.bases.begin())), init);
+    for (const auto& [base, callee] : target.direct_bases) {
+      const auto direct = std::ranges::find(rec.bases, base, &sema::BaseRec::cls);
+      inits.subobjects.emplace(u32(rec.fields.size() + (direct - rec.bases.begin())), init_base(base, callee));
     }
+    if (!target.virtual_bases.empty() && !rec.vbase_layout) s_.diag(0, Diag::not_supported, Tk::kw_using);
+    else for (const auto& [base, callee] : target.virtual_bases)
+      inits.subobjects.emplace(virtual_base_initializer_key(rec, base), init_base(base, callee));
   }
   Ex body = s_.node(ast::Compound{b_.list({})}, 0, 0);
   Ex root = constructor_body(std::move(inits), body, s_.types().rec(ctor.type).fn_noexcept);
@@ -4084,13 +4483,8 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     stmts.push_back(sema::Sema::at(stmt, 0));
   };
   if (rec.vbase_layout)
-    for (const EntityId base : rec.vbase_layout->construction_order) {
-      const auto& order = rec.vbase_layout->virtual_bases;
-      const auto k = std::size_t(std::ranges::find(order, base) - order.begin());
-      const auto direct = std::ranges::find_if(rec.bases, [&](const sema::BaseRec& b) { return b.virtual_ && b.cls == base; });
-      base_init(base, direct != rec.bases.end() ? u32(rec.fields.size() + (direct - rec.bases.begin()))
-                                                : u32(rec.fields.size() + rec.bases.size() + k), true);
-    }
+    for (const EntityId base : rec.vbase_layout->construction_order)
+      base_init(base, virtual_base_initializer_key(rec, base), true);
   for (std::size_t i = 0; i < rec.bases.size(); ++i)
     if (!rec.bases[i].virtual_ || !rec.vbase_layout) base_init(rec.bases[i].cls, u32(rec.fields.size() + i), false);
   for (u32 i = 0; i < rec.fields.size(); ++i) {

@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as directory:
         [[=fx::contract<Read>{}]] int run(int) noexcept;
     """)
     syntax(*sources, direct_annotations)
-    syntax(rules, caller, error="verified effect bound requires a unique supported definition")
+    syntax(rules, caller, error="cannot verify the effect contract for 'step' because the checked inputs have no supported definition")
     narrower = write("narrower.cpp", metadata.replace("&run, Read", "&run, Empty"))
     syntax(narrower, provider, caller, error="'step' may use effect")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
@@ -346,7 +346,7 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(write("issuer_forward.cpp", direct_token_source.replace(
         "Token Store::grant() noexcept { return Token(1); }",
         "Token&& existing() noexcept;\nToken Store::grant() noexcept { return Token(existing()); }")),
-        error="disallows resource returns")
+        error="ownership checking cannot return a resource through result type")
     issuer_source = direct_token_source.replace("Token Store::grant()", """\
         struct Receipt { caps::scope_id scope; };
         Receipt issue_receipt() noexcept { return {1}; }
@@ -361,7 +361,7 @@ with tempfile.TemporaryDirectory() as directory:
            error="an ownership protocol operation requires a named owner")
     syntax(write("issuer_leaks_receipt.cpp", issuer_source.replace(
         "{ return Token(1); }", "{ auto receipt = issue_receipt(); return Token(1); }")),
-        error="disallows resource returns")
+        error="ownership checking cannot return a resource through result type")
     syntax(write("unrelated_release.cpp", direct_token_source + """\
         struct Unrelated { int state_; void release() noexcept { ++state_; } };
         using Extra = own::use_policy<own::affine<Unrelated>>;
@@ -448,7 +448,7 @@ with tempfile.TemporaryDirectory() as directory:
                  "result += inner.perform(n) + inner.perform(n);")), error="contract allows at most 1 use of effect")
     syntax(write("direct_handler_escape.cpp", checked_handler_source.replace("int result = outer.perform(n);",
                  "auto& alias = outer; int result = outer.perform(n);")),
-           error="a checked scoped handler cannot escape its local perform calls")
+           error="checked scoped handler 'outer' can only be used through a direct 'perform' call")
 
     altered_handler = checked_handler_source.replace("#include <ycxx/effects/handler.hpp>", """
         void foreign() noexcept;
@@ -878,7 +878,7 @@ with tempfile.TemporaryDirectory() as directory:
         diagnostic = link(obj_entry, obj_trusted, obj_leaf, error="conflicts with a verified bound")
         assert obj_trusted.name in diagnostic and obj_leaf.name in diagnostic, diagnostic
         diagnostic = link(obj_entry, obj_trusted, obj_stage, obj_leaf, error="conflicts with a verified bound")
-        assert f"'{obj_stage}' records a verified effect bound for the same symbol" in diagnostic, diagnostic
+        assert f"'{obj_stage}' requires a definition checked against its effect bound" in diagnostic, diagnostic
         other_trust = write("other_trust.cpp", """\
             #include "effects.hpp"
             int extra_read(int n) noexcept { return adapter(n); }
@@ -887,7 +887,7 @@ with tempfile.TemporaryDirectory() as directory:
         """)
         obj_other_trust = compile_object(other_trust, "other_trust")
         diagnostic = link(obj_entry, obj_trusted, unchecked_leaf, obj_other_trust,
-                          error="conflicting trusted effect bound")
+                          error="conflicting trusted effect contracts")
         assert obj_trusted.name in diagnostic and obj_other_trust.name in diagnostic, diagnostic
 
         stripped = root / "stripped.o"

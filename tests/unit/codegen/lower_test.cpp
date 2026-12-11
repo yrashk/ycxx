@@ -514,6 +514,183 @@ func @1 {
 )");
 }
 
+void test_bulk_memory() {
+  struct BulkLayout {
+    std::uint8_t ptr_bytes = 8;
+    ir::TypeLayout type(ir::QualType t) const {
+      switch (ir::raw(t)) {
+        case 1: return {ir::TypeKind::integer, 4, 4, true};
+        case 2: return {ir::TypeKind::boolean, 1, 1, false};
+        case 3: return {ir::TypeKind::pointer, ptr_bytes, ptr_bytes, false, ir::QualType(4)};
+        case 4: {  // 20,000-byte 1-byte-aligned record/array
+          ir::TypeLayout l{ir::TypeKind::record, 20000, 1, false};
+          l.data = 20000;
+          return l;
+        }
+        case 5: {  // 10,503-byte 4-byte-aligned record with 3-byte tail
+          ir::TypeLayout l{ir::TypeKind::record, 10503, 4, false};
+          l.data = 10503;
+          return l;
+        }
+        default: return {ir::TypeKind::integer, 1, 1, false};
+      }
+    }
+    ir::SubObject step(ir::QualType, ir::PathStep) const { return {}; }
+    ir::ConstValue constant(ir::ConstId) const { return 0; }
+  };
+
+  constexpr std::string_view src = R"(
+func @1 {
+^0(%s: !state, %dst: T3, %src: T3, %c: T2):
+  %s1: !state, %buf: T3 = alloc %s [T4, automatic, zero]
+  %s2: !state = copy %s1, %dst, %src [T5]
+  cond_br %c ^1(%s2), ^2(%s2)
+^1(%sa: !state):
+  %s3: !state = copy %sa, %buf, %src [T4]
+  ret %s3
+^2(%sb: !state):
+  ret %sb
+}
+)";
+  auto fs = ir::parse(src);
+  check(fs.has_value(), "bulk L1 parses");
+  if (!fs) return;
+  const auto& f = fs->front();
+  check(ir::verify(f.body).has_value(), "bulk L1 verifies");
+
+  // WebAssembly (wasm32 & wasm64): emits wasm_memory_fill / wasm_memory_copy with bounded nodes.
+  for (std::uint8_t pb : {std::uint8_t{4}, std::uint8_t{8}}) {
+    ir::LowerConfig cfg{};
+    cfg.pointer_bytes = pb;
+    cfg.wasm_abi = true;
+    auto lowered = ir::lower(f.body, f.name, BulkLayout{pb}, cfg);
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (!lowered) continue;
+    auto verified = l2::verify(*lowered);
+    check(verified.has_value(), verified ? "ok" : verified.error());
+    check(lowered->nodes.size() < 32u,
+          std::format("wasm{} bulk lowering stays compact ({} nodes)", pb * 8, lowered->nodes.size()));
+    check(std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_fill, &l2::Node::op),
+          "wasm bulk zero emits wasm_memory_fill");
+    check(std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_copy, &l2::Node::op),
+          "wasm bulk copy emits wasm_memory_copy");
+  }
+
+  // Native 64-bit: emits compact counted L2 loops (no external libc calls) and patches block targets.
+  {
+    ir::LowerConfig cfg{};
+    cfg.pointer_bytes = 8;
+    cfg.wasm_abi = false;
+    auto lowered = ir::lower(f.body, f.name, BulkLayout{8}, cfg);
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (lowered) {
+      auto verified = l2::verify(*lowered);
+      check(verified.has_value(), verified ? "ok" : verified.error());
+      check(lowered->nodes.size() < 80u,
+            std::format("native bulk lowering stays compact ({} nodes)", lowered->nodes.size()));
+      check(!std::ranges::contains(lowered->nodes, l2::Op::call, &l2::Node::op),
+            "native bulk lowering emits zero external calls");
+      check(!std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_fill, &l2::Node::op),
+            "native bulk lowering does not emit wasm_memory_fill");
+      check(!std::ranges::contains(lowered->nodes, l2::Op::wasm_memory_copy, &l2::Node::op),
+            "native bulk lowering does not emit wasm_memory_copy");
+    }
+  }
+}
+
+void test_wasm_sext_over32() {
+  // 16 __int128 args (T22, expanded to 32 i64 L2 params) + signed char (T5, at L2 index 32)
+  // + short (T13, at L2 index 33), tested for both direct call and indirect call_ind on wasm32/wasm64.
+  constexpr std::string_view l1_text = R"(
+func @50 {
+^0(%s: !state, %w: T22, %c: T5, %h: T13, %fp: T18):
+  %s1: !state, %r1: T1 = call %s, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %c, %h [@51, 0, 0, 0]
+  %s2: !state, %r2: T1 = call_ind %s1, %fp, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %w, %c, %h [0, 0, 0]
+  %sum: T1 = add %r1, %r2
+  ret %s2, %sum
+}
+)";
+  auto fs = ir::parse(l1_text);
+  check(fs.has_value(), "wasm sext>=32 L1 parses");
+  if (!fs) return;
+  const auto& f = (*fs)[0];
+  check(ir::verify(f.body).has_value(), "wasm sext>=32 L1 verifies");
+
+  for (std::uint8_t pb : {std::uint8_t{4}, std::uint8_t{8}}) {
+    ir::LowerConfig cfg{};
+    cfg.pointer_bytes = pb;
+    cfg.wasm_abi = true;
+    auto lowered = ir::lower(f.body, f.name, ycxx::unit::TestLayout{}, cfg);
+    check(lowered.has_value(), lowered ? "ok" : lowered.error().message);
+    if (!lowered) continue;
+    check(l2::verify(*lowered).has_value(), "wasm sext>=32 L2 verifies");
+
+    constexpr std::uint64_t expected_mask = (std::uint64_t{1} << 32) | (std::uint64_t{1} << 33);
+    bool saw_call = false;
+    bool saw_call_ind = false;
+    for (std::size_t ni = 0; ni < lowered->nodes.size(); ++ni) {
+      const ir::NodeId nid = static_cast<ir::NodeId>(ni);
+      const auto& nd = lowered->nodes[ni];
+      if (nd.op == l2::Op::call) {
+        saw_call = true;
+        check(lowered->imms_of(nid)[1] == expected_mask,
+              std::format("wasm{} direct call sets sext bits 32 & 33 (got {:#x})", pb * 8, lowered->imms_of(nid)[1]));
+      } else if (nd.op == l2::Op::call_ind) {
+        saw_call_ind = true;
+        check(lowered->imms_of(nid)[0] == expected_mask,
+              std::format("wasm{} indirect call_ind sets sext bits 32 & 33 (got {:#x})", pb * 8, lowered->imms_of(nid)[0]));
+      }
+    }
+    check(saw_call && saw_call_ind, "wasm sext>=32 lowered both call and call_ind");
+  }
+
+  // [BUG-T5-A2] Wasm ABI rejects layout_uncertain records cleanly instead of silently emitting a
+  // mismatched ABI, while unwrapping under-aligned (align=1) wasm_singleton records directly.
+  struct WasmPackedLayout {
+    std::uint8_t pb = 4;
+    bool uncertain = false;
+    ir::TypeLayout type(ir::QualType t) const {
+      using enum ir::TypeKind;
+      switch (ir::raw(t)) {
+        case 1: return {integer, 4, 4, true, {}};
+        case 30: {
+          ir::TypeLayout l{record, 8, 1, false, {}};
+          l.trivial_calls = true;
+          l.layout_uncertain = uncertain;
+          l.wasm_singleton = uncertain ? l2::Type::state : l2::Type::i64;
+          return l;
+        }
+        case 31: return {pointer, pb, pb, false, ir::QualType(30)};
+        default: return {};
+      }
+    }
+    ir::SubObject step(ir::QualType, ir::PathStep) const { return {}; }
+    ir::ConstValue constant(ir::ConstId c) const { return std::int32_t(ir::raw(c)); }
+  };
+  constexpr std::string_view rec_l1 = R"(
+func @52 {
+^0(%s: !state, %p: T31):
+  %s1: !state = call %s, %p [@53, 0, 1, 0]
+  ret %s1
+}
+)";
+  auto rfs = ir::parse(rec_l1);
+  check(rfs.has_value(), "wasm packed L1 parses");
+  if (rfs) {
+    for (std::uint8_t pb : {std::uint8_t{4}, std::uint8_t{8}}) {
+      ir::LowerConfig cfg{};
+      cfg.pointer_bytes = pb;
+      cfg.wasm_abi = true;
+      auto bad = ir::lower((*rfs)[0].body, (*rfs)[0].name, WasmPackedLayout{pb, true}, cfg);
+      check(!bad && bad.error().message.contains("unsupported aggregate parameter layout"),
+            "wasm rejects layout_uncertain record parameter cleanly");
+      auto ok = ir::lower((*rfs)[0].body, (*rfs)[0].name, WasmPackedLayout{pb, false}, cfg);
+      check(ok.has_value() && l2::verify(*ok).has_value(),
+            "wasm lowers under-aligned (align=1) singleton record directly as i64");
+    }
+  }
+}
+
 // `tail_call_ind` (#318, coroutine symmetric transfer) ends a function that returns nothing, and
 // calls a pointer with one pointer argument.
 void test_tail_call_verification() {
@@ -723,5 +900,7 @@ int main() {
   test_coroutines();
   test_errors();
   test_int128();
+  test_bulk_memory();
+  test_wasm_sext_over32();
   return ycxx::unit::result("unit.lower");
 }

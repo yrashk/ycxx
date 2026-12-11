@@ -140,6 +140,72 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarc
     DEPENDS ycxx ycxx_abi
     COMMENT "libycxx's runtime for hosted AArch64 Linux executables")
 endif()
+
+# Also stage libycxx's x86-64 Linux runtime in lib/ycxx/x86_64-pc-linux-gnu/ beside bin/ on
+# x86-64 Linux builds so cross-host packaging (e.g. ycxx.org/try's arm64 playground image with
+# box64) can carry it for zero-sysroot x86-64 C++ dynamic linking.
+set(_x86_64_linux_runtime_dir "${PROJECT_BINARY_DIR}/lib/ycxx/x86_64-pc-linux-gnu")
+set(_x86_64_linux_runtime FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$"
+   AND NOT CMAKE_CROSSCOMPILING AND TARGET ycxx AND TARGET ycxx_abi AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(_x86_64_linux_runtime TRUE)
+  file(MAKE_DIRECTORY "${_x86_64_linux_runtime_dir}")
+  foreach(_file libgcc.a libgcc_eh.a)
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=${_file}
+                    OUTPUT_VARIABLE _path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(EXISTS "${_path}")
+      configure_file("${_path}" "${_x86_64_linux_runtime_dir}/${_file}" COPYONLY)
+    endif()
+  endforeach()
+  get_target_property(_libycxx_dir ycxx BINARY_DIR)
+  if(EXISTS "${_libycxx_dir}/ycxx-link-options")
+    configure_file("${_libycxx_dir}/ycxx-link-options" "${_x86_64_linux_runtime_dir}/link-options" COPYONLY)
+  endif()
+  add_custom_target(ycxxc_x86_64_linux_runtime
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ycxx> $<TARGET_FILE:ycxx_abi> "${_x86_64_linux_runtime_dir}"
+    DEPENDS ycxx ycxx_abi
+    COMMENT "libycxx's runtime for hosted x86-64 Linux executables")
+endif()
+
+# Optional prebuilt WASI runtime staging into lib/ycxx/<triple>/ beside bin/ (#2548).
+# All variables default to empty so unmodified host builds and CI are unaffected.
+set(YCXXC_WASM32_WASIP1_RUNTIME_DIR "" CACHE PATH "Optional prebuilt wasm32-wasip1 libycxx build directory to stage")
+set(YCXXC_WASM64_WASIP1_RUNTIME_DIR "" CACHE PATH "Optional prebuilt wasm64-wasip1 libycxx build directory to stage")
+set(YCXXC_WASM32_BUILTINS "" CACHE FILEPATH "Optional fallback path to wasm32 libclang_rt.builtins.a")
+set(YCXXC_WASM_LIBYCXX_INCLUDE_DIR "" CACHE PATH "Optional libycxx include/ directory to stage for WASI runtimes")
+set(YCXXC_WASM32_BUILTINS_ESCAPED "${YCXXC_WASM32_BUILTINS}")
+string(REPLACE "\\" "\\\\" YCXXC_WASM32_BUILTINS_ESCAPED "${YCXXC_WASM32_BUILTINS_ESCAPED}")
+string(REPLACE "\"" "\\\"" YCXXC_WASM32_BUILTINS_ESCAPED "${YCXXC_WASM32_BUILTINS_ESCAPED}")
+
+function(_ycxxc_stage_wasi_runtime triple src_dir)
+  if(NOT src_dir OR NOT EXISTS "${src_dir}")
+    return()
+  endif()
+  set(_dst "${PROJECT_BINARY_DIR}/lib/ycxx/${triple}")
+  file(MAKE_DIRECTORY "${_dst}")
+  foreach(_file libycxx.a libycxx-abi.a libycxx-wasi-crt.a)
+    if(EXISTS "${src_dir}/${_file}")
+      configure_file("${src_dir}/${_file}" "${_dst}/${_file}" COPYONLY)
+    endif()
+  endforeach()
+  if(EXISTS "${src_dir}/ycxx-link-options")
+    configure_file("${src_dir}/ycxx-link-options" "${_dst}/link-options" COPYONLY)
+  elseif(EXISTS "${src_dir}/link-options")
+    configure_file("${src_dir}/link-options" "${_dst}/link-options" COPYONLY)
+  endif()
+  if(EXISTS "${src_dir}/generated/include")
+    file(COPY "${src_dir}/generated/include" DESTINATION "${_dst}/generated")
+  endif()
+  if(triple STREQUAL "wasm32-wasip1" AND YCXXC_WASM32_BUILTINS AND EXISTS "${YCXXC_WASM32_BUILTINS}")
+    configure_file("${YCXXC_WASM32_BUILTINS}" "${_dst}/libclang_rt.builtins.a" COPYONLY)
+  endif()
+  if(YCXXC_WASM_LIBYCXX_INCLUDE_DIR AND EXISTS "${YCXXC_WASM_LIBYCXX_INCLUDE_DIR}")
+    file(COPY "${YCXXC_WASM_LIBYCXX_INCLUDE_DIR}/" DESTINATION "${_dst}/include")
+  endif()
+endfunction()
+_ycxxc_stage_wasi_runtime("wasm32-wasip1" "${YCXXC_WASM32_WASIP1_RUNTIME_DIR}")
+_ycxxc_stage_wasi_runtime("wasm64-wasip1" "${YCXXC_WASM64_WASIP1_RUNTIME_DIR}")
+
 set(YCXXC_OPENMP_BUILD_ARCHIVE "")
 set(YCXXC_OPENMP_INSTALL_ARCHIVE "")
 if(TARGET ycxx_openmp_runtime)
@@ -163,6 +229,7 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   diagnostic.cppm
   module_discovery.cppm
   mangle.cppm
+  tuning.cppm
   back.cppm
   policy_registry.cppm
   policy_objects.cppm
@@ -171,8 +238,8 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   executable.cppm
   session.cppm
   pipeline.cppm)
-target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp)
-target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_link ycxxc_cm)
+target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp tuning.cpp)
+target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_wasm ycxxc_link ycxxc_cm ycxxc_json)
 # The programs ycxx links on x86-64 Linux need the runtime archives built (see above).
 if(_linux_runtime_archives)
   add_dependencies(ycxxc_pipeline ycxx ycxx_abi)
@@ -180,6 +247,9 @@ endif()
 # The programs ycxx links on arm64 Linux need the runtime directory filled (see above).
 if(_aarch64_linux_runtime)
   add_dependencies(ycxxc_pipeline ycxxc_aarch64_linux_runtime)
+endif()
+if(_x86_64_linux_runtime)
+  add_dependencies(ycxxc_pipeline ycxxc_x86_64_linux_runtime)
 endif()
 # The programs ycxx links on arm64 macOS need the runtime archives built (see above).
 if(YCXXC_DARWIN_RUNTIME_ARCHIVES)

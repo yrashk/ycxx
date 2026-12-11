@@ -38,8 +38,10 @@ SITES = {
         r"|(?<![\w.])\.(?:err|error_details)\s*=(?!=)"
     ),
     "trace-error-callback": r"\bstatic\s+std::string\s+errors\s*\(\s*const\s+Value\s*&",
+    "trace-warning-callback": r"\bstatic\s+std::string\s+warnings\s*\(\s*const\s+Value\s*&",
     "trace-json-encoder": r"\bstd::string\s+json_string\s*\(",
     "trace-event-error": r"\b(?:\w+\.)*(?:event|ev)\.errors\s*(?:\+=|=(?!=))",
+    "trace-event-warning": r"\b(?:\w+\.)*(?:event|ev)\.warnings\s*(?:\+=|=(?!=))",
     "queued-client-note": r"\bshared\.notes\.(?:push_back|emplace_back)\s*\(",
     "worker-startup": (
         r"\bexec::start_worker\s*\("
