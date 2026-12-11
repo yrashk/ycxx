@@ -2395,6 +2395,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Give each PEER template a distinct dependent expression.** Clang 23 writes a dependent
+  expression equivalent to an earlier one in the translation unit as the earlier one:
+  `-> decltype(::S::call(a...))` after `-> decltype(S::call(a...))` lost its `gs` in the peer's
+  reference, and the link failed though both compilers were right alone. Compare each
+  signature's symbol with `nm` in a file of its own before writing the peer. (#1115)
+
 - **Module coverage claims need the tested stage and witness.** A provider can pass syntax
   checking and fail during interface emission. A standard-library consumer can demonstrate
   one global name and one absent macro.
