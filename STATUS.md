@@ -4801,6 +4801,12 @@ hit the ordinary address-of limitation. The tests in `tests/own/builtins/` cover
 address operators, dependent wrappers, qualified operands, constant evaluation on a scalar
 global, and a rejected rvalue.
 
+`__builtin_launder` implements libycxx's `std::launder` ([ptr.launder]) (#2951). It takes one
+object pointer after the array and lvalue conversions and returns it as a prvalue with the same
+type and address, evaluating the operand once. Void, function and non-pointer operands and wrong
+arity are rejected. Clang mode requires a complete pointee. The lifetime and reachability
+preconditions are not checked.
+
 ## Bit-cast expressions (#1359)
 
 `__builtin_bit_cast` reads a written destination type-id and preserves both operands through
