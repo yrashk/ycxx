@@ -3494,7 +3494,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   class or enumeration type calls `operator@` when one is viable: the left operand's member, else
   the non-members unqualified lookup and argument-dependent lookup find; else the built-in
   operator. `a = b` calls a user-declared member `operator=`. Ranking against the built-in
-  candidates, postfix `++`/`--`, `()`, `[]`, `->` and conversion functions are #219.
+  candidates, `()`, `[]`, `->` and conversion functions are #219. Postfix `++`/`--` are #3215.
 - With no operator function selected, a class operand of a binary arithmetic, comparison,
   bitwise or shift operator reaches the built-in candidate for promoted arithmetic or integral
   types through its conversion function ([over.match.oper]/3.3, /11, [over.built]/13, /17,
@@ -5274,7 +5274,8 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   conversions of hidden friends, other nonmembers and members together, a non-template before a
   template. Compound assignments do
   so where `ordinary_binary_choice` models the conversions; elsewhere the member is tried first
-  (#219). A postfix friend can be declared, and called in function notation only (#219). Access
+  (#219). Postfix `x++` and `x--` call `operator++(int)` and `operator--(int)` with the argument
+  0, members and non-members ranked together as for a binary operator ([over.inc]/1, #3215). Access
   and deletion are checked for the selected operator. Overloaded compound assignment is not yet
   sequenced right to left (#1275). A friend function defined in a class nested in non-template classes, or in an explicit
   specialization, binds in the innermost enclosing namespace and is found by argument-dependent
