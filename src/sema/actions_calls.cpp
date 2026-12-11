@@ -3382,6 +3382,27 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_addressof(args.front(), begin, end);
   }
+  if (b.function == launder) {
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+    const Ex operand = rvalue(args.front());
+    if (!operand.ok()) return invalid;
+    const auto type = Types::unqualified(types().canonical(operand.type()));
+    if (dependent(operand))
+      return dependent_node(args, begin, end, types().is_pointer(type) ? type : builtin(Builtin::dependent));
+    if (!types().is_pointer(type)) {
+      diag(operand.begin, Diag::builtin_launder_operand, operand.type());
+      return invalid;
+    }
+    const auto pointee = types().rec(type).inner;
+    if (types().is_void(pointee) || types().is_function(pointee)) {
+      diag(operand.begin, Diag::builtin_launder_operand, operand.type());
+      return invalid;
+    }
+    if (compatibility() == ast::Compatibility::clang && !require_complete(pointee, operand.begin)) return invalid;
+    // Native pointer values carry their address and type without assumptions about the old object.
+    return paren(operand, begin, end);
+  }
   if (b.function == return_address || b.function == frame_address) return builtin_frame_query(b, args, begin, end);
   if (b.function == strlen) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
@@ -3700,6 +3721,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   }
   switch (b.function) {
     case addressof:
+    case launder:
     case atomic:
     case source_line:
     case source_location:

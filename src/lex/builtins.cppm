@@ -176,7 +176,7 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
   popcount, popcountl, popcountll, clzl, ctzl, bswap16, bswap32, bswap64, wasm_memory_size, wasm_memory_grow, complex,
   return_address, frame_address,
-  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow,
+  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow, launder,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -195,6 +195,7 @@ struct BuiltinFunctionInfo {
 };
 inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_addressof", BuiltinFunction::addressof},
+    BuiltinFunctionInfo{"__builtin_launder", BuiltinFunction::launder},
     BuiltinFunctionInfo{"__builtin_fabsf", BuiltinFunction::fabs, 'f'},
     BuiltinFunctionInfo{"__builtin_fabs", BuiltinFunction::fabs, 'd'},
     BuiltinFunctionInfo{"__builtin_fabsl", BuiltinFunction::fabs, 'l'},
