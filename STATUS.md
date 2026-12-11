@@ -6879,7 +6879,13 @@ Construction and destruction phases and broader receiver layouts remain tracked 
   constructors and destructors of dynamic classes are walked and emitted where something uses
   them (`Program::emitted_on_use`).
   [[temp.inst]](https://eel.is/c++draft/temp.inst) · [#1153](https://github.com/yrashk/ycxx/issues/1153)
-- Not yet: specializations for TU-local types (blocked in `dynamic_member`, #1155), classes nested
+- A specialization for a type local to the unit (a closure type of a non-inline function, a class
+  in an unnamed namespace) has a table, RTTI and RTTI name local to the unit, as its members are
+  (`symbol_linkage`): local ELF and Mach-O symbols, no COMDAT group, addressed directly. Several
+  such hierarchies can share a unit, and equally named ones in other units, ycxx's, GCC's or
+  Clang's, stay apart. Tests: `tests/own/classes/virtual-dispatch/template-tu-local*`.
+  [[basic.link]](https://eel.is/c++draft/basic.link) · [#1155](https://github.com/yrashk/ycxx/issues/1155)
+- Not yet: TU-local specializations with virtual bases (#1155), classes nested
   in class templates (#1187), local and internal-linkage classes, non-polymorphic, non-public
   or multiple bases, `::delete` through a virtual destructor (#293), covariant returns,
   `typeid` (#294), broader constant evaluation of polymorphic objects (#322, #25),
