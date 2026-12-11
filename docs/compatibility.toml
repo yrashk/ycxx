@@ -347,6 +347,19 @@ limits = "This entry covers literal indices and bound packs. Named and operator 
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/pack-index-constant-symbols.run.cpp", "GCC 16.2 and upstream Clang 23.1.6 primary symbols, including repeated literal substitution and a class-bound pack on ELF and Mach-O; native mixed-object calls"]
 
 [[divergence]]
+id = "forwarded-pack-size-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.sizeof], [temp.alias], Itanium C++ ABI §5.1.6, #3002"
+limits = "Covers primary symbols for a dependent sizeof... in an alias template's substituted type."
+prior = "Counted the still-dependent expansion as one pack element."
+spec = "Retain the substituted pack until its expansions are known. Encode the size of the substituted argument list with sP."
+gcc = "Use sZ for the direct forwarding of one pack. Use sP for a transformed expansion or a pack with additional arguments."
+clang = "Use sP for the substituted argument list, including direct forwarding of one pack."
+probe = 'template<unsigned N> struct Size {}; template<class... P> using Extent = Size<sizeof...(P)>; template<class... P> int f(Extent<P...>);'
+evidence = ["tests/own/templates/forwarded-pack-size.accept.cpp", "tests/own/templates/forwarded-pack-size-mangling.run.cpp", "GCC 16.2 and upstream Clang 23.1.6 x86-64 ELF primary symbols"]
+
+[[divergence]]
 id = "function-template-argument-prefix"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

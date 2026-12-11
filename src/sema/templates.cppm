@@ -859,9 +859,9 @@ public:
     };
     if ((is_predicate(a.value) || is_predicate(*v)) && !types().is(t, Builtin::bool_))
       return std::nullopt;
-    if (ins().values.is<ast::VDepOp>(a.value) &&
-        ins().values.get<ast::VDepOp>(a.value).op == ast::DepOp::array_rank &&
-        !ins().values.is_dependent(*v))
+    const bool size_conversion = ins().values.is<ast::VDepSizeofPack>(a.value) ||
+        (ins().values.is<ast::VDepOp>(a.value) && ins().values.get<ast::VDepOp>(a.value).op == ast::DepOp::array_rank);
+    if (size_conversion && !ins().values.is_dependent(*v))
       return converted_value(value_arg(types().builtin(w_->target.size_type), *v), t);
     if (needs_class_value_check(a.type, t, *v)) return converted_value(value_arg(a.type, *v), t);
     if (ins().values.is<ast::VDepVariable>(a.value) && !ins().values.is_dependent(*v)) {
@@ -884,10 +884,15 @@ public:
     }
     if (ins().values.is<ast::VDepSizeofPack>(v)) {
       auto p = ins().values.get<ast::VDepSizeofPack>(v);
+      if (p.elems.index != 0) {
+        auto elems = substitute_args(ins().seqs.elements(p.elems), b);
+        if (!elems) return std::nullopt;
+        return pack_size(ins().intern_seq(std::span<const TemplateArg>(*elems)));
+      }
       auto a = b.at(p.depth, p.index);
       if (!a) return v;
       if (a->kind != TemplateArgKind::pack) return std::nullopt;
-      return w_->values.integer(types().builtin(Builtin::unsigned_long), ins().seqs.size(a->elems));
+      return pack_size(a->elems);
     }
     if (ins().values.is<ast::VDepPackIndex>(v)) {
       // `P...[I]`: the element I of P's argument ([expr.prim.pack.index]); one past its elements,
@@ -1427,6 +1432,12 @@ public:
     return {TemplateArgKind::pack, QualType{}, ConstId::none, ins().intern_seq(elems)};
   }
   std::vector<TemplateArg> elements(const TemplateArg& a) { return ins().seqs.elements(a.elems); }
+  ConstId pack_size(ast::SeqId<TemplateArg> elems) {
+    const auto args = ins().seqs.elements(elems);
+    if (std::ranges::any_of(args, [&](const TemplateArg& a) { return is_expansion(a); }))
+      return ins().intern_value(ast::VDepSizeofPack{0, 0, elems});
+    return w_->values.integer(types().builtin(w_->target.size_type), args.size());
+  }
   bool is_expansion(const TemplateArg& a) {
     if (a.kind == TemplateArgKind::template_) return a.templ == EntityId::none && types().kind(a.type) == TypeKind::pack_expansion;
     return a.kind == TemplateArgKind::type ? types().kind(a.type) == TypeKind::pack_expansion
@@ -1992,7 +2003,8 @@ private:
     // An expression naming parameters is a non-deduced context ([temp.deduct.type]). The
     // specialized type or substituted partial pattern is checked once the bindings are known.
     if (ins().values.is<ast::VDepOp>(x.value) || ins().values.is<ast::VDepVariable>(x.value) ||
-        ins().values.is<ast::VDepCall>(x.value)) return true;
+        ins().values.is<ast::VDepCall>(x.value) || ins().values.is<ast::VDepSizeofPack>(x.value))
+      return true;
     return x.value == y.value;
   }
   // The packs an expansion's `pattern` names, each from the arguments `a` in turn: every
@@ -3383,6 +3395,9 @@ private:
   bool structural_value(ConstId v) {
     if (ins().values.is<ast::VDepParam>(v)) return ins().values.get<ast::VDepParam>(v).depth != dependent_depth;
     if (ins().values.is<ast::VDepExpansion>(v)) return structural_value(ins().values.get<ast::VDepExpansion>(v).pattern);
+    if (ins().values.is<ast::VDepSizeofPack>(v))
+      return std::ranges::all_of(ins().seqs.elements(ins().values.get<ast::VDepSizeofPack>(v).elems),
+                                 [&](const TemplateArg& a) { return structural_operand(a); });
     if (ins().values.is<ast::VDepVariable>(v))
       return std::ranges::all_of(ins().seqs.elements(ins().values.get<ast::VDepVariable>(v).args),
                                  [&](const TemplateArg& a) { return structural_operand(a); });
