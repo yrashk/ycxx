@@ -2172,9 +2172,10 @@ public:
     if (kind(ahead) == Tk::l_square && kind(ahead + 1) == Tk::r_square) return "[]";
     return {};
   }
-  std::string_view punctuator_operator_suffix(u32 ahead) const {
+  std::string_view operator_id_suffix(u32 ahead) const {
     if (auto pair = paired_operator_suffix(ahead); !pair.empty()) return pair;
     Tk k = kind(ahead);
+    if (k == Tk::kw_co_await) return " co_await";
     return lex::is_punctuator(k) && overloadable(k) ? lex::spelling(k) : std::string_view{};
   }
   // A name in an id-expression, including ordinary and allocation operator-function-ids.
@@ -2311,25 +2312,11 @@ public:
   // An operator-function-id ([over.oper.general]) at `operator`: `operator@`, named as the
   // splitter spells it; none, diagnosed, for an operator ycxx does not name yet.
   std::optional<NameId> operator_function_name() {
+    if (auto suffix = operator_id_suffix(1); !suffix.empty()) return expression_id(suffix);
     bump();
-    std::string spelled = "operator";
-    if (auto pair = paired_operator_suffix(); !pair.empty()) {
-      spelled += pair;
-      bump();
-      bump();
-    } else if (is(Tk::kw_new) || is(Tk::kw_delete)) {
-      spelled = allocation_operator_name();
-    } else if (is(Tk::kw_co_await)) {  // [over.oper.general], as the splitter spells it
-      spelled += " co_await";
-      bump();
-    } else if (lex::is_punctuator(kind()) && overloadable(kind())) {
-      spelled += lex::spelling(kind());
-      bump();
-    } else {
-      s_->diag(pos(), Diag::not_supported, Tk::kw_operator);
-      return std::nullopt;
-    }
-    return s_->world().ins.names.intern(spelled);
+    if (is(Tk::kw_new) || is(Tk::kw_delete)) return s_->ins().names.intern(allocation_operator_name());
+    s_->diag(pos(), Diag::not_supported, Tk::kw_operator);
+    return std::nullopt;
   }
 
   // The allocation operator's keyword and optional empty brackets follow `operator`.
@@ -6951,13 +6938,13 @@ public:
         // named by an identifier or an operator-function-id (`s.S::operator==(t)`).
         if (qualifier == 2 && !keyword &&
             ((kind(2) == Tk::identifier && kind(3) == Tk::l_paren) ||
-             (kind(2) == Tk::kw_operator && !punctuator_operator_suffix(3).empty()))) {
+             (kind(2) == Tk::kw_operator && !operator_id_suffix(3).empty()))) {
           member_class = name_of(tok());
           bump();
           bump();
         }
         // The identifier can also be an operator-function-id such as `operator()`.
-        const auto operator_suffix = is(Tk::kw_operator) ? punctuator_operator_suffix(1) : std::string_view{};
+        const auto operator_suffix = is(Tk::kw_operator) ? operator_id_suffix(1) : std::string_view{};
         // `E.operator T`: a member named by a conversion-function-id ([class.conv.fct]).
         if (operator_suffix.empty() && conversion_id_ahead() && !keyword && !member_class) {
           const u32 name_at = pos();
@@ -7489,7 +7476,7 @@ public:
       }
       return lambda_expression();
     case Tk::kw_operator:
-      if (auto suffix = punctuator_operator_suffix(1); !suffix.empty() || literal_operator_ahead()) {
+      if (auto suffix = operator_id_suffix(1); !suffix.empty() || literal_operator_ahead()) {
         auto n = expression_id(suffix);
         if (!n) return {NodeId::none, begin, pos()};
         if (is(Tk::less) && s_->is_template_name(*n)) {
@@ -7813,7 +7800,7 @@ public:
     bool keyword = s && kind(next) == Tk::kw_template && kind(next + 1) == Tk::identifier;
     if (keyword) ++next;
     std::string_view suffix;
-    if (s && kind(next) == Tk::kw_operator) suffix = punctuator_operator_suffix(next + 1);
+    if (s && kind(next) == Tk::kw_operator) suffix = operator_id_suffix(next + 1);
     const bool allocation_operator = s && allocation_operator_ahead(next);
     const bool dependent_conversion = before_lambda_front_attributes && s && s->type && !keyword &&
                                       conversion_id_ahead(next) && s_->types().is_dependent(*s->type);
