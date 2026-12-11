@@ -50,6 +50,15 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+std::optional<QualType> Sema::function_pack_pattern(NameId name) {
+  auto src = capture_source(name);
+  if (!src || (src->second & capture_bit)) return std::nullopt;
+  auto [ctx, key] = *src;
+  const QualType type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  return types().rec(type).inner;
+}
+
 auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
   auto src = capture_source(name);
   if (!src) return std::nullopt;

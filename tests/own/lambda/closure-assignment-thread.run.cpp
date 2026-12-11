@@ -4,7 +4,6 @@
 // ([expr.prim.lambda.closure]/13: its copy assignment is deleted) and runs it. With a function,
 // it asks whether a `void (&)()` binds a temporary ([dcl.init.ref]/5: never).
 // EXIT: 0
-// XFAIL: ycxx `std::thread` reaches `invoke`, whose `decltype(call(f, a...))` return type stays dependent at symbol formation (#1115)
 #include <thread>
 
 static int calls;
