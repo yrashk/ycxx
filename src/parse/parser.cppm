@@ -7676,26 +7676,23 @@ public:
           break;
         }
       }
-      if (is(Tk::l_brace)) {
-        c.list = braced_init_list();
-      } else if (!c.designated) {
-        // An initializer-clause may be a pack expansion ([dcl.init.general]/1).
-        std::vector<Ex> xs = expandable([&] { return assignment_expression(); }, written_expansion, unexpanded);
-        for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
-          sema::Braced::Clause e;
-          e.begin = c.begin;
-          e.expr = xs[i];
-          b->clauses.push_back(std::move(e));
-        }
-        if (xs.empty()) {
-          if (!accept(Tk::comma)) break;
-          continue;
-        }
-        c.expr = xs.back();
+      if (c.designated) {
+        if (is(Tk::l_brace)) c.list = braced_init_list();
+        else c.expr = assignment_expression();
+        b->clauses.push_back(std::move(c));
       } else {
-        c.expr = assignment_expression();
+        // An initializer-clause may be a pack expansion ([dcl.init.general]/1).
+        const auto elements = expandable([&] {
+          return is(Tk::l_brace) ? s_->braced_argument(braced_init_list()) : assignment_expression();
+        }, written_expansion, unexpanded);
+        for (const Ex& element : elements) {
+          sema::Braced::Clause clause;
+          clause.begin = c.begin;
+          clause.list = s_->take_braced_list(element);
+          if (!clause.list) clause.expr = element;
+          b->clauses.push_back(std::move(clause));
+        }
       }
-      b->clauses.push_back(std::move(c));
       if (!accept(Tk::comma)) break;
     }
     if (!expect(Tk::r_brace)) skip_to_brace_end();
