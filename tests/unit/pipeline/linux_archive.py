@@ -154,7 +154,8 @@ def main():
         link('main.cpp', 'duplicate.a', result=13)
         source('duplicate-main.cpp', 'extern "C" int head(); extern "C" int extra();'
                ' int main() { return head() + extra(); }')
-        reject('duplicate-main.cpp', 'duplicate.a', error="duplicate.a(same.o): duplicate symbol 'head'")
+        reject('duplicate-main.cpp', 'duplicate.a',
+               error="duplicate symbol 'head' in duplicate.a(same.o) (input #2) and duplicate.a(same.o) (input #3)")
 
         source('weak-use.cpp', 'extern "C" int head(); int main(int n, char**) {'
                ' if (n == 999) return head(); return 17; }', 'weak-use.o')
