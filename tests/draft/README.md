@@ -12,6 +12,7 @@ oracle (DECISIONS §5.4) and the measure of M3. Regenerate the suite with
 | `oracles.tsv`, `oracle-versions.txt` | Clang 23's and GCC 16's errors on automatically extracted examples, keyed by a hash of their text |
 | `DISAGREEMENTS.md` | the tests an oracle gets wrong against the draft, with the CWG issues filed against the subclause |
 | `cwg-issues.tsv` | the CWG issues list: each issue's subclause, status, whether it is resolved, and whether the pinned draft still has that subclause |
+| [`MODULES.md`](MODULES.md) | the pinned module clauses, their test references and native coverage still to verify |
 
 ## How an example becomes a test
 
@@ -70,6 +71,9 @@ tools/draft-examples                      # from the pins and the recorded oracl
 tools/draft-examples --oracles            # rerun Clang 23 and GCC 16 too (about 10 s)
 tools/draft-examples --pin-draft SHA --pin-cwg SHA --oracles   # move the pins
 ```
+
+The policy suite runs `tools/draft-examples --check-disagreements` to verify the committed
+oracle disagreement rows and totals against the fixture markers without downloading the pins.
 
 CI checks both on macOS whenever this suite, the extractor or the driver changes
 (`.github/workflows/oracles.yml`): the regeneration must leave `tests/draft` unchanged, and the

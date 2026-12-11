@@ -187,7 +187,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, s.config.angle_dirs);
   engine::serialize(out, static_cast<std::uint64_t>(s.config.system_from));
   engine::serialize(out, s.config.macros);
-  engine::serialize(out, std::string(s.config.target->triple));
+  engine::serialize(out, ast::format_target_spec(s.config.target_spec()));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.view));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.template_depth));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.call_triviality ? 1 + std::to_underlying(*s.config.call_triviality) : 0));
@@ -201,6 +201,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, modes);
   const auto language_options = static_cast<std::uint64_t>(s.config.proposals.bits);
   engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0));
+  engine::serialize(out, static_cast<std::uint8_t>(s.config.threadsafe_statics ? 1 : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
     engine::serialize(out, static_cast<std::uint64_t>(files.size()));
@@ -218,8 +219,13 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.angle_dirs = engine::deserialize<std::vector<std::string>>(in);
   s.config.system_from = static_cast<std::size_t>(engine::deserialize<std::uint64_t>(in));
   s.config.macros = engine::deserialize<std::vector<std::pair<std::string, std::optional<std::string>>>>(in);
-  if (auto target = ast::target_for_triple(engine::deserialize<std::string>(in))) s.config.target = target;
-  else in.fail();
+  if (auto spec = ast::parse_target(engine::deserialize<std::string>(in))) {
+    s.config.target = spec->target;
+    s.config.target_env = spec->environment;
+    s.config.target_version = spec->version;
+  } else {
+    in.fail();
+  }
   const auto view = engine::deserialize<std::uint64_t>(in);
   if (view > std::to_underlying(View::explicit_target_build)) in.fail();
   s.config.view = static_cast<View>(view);
@@ -240,6 +246,9 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   const auto language_options = engine::deserialize<std::uint64_t>(in);
   s.config.proposals.bits = static_cast<std::uint32_t>(language_options);
   s.config.openmp = (language_options & openmp_bit) != 0;
+  const auto threadsafe_statics = engine::deserialize<std::uint8_t>(in);
+  if (threadsafe_statics > 1) in.fail();
+  s.config.threadsafe_statics = threadsafe_statics != 0;
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -655,12 +664,20 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     cfg.freestanding = true;
     return true;
   }
+  if (a == "-fhosted") {
+    cfg.freestanding = false;
+    return true;
+  }
   if (a == "-fno-exceptions") {
     cfg.exceptions_enabled = false;
     return true;
   }
   if (a == "-frtti" || a == "-fno-rtti") {
     cfg.rtti_enabled = a == "-frtti";
+    return true;
+  }
+  if (a == "-fthreadsafe-statics" || a == "-fno-threadsafe-statics") {
+    cfg.threadsafe_statics = a == "-fthreadsafe-statics";
     return true;
   }
   // The last of `-fpic`, `-fPIC` and `-fno-pic` wins, as with Clang and GCC.
@@ -680,15 +697,28 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
     return s;
   };
   std::vector<std::string> dirs;
-  const bool include_libycxx = !std::exchange(cfg.nostdincxx, false);
+  const bool want_libycxx = !std::exchange(cfg.nostdincxx, false);
+  bool include_libycxx = want_libycxx;
+  bool include_wasm_generated = want_libycxx;
   std::string resource_dir = std::exchange(cfg.resource_dir, {});
   std::string target_include_dir = std::exchange(cfg.target_include_dir, {});
   std::string sysroot = std::exchange(cfg.sysroot, {});
   if (!sysroot.empty()) sysroot = normal(sysroot);
   if (!resource_dir.empty()) resource_dir = normal(resource_dir);
   if (!target_include_dir.empty()) target_include_dir = normal(target_include_dir);
+  if (cfg.target->is_wasm() && want_libycxx && target_include_dir.empty()) {
+    if (cfg.target->architecture != ast::Architecture::wasm64 && cfg.freestanding) include_wasm_generated = false;
+    std::error_code ec;
+    for (u32 i = cfg.system_from; i < cfg.angle_dirs.size(); ++i) {
+      const std::filesystem::path dir(normal(cfg.angle_dirs[i]));
+      if (std::filesystem::is_regular_file(dir / "ycxx/config.hpp", ec)) include_libycxx = false;
+      if (std::filesystem::is_regular_file(dir / "ycxx/generated/hosted_layers.hpp", ec))
+        include_wasm_generated = false;
+    }
+  }
   if (!std::exchange(cfg.nostdinc, false))
-    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot);
+    dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot,
+                       include_wasm_generated, cfg.target_env.value_or(ast::TargetEnvironment::none));
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory
@@ -764,6 +794,10 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
             message.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
       }
       diagnostics::describe_lexical_diagnostic(message, d.kind);
+      if (d.kind == lex::LexDiag::include_not_found && src.config.target != native_target) {
+        message.notes.push_back(
+            {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
+      }
       message.append_trace_error(result.region.error_details, nullptr);
     }
     return result;

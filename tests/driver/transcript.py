@@ -12,6 +12,8 @@ how it was run and what it was compared with, and a failing one can be rerun by 
 import os, shlex, signal, subprocess, threading, time
 from dataclasses import dataclass
 
+from .toolchain import first_error
+
 # The process groups of the commands running now. Each command gets its own, so that a timeout
 # kills the whole tree (g++ runs cc1plus and as); Ctrl-C reaches them through kill_all().
 # After kill_all() no new command starts.
@@ -43,9 +45,11 @@ class Run:
 
 
 class Transcript:
-    def __init__(self):
+    def __init__(self, diagnostic_compiler=None):
         self.text = []
         self.steps = []  # "syntax exit 1 0.04s", for the one-line summaries
+        self.diagnostic_compiler = diagnostic_compiler
+        self.first_error = None
 
     def note(self, line):
         self.text.append(line.rstrip('\n') + '\n')
@@ -87,6 +91,8 @@ class Transcript:
                 _live.discard(proc.pid)
         p = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
         secs = time.monotonic() - t0
+        if self.first_error is None and p.returncode == 1 and p.args[0] == self.diagnostic_compiler:
+            self.first_error = first_error(p.stderr) or first_error(p.stdout)
         self.note(f'[{step}: exit {p.returncode}, {secs:.2f}s]')
         self.steps.append(f'{step} exit {p.returncode} {secs:.2f}s')
         if stdout_to:

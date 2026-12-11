@@ -2,8 +2,8 @@
 // the storage with the usual deallocation function lookup finds in its class's scope, as
 // `delete this` in its destructor would: the class's own, unsized when it declares that one, or a
 // base's, else the global one. The peer, compiled by the oracle, deletes this test's objects
-// through their virtual destructors, so the deleting entries this test's compiler emits run
-// (deleting through a virtual destructor is not supported in ycxx's own code yet, #931).
+// through their virtual destructors, exercising the ABI of the deleting entries this compiler emits.
+// The native caller is covered by owned-virtual-delete.run.cpp.
 // PEER: deleting-destructor-peer.cpp
 // STDOUT-CHECKS: class-delete base-class-delete sized-class-delete global-delete
 // STDOUT: class B: 1
