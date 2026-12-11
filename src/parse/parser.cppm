@@ -5238,6 +5238,11 @@ public:
     if (const auto local = s_->as<ast::LocalRef>(result);
         local && (written_function_parameters_.contains(local->local) || written_requires_parameters_.contains(local->local)))
       return;
+    // An object called (`ranges::begin(r)`, a customization point object) is its variable's
+    // external name, `L <encoding> E` (`written_atom`), as Clang and GCC write it (#1269).
+    if (const auto object = s_->as<ast::DeclRef>(result);
+        object && s_->world().entities.rec(object->entity).kind == sema::EntityKind::variable)
+      return;
     EntityId resolved = EntityId::none;
     // A trailing return type's dependent call names its callee as written: overload resolution
     // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884). A name a
