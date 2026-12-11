@@ -937,15 +937,16 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
   Ex pointer = rvalue(e);
   if (!pointer.ok()) return fail;
   ExprInfo info{v, ValueCategory::prvalue, 0};
-  if (deleting_slot) return node(ast::VirtualDelete{info, at(pointer, begin), *deleting_slot}, begin, end, info);
   // [expr.delete]/9: without a leading `::`, the usual deallocation function the class declares,
-  // or a base, before the global one ([class.free]).
+  // or a base, before the global one ([class.free]). With a virtual destructor the deleting entry
+  // releases the storage, but access and deletion are still checked in the static type ([expr.delete]).
   Deallocation release;
   if (types().is_class(t) && !global) {
     const auto found = class_deallocation(types().class_of(t), t, begin);
     if (found && !*found) return fail;
     if (found) release = **found;
   }
+  if (deleting_slot) return node(ast::VirtualDelete{info, at(pointer, begin), *deleting_slot}, begin, end, info);
   if (release.function == EntityId::none) {
     release = {w_->allocation_function(AllocationFunction::deallocate_sized).entity, true};
     q_->use_allocation_function(release.function);
