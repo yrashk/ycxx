@@ -680,6 +680,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
+  header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
+  `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older
+  system `libstdc++.so.6`.
+  - Do: give Clang `--gcc-toolchain=<pinned gcc-16.2.0 prefix>`, and link oracle programs with
+    `-static-libstdc++ -static-libgcc` (`tools/header-sweep --cxx gcc|clang` does both).
+  - Learned on #3714.
+
+- **Reduce a sweep failure past its first diagnostic.** In the header-used sweep, `<algorithm>`,
+  `<iterator>` and `<span>` stopped at "no matching function", a failed `static_assert` and "no
+  matching constructor". Probing the iterator concepts one by one on `std::vector<int>::iterator`
+  showed one cause behind all three: postfix `operator++(int)` on a class (#3215).
+  - Do: when a library entry point rejects a standard container, assert the concepts it needs
+    (`weakly_incrementable`, `range`, ...) and then their parts, before filing per program.
+  - Learned on #3714.
+
 - **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
   an uninitialized result after inlining floating-literal type selection at `-O3`. The
   Dev build suppresses this warning class and passed the runtime cases.

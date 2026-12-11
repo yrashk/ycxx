@@ -3683,6 +3683,13 @@ public:
   // The packs the operand being read names, for the expansion that may follow it: one list for
   // each operand being read, innermost last.
   void begin_pattern() { pattern_packs_.emplace_back(); }
+  // Lookahead can resolve a template parameter as a type. Only the committed parse contributes
+  // that use to an enclosing expansion pattern.
+  struct LookaheadPacks {
+    Sema& sema;
+    explicit LookaheadPacks(Sema& s) : sema(s) { sema.begin_pattern(); }
+    ~LookaheadPacks() { sema.pattern_packs_.pop_back(); }
+  };
   // Outside any operand being read (an array bound in an alias's type-id), none (#1191).
   bool pattern_names_pack() const { return !pattern_packs_.empty() && !pattern_packs_.back().empty(); }
   const std::vector<PackRef>& pattern_packs() const { return pattern_packs_.back(); }
