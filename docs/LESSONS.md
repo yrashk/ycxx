@@ -2399,6 +2399,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
+  header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
+  fix, and only main's binary could tell whether they were new: that took checking `src` out of
+  main again and a second incremental build in the one build directory. The errors were old, and
+  the fixed forms showed only in the full error list and in reduced programs.
+  - Do: after the first `tools/build`, `cp build/bin/ycxx` to the scratchpad, and run the sweep
+    with `--ycxx <copy>` next to your build's. Compare the whole error list, not the first error.
+
 - **Give each PEER template a distinct dependent expression.** Clang 23 writes a dependent
   expression equivalent to an earlier one in the translation unit as the earlier one:
   `-> decltype(::S::call(a...))` after `-> decltype(S::call(a...))` lost its `gs` in the peer's

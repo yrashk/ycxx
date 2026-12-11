@@ -4026,6 +4026,18 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`trailing-decltype-class-qualified-callees` in `docs/compatibility.toml`). libycxx's
   `std::invoke` and `std::thread` work. A cast to `decltype(fp)` in the operand is still written
   with its canonical type (#3723).
+- A namespace-scope alias template's dependent `decltype` operand is written as a trailing return
+  type's is (`Parser::write_dependent_decltypes`), so a function template signature that names the
+  alias (`template <class R> it_t<R> f(R&)`) has a symbol: the alias is transparent, and the
+  `TDeferredAlias` holds the `decltype` with the alias's arguments substituted into the written
+  expression (`Templates::substitute_written`; [temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269).
+  A specialization still reads the alias again with its arguments. An object called in the operand
+  (`ranges::begin(declval<R&>())`, a customization point object) is written by its variable's
+  name, `L_Z <encoding> E`, in a trailing return type too. GCC 16 and Clang 23 agree in every mode.
+  libycxx's range overloads of `ranges::sort`, `find`, `min_element` and `distance`, and
+  `std::pair`'s and `std::tuple`'s `operator<=>`, have symbols. Tests:
+  `tests/own/alias-decltype/` (linked with a Clang peer),
+  `tests/own/headers/ranges-algorithms-range.run.cpp`.
 
 ## Operators on value-dependent operands in signatures (#1748)
 
@@ -6552,8 +6564,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   explicit template arguments: a deduced return type comes from the member's instantiation, made
   while the class is instantiated (`members_so_far`). That body cannot name a member declared
   later (a later member type should be found, #1287). Member alias templates (#1285) and a
-  decltype-specifier as a mem-initializer-id (#1286) are missing. Namespace-scope function template signatures,
-  variable template types and default arguments with an unrepresented operand stay dependent (#1269).
+  decltype-specifier as a mem-initializer-id (#1286) are missing. A function template signature
+  that names such an alias has a symbol (below, #1269). A leading return type, a parameter type, a
+  variable template's type and a default template argument with an unrepresented operand written
+  directly stay dependent (#1269).
   Tests: `tests/own/templates/decltype-*`, `tests/own/inherit/decltype-base*` (#1243).
 - **Functional casts as template arguments** (`function_type_argument_ahead`,
   `tentative_type_argument`): `T(…)` is a type-id only if it can be a function type
