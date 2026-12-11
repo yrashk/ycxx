@@ -680,6 +680,7 @@ enum class Diag : std::uint32_t {
   builtin_bit_unsigned_operand [[=message{Severity::error, "this GNU bit operation requires an unsigned integer operand but got '{0:t}'"}]],
   builtin_clear_padding_layout [[=message{Severity::error, "'__builtin_clear_padding' of '{0:t}' is not supported yet"}]],
   builtin_clear_padding_operand [[=message{Severity::error, "'__builtin_clear_padding' needs a pointer to a complete, non-const, trivially copyable type, not '{0:t}'"}]],
+  builtin_launder_operand [[=message{Severity::error, "'__builtin_launder' requires a pointer to an object type, not '{0:t}'"}]],
   builtin_coro_promise_constant [[=message{Severity::error, "'__builtin_coro_promise' needs a constant alignment and a constant direction"}]],
   builtin_coro_promise_alignment [[=message{Severity::error, "'__builtin_coro_promise' needs an alignment that is a power of two"}]],
   coroutine_in_handler [[=message{Severity::error, "'{0:k}' cannot appear in an exception handler"}]],

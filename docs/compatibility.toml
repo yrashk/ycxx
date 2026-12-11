@@ -121,6 +121,19 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "builtin-launder-pointee-completeness"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[ptr.launder]"
+prior = "The native compiler did not recognize __builtin_launder."
+spec = "Accept object pointers, including incomplete pointees. The standard wrapper requires a live object and reachable storage."
+gcc = "Same as spec."
+clang = "Require a complete object pointee."
+gcc_observed = "GCC 16.2 accepts the intrinsic with an incomplete pointee in an unevaluated operand."
+clang_observed = "Clang 23.1.6 requires the pointee to be complete even in an unevaluated operand."
+evidence = ["tests/own/builtins/launder-incomplete.accept.cpp", "tests/daemon/compatibility.py", "https://github.com/yrashk/ycxx/issues/2951"]
+
+[[divergence]]
 id = "source-line-builtin"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
