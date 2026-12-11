@@ -231,7 +231,7 @@
 <text x="22.0" y="550.1" font-size="10" fill="#ffffff">initializer</text>
 <text x="22.0" y="561.1" font-size="10" fill="#ffffff">lists</text>
 </g>
-<g><title>#19 Classes: data members, member functions, `this`, static members: done, coverage 100% (draft examples 21/28), usage 4.95</title>
+<g><title>#19 Classes: data members, member functions, `this`, static members: done, coverage 100% (draft examples 22/28), usage 4.95</title>
 <rect x="19.0" y="584.1" width="87.7" height="80.9" rx="2" fill="#1c5cab"/>
 <text x="22.0" y="599.1" font-size="13.0" font-weight="600" fill="#ffffff">19</text>
 <text x="22.0" y="611.1" font-size="10" fill="#ffffff">Classes: data</text>
