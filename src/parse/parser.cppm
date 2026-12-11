@@ -2922,6 +2922,7 @@ public:
   // Whether the `(` here begins a parameter-declaration-clause rather than an initializer
   // ([dcl.ambig.res]: what can be a declaration is one).
   bool params_ahead(u32 open = 0, bool statement = false) {
+    const sema::Sema::LookaheadPacks packs{*s_};
     // An explicit object parameter ([dcl.fct]/3): `this` before a decl-specifier, where an
     // expression's `this` is followed by an operator or a delimiter.
     if (kind(open + 1) == Tk::kw_this) {
@@ -3353,6 +3354,7 @@ public:
         explicit_object = true;
         s.explicit_object_at = at;
       }
+      s_->begin_pattern();
       parameter_specifiers_ = true;
       DeclSpec spec = decl_specifiers(false, nullptr, false, false, (placeholder_params && in_params_ == 1) || inventing());
       if (spec.is_static || spec.is_extern || spec.is_inline || spec.is_constexpr) {
@@ -3362,6 +3364,9 @@ public:
       bool saved = std::exchange(packs_in_declarators_, true);
       Declarator d = declarator(spec.type, true);
       packs_in_declarators_ = saved;
+      // A function parameter pack owns its expansion even inside a template argument.
+      // Ordinary parameters still contribute their packs to the enclosing pattern.
+      s_->end_pattern(d.pack, at, pos(), /*record=*/false);
       if (param_attrs.has_any_init_priority() || spec.attributes.has_any_init_priority() ||
           d.attributes.has_any_init_priority()) {
         s_->diag(d.named ? d.name_at : at, Diag::attributes_not_allowed);
@@ -4801,6 +4806,7 @@ public:
   // offset of the `(`. When the tokens allow both, `*trial` is set: only a tentative parse can
   // tell (`int(&)[3]` from `bool(&g)`, `bool(S)` from `bool(S{})`).
   bool function_type_argument_ahead(u32 open, bool* trial) {
+    const sema::Sema::LookaheadPacks packs{*s_};
     const u32 close = past_parentheses(open);
     switch (kind(close)) {
     case Tk::comma: case Tk::greater: case Tk::greatergreater: case Tk::ellipsis: case Tk::l_paren:
