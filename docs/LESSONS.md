@@ -4721,3 +4721,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   parameter or return type as the primary span. For an indirect callable, explain whether
   the parameter or return type belongs to the callback. Keep the location on the type the
   author wrote when it is spelled through an alias. (#3640)
+- **A new lowering path keeps the shared checks.** #3160 returned its virtual-delete node before
+  the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
+  Branch to the new node after the checks every path owes, and probe the reject cases against
+  GCC and Clang, not only the run case. (#3141)

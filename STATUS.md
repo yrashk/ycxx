@@ -6359,8 +6359,7 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   as used the virtual functions of its bases' groups.
 - **Calls.** A virtual call converts the object to the declaring class, through the vbase offset
   for a virtual base, and calls its slot. A base's D0 slot is a virtual thunk where needed, so a
-  GCC or Clang `delete` through the virtual base works; ycxx's own `delete` through a virtual
-  destructor is still unsupported (#293).
+  GCC or Clang `delete` through the virtual base works, and so does ycxx's own (#3141).
 - **Tests** (`tests/own/virtual-bases/`):
   - `polymorphic.run.cpp`: overriders on two sides of a diamond, calls during construction and
     destruction;
@@ -6871,7 +6870,7 @@ Construction and destruction phases and broader receiver layouts remain tracked 
   [[temp.inst]](https://eel.is/c++draft/temp.inst) · [#1153](https://github.com/yrashk/ycxx/issues/1153)
 - Not yet: specializations for TU-local types (blocked in `dynamic_member`, #1155), classes nested
   in class templates (#1187), local and internal-linkage classes, non-polymorphic, non-public
-  or multiple bases, `delete` through a virtual destructor (#293, #931), covariant returns,
+  or multiple bases, `::delete` through a virtual destructor (#293), covariant returns,
   `typeid` (#294), broader constant evaluation of polymorphic objects (#322, #25),
   virtual bases (#310); follow-ups are listed in #309.
   [Design](docs/design/ordinary-virtual-declarations.md#general-single-inheritance-dynamic-classes-both-targets)
@@ -7965,8 +7964,12 @@ for calls and for selection against a static function-pointer target.
   address and `sizeof(T)` to `operator delete(void*, size_t)`. Deleting an incomplete class is
   ill-formed in C++26 and diagnosed. On Linux, a constructor that throws releases the storage
   first ([expr.new]/28, #1135). On arm64 Darwin the frame gets no unwind information yet, so the
-  exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)). Polymorphic deletion through a virtual
-  destructor ([#931](https://github.com/yrashk/ycxx/issues/931)), over-aligned classes, class
+  exception terminates the program ([#1930](https://github.com/yrashk/ycxx/issues/1930)).
+  Without a leading `::`, `delete` through a nonthrowing virtual destructor calls the deleting
+  entry of the dynamic type's table slot when the operand is non-null, so `delete this` in a
+  virtual member works; the static type's usual deallocator is still checked for access and
+  deletion (#3141, `owned-virtual-delete.run.cpp`, `virtual-delete-static-checks.reject.cpp`).
+  `::delete` or a throwing destructor through a virtual destructor, over-aligned classes, class
   arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
 - Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
   static members, templates and constrained ones included. Without a leading `::`, a
@@ -8671,7 +8674,7 @@ the body. A non-generic lambda body uses its own evaluation context.
   read them; ycxx's own `dynamic_cast`/`typeid` of these classes is #294's.
 - Virtual calls convert the object to the declaring class's subobject first. Constant evaluation
   still models only one base of a dynamic class.
-- Not yet: `delete` through a virtual destructor (#293).
+- `delete` through a virtual destructor calls the dynamic type's deleting entry (#3141).
 - Tests: `tests/own/classes/dynamic-bases` (6 run tests; `interop.run.cpp` with a Clang peer that
   casts, names and deletes objects made here and whose table uses an entry defined here).
 
