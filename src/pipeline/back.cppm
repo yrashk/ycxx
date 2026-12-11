@@ -3196,6 +3196,11 @@ struct TuSymbolAddresses {
     };
     for (const FunctionDef& f : u.functions) add(f.entity);
     for (const Variable& v : u.variables) add(v.entity);
+    // A table or descriptor local to the unit (#1155) is defined here and has no GOT entry.
+    for (const DynamicTable& t : u.dynamic_tables) {
+      const auto e = indexed(index.entities, t.entity);
+      if (e && u.entities[*e].has_local_binding()) out.direct.push_back(t.entity);
+    }
     if (target_is_linux) {
       for (const Entity& e : u.entities)
         if (!e.has_local_binding() && (e.linkage == ast::Linkage::external || e.linkage == ast::Linkage::module))
@@ -3945,9 +3950,10 @@ void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol
 std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std::string& encoding, obj::binding bind) {
   const bool macho = o.arch == obj::target::aarch64_macos;
   const std::string name = (macho ? "__ZTS" : "_ZTS") + encoding;
+  const bool local = bind == obj::binding::local;
   const auto symbol = o.add_symbol({.name = name, .bind = bind, .section = names, .offset = o.sections[names].size(),
-                                    .weak = true, .object_size = encoding.size() + 1});
-  if (!macho) o.comdat_groups.push_back({name, {names}});
+                                    .weak = !local, .object_size = encoding.size() + 1});
+  if (!macho && !local) o.comdat_groups.push_back({name, {names}});
   o.sections[names].emit(encoding);
   o.sections[names].bytes.push_back(0);
   return symbol;
@@ -4053,6 +4059,9 @@ struct DynamicTableOut {
   std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
   std::vector<std::string> construction_bases{};  // their bases' type encodings
   std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
+  // The class is local to the unit ([basic.link]/4), as a specialization for a closure type
+  // is: its table, descriptor and name bind locally, one per unit and in no COMDAT group (#1155).
+  bool local = false;
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -4107,6 +4116,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   symbol.offset = o.sections[pointers].size();
   symbol.object_size = table_size;
   symbol.weak = table.weak;
+  if (table.local) symbol.bind = obj::binding::local;
   if (!macho && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
   std::optional<std::uint32_t> typeinfo;
   if (table.emit_type_info) typeinfo = named(prefix + "_ZTI" + table.type_encoding);
@@ -4209,7 +4219,7 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
   // A weak descriptor has its own ELF/Wasm COMDAT group; a strong one follows its table.
   const auto descriptor_section = !macho && table.weak ? o.add_section(S::data_const) : shared_pointers;
   o.sections[descriptor_section].align(rtti_align_log2(o.arch));
-  const auto bind = macho && table.weak ? obj::binding::hidden : obj::binding::global;
+  const auto bind = table.local ? obj::binding::local : macho && table.weak ? obj::binding::hidden : obj::binding::global;
   auto& descriptor = o.symbols[*typeinfo];
   descriptor.bind = bind;
   descriptor.section = descriptor_section;
@@ -5501,7 +5511,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
       symbols.push_back({e.id, std::format("{}{}{}", macho ? "_" : "", table ? "_ZTV" : "_ZTI", *encoding),
-                         obj::binding::global});
+                         e.has_local_binding() ? obj::binding::local : obj::binding::global});
       if (const auto& owned = tu.owned_virtual_table; table && owned && owned->entity == e.id) {
         std::optional<std::string> base;
         if (emit_table_type_info && owned->primary_base != EntityId::none) {
@@ -5533,10 +5543,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         for (const auto& [cls, offset_flags] : dynamic->vmi_bases)
           if (auto name = base_name(cls)) vmi_bases.emplace_back(std::move(*name), offset_flags);
         if (!named_bases) continue;
-        dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
-                                  dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases), dynamic->offsets, dynamic->secondary_offsets,
-                                  dynamic->construction_groups});
+        const bool local = e.has_local_binding();
+        dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak && !local,
+                                  emit_table_type_info, dynamic->rtti_only, dynamic->secondaries, dynamic->vmi,
+                                  dynamic->vmi_flags, std::move(vmi_bases), dynamic->offsets,
+                                  dynamic->secondary_offsets, dynamic->construction_groups});
+        dynamic_tables.back().local = local;
         for (const ConstructionGroup& group : dynamic->construction_groups)
           if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
         if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;
