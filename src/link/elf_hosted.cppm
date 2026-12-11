@@ -8,6 +8,7 @@ export module ycxx.link.elf.hosted;
 
 import std;
 export import ycxx.obj.archive;
+export import ycxx.link.abi_manifest;
 export import ycxx.link.elf.shared;
 
 export namespace ycxx::link::elf::hosted {
@@ -30,6 +31,11 @@ struct options {
   // to them, and to its undefined names, go through the GOT and PLT with GLOB_DAT, JUMP_SLOT and
   // ABS64 relocations; every other address in its data takes a RELATIVE one.
   std::optional<std::string> soname = std::nullopt;
+  // Optional in-memory target ABI manifest for zero-sysroot dynamic linking (#3679).
+  // When set, libraries described by the manifest are resolved in memory (as-needed) with
+  // exact symbol-version checks against `target_version` without requiring `.so` files on disk.
+  abi_manifest_kind manifest = abi_manifest_kind::none;
+  abi_version target_version{};
 };
 
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const input> inputs, const options& opts);

@@ -22,6 +22,8 @@ class Case:
     repair: str
     note: str = ''
     related: tuple[int, int, int, str] | None = None
+    guide: str = ''
+    repaired_source: str | None = None
 
 
 CASES = (
@@ -65,6 +67,98 @@ using Denied = fx::set<>;
          (10, 3, 1, "previous declaration requires verification and allows unlimited uses for effect 'network::Audit'")),
 )
 
+OWNERSHIP_HEADER = '#include <ycxx/ownership.hpp>\nnamespace own = ycxx::ownership;\n'
+AFFINE = 'struct [[=own::resource_mode::affine]] Receipt {};\n'
+AFFINE_MOVE = 'struct [[=own::resource_mode::affine, =own::move_constructor::transfers]] Receipt {};\n'
+ANNOTATION_GUIDE = 'https://ycxx.org/guides/editors/#declare-ownership-with-annotations'
+
+
+def ownership_annotation_case(filename, body, written, code, cause, help_text, repaired):
+    source = OWNERSHIP_HEADER + body
+    [(line, column)] = [(line, text.index(written) + 1) for line, text in enumerate(source.splitlines(), 1)
+                       if written in text]
+    return Case(filename, source, 'policy.' + code, (line, column, len(written)), cause, help_text,
+                guide=ANNOTATION_GUIDE, repaired_source=OWNERSHIP_HEADER + repaired)
+
+
+OWNERSHIP_ANNOTATION_CASES = (
+    ownership_annotation_case(
+        'resource-placement.cpp', 'struct Receipt {};\n[[=own::resource_mode::affine]] Receipt open() noexcept;\n',
+        'own::resource_mode::affine', 'ownership_resource_placement',
+        'an ownership resource annotation applies to a class declaration',
+        "attach 'resource_mode::affine' or 'resource_mode::linear' to the class that owns the resource",
+        AFFINE + 'Receipt open() noexcept;\n'),
+    ownership_annotation_case(
+        'move-placement.cpp', AFFINE + '[[=own::move_constructor::transfers]] int inspect(const Receipt&) noexcept;\n',
+        'own::move_constructor::transfers', 'ownership_move_placement',
+        'a move-transfer annotation applies to a class declaration',
+        "attach 'move_constructor::transfers' to the affine or linear class whose move constructor transfers ownership",
+        AFFINE_MOVE + 'int inspect(const Receipt&) noexcept;\n'),
+    ownership_annotation_case(
+        'resource-value.cpp', 'struct [[=static_cast<own::resource_mode>(42)]] Receipt {};\n',
+        'static_cast<own::resource_mode>(42)', 'ownership_resource_value',
+        'unsupported value for an ownership resource annotation',
+        "use 'resource_mode::affine' for at-most-once consumption or 'resource_mode::linear' "
+        'when every checked path must consume or transfer the resource',
+        AFFINE),
+    ownership_annotation_case(
+        'move-value.cpp', 'struct [[=own::resource_mode::affine, =static_cast<own::move_constructor>(0)]] Receipt {};\n',
+        'static_cast<own::move_constructor>(0)', 'ownership_move_value',
+        'unsupported value for a move-constructor annotation',
+        "use 'move_constructor::transfers' on an affine or linear class whose move constructor transfers ownership",
+        AFFINE_MOVE),
+    ownership_annotation_case(
+        'operation-value.cpp', AFFINE + '[[=static_cast<own::operation>(12)]] int inspect(const Receipt&) noexcept;\n',
+        'static_cast<own::operation>(12)', 'ownership_operation_value',
+        'unsupported value for an ownership operation annotation',
+        "use a named 'operation' value such as 'operation::observes', matching how the function handles the resource",
+        AFFINE + '[[=own::operation::observes]] int inspect(const Receipt&) noexcept;\n'),
+)
+
+EFFECT_LIMIT_TYPES = '''\
+#include <ycxx/effects.hpp>
+namespace fx = ycxx::effects;
+namespace mail { struct Send; }
+using Once = fx::at_most<mail::Send, 1>;
+using Twice = fx::at_most<mail::Send, 2>;
+'''
+EFFECT_LIMIT_ANNOTATION = '[[=fx::contract<Bound>{}]] int send() noexcept { return 0; }\n'
+EFFECT_LIMIT_POLICY = ('int send() noexcept { return 0; }\n'
+                       'using Active = fx::use_policy<fx::bound<decltype(&send), &send, Bound>>;\n')
+EFFECT_LIMIT_ACTIVATION = 'fx::use_policy<fx::trusted<decltype(&send), &send, Bound>>{}'
+
+
+def conflicting_limit_case(filename, limits, declaration, primary, note):
+    source = EFFECT_LIMIT_TYPES + f'using Bound = fx::set<{limits}>;\n' + declaration
+    repaired = EFFECT_LIMIT_TYPES + 'using Bound = fx::set<Once>;\n' + declaration
+    return Case(filename, source, 'policy.effect_limit_conflict', primary,
+                "effect set gives 'mail::Send' conflicting per-call limits",
+                'keep one entry for this effect with the intended limit', note,
+                guide='https://ycxx.org/guides/editors/#declare-per-call-effect-limits', repaired_source=repaired)
+
+
+CONFLICTING_EFFECT_LIMITS = (
+    conflicting_limit_case('unlimited-and-one.cpp', 'Once, mail::Send', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call'),
+    conflicting_limit_case('two-finite-limits.cpp', 'Twice, Once', EFFECT_LIMIT_ANNOTATION,
+                           (7, 4, len('fx::contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('activated-policy-limits.cpp', 'Once, Twice', EFFECT_LIMIT_POLICY, (8, 1, len('using')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('trusted-annotation-limits.cpp', 'Once, Twice',
+                           EFFECT_LIMIT_ANNOTATION.replace('contract', 'trusted_contract'),
+                           (7, 4, len('fx::trusted_contract<Bound>{}')),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+    conflicting_limit_case('trusted-policy-limits.cpp', 'Once, mail::Send',
+                           EFFECT_LIMIT_POLICY.replace('fx::bound', 'fx::trusted'), (8, 1, len('using')),
+                           'one entry allows unlimited uses per call and another allows at most 1 use per call'),
+    conflicting_limit_case('annotated-policy-limits.cpp', 'Once, Twice',
+                           f'int send() noexcept {{ return 0; }}\nstruct [[={EFFECT_LIMIT_ACTIVATION}]] Activate {{}};\n',
+                           (8, 11, len(EFFECT_LIMIT_ACTIVATION)),
+                           'one entry allows at most 1 use per call and another allows at most 2 uses per call'),
+)
+
 
 def marker(column, length):
     return f'| {" " * (column - 1)}^' + '~' * (length - 1)
@@ -75,18 +169,21 @@ def check_cli(env, scope, case, flags):
     anchor = f'{case.filename}:{line}:{column}:'
     args = ['-fsyntax-only', *flags, case.filename]
     reports = []
-    for execution in (env.cold, env.daemon):
+    for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
         status, stdout, stderr = env.cxx(['--trace-engine=json', *args], scope, execution)
         assert status == 1 and not stdout, stderr
         records = [json.loads(line) for line in stderr.splitlines()]
         [build] = [r for r in records if r.get('kind') == 'Build' and r.get('errors')]
         [final] = [r for r in records if 'exit_status' in r]
         assert build['errors'] == final['diagnostics'] and '\x1b' not in build['errors'], (build, final)
+        assert build['outcome'] == outcome, build
         reports.append(build['errors'])
     report = reports[0]
-    assert report == reports[1], reports
+    assert all(repeated == report for repeated in reports[1:]), reports
     assert report.startswith(f'{anchor} error:') and case.cause in report, report
     assert case.note in report and f'help: {case.repair}' in report, report
+    if case.guide:
+        assert f'see: {case.guide}' in report, report
     lines = report.splitlines()
     assert lines[2].strip() == marker(column, length), report
     if case.related:
@@ -126,7 +223,7 @@ def check_cli(env, scope, case, flags):
                 row, col, size, note = case.related
                 if note not in plain or not colored_excerpt(row, col, size, '\x1b[1;36m', f'{case.filename}:{row}:{col}:'):
                     return False
-            return (case.cause in plain and case.note in plain and case.repair in plain
+            return (case.cause in plain and case.note in plain and case.repair in plain and case.guide in plain
                     and colored_excerpt(line, column, length, '\x1b[1;31m', anchor)
                     and any('help' in row and '\x1b[1;32m' in row for row in pane))
 
@@ -151,6 +248,8 @@ def check_editor(editor, unit, case, version, added_lines=0):
 
     assert diagnostic['code'] == case.code and diagnostic['severity'] == 1, diagnostic
     assert diagnostic['range'] == token_range(*case.primary), diagnostic
+    if case.guide:
+        assert diagnostic['codeDescription']['href'] == case.guide, diagnostic
     message = diagnostic['message']
     assert case.cause in message and case.note in message and f'help: {case.repair}' in message, diagnostic
     if case.related:
@@ -165,22 +264,32 @@ def main(ycxx):
     try:
         scope = env.scope.resolve()
         flags = ['--target=x86_64-linux-gnu', '-fcheck-policies', '-I', str(POLICIES_INCLUDE)]
+        cases = CASES + OWNERSHIP_ANNOTATION_CASES + CONFLICTING_EFFECT_LIMITS
         commands = []
-        for case in CASES:
+        for case in cases:
             (scope / case.filename).write_text(case.source)
             commands.append({'directory': str(scope), 'file': case.filename,
                              'arguments': ['c++', *flags, '-c', case.filename]})
         (scope / 'compile_commands.json').write_text(json.dumps(commands))
-        for case in CASES:
+        for case in cases:
             check_cli(env, scope, case, flags)
         editor = Editor(env, scope)
         try:
-            for case in CASES:
+            for case in cases:
                 unit = scope / case.filename
                 editor.open(unit, case.source)
                 check_editor(editor, unit, case, 1)
                 editor.change(unit, '\n' + case.source, 2)
                 check_editor(editor, unit, case, 2, added_lines=1)
+                if case.repaired_source is not None:
+                    editor.change(unit, case.repaired_source, 3)
+                    if case.code == 'policy.effect_limit_conflict':
+                        assert editor.diagnostics(unit, 3, f'apply the intended limit in {case.filename}') == []
+                    else:
+                        assert editor.diagnostics(unit, 3, 'repair the ownership annotation') == []
+                    unit.write_text(case.repaired_source)
+                    args = ['-fsyntax-only', *flags, case.filename]
+                    assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
         finally:
             assert editor.finish() == 0
     finally:

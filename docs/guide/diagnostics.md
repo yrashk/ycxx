@@ -35,6 +35,16 @@ help: did you mean 'library'?
 
 [Project builds and target selection](projects.md)
 
+A tuning profile error marks the JSON value or member that failed validation. The note
+names its path in the file, using zero-based array indices.
+
+```text
+division.tuning.json:12:29: error: expected "select-strategy"
+note: in tuning profile field /rules/0/action/kind
+```
+
+[Compiler tuning](tuning.md#keep-and-refresh-a-profile)
+
 ## Follow template failures to your code
 
 Start with the failing expression, then follow the instantiation notes to the call you wrote.
@@ -63,9 +73,25 @@ to deduce the same type, and the note identifies `int` and `char` as the conflic
 ## Read YCXX Policies reports
 
 With `-fcheck-policies`, an ownership report can point to the earlier consumption that explains
-why a resource may already be gone. An effect report can name the effect and say how many uses
-the contract allows per call. If a called function supplies no finite limit, the report can show
-both the caller's limit and the callee's declaration.
+why a resource may already be gone. When a return or exception can leave a linear obligation
+unfinished, the report points to the exit or throwing operation and shows where the resource
+was initialized. Consume or transfer the resource before leaving the scope. Move fallible work
+before acquisition or after consumption when its ordering permits it.
+
+```text
+exception.cpp:7:3: error: this operation can throw while linear resource 'tx' is still live
+  7 |   log_progress();
+    |   ^~~~~~~~~~~~~~
+exception.cpp:6:8: note: linear resource 'tx' is initialized here
+  6 |   auto tx = begin();
+    |        ^~~~~~~~~~~~
+help: move the potentially throwing operation before acquiring or after consuming the resource, or use a non-throwing operation
+see: C++ working draft [except.spec] (https://eel.is/c++draft/except.spec)
+```
+
+An effect report can name the effect and say how many uses the contract allows per call. If a
+called function supplies no finite limit, the report can show both the caller's limit and the
+callee's declaration.
 
 ```text
 missing-limit.cpp:3:10: error: contract allows at most 1 use of effect 'Send' per call, but 'send' declares no limit for this effect

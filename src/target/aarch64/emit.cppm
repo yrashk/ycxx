@@ -22,6 +22,7 @@
 export module ycxx.target.aarch64:emit;
 
 import std;
+import ycxx.annotations;
 import ycxx.ir;
 import ycxx.ir.l2;
 import ycxx.obj;
@@ -60,6 +61,7 @@ export struct Emission {
   std::vector<FrameRow> frame_rows;
   std::optional<CleanupSite> cleanup;
   std::vector<CallSite> calls;  // in code order
+  std::vector<annotations::CodeOrigin> origins{};
 };
 
 // Appends the function's code to `text` and describes the frame transitions for the Apple frame
@@ -152,10 +154,12 @@ class Expander {
     const UnwindInvoke* unwind;
   };
   std::vector<Call> calls;
+  std::vector<annotations::CodeOrigin> origins;
   std::string error;
 
   void run() {
     label_at.assign(f_.labels, 0);
+    annotations::push_code_origin(origins, 0, annotations::no_node);
     prologue();
     for (const MBlock& b : f_.blocks) {
       label_at[b.label] = code.size();
@@ -163,6 +167,7 @@ class Expander {
       if (!b.insts.empty() && !frame_rows.empty() && frame_rows.back().state == FrameState::entry)
         frame_row(FrameState::frame_pointer);
       for (const MInst& in : b.insts) {
+        annotations::push_code_origin(origins, static_cast<std::uint32_t>(code.size() * 4), in.origin);
         if (f_.cleanup && in.form == Form::BL && in.origin == raw(f_.cleanup->call))
           cleanup_call = code.size();
         if (in.form == Form::BL || in.form == Form::BLR) {
@@ -314,6 +319,22 @@ class Expander {
       case Form::STRfi:
         frame_access(in.form == Form::LDRfi, R(op(0).v), frame_address(op(1)) + std::uint64_t(op(2).v), in.access);
         return;
+      case Form::ZEROp: {
+        const auto address = enc(cc_.ip0), count = enc(R::x17);
+        const auto bytes = std::uint64_t(op(1).v), width = std::uint64_t(op(2).v);
+        put(Form::ORRrr, true, {address, enc(R::zr), reg(op(0))});
+        if (bytes >= width) {
+          mov_imm(count, std::int64_t(bytes / width), true);
+          const auto loop = std::int64_t(code.size());
+          put(Form::STRui, true, {enc(R::zr), address, 0}, std::uint8_t(std::countr_zero(width)));
+          put(Form::ADDri, true, {address, address, std::int64_t(width)});
+          put(Form::SUBSri, true, {count, count, 1});
+          put(Form::Bcc, true, {std::to_underlying(Cond::ne), (loop - std::int64_t(code.size())) * 4});
+        }
+        for (std::uint64_t i = 0; i < bytes % width; ++i)
+          put(Form::STRui, true, {enc(R::zr), address, std::int64_t(i)}, 0);
+        return;
+      }
       case Form::RETp:
       case Form::TAILp:
         put(Form::ADDri, true, {enc(R::sp), enc(R::fp), 0});
@@ -369,7 +390,7 @@ emit(const MFunction& f, obj::section& text, std::function_ref<std::uint32_t(ir:
   if (!x.error.empty()) return std::unexpected(x.error);
   if (x.code.size() > std::numeric_limits<std::uint32_t>::max() / 4)
     return std::unexpected("the function exceeds the object offset limit");
-  Emission emission{std::move(x.frame_rows), std::nullopt, {}};
+  Emission emission{std::move(x.frame_rows), std::nullopt, {}, std::move(x.origins)};
   if (f.cleanup) {
     const auto label = raw(f.cleanup->landing);
     if (!x.cleanup_call || label >= x.label_at.size() || x.label_at[label] >= x.code.size())

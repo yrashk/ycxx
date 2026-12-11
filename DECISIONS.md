@@ -8,8 +8,10 @@ reasoning; do not leave decisions only in issue threads.
 
 1. **Language:** the C++26 working draft, pinned to a commit of the draft's published LaTeX
    sources, plus the CWG issue resolutions that implementations are expected to follow. Annex C
-   compatibility and Annex D deprecated features are implemented. C is compiled only to the
-   extent that system headers need it inside C++.
+   compatibility and Annex D deprecated features are implemented. Native C targets ISO/IEC
+   9899:2024. Its language-specific analysis uses the existing semantic representation and the
+   same resident and native pipeline as C++. The [C23 design](docs/design/c23.md) specifies the
+   boundary and reference drafts. Support advances in reviewed slices under #3414.
 2. **Extensions:** only those system headers and libycxx need, each listed in
    `docs/EXTENSIONS.md` with the headers that require it (GNU attributes, `asm` labels,
    availability and nullability annotations, the builtins libycxx probes for). An extension is
@@ -27,6 +29,12 @@ reasoning; do not leave decisions only in issue threads.
      is complete, because ycxx.org's playground (#1990) runs Linux arm64 binaries in the browser.
      It proceeds in slices (#1991): the host and the front-end target, then freestanding static
      executables, then hosted links. Work on x86-64 ELF continues alongside.
+   - *Exception (2026-12-05, the maintainer's decision):* [WebAssembly targets](docs/design/wasm-target.md)
+     (`wasm32-unknown-unknown`, `wasm32-wasip1` / `wasm32-wasi`, `wasm64-unknown-unknown`, and
+     `wasm64-wasip1` / `wasm64-wasi`, #2548) proceed in four slices alongside native ELF and
+     Mach-O work: design and front-end targets (#2549), the standard relocatable object format
+     and native static linker, L2 pointer-width generalization and freestanding code generation,
+     and hosted WASI integration with libycxx.
    - The first Linux x86-64 [dynamic link](docs/design/linux-dynamic-executable.md) uses
      explicit shared objects, the target interpreter and a fixed-address executable. Native
      direct function imports use eager GOT relocations. Provider discovery uses GNU hash when
@@ -178,7 +186,9 @@ reasoning; do not leave decisions only in issue threads.
 1. **Allowed sources:** the working draft and its LaTeX sources, the CWG and LWG issues lists,
    WG21 papers, cppreference.com, the Itanium C++ ABI, AAPCS64 and Apple's arm64 ABI notes, the
    System V psABI, the Arm ARM and Intel SDM, the ELF, Mach-O and DWARF specifications, POSIX,
-   and libycxx (our own). For OpenMP support, use the published
+   and libycxx (our own). For C23, use ISO/IEC 9899:2024, the public WG14 drafts and clarification
+   papers identified in the [C23 design](docs/design/c23.md), and the published target ABIs.
+   For OpenMP support, use the published
    [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html) and OpenMP ARB
    examples for interpretation and expected behavior. Write ycxx's lowering, runtime and
    tests independently.
