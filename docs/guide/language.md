@@ -776,6 +776,10 @@ The facts in this section apply on macOS unless they name another platform.
 `__builtin_addressof`, used by libycxx's `std::addressof`, bypasses overloaded `operator&`. It
 supports runtime addresses and constant expressions such as a scalar global's address.
 
+`__builtin_launder`, used by libycxx's `std::launder`, returns its object-pointer operand with
+the same type and address, at run time and in constant expressions. In `-fcompat=clang` the
+pointee must be complete. [#2951](https://github.com/yrashk/ycxx/issues/2951)
+
 `__builtin_unreachable`, used by libycxx's `std::unreachable`, ends a path in a `[[noreturn]]` or
 value-returning function; reaching it in a constant expression is an error.
 [#330](https://github.com/yrashk/ycxx/issues/330)
