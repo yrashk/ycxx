@@ -155,6 +155,10 @@ member function calls, `x->operator T()` and `x->~T()` all go through it, as doe
 evaluation with a `constexpr operator->`.
 [#2150](https://github.com/yrashk/ycxx/issues/2150)
 
+Postfix `x++` and `x--` on a class or enumeration call its `operator++(int)` or `operator--(int)`,
+member or free, so standard iterators such as `std::vector<T>::iterator` model the iterator
+concepts. [#3215](https://github.com/yrashk/ycxx/issues/3215)
+
 ### Braced arguments and overload selection
 
 - Overloaded free functions can take braced arguments for scalar parameters and for aggregates
