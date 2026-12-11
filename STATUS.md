@@ -3997,7 +3997,7 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   [over.best.ics]/4), so the function left after such a failure can be chosen, as in example 9
   of [temp.deduct.general]/10.
 - Tests: `tests/own/trailing-return-decltype/` (the symbols linked with a Clang peer),
-  `tests/own/headers/algorithm-less.run.cpp`.
+  `tests/own/headers/algorithm-less.run.cpp`, `tests/own/lambda/closure-assignment-thread.run.cpp`.
 - A member function's trailing return type has `this`, with the declarator's cv-qualifiers, and
   names the class's earlier members through `(*this)` though the class is not complete
   ([expr.prim.this]/3, [expr.prim.id.general]/2; #2181). The parser gives the declarator `this`
@@ -4013,8 +4013,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   an array bound, a static member function's default argument. A static or explicit object member
   function's own declarator still rejects it (`Sema::implicit_object_forbidden`), as Clang and the
   draft's note do (#2190). Tests: `tests/own/objectless-members/`.
-- Not yet: a pack expansion in the operand (`decltype(h(a...))`, #1115), whose symbol has no
-  written form yet.
+- A pack expansion in the operand (`decltype(h(a...))`, `decltype(s.m(a..., 1))`,
+  `decltype(h(std::forward<A>(a)...))`) is written `sp <expression>` (`ast::VDepExpansion`):
+  the writer names function parameter packs (`written_function_packs_`) and records each
+  expansion it reads (`Parser::record_written_expansion`); each specialization reads the operand
+  again with the pack bound, and an invalid call removes the candidate (#1115). `decltype(a)` of
+  a pack element in the pattern is the pack's pattern type. A callee that a non-dependent class
+  qualifies (`S::call(a...)`) is written with its class (`VWrittenCallee::scope`): Clang's
+  `sr 1S E 4call` in spec and clang modes, GCC's `sr 1S 4call` in gcc mode, and its one
+  non-template function `L <encoding> E` in each; a function parameter called is `fp_`; a builtin
+  called with a pack is `L_Z 16__builtin_strlen E`, or GCC's bare name
+  (`trailing-decltype-class-qualified-callees` in `docs/compatibility.toml`). libycxx's
+  `std::invoke` and `std::thread` work. A cast to `decltype(fp)` in the operand is still written
+  with its canonical type (#3723).
 
 ## Operators on value-dependent operands in signatures (#1748)
 

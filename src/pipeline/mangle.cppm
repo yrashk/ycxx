@@ -1311,6 +1311,11 @@ class Mangler {
     if (in_.values.is<ast::VWrittenCallee>(v)) {
       const auto callee = in_.values.get<ast::VWrittenCallee>(v);
       std::string result;
+      if (callee.scope != ast::ConstId::none) return class_callee(callee);
+      // Clang names a builtin function as a resolved one, `L_Z 16__builtin_strlen E`; GCC as
+      // written.
+      if (callee.builtin && compatibility_ != ast::Compatibility::gcc)
+        return "L_Z" + source_name(in_.names.spelling(callee.name)) + "E";
       if (compatibility_ != ast::Compatibility::gcc) {
         if (callee.resolved != ast::EntityId::none && functions_) {
           if (const auto function = functions_(callee.resolved)) {
@@ -1382,6 +1387,11 @@ class Mangler {
       return requires_expression(in_.values.get<ast::VRequiresExpression>(v));
     if (in_.values.is<ast::VRequiresParameter>(v))
       return requires_parameter(in_.values.get<ast::VRequiresParameter>(v));
+    if (in_.values.is<ast::VDepExpansion>(v)) {  // `sp <expression>` (§5.1.6)
+      auto pattern = expression(in_.values.get<ast::VDepExpansion>(v).pattern);
+      if (!pattern) return pattern;
+      return "sp" + *pattern;
+    }
     if (in_.values.is<ast::VDepFnParam>(v)) {
       const auto parameter = in_.values.get<ast::VDepFnParam>(v);
       const ast::u64 level =
@@ -1638,6 +1648,41 @@ class Mangler {
     return "qu" + *cond + *f + *t;
   }
 
+  // A callee `S::f` that a class qualifies (§5.1.6): its one function, `L <encoding> E`; GCC
+  // otherwise writes `sr <class type> <name>`, Clang each qualifier level, `sr <level>+ E <name>`.
+  std::expected<std::string, std::string> class_callee(const ast::VWrittenCallee& callee) {
+    if (callee.resolved != ast::EntityId::none && functions_)
+      if (const auto function = functions_(callee.resolved)) {
+        auto name = local_encoding(function->declaration);
+        if (!name) return name;
+        return "L_Z" + *name + "E";
+      }
+    const auto written = in_.values.get<ast::VType>(callee.scope);
+    const auto cls = in_.types.canon(written.type);
+    std::string result;
+    if (compatibility_ == ast::Compatibility::gcc || !classes_ || !in_.types.is<ast::TClass>(cls)) {
+      auto scope = type(cls);
+      if (!scope) return scope;
+      result = "sr" + *scope;
+    } else {
+      const auto scope = classes_(in_.types.get<ast::TClass>(cls).entity);
+      result = unresolved_qualifier(scope.scope, true, callee.global);
+      if (result.ends_with('E')) result.pop_back();
+      else result += "sr";
+      result += source_name(scope.name);
+      if (scope.templ != ast::EntityId::none) {
+        auto args = template_args(scope.args);
+        if (!args) return args;
+        result += *args;
+      }
+      result += 'E';
+    }
+    result += source_name(in_.names.spelling(callee.name));
+    if (!callee.template_id) return result;
+    auto args = template_args(in_.seqs.elements(callee.arguments));
+    if (!args) return args;
+    return result + *args;
+  }
   std::string unresolved_qualifier(ast::EntityId scope, bool qualified, bool global) {
     if (!qualified || compatibility_ == ast::Compatibility::gcc) return {};
     std::string qualifier = global ? "gs" : "";
