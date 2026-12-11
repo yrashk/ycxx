@@ -368,10 +368,12 @@ struct [[=dependent]] VDepExpansion {
   ConstId pattern;
 };
 
-// `sizeof...(P)` of template parameter pack P ([expr.sizeof]).
+// `sizeof...(P)` of template parameter pack P ([expr.sizeof]). A partially substituted pack
+// keeps its elements while any of them is still an expansion.
 struct [[=dependent]] VDepSizeofPack {
   u16 depth;
   u16 index;
+  SeqId<TemplateArg> elems{};
 };
 
 // `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
