@@ -1911,13 +1911,16 @@ public:
     return opaque_operand(object, lvalue ? ValueCategory::lvalue : ValueCategory::xvalue, at_);
   }
   // A failure that makes an initialization ill-formed in its immediate context: no viable,
-  // an ambiguous, a deleted or an inaccessible function, an abstract class object, no
+  // an ambiguous, a deleted (a closure's with a lambda-capture, [expr.prim.lambda.closure]/13,
+  // or a class's with a const member, [class.copy.assign]/7, among them) or an inaccessible
+  // function, an abstract class object, no
   // conversion, a reference that cannot bind, an unusable destructor, an assignment to a
   // non-modifiable or incompatible operand, or no member function for the object's cv-qualifiers. A type trait asking for that initialization
   // is false ([meta.rel], [meta.unary.prop]).
   static bool immediate_initialization_failure(engine::DiagId id) {
     for (Diag d : {Diag::no_viable_constructor, Diag::no_viable_function, Diag::ambiguous_call, Diag::class_deduction_ambiguous,
                    Diag::ambiguous_constructor, Diag::deleted_constructor, Diag::deleted_function,
+                   Diag::closure_assignment, Diag::const_member_assign,
                    Diag::private_member, Diag::protected_member, Diag::inaccessible_base, Diag::abstract_object,
                    Diag::no_conversion, Diag::bind_to_lvalue, Diag::bind_to_rvalue, Diag::bind_drops_qualifiers,
                    Diag::object_unusable_destructor, Diag::not_assignable, Diag::assign_to_const, Diag::invalid_operands,

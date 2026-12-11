@@ -3,6 +3,24 @@
 What is true of the code today. Work in progress and its owners are tracked in
 [GitHub issues](https://github.com/yrashk/ycxx/issues).
 
+## Standard headers used: the header sweep (#787, #3714, 2026-12-11)
+
+- `tools/header-sweep/header-sweep` runs three sweeps and prints one row per header or program:
+  the first stage that failed and its first diagnostic, as TSV or a Markdown table (`--format md`).
+  - `alone`: `#include <h>` and one function through `-fsyntax-only`, then `-c` (`--gate`).
+  - `used`: one small program per standard header (`tools/header-sweep/used/`, 89 programs,
+    `<codecvt>` left out) is compiled, linked and run; it exits 0 when its checks hold.
+  - `multi`: `two-tu` links two translation units that share `std::string`, `std::vector`,
+    `std::map` and inline and template functions; `mixed` links a ycxx object (`-fcompat=gcc`)
+    with one GCC builds against the same libycxx headers, passing a `std::out_of_range` across.
+- `--cxx gcc|clang` runs the same programs under the pinned oracles. Every program passes under
+  GCC 16.2 and Clang 23, with `-Wall -Wextra -Werror` and AddressSanitizer and UBSan under GCC.
+- Measured at main 8be9556cd on x86-64 Linux: 46 of the 89 `used` programs pass, and the other 43
+  stop at compilation; no program fails at link or run time. `two-tu` and `mixed` pass. The ranked
+  causes are in #3714.
+- `unit.header_sweep` runs a few rows of each mode as a smoke check (`used` and `multi` on x86-64
+  Linux only, #776, #639).
+
 ## WebAssembly targets: wasm32 and wasm64, freestanding and hosted WASI (#2548, #2816, 2026-12-06)
 
 - Targets `wasm32-unknown-unknown` (`wasm32`), `wasm32-wasip1` (`wasm32-wasi`), `wasm64-unknown-unknown`
@@ -4645,7 +4663,9 @@ session's.*
   is an ordinary assignment and `To test() { return declval<From>(); }` an ordinary
   copy-initialization, so overload resolution selects implicit, defaulted, written and template
   constructors, assignment operators and conversion functions, in class template specializations
-  too, and arrays and functions decay. Ill-formed in the immediate context gives false. The object
+  too, and arrays and functions decay. Ill-formed in the immediate context gives false, a deleted
+  copy assignment of a closure with a lambda-capture or of a class with a const member among it
+  (#3715, `tests/own/lambda/closure-assignment-traits.accept.cpp`). The object
   a construction or conversion makes needs a usable destructor. The nothrow forms read the
   selected functions' exception specifications as `noexcept` does, that destructor included, as
   Clang 23 and GCC 16 count it. The trivial form calls only trivial operations, judged from the
@@ -4656,7 +4676,8 @@ session's.*
   trait's context (#1717) (`tests/own/builtins/trait-trial-*.accept.cpp`).
 - `__reference_converts_from_temporary(T, U)` and `__reference_constructs_from_temporary(T, U)`
   tell whether a reference T initialized from VAL<U> binds to a temporary: a converted arithmetic
-  value or a materialized prvalue, for arithmetic operands, void and reference-related classes
+  value or a materialized prvalue, for arithmetic operands, void and reference-related classes,
+  and never for a function or array glvalue bound to a reference to function or array (#3715)
   (`tests/own/builtins/reference_temporary.run.cpp`). A supported class-template base or
   variable-template initializer replays either dependent operand. Class definitions are
   checked at the written expression for concrete queries and at demand for dependent
