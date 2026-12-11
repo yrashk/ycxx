@@ -1105,6 +1105,12 @@ class Mangler {
       }
       if (ast::is_pointer(in_, a.type) && in_.values.is<ast::VLvalue>(a.value))
         return object_pointer_argument(a, class_parameter_type && in_.same_type(a.type, *class_parameter_type));
+      if (ast::is_reference(in_, a.type) && in_.values.is<ast::VLvalue>(a.value)) {
+        const auto address = in_.values.get<ast::VLvalue>(a.value);
+        if (address.offset || in_.seqs.size(address.path) || !in_.values.is<ast::VEntity>(address.base))
+          return std::unexpected("a reference argument without a whole named object");
+        return expression(address.base);
+      }
       // A value of an enumeration type: `L <type> <value> E`, the type as any <type> is, the value
       // its integer, `n` before a negative one (§5.1.5.7).
       if (in_.types.is<ast::TEnum>(in_.types.canon(ast::without_cv(in_.canonical(a.type)))) && in_.values.is<ast::VInt>(a.value)) {
@@ -2004,6 +2010,7 @@ class Mangler {
       return r + "Tk" + delimit_name(name + args, n.scope);
     }
     if (p.kind == ast::TemplateArgKind::value) {
+      if (ast::lvalue_placeholder(p.placeholder)) return r + (p.placeholder == ast::Placeholder::const_lvalue_auto ? "TnRKDa" : "TnRDa");
       if (p.placeholder != ast::Placeholder::none) return r + (p.placeholder == ast::Placeholder::decltype_auto ? "TnDc" : "TnDa");
       auto t = type(p.type);
       if (!t) return t;

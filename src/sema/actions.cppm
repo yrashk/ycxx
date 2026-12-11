@@ -220,6 +220,7 @@ public:
   // current point ([expr.const]), and a namespace-scope variable as the interpreter sees it.
   virtual interp::Callee function_ir(EntityId f, bool& diagnosed_failure) = 0;
   virtual std::optional<interp::GlobalVar> global(EntityId v) = 0;
+  virtual bool static_reference_target(EntityId) { return false; }
   // A variable template's required definition has already reported an error.
   virtual bool variable_instantiation_failed(EntityId) { return false; }
   virtual bool is_immediate_function(EntityId) { return false; }
