@@ -741,6 +741,7 @@ public:
     if (a.kind == ast::TemplateArgKind::template_ && a.templ != EntityId::none) return ast::mix(f, ins_->entities.fp(a.templ));
     f = ast::mix(f, types_->fp(types_->canonical(a.type)));
     if (a.value != ConstId::none) f = ast::mix(f, ins_->values.fp(a.value));
+    if (a.kind == ast::TemplateArgKind::value && a.elems.index != 0) f = ast::mix(f, ins_->seqs.fp(a.elems));
     return f;
   }
   explicit Entities(ast::Interners& ins, Types& types) : ins_(&ins), types_(&types) {}
@@ -2085,7 +2086,8 @@ struct World {
   // Whether a template argument depends on a template parameter; a pack, whether an element does.
   bool arg_dependent(const ast::TemplateArg& a) const {
     if (a.kind == ast::TemplateArgKind::type) return types.is_dependent(a.type);
-    if (a.kind == ast::TemplateArgKind::value) return ins.values.is_dependent(a.value);
+    if (a.kind == ast::TemplateArgKind::value)
+      return ins.values.is_dependent(a.value) || (a.elems.index != 0 && arg_dependent(ins.seqs.at(a.elems, 0)));
     if (a.kind == ast::TemplateArgKind::template_) return a.templ == EntityId::none;
     return std::ranges::any_of(ins.seqs.elements(a.elems), [&](const ast::TemplateArg& x) { return arg_dependent(x); });
   }

@@ -131,7 +131,9 @@ Templates can declare these non-type parameters:
 - `auto...`
 
 Each argument keeps its own type, so `v<1>` and `v<sizeof(char)>` are different
-specializations. Constrained `C auto` and `auto*` or `auto&` parameters are not supported yet.
+specializations. `auto&` and `const auto&` parameters, and reference parameters such as
+`const T&`, accept a named namespace-scope variable. Constrained `C auto`, `auto*`, and reference
+arguments naming static members, local statics, subobjects or functions are not supported yet.
 [#1244](https://github.com/yrashk/ycxx/issues/1244) [#1401](https://github.com/yrashk/ycxx/issues/1401)
 
 ### Values of structural classes

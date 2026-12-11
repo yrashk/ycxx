@@ -3922,7 +3922,19 @@ public:
       }
       p.placeholder = r.decltype_auto ? ast::Placeholder::decltype_auto : ast::Placeholder::auto_;
       t = s_->types().template_param(depth, index, p.pack != 0);
-    } else if (s_->types().has_placeholder(t)) {  // `auto* P`, `auto& R` (#1401)
+    } else if (s_->types().is_reference(t) && !s_->types().rec(t).rvalue_ref &&
+               s_->types().kind(s_->types().referee(t)) == sema::TypeKind::placeholder) {
+      const QualType inner = s_->types().referee(t);
+      const auto r = s_->types().rec(inner);
+      const auto cv = sema::Types::cv(inner);
+      if (r.decltype_auto || r.entity != sema::EntityId::none || (cv != ast::Cv::none && cv != ast::Cv::const_)) {
+        s_->diag(at, Diag::not_supported, Tk::kw_auto);
+        ok = false;
+        return std::nullopt;
+      }
+      p.placeholder = cv == ast::Cv::const_ ? ast::Placeholder::const_lvalue_auto : ast::Placeholder::lvalue_auto;
+      t = s_->types().template_param(depth, index, p.pack != 0);
+    } else if (s_->types().has_placeholder(t)) {  // Other compound placeholder types (#1401).
       s_->diag(at, Diag::not_supported, Tk::kw_auto);
       ok = false;
       return std::nullopt;
@@ -3951,6 +3963,21 @@ public:
       const u32 default_begin = this->index();
       const u32 lambdas = lambdas_parsed_;
       Ex e = template_argument_expression(/*replay_layout=*/false, t);
+      const bool reference_placeholder = ast::lvalue_placeholder(p.placeholder);
+      if (e.ok() && (reference_placeholder || (s_->types().is_reference(t) && !s_->types().rec(t).rvalue_ref))) {
+        const auto written = template_reference_argument(e);
+        const auto value = !written                ? std::nullopt
+                           : reference_placeholder ? s_->templates().placeholder_value(*written, p.placeholder)
+                                                   : s_->templates().converted_value(*written, t);
+        if (!value) {
+          s_->diag(e.begin, Diag::no_conversion, e.type(), t);
+          ok = false;
+          return std::nullopt;
+        }
+        p.has_default = 1;
+        p.default_ = *value;
+        return p;
+      }
       // A placeholder parameter's default deduces its type as an argument does.
       QualType dt = t;
       if (p.placeholder != ast::Placeholder::none && e.ok()) dt = sema::Types::unqualified(s_->rvalue(e).type());
@@ -4381,6 +4408,53 @@ public:
     return *v.value;
   }
 
+  // Keep the address of a named static object available without requiring its value to be
+  // constant. The evaluator follows reference names through to the object they designate.
+  std::optional<ast::TemplateArg> template_reference_argument(Ex e) {
+    if (!e.ok() || e.cat() != sema::ValueCategory::lvalue) return std::nullopt;
+    Ex operand = e;
+    while (auto p = s_->as<ast::Paren>(operand)) operand.id = p->operand.id;
+    const auto type = s_->types().canonical(s_->types().lvalue_ref(e.type()));
+    if (s_->dependent(e)) {
+      if (const auto lvalue = s_->as<ast::Literal>(operand);
+          lvalue && s_->ins().values.is<ast::VDepParam>(lvalue->value))
+        return ast::TemplateArg{ast::TemplateArgKind::value, type, lvalue->value};
+      return std::nullopt;
+    }
+    const auto name = s_->as<ast::DeclRef>(operand);
+    if (!name || !questions().static_reference_target(name->entity)) return std::nullopt;
+    ConstId address;
+    if (!name->reference) {
+      const auto entity = s_->ins().intern_value(ast::VEntity{name->entity});
+      const auto path = s_->ins().intern_seq(std::span<const u32>{});
+      address = s_->ins().intern_value(ast::VLvalue{entity, path, 0});
+    } else {
+      const auto evaluation = sema::Evaluator(*s_, questions()).evaluate_reference_initializer(e);
+      if (!evaluation.value || !s_->ins().values.is<ast::VLvalue>(*evaluation.value)) return std::nullopt;
+      const auto target = s_->ins().values.get<ast::VLvalue>(*evaluation.value);
+      if (target.offset || s_->ins().seqs.size(target.path) || !s_->ins().values.is<ast::VEntity>(target.base))
+        return std::nullopt;
+      const auto referent = s_->ins().values.get<ast::VEntity>(target.base).entity;
+      if (!questions().static_reference_target(referent)) return std::nullopt;
+      address = *evaluation.value;
+    }
+    return ast::TemplateArg{ast::TemplateArgKind::value, type, address};
+  }
+
+  std::optional<ast::TemplateArg> written_value_argument(Ex e, std::optional<ConstId> v = std::nullopt) {
+    const auto reference = template_reference_argument(e);
+    const auto before_value = s_->diag_count();
+    const auto diagnosed_calls = s_->diagnosed_constant_calls;
+    QualType t = s_->builtin(Builtin::bool_);
+    if (!v) t = reference ? ast::adjust_parameter(s_->ins(), e.type()) : sema::Types::unqualified(s_->rvalue(e).type());
+    if (!v) v = template_value(e, t);
+    if (!v && (!reference || diagnosed_calls != s_->diagnosed_constant_calls)) return std::nullopt;
+    if (!v) s_->truncate_diags(before_value);
+    ast::TemplateArg result{ast::TemplateArgKind::value, s_->types().canonical(t), v.value_or(ConstId::none)};
+    if (reference) result.elems = s_->ins().intern_seq({*reference});
+    return result;
+  }
+
   // A declaration's value-dependent template argument keeps its operators and dependent
   // qualified names as `VDep*` values ([temp.dep.constexpr], [temp.over.link]/5, #1748).
   // Keep a template parameter's default in a body too. Other body arguments are reparsed.
@@ -4621,13 +4695,12 @@ public:
               ok = false;
               break;
             }
-            const QualType type = s_->types().canonical(sema::Types::unqualified(s_->rvalue(e).type()));
-            auto value = template_value(e, type);
-            if (!value) {
+            auto argument = written_value_argument(e);
+            if (!argument) {
               ok = false;
               break;
             }
-            args.push_back({ast::TemplateArgKind::value, type, *value});
+            args.push_back(*argument);
           }
           continue;
         }
@@ -4684,7 +4757,6 @@ public:
           if (e.ok()) {
             // Converted to its parameter's type when the template is known ([temp.arg.nontype]).
             auto v = negated_template_variable(e);
-            QualType t = v ? s_->builtin(Builtin::bool_) : sema::Types::unqualified(s_->rvalue(e).type());
             end_pattern.record = replay && dependent_layout_argument(e);
             if (end_pattern.record) {
               ++dependent_layout_arguments_;
@@ -4694,11 +4766,11 @@ public:
                 !s_->pattern_names_pack() && !is(Tk::ellipsis)) {
               replay->deferred.push_back(e);
               // Positional and type checking only. No constant is available until replay.
+              const QualType t = v ? s_->builtin(Builtin::bool_) : sema::Types::unqualified(s_->rvalue(e).type());
               args.push_back({ast::TemplateArgKind::value, s_->types().canonical(t), sema::ConstId::none});
             } else {
-              if (!v) v = template_value(e, t);
-              if (!v) ok = false;
-              else args.push_back({ast::TemplateArgKind::value, s_->types().canonical(t), *v});
+              if (auto argument = written_value_argument(e, v)) args.push_back(*argument);
+              else ok = false;
             }
           } else {
             ok = false;
@@ -5071,10 +5143,15 @@ public:
   // A parameter at `clause_depth_base` or deeper counts from it: a friend template's clause in a
   // class template, as the namespace's declaration of the template has it.
   u16 clause_depth_base = 0;
+  // Whether a clause read in the current `ClauseDepthScope` named a parameter below its base: an
+  // enclosing template's ([temp.friend]/9).
+  bool clause_named_outer = false;
   struct ClauseDepthScope {
     Parser& p;
     u16 saved;
-    ClauseDepthScope(Parser& parser, u16 base) : p(parser), saved(std::exchange(parser.clause_depth_base, base)) {}
+    ClauseDepthScope(Parser& parser, u16 base) : p(parser), saved(std::exchange(parser.clause_depth_base, base)) {
+      p.clause_named_outer = false;
+    }
     ClauseDepthScope(const ClauseDepthScope&) = delete;
     ClauseDepthScope& operator=(const ClauseDepthScope&) = delete;
     ~ClauseDepthScope() { p.clause_depth_base = saved; }
@@ -5087,6 +5164,7 @@ public:
         NameId n = name_of(t);
         if (const ast::TemplateParamSema* p = s_->template_param(n)) {
           const bool outer = p->depth < clause_depth_base;
+          clause_named_outer |= outer;
           f = ast::mix(ast::mix(ast::mix(f, u64(outer ? 0xA12 : 0xA11)), u64(outer ? p->depth : p->depth - clause_depth_base)),
                        u64(p->index));
           continue;
