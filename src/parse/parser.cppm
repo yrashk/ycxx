@@ -5217,6 +5217,10 @@ public:
   void record_written_callee(Ex result, NameId name, u32 qualifier_end, bool template_id,
                              std::span<const ast::TemplateArg> args = {}, std::optional<QualType> scope = std::nullopt) {
     if (!writing_constraint_atom_ || !result.ok()) return;
+    // A function parameter is written as one, `cl fp_ ... E` (Itanium C++ ABI §5.1.6).
+    if (const auto local = s_->as<ast::LocalRef>(result);
+        local && (written_function_parameters_.contains(local->local) || written_requires_parameters_.contains(local->local)))
+      return;
     EntityId resolved = EntityId::none;
     // A trailing return type's dependent call names its callee as written: overload resolution
     // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884). A name a
