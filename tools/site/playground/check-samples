@@ -273,6 +273,81 @@ def check_project(name, compiler, root, target, kind, want, work, syntax_only):
     return outcome(run([str(exe)], cwd=root, timeout=60), kind, want)
 
 
+# WebAssembly ------------------------------------------------------------------------------------
+
+def wasm_expectation(text):
+    targets_m = re.search(r'^// expect-wasm-target: (.*)$', text, re.M)
+    invoke_m = re.search(r'^// expect-wasm-invoke: (.*)$', text, re.M)
+    if not targets_m:
+        return None
+    targets = targets_m.group(1).split()
+    invoke = invoke_m.group(1).strip() if invoke_m else None
+    return targets, invoke
+
+
+def run_wasm_invoke(wasm_path, invoke, target):
+    """Run an `expect-wasm-invoke` check (e.g. `init(); step() == 39` or `fib(20) == 6765`)
+    using Node's WebAssembly engine when available (wasm32)."""
+    m = re.match(r'^(.*)==\s*(-?\d+)$', invoke)
+    if not m:
+        return f'bad expect-wasm-invoke syntax: {invoke!r}'
+    calls_str, want = m.group(1).strip(), int(m.group(2))
+    calls = [c.strip() for c in calls_str.split(';') if c.strip()]
+    parsed = []
+    for call in calls:
+        cm = re.match(r'^([A-Za-z_]\w*)\(([^)]*)\)$', call)
+        if not cm:
+            return f'bad call in expect-wasm-invoke: {call!r}'
+        fn = cm.group(1)
+        args = [int(a.strip()) for a in cm.group(2).split(',') if a.strip()]
+        parsed.append((fn, args))
+    if target == 'wasm32-unknown-unknown' and shutil.which('node'):
+        js_calls = '; '.join(f'res = e.{fn}({", ".join(str(a) for a in args)})' for fn, args in parsed)
+        script = (
+            'const fs = require("fs");'
+            'WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(({instance}) => {'
+            f'  const e = instance.exports; let res = 0; {js_calls};'
+            '  console.log(Number(res));'
+            '}).catch(err => { console.error(err); process.exit(1); });'
+        )
+        r = run(['node', '-e', script, str(wasm_path)], timeout=30)
+        if r.returncode != 0:
+            return f'node WebAssembly run failed:\n{diagnostics(r)[:1000]}'
+        got = int(r.stdout.strip().splitlines()[-1])
+        return None if got == want else f'{calls_str} returned {got}, expected {want}'
+    if len(parsed) == 1 and shutil.which('wasmtime'):
+        fn, args = parsed[0]
+        r = run(['wasmtime', '--invoke', fn, str(wasm_path), *(str(a) for a in args)], timeout=30)
+        if r.returncode != 0:
+            return f'wasmtime run failed:\n{diagnostics(r)[:1000]}'
+        lines = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        got = int(lines[-1]) if lines else None
+        return None if got == want else f'{calls_str} returned {got}, expected {want}'
+    return None
+
+
+def check_wasm(compiler, src, target, invoke, work, syntax_only):
+    if syntax_only:
+        c = run([compiler, 'cxx', f'--target={target}', '-fsyntax-only', str(src)])
+        return None if c.returncode == 0 else f'did not pass -fsyntax-only for {target}:\n{diagnostics(c)[:2000]}'
+    out = work / f'{src.stem}-{target}.wasm'
+    c = run([compiler, 'cxx', f'--target={target}', '-nostdlib', '-Wl,--no-entry', '-Wl,--export-dynamic',
+             str(src), '-o', str(out)])
+    if c.returncode != 0:
+        return f'did not build for {target}:\n{diagnostics(c)[:2000]}'
+    data = out.read_bytes()
+    if data[:8] != b'\x00asm\x01\x00\x00\x00':
+        return f'output for {target} is not a WebAssembly binary'
+    if shutil.which('wasm-validate'):
+        vcmd = ['wasm-validate'] + (['--enable-memory64'] if target.startswith('wasm64') else []) + [str(out)]
+        v = run(vcmd, timeout=30)
+        if v.returncode != 0:
+            return f'wasm-validate failed for {target}:\n{diagnostics(v)[:1000]}'
+    if invoke:
+        return run_wasm_invoke(out, invoke, target)
+    return None
+
+
 # ------------------------------------------------------------------------------------------------
 
 def main():
@@ -327,6 +402,19 @@ def main():
                 continue
             for name, compiler in compilers:
                 report(rel, name, check_policy(name, compiler, src, exp, include, work, syntax_only[name]))
+        for src in sorted(SAMPLES.glob('wasm/*.cpp')):
+            rel = src.relative_to(SAMPLES).as_posix()
+            if not selected(rel) and not selected('wasm'):
+                continue
+            exp = wasm_expectation(src.read_text())
+            if not exp:
+                print(f'{rel}: no expect-wasm-target line', file=sys.stderr)
+                failed += 1
+                continue
+            targets, invoke = exp
+            for target in targets:
+                report(f'{rel} ({target})', 'ycxx',
+                       check_wasm(str(ycxx), src, target, invoke, work, syntax_only['ycxx']))
         for manifest in sorted(SAMPLES.glob('*/build.ycxx')):
             root = manifest.parent
             if not selected(root.name):

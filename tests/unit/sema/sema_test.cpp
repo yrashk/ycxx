@@ -335,6 +335,90 @@ void unsupported_bit_fields() {
   check(Analysed("struct F { unsigned a : 33; };").diags().empty(), "an over-width unsigned bit-field");
   check(Analysed("struct F { long a : 1; };").diags().empty(), "a long bit-field");
   check(Analysed("struct F { unsigned : 1, : 0; char c; };").diags().empty(), "unnamed bit-fields (#307)");
+  check(Analysed("struct F { unsigned a : 3; unsigned b : 5; }; constexpr F f{3, 4}; static_assert(f.a == 3 && f.b == 4);").diags().empty(),
+        "constexpr bit-field evaluation");
+  check(Analysed(R"cpp(
+struct Inner { int a : 3; unsigned b : 3; };
+struct Outer { int x : 5; Inner in; };
+constexpr int test_nested() {
+  Outer o{15, {-1, 7u}};
+  o.in.a = 7;   // 3-bit signed wraps to -1
+  o.in.b = 11u; // 3-bit unsigned masks to 3
+  return o.x * 100 + o.in.a * 10 + static_cast<int>(o.in.b);
+}
+static_assert(test_nested() == 1493);
+constexpr int test_array() {
+  Inner arr[2] = {{-1, 7u}, {3, 5u}};
+  arr[1].a = 4;   // 3-bit signed wraps to -4
+  arr[0].b = 9u;  // 3-bit unsigned masks to 1
+  return arr[0].a * 100 + static_cast<int>(arr[0].b) * 10 + arr[1].a;
+}
+static_assert(test_array() == -94);
+struct Mixed { int a : 3; int b; };
+constexpr int test_mixed() {
+  Mixed arr[2] = {{1, 2}, {3, 4}};
+  return arr[0].a + arr[0].b + arr[1].a + arr[1].b;
+}
+static_assert(test_mixed() == 10);
+struct Mixed2 { int b; int a : 3; };
+constexpr int test_mixed2() {
+  Mixed2 arr[1] = {{1, 2}};
+  return arr[0].b + arr[0].a;
+}
+static_assert(test_mixed2() == 3);
+constexpr int test_partial_zero() {
+  Inner arr[2] = {{1}};
+  return arr[0].a + static_cast<int>(arr[0].b) + arr[1].a + static_cast<int>(arr[1].b);
+}
+static_assert(test_partial_zero() == 1);
+constexpr int test_cross_elem_read() {
+  Inner arr[2] = {{-1, 7u}, {arr[0].a, 5u}};
+  return arr[1].a * 10 + static_cast<int>(arr[1].b);
+}
+static_assert(test_cross_elem_read() == -5);
+struct WithArr { int a : 3; int arr[2]; };
+constexpr int test_with_arr() {
+  WithArr w{1, {2, 3}};
+  return w.a + w.arr[0] + w.arr[1];
+}
+static_assert(test_with_arr() == 6);
+)cpp").diags().empty(),
+        "constexpr nested, array, mixed, partial-zeroed, and cross-element bit-field evaluation");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_null_bf() {
+  Bf* p = nullptr;
+  p->a = 1;
+  return 0;
+}
+constexpr int v = bad_null_bf();
+)cpp").diags().empty(),
+        "constexpr null-pointer bit-field write is rejected");
+  check(!Analysed(R"cpp(
+struct Bf { int a : 3; };
+constexpr int bad_past_end_bf() {
+  Bf a[2] = {{1}, {2}};
+  (&a[2])->a = 1;
+  return 0;
+}
+constexpr int v = bad_past_end_bf();
+)cpp").diags().empty(),
+        "constexpr past-the-end bit-field write is rejected");
+  check(Analysed(R"cpp(
+struct BiHolder { _BitInt(16) m{}; int g() { return 2; } };
+int test_bitint_locals(_BitInt(16) a) {
+  _BitInt(16) b;
+  b = {};
+  _Complex double c{};
+  unsigned _BitInt(37) d{};
+  BiHolder h{};
+  (void)a; (void)b; (void)c; (void)d;
+  return h.g();
+}
+)cpp").diags().empty(),
+        "_BitInt value-initialization and multiple _BitInt/_Complex locals in one function body");
+  check(!Analysed("alignas(1ULL << 32) int too_aligned = 0;").diags().empty(),
+        "alignas exceeding 2^29 is rejected instead of truncating to zero");
   for (std::string_view source : {
            "unsigned* test(F& f) { return &(f.a); }",
            "unsigned* test(F& f) { return &(f.a = 1); }",
@@ -343,7 +427,6 @@ void unsupported_bit_fields() {
            "unsigned& test(F& f) { return f.a; }",
            "int test(F& f) { const unsigned& r = f.a; return r; }",
            "unsigned test(volatile F& f) { return f.a; }",
-           "constexpr F f{3, 4}; static_assert(f.a == 3);",
            "void test(bool b, F& f) { (b ? f.a : f.b) = 1; }"}) {
     check(!Analysed("struct F { unsigned a : 3; unsigned b : 5; }; " + std::string(source)).diags().empty(), source);
   }
@@ -637,6 +720,37 @@ void class_trivial_copyability() {
       {"move fallback to a copy a constructor template beats",
        "struct Child { Child(const Child&) = default; template <class T> Child(T&&); }; struct Value { Child child; };",
        1, false, Operations{eligible_trivial, eligible_nontrivial, eligible_trivial, eligible_trivial}},
+      // Constrained and overloaded special members are resolved by eligibility (#2077, [special]/6,
+      // [class.prop]/1).
+      {"constrained move with user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value : Handle<true> {};",
+       1, false},
+      {"field with constrained move and user-provided destructor",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; Handle& operator=(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; Handle& operator=(Handle&&) requires B = default; ~Handle() {} }; "
+       "struct Value { Handle<true> h; Value(Value&&) = default; Value& operator=(Value&&) = default; };",
+       1, false},
+      {"constrained move with trivial destructor is trivially copyable",
+       "template <bool B> struct Handle { Handle(const Handle&) = delete; "
+       "Handle(Handle&&) requires B = default; ~Handle() = default; }; "
+       "struct Value { Handle<true> h; };",
+       1, true},
+      {"eligible trivial constrained destructor is trivially copyable",
+       "template <bool B> struct Handle { ~Handle() requires B = default; ~Handle() requires (!B) {} }; "
+       "struct Value { Handle<true> h; };",
+       1, true},
+      {"eligible nontrivial constrained move constructor is not trivially copyable",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub(Sub&&) requires B {} Sub(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, false},
+      {"eligible nontrivial constrained move assignment is not trivially copyable",
+       "template <bool B> struct Sub { Sub(const Sub&) = default; Sub& operator=(const Sub&) = default; "
+       "Sub& operator=(Sub&&) requires B { return *this; } Sub& operator=(Sub&&) requires (!B) = delete; ~Sub() = default; }; "
+       "struct Outer { Sub<true> s; };",
+       1, false},
   };
   {
     // GCC's facts select no template for an implicit move (#2079).
@@ -809,6 +923,200 @@ static_assert(*p == 7);
   }
 }
 
+void conditional_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+int subobj(bool c) {
+  const int& r = c ? T(1).v : T(2).v;
+  return r;
+}
+int xval(bool c) {
+  const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2));
+  return r.v;
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "conditional lifetime extension source analyzes cleanly");
+  auto check_both_arms_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(init);
+    auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+      while (true) {
+        if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+        if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+        else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+        else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+        else return std::nullopt;
+      }
+    };
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_both_arms_extended(1, "conditional member subobject");
+  check_both_arms_extended(2, "conditional static_cast xvalue");
+}
+
+void aggregate_reference_lifetime_extension() {
+  Analysed a(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+struct Outer { RefBox b; };
+int sink(RefBox rb);
+int direct_agg(bool c) {
+  RefBox rb{ c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int copylist_agg(bool c) {
+  RefBox rb = { c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int desig_agg(bool c) {
+  RefBox rb{ .r = c ? T(1).v : T(2).v };
+  return rb.r;
+}
+int nested_braced(bool c) {
+  Outer o{ { c ? T(1).v : T(2).v } };
+  return o.b.r;
+}
+int nested_elided(bool c) {
+  Outer o{ c ? T(1).v : T(2).v };
+  return o.b.r;
+}
+int ref_to_agg(bool c) {
+  const RefBox& rr = RefBox{ c ? T(1).v : T(2).v };
+  return rr.r;
+}
+int call_arg_non_extending() {
+  return sink(RefBox{ T(42).v });
+}
+)cpp");
+  check(a.pre.diags.empty() && a.diags().empty(), "aggregate reference lifetime source analyzes cleanly");
+  auto unwrap_materialize = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) return a.get<ast::Materialize>(id);
+      if (a.is<ast::Member>(id)) id = a.get<ast::Member>(id).object.id;
+      else if (a.is<ast::ImplicitConversion>(id)) id = a.get<ast::ImplicitConversion>(id).operand.id;
+      else if (a.is<ast::Paren>(id)) id = a.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto unwrap_agg_field = [&](ast::NodeId id) -> ast::NodeId {
+    while (true) {
+      if (a.is<ast::Materialize>(id)) id = a.get<ast::Materialize>(id).operand.id;
+      else if (a.is<ast::InitList>(id)) id = a.children(a.get<ast::InitList>(id).elems)[0].id;
+      else return id;
+    }
+  };
+  auto check_agg_cond_extended = [&](ast::u32 top_index, std::string_view label) {
+    const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(top_index)).tree).stmts);
+    const auto decl = a.get<ast::DeclStmt>(stmts[0].id);
+    const auto init = a.get<ast::LocalVar>(a.children(decl.decls)[0].id).init.id;
+    const auto cond = a.get<ast::Conditional>(unwrap_agg_field(init));
+    const auto then_m = unwrap_materialize(cond.then_.id);
+    const auto else_m = unwrap_materialize(cond.else_.id);
+    check(then_m && then_m->extended == 1 && else_m && else_m->extended == 1,
+          std::string(label) + ": both conditional arms mark Materialize as extended");
+  };
+  check_agg_cond_extended(4, "direct aggregate ref member");
+  check_agg_cond_extended(5, "copy-list aggregate ref member");
+  check_agg_cond_extended(6, "designated aggregate ref member");
+  check_agg_cond_extended(7, "nested braced aggregate ref member");
+  check_agg_cond_extended(8, "nested brace-elided aggregate ref member");
+  check_agg_cond_extended(9, "reference to braced aggregate temporary");
+
+  // Non-extending function argument must keep Materialize::extended == 0.
+  const auto stmts = a.children(a.get<ast::Compound>(a.body(a.its.top.at(10)).tree).stmts);
+  const auto call = a.get<ast::Call>(a.get<ast::Return>(stmts[0].id).value.id);
+  const auto arg0 = a.children(call.args)[0].id;
+  const auto mat = unwrap_materialize(unwrap_agg_field(arg0));
+  check(mat && mat->extended == 0, "non-extending call argument keeps Materialize::extended == 0");
+
+  // Direct-init from braced aggregate prvalues ([dcl.init.general]/16.6.1, [class.temporary]/6.1)
+  // and in-class static inline copy-init extend reference-member temporaries, while genuine
+  // parenthesized aggregate initialization ([class.temporary]/6.11) does not.
+  Analysed direct(R"cpp(
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  ~T() { v = -1; }
+};
+struct RefBox { const int& r; };
+template <class U> struct RefBoxT { const U& r; };
+struct P2 { int a; int b; };
+int direct_paren_prval() {
+  RefBox rb(RefBox{ T(42).v });
+  return rb.r;
+}
+int direct_paren_ctad() {
+  RefBoxT rb(RefBoxT<int>{ T(42).v });
+  return rb.r;
+}
+RefBox ns_direct_paren(RefBox{ T(42).v });
+struct StaticHolder {
+  static inline RefBox g = RefBox{ T(42).v };
+};
+int paren_agg_non_extending() {
+  P2 p(T(42).v, 1);
+  return p.a + p.b;
+}
+)cpp");
+  check(direct.pre.diags.empty() && direct.diags().empty(), "direct-init aggregate lifetime source analyzes cleanly");
+  auto unwrap_direct_mat = [&](ast::NodeId id) -> std::optional<ast::Materialize> {
+    while (true) {
+      if (direct.is<ast::Materialize>(id)) return direct.get<ast::Materialize>(id);
+      if (direct.is<ast::InitList>(id)) id = direct.children(direct.get<ast::InitList>(id).elems)[0].id;
+      else if (direct.is<ast::Member>(id)) id = direct.get<ast::Member>(id).object.id;
+      else if (direct.is<ast::ImplicitConversion>(id)) id = direct.get<ast::ImplicitConversion>(id).operand.id;
+      else if (direct.is<ast::Paren>(id)) id = direct.get<ast::Paren>(id).operand.id;
+      else return std::nullopt;
+    }
+  };
+  auto local_init_of = [&](ast::u32 top_index) -> ast::NodeId {
+    const auto body_stmts = direct.children(direct.get<ast::Compound>(direct.body(direct.its.top.at(top_index)).tree).stmts);
+    const auto decl = direct.get<ast::DeclStmt>(body_stmts[0].id);
+    return direct.get<ast::LocalVar>(direct.children(decl.decls)[0].id).init.id;
+  };
+  const auto direct_m = unwrap_direct_mat(local_init_of(4));
+  check(direct_m && direct_m->extended == 1, "local direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ctad_m = unwrap_direct_mat(local_init_of(5));
+  check(ctad_m && ctad_m->extended == 1, "local CTAD direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto ns_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(direct.its.top.at(6)).tree).declarators)[0].id);
+  const auto ns_m = unwrap_direct_mat(ns_decl.init.id);
+  check(ns_m && ns_m->extended == 1, "namespace-scope direct-init from braced aggregate prvalue marks Materialize extended");
+  const auto holder_member = direct.its.items[direct.its.top.at(7)].members.at(0);
+  const auto static_decl = direct.get<ast::Declarator>(
+      direct.children(direct.get<ast::DeclGroup>(direct.item(holder_member).tree).declarators)[0].id);
+  const auto static_m = unwrap_direct_mat(static_decl.init.id);
+  check(static_m && static_m->extended == 1, "in-class static inline copy-init from braced aggregate prvalue marks Materialize extended");
+  const auto paren_m = unwrap_direct_mat(local_init_of(8));
+  check(paren_m && paren_m->extended == 0, "parenthesized aggregate initialization keeps Materialize::extended == 0");
+
+  // Non-template defaulted friend comparison keeps source-order ADL visibility.
+  Analysed nt(R"cpp(
+struct Sub { int x; };
+struct NonTempl {
+  Sub s;
+  friend bool operator==(const NonTempl&, const NonTempl&) = default;
+};
+bool operator==(const Sub& a, const Sub& b) { return a.x == b.x; }
+template <class T> concept eq_c = requires(const T& a, const T& b) { a == b; };
+static_assert(!eq_c<NonTempl>);
+)cpp");
+  check(nt.pre.diags.empty() && nt.diags().empty(), "non-template defaulted friend keeps source-order ADL visibility");
+}
+
 int main() {
   constant_evaluation();
   class_trivial_copyability();
@@ -831,5 +1139,7 @@ int main() {
   coroutine_function_try_block();
   group_reads_only_related_specializations();
   undefined_variable_template_constant_use();
+  conditional_lifetime_extension();
+  aggregate_reference_lifetime_extension();
   return unit::result("unit.sema");
 }

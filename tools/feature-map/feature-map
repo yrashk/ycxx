@@ -20,6 +20,8 @@ how often real code uses it, with its status on main.
     tools/feature-map/feature-map json      print every feature, its rank, usage, coverage and
                                             probe, and the draft examples per clause, as JSON
                                             (for ycxx.org: tools/site/build)
+    tools/feature-map/feature-map openmp-json
+                                            render the separate OpenMP map from Linux measurements
     tools/feature-map/feature-map issue --map-base URL
                                             ... with the map, URL/feature-map-{light,dark}.svg, on top
     tools/feature-map/feature-map check     fail if features.toml is inconsistent (clauses, issues)
@@ -69,6 +71,7 @@ tracking issue embeds it by that commit; the README embeds the branch's latest.
 import argparse, concurrent.futures, hashlib, io, json, math, os, re, subprocess, sys, tarfile, tempfile
 from collections import Counter
 from dataclasses import dataclass
+from statistics import median
 import urllib.request
 
 if sys.version_info < (3, 11):
@@ -85,6 +88,7 @@ from tests.driver import discover, kinds, toolchain
 from tests.driver.toolchain import HOST, ycxx_xfails
 
 FEATURES = HERE / 'features.toml'
+OPENMP_FEATURES = HERE / 'openmp.toml'
 COUNTS = HERE / 'counts.tsv'
 CORPUS_TSV = HERE / 'corpus.tsv'
 OUT = REPO / 'build' / 'feature-map'
@@ -1137,13 +1141,16 @@ def svg_paint(theme, paint):
     return paint(THEMES[theme])
 
 
-def _cell(x, cx, cy, cw, ch, theme):
+def _cell(x, cx, cy, cw, ch, theme, href_prefix):
     """One feature: its rectangle, its number, and its name where it fits."""
     fill = svg_paint(theme, lambda th: ramp(x['cov'], th['stops'])) if x['measured'] else 'url(#unmeasured)'
     ink = svg_paint(theme, lambda th: ink_on(ramp(x['cov'], th['stops'])))
     ok, total = x['examples']
     cov = f'coverage {x["cov"]:.0%}' if x['measured'] else 'coverage not measured'
-    use = 'core' if x['core'] else ('usage not measured' if not x['use_measured'] else f'usage {x["impact"]:.2f}')
+    if 'programs' in x:
+        use = f'{x["programs"]} selected test programs' if x['programs'] else 'median area'
+    else:
+        use = 'core' if x['core'] else ('usage not measured' if not x['use_measured'] else f'usage {x["impact"]:.2f}')
     passed, cases = x['conformance']
     evidence = f' (conformance cases {passed}/{cases})' if x['basis'] == 'conformance_cases' else (
         f' (draft examples {ok}/{total})' if total else '')
@@ -1152,7 +1159,8 @@ def _cell(x, cx, cy, cw, ch, theme):
     stroke = f' stroke="{outline}" stroke-width="1" stroke-dasharray="3 2"' if not x['use_measured'] and not x['core'] else ''
     interactive = theme == 'site'
     id_ = _esc(x['id'])
-    wrapper = (f'<a class="tm-tile" data-id="{id_}" href="/features/{id_}/" aria-label="{_esc(tip)}">'
+    suffix = '' if href_prefix.endswith('#') else '/'
+    wrapper = (f'<a class="tm-tile" data-id="{id_}" href="{href_prefix}{id_}{suffix}" aria-label="{_esc(tip)}">'
                if interactive else f'<g><title>{_esc(tip)}</title>')
     out = [wrapper,
            f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{max(0, cw):.1f}" height="{max(0, ch):.1f}" rx="2" fill="{fill}"{stroke}/>']
@@ -1175,7 +1183,7 @@ def _cell(x, cx, cy, cw, ch, theme):
     return out
 
 
-def map_svg(groups, rows, theme):
+def map_svg(groups, rows, theme, *, language='C++26', href_prefix='/features/', test_weights=False):
     """The map as an SVG document: chapters as blocks, features as cells, area by impact."""
     th = {key: svg_paint(theme, lambda palette: palette[key]) for key in ('bg', 'ink', 'muted', 'hatch')}
     role = 'group' if theme == 'site' else 'img'
@@ -1183,13 +1191,15 @@ def map_svg(groups, rows, theme):
     cov, lo, hi = weighted_coverage(rows)
     done = sum(1 for x in rows if x['status'] == 'done')
     partial = sum(1 for x in rows if x['status'] == 'partial')
-    title = f'C++26 feature map: impact-weighted coverage {cov:.0%}'
+    title = f'{language} feature map: impact-weighted coverage {cov:.0%}'
+    area = 'the number of selected test programs' if test_weights else 'how much real code uses it'
+    median_label = 'no selected program (median)' if test_weights else 'usage not measured (median)'
     mid = svg_paint(theme, lambda palette: ramp(0.5, palette['stops']))
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
            f'font-family="{FONT}" role="{role}" aria-labelledby="t d">',
            f'<title id="t">{_esc(title)}</title>',
            f'<desc id="d">{len(rows)} features: {done} done, {partial} partial, {len(rows) - done - partial} missing. '
-           f'Each cell is a feature, numbered as in the table below; its area is how much real code uses it '
+           f'Each cell is a feature, numbered as in the table below; its area is {area} '
            f'and its color how complete it is, from red (missing) through gray to blue (done).</desc>',
            '<defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
            f'<rect width="6" height="6" fill="{mid}"/><line x1="0" y1="0" x2="0" y2="6" stroke="{th["hatch"]}" stroke-width="2"/>'
@@ -1208,7 +1218,7 @@ def map_svg(groups, rows, theme):
             f'<rect x="{lx + 180}" y="{ly}" width="14" height="10" fill="url(#unmeasured)"/>',
             f'<text x="{lx + 198}" y="{ly + 9}" font-size="11" fill="{th["muted"]}">partial, coverage not measured</text>',
             f'<rect x="{lx + 180.5}" y="{ly + 15.5}" width="13" height="9" fill="none" stroke="{th["ink"]}" stroke-dasharray="3 2"/>',
-            f'<text x="{lx + 198}" y="{ly + 24}" font-size="11" fill="{th["muted"]}">usage not measured (median)</text>']
+            f'<text x="{lx + 198}" y="{ly + 24}" font-size="11" fill="{th["muted"]}">{median_label}</text>']
     impact = {}
     for x in rows:
         impact[x['group']] = impact.get(x['group'], 0) + x['impact']
@@ -1223,9 +1233,10 @@ def map_svg(groups, rows, theme):
                    f'{_esc(name)}<tspan dx="5" font-weight="400" fill="{th["muted"]}">{pct}</tspan></text>')
         cells = sorted(members, key=lambda x: (-x['impact'], x['rank']))
         for x, cx, cy, cw, ch in squarify([(x['impact'], x) for x in cells], gx, gy + 16, gw, gh - 16):
-            out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, theme)
-    out.append(f'<text x="16" y="{H - 16}" font-size="11" fill="{th["muted"]}">Area: usage over the corpus, log scale '
-               f'(core rows at the top). Color: coverage, missing 0 to done 1; partial rows by draft examples or '
+            out += _cell(x, cx + 1, cy + 1, cw - 2, ch - 2, theme, href_prefix)
+    legend = 'selected test programs, log scale' if test_weights else 'usage over the corpus, log scale (core rows at the top)'
+    out.append(f'<text x="16" y="{H - 16}" font-size="11" fill="{th["muted"]}">Area: {legend}. '
+               f'Color: coverage, missing 0 to done 1; partial rows by draft examples or '
                f'conformance cases passed, within 10% to 90%. Chapter percentages are weighted the same way.</text>')
     out.append('</svg>')
     return '\n'.join(out) + '\n'
@@ -1387,6 +1398,54 @@ def cmd_json(args):
     print()
 
 
+def cmd_openmp_json(args):
+    """Project OpenMP's named runtime cases from the same exact Linux report as the feature map."""
+    config = tomllib.loads(OPENMP_FEATURES.read_text())
+    groups = {group['id']: group for group in config['group']}
+    feats = config['feature']
+    ids = set()
+    for feature in feats:
+        key = feature['id']
+        if not re.fullmatch(r'[a-z][a-z0-9-]*', key) or key in ids:
+            raise ValueError(f'openmp.toml: invalid or repeated feature id {key}')
+        if feature['group'] not in groups or feature['status'] not in STATUSES:
+            raise ValueError(f'openmp.toml: invalid group or status for {key}')
+        ids.add(key)
+    expected = coverage_tests(feats, args.host)
+    cases = {case.id: case for selected in expected.values() for case, _ in selected}
+    if any(not case.check for case in cases.values()):
+        raise ValueError('openmp.toml: select named runtime checks included in the feature measurements')
+    results = read_measurements(args.measurements, load_features()[1], args.host) if args.measurements else None
+    if results is not None and (missing := cases.keys() - results.keys()):
+        raise ValueError(f'{args.measurements}: OpenMP case missing from the report: {min(missing)}')
+    programs = {key: len({case.test.id for case, _ in selected}) for key, selected in expected.items()}
+    impacts = {key: math.log10(1 + count) for key, count in programs.items() if count}
+    fallback = median(impacts.values()) if impacts else 1.0
+    order = sorted(feats, key=lambda f: (-impacts.get(f['id'], fallback), f['id']))
+    ranks = {f['id']: {'rank': i, 'usage': impacts.get(f['id'], fallback),
+                      'uses': programs[f['id']] or None} for i, f in enumerate(order, start=1)}
+    scored = {key: [(case, results[case.id] if results is not None else verdict) for case, verdict in selected]
+              for key, selected in expected.items()}
+    rows = map_rows(feats, ranks, {}, {}, scored)
+    indexed = {row['id']: row for row in rows}
+    for row in rows:
+        row['programs'] = programs[row['id']]
+    coverage, low, high = weighted_coverage(rows)
+    out = {'version': config['version'], 'host': args.host, 'weight_basis': 'log10(1 + selected test programs)',
+           'inventory': {'commit': git_head(REPO), 'state': 'measured' if results is not None else 'expected',
+                         'distinct_tests': len(cases), 'distinct_driver_tests': len({c.test.id for c in cases.values()})},
+           'coverage': {'weighted': coverage, 'low': low, 'high': high}, 'groups': list(groups.values()),
+           'features': []}
+    for f in order:
+        row = indexed[f['id']]
+        out['features'].append({k: v for k, v in f.items() if k != 'coverage_tests'} | row | {
+            'coverage_tests': [{'id': case.id, 'expected': verdict, 'outcome': results[case.id] if results else None}
+                               for case, verdict in expected[f['id']]]})
+    if args.site_map:
+        out['site_map'] = map_svg(groups, rows, 'site', language=config['version'], href_prefix='/openmp/#', test_weights=True)
+    print(json.dumps(out, separators=(',', ':')))
+
+
 def cmd_check(args):
     groups, feats = load_features()
     bad = []
@@ -1444,7 +1503,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', nargs='?', default='render',
                     choices=['fetch', 'count', 'probe', 'measure', 'audit', 'groups',
-                             'render', 'svg', 'issue', 'json', 'check'])
+                             'render', 'svg', 'issue', 'json', 'openmp-json', 'check'])
     ap.add_argument('--corpus', default=str(DEFAULT_CORPUS), help='where the corpus is downloaded')
     ap.add_argument('--ycxx', help='the ycxx executable for probe or measure')
     ap.add_argument('--only', help='probe only these feature ids (comma-separated)')
@@ -1459,7 +1518,7 @@ def main():
     ap.add_argument('--draft-results', type=Path, help='complete CI draft results for the per-example JSON report')
     args = ap.parse_args()
     try:
-        globals()['cmd_' + args.command](args)
+        globals()['cmd_' + args.command.replace('-', '_')](args)
     except (kinds.Unresolved, OSError, ValueError) as e:
         sys.exit(f'feature-map: {e}')
 
