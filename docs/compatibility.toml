@@ -376,7 +376,7 @@ id = "function-template-placeholder-argument-prefix"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[temp.param], [dcl.spec.auto], Itanium C++ ABI §5.1.5.7, #1244"
-limits = "Covers current primary symbols. Lvalue reference placeholders cover whole named namespace-scope objects. GCC legacy aliases, pointer placeholders and reference deduction for decltype(auto) remain open. A decltype(X) parameter type is mangled as a type (#1406)."
+limits = "Covers current primary symbols. Lvalue reference placeholders cover whole named namespace-scope objects. GCC legacy aliases (#3735), pointer placeholders, reference deduction for decltype(auto) and other reference targets (#1401) remain open. A decltype(X) parameter type is mangled as a type (#1406)."
 prior = "Reject the tested placeholder-typed constant template parameter."
 spec = "Deduce the parameter type from each argument. Write TnDa for auto, TnDc for decltype(auto), TnRDa for auto& and TnRKDa for const auto&. An auto pack uses TpTnDa, including when it is empty."
 gcc = "Write the parameter-declaration prefix only after an unscoped name (global or St). Omit it for an empty pack."
