@@ -112,6 +112,7 @@ def main():
         add_tree(out, ycxx, 'opt/ycxx', root, clamp)
         out.addfile(entry('usr/local/bin/ycxx', 0o777, root, clamp, tarfile.SYMTYPE, link='/opt/ycxx/bin/ycxx'))
         out.addfile(entry('home/user', 0o700, USER, clamp, tarfile.DIRTYPE))
+        out.addfile(entry('home/user/browser', 0o777, USER, clamp, tarfile.SYMTYPE, link='/mnt/browser'))
         add_tree(out, Path(args.samples), 'home/user/samples', USER, clamp, file_mode=0o644, skip={'.ycxx'})
         if args.info:
             out.addfile(entry('usr/share/ycxx-playground', 0o755, root, clamp, tarfile.DIRTYPE))

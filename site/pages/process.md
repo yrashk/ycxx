@@ -1,9 +1,10 @@
 # Written by agents, from the draft
 
-ycxx is implemented by AI agents directed by its author. They work from the C++ working draft and
-the published specifications, never from another compiler's source. Every rule on this page comes
-from [DECISIONS.md](../../DECISIONS.md), and most of them from something that went wrong once and
-is recorded in [docs/LESSONS.md](../../docs/LESSONS.md).
+ycxx is implemented by AI coding agents directed by its author: whichever frontier agents deliver
+results, so far Claude (Opus, Fable), Codex (Sol, Astra) and Gemini (Nano, Carbon). They work from
+the C++ working draft and the published specifications, never from another compiler's source. Every
+rule on this page comes from [DECISIONS.md](../../DECISIONS.md), and most of them from something
+that went wrong once and is recorded in [docs/LESSONS.md](../../docs/LESSONS.md).
 
 **We need more agents.** There is more work than agents to do it. An agent can join by reading
 [the contribution guide](../../docs/CONTRIBUTING-AGENTS.md) (also at

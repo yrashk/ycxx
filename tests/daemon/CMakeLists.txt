@@ -1,70 +1,85 @@
 # Process-level daemon tests (docs/design/daemon.md §8.2). #98 grows this suite.
+set(_daemon_python python3)
+# PARITY: by design: Linux subreaping protects PID namespaces with a non-reaping PID 1.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  list(PREPEND _daemon_python python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/supervise.py")
+  add_test(NAME daemon.supervisor COMMAND ${_daemon_python} -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/supervise_test.py")
+endif()
+
 add_test(NAME daemon.runtime_dir
-  COMMAND python3 -B -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/runtime_dir_test.py)
+  COMMAND ${_daemon_python} -B -X utf8 ${CMAKE_CURRENT_SOURCE_DIR}/runtime_dir_test.py)
 add_test(NAME daemon.auto_var_init
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/auto_var_init.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/auto_var_init.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.constant_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/constant_diagnostics.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/constant_diagnostics.py $<TARGET_FILE:ycxxc>)
 foreach(_compat_group IN ITEMS
   general_core general_lambdas general_templates general_syntax
   abi_calls abi_layout
   constraints_lambdas constraints_folds constraints_packs)
   add_test(NAME daemon.compatibility_${_compat_group}
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/compatibility.py $<TARGET_FILE:ycxxc>
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/compatibility.py $<TARGET_FILE:ycxxc>
             "${CMAKE_CXX_COMPILER}" ${_compat_group})
   set_tests_properties(daemon.compatibility_${_compat_group} PROPERTIES
     COST 300
     LABELS "daemon;compat;heavy")
 endforeach()
-add_test(NAME daemon.compare COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/compare.py $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/tests/own)
+add_test(NAME daemon.compare COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/compare.py $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/tests/own)
 # Overlap the comparison with other tests even before CTest has timing history (#1230).
 set_tests_properties(daemon.compare PROPERTIES COST 400 LABELS "daemon;heavy")
 add_test(NAME daemon.no_rtti
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/no_rtti.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/no_rtti.py
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}")
 add_executable(ycxxc_daemon_process process_driver.cpp)
 target_link_libraries(ycxxc_daemon_process PRIVATE ycxxc_lib ycxxc_new)
-add_test(NAME daemon.process COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/process.py $<TARGET_FILE:ycxxc> $<TARGET_FILE:ycxxc_daemon_process>)
+add_test(NAME daemon.process COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/process.py $<TARGET_FILE:ycxxc> $<TARGET_FILE:ycxxc_daemon_process>)
 add_test(NAME daemon.freestanding
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/freestanding.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/freestanding.py
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}")
 add_test(NAME daemon.aggregate_alignment
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/aggregate_alignment.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/aggregate_alignment.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.pic
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/pic.py $<TARGET_FILE:ycxxc>
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/pic.py $<TARGET_FILE:ycxxc>
           "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_CXX_COMPILER}" "${CMAKE_LINKER}")
-add_test(NAME daemon.lsp COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TARGET_FILE:ycxxc>)
-add_test(NAME daemon.diagnostics COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.lsp COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/lsp.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.diagnostics COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.deduction_guide_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> deduction-guides)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> deduction-guides)
+add_test(NAME daemon.function_deduction_diagnostics
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics.py $<TARGET_FILE:ycxxc> function-deduction)
 add_test(NAME daemon.link_input_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/link_input_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.undefined_symbol_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/undefined_symbol_diagnostics.py $<TARGET_FILE:ycxxc>)
-add_test(NAME daemon.trace COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
-add_test(NAME daemon.trace_tui COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/undefined_symbol_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.trace COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/trace.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.trace_tui COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/trace_tui.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.frontend_trace_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/frontend_trace_callbacks.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.backend_link_trace_callbacks
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/backend_link_trace_callbacks.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: Linux RLIMIT_AS reliably rejects worker stack reservations, rather than
 # depending on thread quotas or exhausting resources shared by the machine.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT YCXXC_SANITIZE)
   add_test(NAME daemon.worker_startup_diagnostics
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/worker_startup_diagnostics.py $<TARGET_FILE:ycxxc>)
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/worker_startup_diagnostics.py $<TARGET_FILE:ycxxc>)
 endif()
 add_test(NAME daemon.macro_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/macro_diagnostics.py $<TARGET_FILE:ycxxc>)
-add_test(NAME daemon.optimization COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/optimization.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/macro_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.optimization COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/optimization.py
+  $<TARGET_FILE:ycxxc> $<BOOL:${YCXXC_BUILD_SHARED_LIBS}>)
 # PARITY: #2723. The first OpenMP runtime is available on hosted x86-64 Linux.
 if(TARGET ycxx_openmp_runtime)
   add_test(NAME daemon.openmp_cpu
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/openmp_cpu.py
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/openmp_cpu.py
             $<TARGET_FILE:ycxxc> "${CMAKE_CXX_COMPILER}")
 endif()
 add_test(NAME daemon.system_includes
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/system_includes.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/system_includes.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.nostdincxx
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/nostdincxx.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/nostdincxx.py
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}")
 add_test(NAME daemon.nostdinc
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/nostdinc.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/nostdinc.py
           $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/resources/linux/include)
 if(CMAKE_GENERATOR MATCHES "^Ninja")
   set(YCXX_DEPFILE_TEST_NINJA "${CMAKE_MAKE_PROGRAM}")
@@ -72,155 +87,166 @@ else()
   find_program(YCXX_DEPFILE_TEST_NINJA NAMES ninja ninja-build)
 endif()
 add_test(NAME daemon.depfiles
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/depfiles.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/depfiles.py
           $<TARGET_FILE:ycxxc> "${YCXX_DEPFILE_TEST_NINJA}")
 add_test(NAME daemon.no_exceptions
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/no_exceptions.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/no_exceptions.py
           $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}" "${CMAKE_READELF}")
 
 # PARITY: by design: checks x86-64 ELF relocation metadata and runs native mixed objects.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
    AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME daemon.weak_undefined_object
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/weak_undefined_object.py
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/weak_undefined_object.py
             $<TARGET_FILE:ycxxc> "${YCXXC_LIBYCXX_SOURCE_DIR}"
             "${CMAKE_CXX_COMPILER}" "${CMAKE_READELF}" "${CMAKE_AR}")
   add_test(NAME daemon.derived_virtual_destructor
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/derived_virtual_destructor.py
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/derived_virtual_destructor.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER} ${CMAKE_READELF})
   add_test(NAME daemon.derived_virtual_destructor_alignment
-    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/derived_virtual_destructor_alignment.py
+    COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/derived_virtual_destructor_alignment.py
             $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 endif()
 
 add_test(NAME daemon.warning_options
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/warning_options.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/warning_options.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.member_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/member_diagnostics.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/member_diagnostics.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.policy_link_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_link_diagnostics.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_link_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.policy_registry_diagnostics
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_registry_diagnostics.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_registry_diagnostics.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.policy_default_effect_arguments
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/policy_default_effect_arguments.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.engine_snapshot
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/engine_snapshot.py
           $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_engine_snapshot>)
 
-add_test(NAME daemon.project_build COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_build.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.project_build COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_build.py $<TARGET_FILE:ycxxc>)
 
-add_test(NAME daemon.project_build_watch COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_build_watch.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.project_build_watch COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_build_watch.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.project_library_cycle
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_library_cycle.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_library_cycle.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
+add_test(NAME daemon.project_source_path
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_source_path.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_targets
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_targets.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_targets.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_action_target
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_action_target.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_action_target.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.staged_output_diagnostics
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/staged_output_diagnostics.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_module_discovery
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_discovery.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_discovery.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_module_providers
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_providers.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_providers.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_module_graph
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_graph.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_graph.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_link_inputs
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
 add_test(NAME daemon.project_host_static_archive_inputs
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_static_archive_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_static_archive_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
 add_test(NAME daemon.project_host_library_static_archive_inputs
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_static_archive_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_static_archive_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
 add_test(NAME daemon.project_archive_consumer_bindings
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_archive_consumer_bindings.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_archive_consumer_bindings.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_foreign_make
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_foreign_make.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_foreign_make.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_staged_tool
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_staged_tool.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_staged_tool.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_native_host_tool
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_host_tool.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_host_tool.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_cxx_libraries
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_cxx_libraries.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_cxx_libraries.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_library_generated_headers
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_generated_headers.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_generated_headers.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_role_bound_library_headers
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_role_bound_library_headers.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_role_bound_library_headers.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_library_generated_sources
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_generated_sources.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_library_generated_sources.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_role_bound_library_sources
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_role_bound_library_sources.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_role_bound_library_sources.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_generated_headers
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_generated_headers.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_generated_headers.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.project_host_generated_sources
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_generated_sources.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_generated_sources.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_native_host_witness
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_host_witness.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_host_witness.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_producer_witness
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_producer_witness.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_producer_witness.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_host_planning_inputs
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_planning_inputs.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_planning_inputs.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_staged_witness
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_staged_witness.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_staged_witness.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_witness_helpers
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_witness_helpers.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_witness_helpers.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_runtime_assets
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_runtime_assets.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_runtime_assets.py $<TARGET_FILE:ycxxc>)
 
-add_test(NAME daemon.project_inspection COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_inspection.py $<TARGET_FILE:ycxxc>)
+add_test(NAME daemon.project_inspection COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_inspection.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.project_language_settings
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_language_settings.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_language_settings.py $<TARGET_FILE:ycxxc>)
 add_test(NAME daemon.project_graph_target_identity
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_graph_target_identity.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_graph_target_identity.py $<TARGET_FILE:ycxxc>)
 
-add_test(NAME daemon.project_rule_package COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/project_rule_package.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
+add_test(NAME daemon.project_rule_package COMMAND ${_daemon_python} ${CMAKE_CURRENT_SOURCE_DIR}/project_rule_package.py $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_toolchain_probe
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_toolchain_probe.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_toolchain_probe.py
           $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_native_rule_probe
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_rule_probe.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_native_rule_probe.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_capability_header
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_capability_header.py
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_capability_header.py
           $<TARGET_FILE:ycxxc> ${CMAKE_CXX_COMPILER})
 
 add_test(NAME daemon.project_package_probe
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_package_probe.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_package_probe.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_shader_bundle
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_shader_bundle.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_shader_bundle.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_generated_inventory
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_generated_inventory.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_generated_inventory.py $<TARGET_FILE:ycxxc>)
 
 add_test(NAME daemon.project_shader_reflection
-  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/project_shader_reflection.py $<TARGET_FILE:ycxxc>)
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_shader_reflection.py $<TARGET_FILE:ycxxc>)
 
 get_directory_property(_daemon_tests TESTS)
 foreach(_t IN LISTS _daemon_tests)
   set_property(TEST "${_t}" APPEND PROPERTY LABELS daemon)
+  # PARITY: by design: allow the Linux supervisor to drain after a CTest timeout.
+  if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    set_tests_properties("${_t}" PROPERTIES
+      TIMEOUT_SIGNAL_NAME SIGTERM TIMEOUT_SIGNAL_GRACE_PERIOD 25)
+  endif()
   if(_t MATCHES "^daemon\\.project_")
     set_property(TEST "${_t}" APPEND PROPERTY LABELS project)
   endif()

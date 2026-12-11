@@ -4,6 +4,8 @@
 // Then try passing a number. The diagnostic points to the argument and to the
 // addition requirement in Number.
 // expect-error: Number
+// try-targets: all
+// try-actions: syntax compile
 template <typename T>
 concept Number = requires(T a) { a + a; };
 
