@@ -63,9 +63,12 @@ On macOS, classes and class templates can also befriend templates and dependent 
 
 On macOS, a class or class template can befriend a namespace's function template by declaring
 it, `template <class U> friend R f(…);`, before or after the namespace declares it, granting
-access to all its specializations. ADL finds it through the class. A class template's deleted
+access to all its specializations. ADL finds it through the class. In a class template its
+template-head can have type-constraints and requires-clauses, as `std::queue`'s `operator<=>`
+does, as long as they do not name the class template's parameters. A class template's deleted
 friend operators are errors to select.
-[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
+[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181),
+[#1765](https://github.com/yrashk/ycxx/issues/1765)
 
 ### Defaulted comparisons
 

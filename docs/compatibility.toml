@@ -3754,6 +3754,20 @@ probe = 'class A; namespace N { template<class T> int f(A, T); } class A { templ
 evidence = ["tests/own/template-friends/friend-template-qualified-adl.run.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constrained-friend-template-symbol"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[temp.friend]/1, [temp.over.link]/6, Itanium C++ ABI §5.1.5.7, #1765"
+prior = "Reject a type-constraint in the head of a friend function template declaration in a class template."
+spec = "A call that only the friend declaration makes visible names the namespace template's specialization, with the head's `Tk` prefixes and requires-clauses at depth 0, as that template's definition is mangled."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 agrees for type-constraints. For a requires-clause it references the unconstrained name (`_Z1hIiEiRK1MIT_E`), which only its own alias defines, and for a trailing one a name with the clause at depth 1 (`Q5SmallITL0__E`) that nothing defines."
+clang_observed = "Clang 23.1.6 agrees for type-constraints. For a requires-clause it references the clause at depth 1 (`Q5SmallITL0__E`), and for a trailing one a nested name (`_ZN1kIcEE…`); its own definitions do not provide either."
+probe = 'template <class T> concept Small = sizeof(T) <= 4; template <class T> class M { T x = 3; template <class U> requires Small<U> friend int h(const M<U>&); }; int use() { return h(M<int>{}); }'
+evidence = ["tests/own/template-friends/friend-template-declaration-abi.run.cpp", "tests/own/template-friends/friend-template-declaration-type-constraint.run.cpp"]
+
+[[divergence]]
 id = "openmp-cxx-compound-directive"
 status = "shared"
 mode_status = { spec = "partial", gcc = "partial", clang = "partial" }

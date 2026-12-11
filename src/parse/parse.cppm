@@ -428,6 +428,9 @@ public:
   const Result<ast::ItemSema>& item_sema(u32 item);
   std::optional<ast::DeclSema> decl_sema(DeclId d);
   std::optional<ast::DeclSema> friend_decl(const ast::MemberRec& f);
+  // The declaration the first class template specialization made of function template `f`
+  // it befriends without defining it ([temp.friend]/1), if it does (#1765).
+  std::optional<ast::DeclSema> befriended_template_decl(EntityId f);
   std::optional<ast::DeclSema> class_friend(EntityId f);
   bool unresolved_special_member_exception(EntityId entity) const {
     const auto resolved = special_member_exception_types_.find(entity);
@@ -6425,14 +6428,18 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
 // ([temp.friend]), else its own.
 std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
   if (member_patterns_.contains(std::to_underlying(f.entity))) return class_friend(f.entity);
-  if (const auto b = befriended_templates_.find(std::to_underlying(f.entity)); b != befriended_templates_.end()) {
-    if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
-        cell != class_member_cells_.end())
-      for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
-    return std::nullopt;
-  }
+  if (befriended_templates_.contains(std::to_underlying(f.entity))) return befriended_template_decl(f.entity);
   return decl_sema(f.decl);
+}
+
+std::optional<ast::DeclSema> Program::befriended_template_decl(EntityId f) {
+  const auto b = befriended_templates_.find(std::to_underlying(f));
+  if (b == befriended_templates_.end()) return std::nullopt;
+  if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
+      cell != class_member_cells_.end())
+    for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
+      if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
+  return std::nullopt;
 }
 
 // The declaration a class template specialization made of the friend function or function

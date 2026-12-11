@@ -2411,7 +2411,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       emitted.template_args = tr.args;
       // Only a function template's own arguments carry Clang's <template-param-decl> prefixes.
       if (!invoker && pattern.kind == sema::EntityKind::function_template)
-        if (auto td = program.declaration(tr.templ, program.end())) {
+        // A friend declaration names the template when no namespace declaration does (#1765).
+        if (auto td = program.declaration(tr.templ, program.end()).or_else(
+                [&] { return program.befriended_template_decl(tr.templ); })) {
           std::vector<ast::TemplateParamSema> ps = ins.seqs.elements(td->template_params);
           sema::Templates t = program.templates();
           std::vector<std::uint8_t> same;

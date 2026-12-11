@@ -5052,10 +5052,15 @@ public:
   // A parameter at `clause_depth_base` or deeper counts from it: a friend template's clause in a
   // class template, as the namespace's declaration of the template has it.
   u16 clause_depth_base = 0;
+  // Whether a clause read in the current `ClauseDepthScope` named a parameter below its base: an
+  // enclosing template's ([temp.friend]/9).
+  bool clause_named_outer = false;
   struct ClauseDepthScope {
     Parser& p;
     u16 saved;
-    ClauseDepthScope(Parser& parser, u16 base) : p(parser), saved(std::exchange(parser.clause_depth_base, base)) {}
+    ClauseDepthScope(Parser& parser, u16 base) : p(parser), saved(std::exchange(parser.clause_depth_base, base)) {
+      p.clause_named_outer = false;
+    }
     ClauseDepthScope(const ClauseDepthScope&) = delete;
     ClauseDepthScope& operator=(const ClauseDepthScope&) = delete;
     ~ClauseDepthScope() { p.clause_depth_base = saved; }
@@ -5068,6 +5073,7 @@ public:
         NameId n = name_of(t);
         if (const ast::TemplateParamSema* p = s_->template_param(n)) {
           const bool outer = p->depth < clause_depth_base;
+          clause_named_outer |= outer;
           f = ast::mix(ast::mix(ast::mix(f, u64(outer ? 0xA12 : 0xA11)), u64(outer ? p->depth : p->depth - clause_depth_base)),
                        u64(p->index));
           continue;

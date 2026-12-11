@@ -5309,9 +5309,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   namespace declaration, before or after the class, names too. `ClassRec::befriends` grants access
   to each of its specializations. ADL finds it through the class before the namespace declares it
   (`befriended_templates_`, the first specialization's declaration). The class template's own
-  definition declares nothing. A head default argument is an error ([temp.param]/12); `inline`, a
-  head type-constraint in a class template, and qualified or template-id friends are not
-  supported yet ([#1765](https://github.com/yrashk/ycxx/issues/1765)).
+  definition declares nothing. A head default argument is an error ([temp.param]/12). In a class
+  template's specialization the head's type-constraints and requires-clauses are compared, checked
+  and mangled at depth 0, as the namespace declaration has them, so a call through the class alone
+  names the namespace template's symbol; constraints that name the class template's parameters
+  make the declaration an error ([temp.friend]/9). The remaining forms are
+  [#1765](https://github.com/yrashk/ycxx/issues/1765).
 - **Friend class templates** (`template <class U> friend class X;`, `friend_class_template` in
   parse.cppm, [temp.friend]/1, #259), in a class or a class template: `ClassRec::friends` holds
   the class template's entity, and `ClassRec::befriends` grants access to each of its

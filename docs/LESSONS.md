@@ -3964,6 +3964,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Check qualified friend ADL separately because the reference compilers differ on that lookup.
   - Learned on #1765.
 
+- **A friend template's head in a class template specialization is one level deep.** Its
+  constraints name their parameters at depth 1, the namespace declaration's at depth 0, so the
+  identity, the satisfaction check and the symbol all need them moved to depth 0. Moving them
+  with a parameter per position made a constrained pack a second template (an ambiguous call),
+  and `substitute_value` on a type-constraint evaluated the concept with its first argument
+  missing.
+  - Do: bind the parameters with `Templates::own_args` (a pack's argument is its expansion),
+    substitute a normal form with `substitute_constraint`, and a type-constraint's
+    `VDepConcept` by its arguments only.
+  - Do: compare the friend-only translation unit's undefined symbols with the definitions'
+    (`nm`), not with the oracles' friend-only objects: for requires-clauses GCC and Clang
+    reference names their own definitions do not provide (docs/compatibility.toml,
+    `constrained-friend-template-symbol`).
+  - Learned on #1765.
+
 - **Resolve added member defaults at the caller’s source point.** The class record serves every
   call, including calls before an out-of-class definition. Read the definition’s merged
   parameter list only where it is visible. Change and remove a default in a header to
