@@ -2389,6 +2389,13 @@ auto Sema::reference_temporary_expr(ast::DepOp op, NameId name, QualType target,
   const bool prvalue = !ts.is_reference(from);
   const QualType from_object = ts.canonical(prvalue ? from : ts.referee(from));
   const bool binds_rvalue = ts.rec(to).rvalue_ref || Types::cv(to_object) == Cv::const_;
+  // A reference to function binds a function lvalue directly or not at all: no temporary
+  // ([dcl.init.ref]/5.1, /5.3.1, [expr.prim.id.unqual]/3: a function is an lvalue).
+  if (ts.is_function(from_object) && ts.is_function(to_object)) return bool_literal(false, begin, end);
+  // An array glvalue binds directly when reference-compatible (a bound dropped or cv added), and
+  // otherwise no conversion makes an array: no temporary either way. A prvalue array is left to
+  // the diagnostic below; GCC 16 and Clang 23 disagree on it (docs/compatibility.toml).
+  if (!prvalue && ts.is_array(from_object) && ts.is_array(to_object)) return bool_literal(false, begin, end);
   if (ts.is_arithmetic(from_object) && ts.is_arithmetic(to_object)) {
     // A prvalue of the same type is materialized; another type is converted to a temporary.
     const bool converted = Types::unqualified(from_object) != Types::unqualified(to_object);

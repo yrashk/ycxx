@@ -3617,6 +3617,15 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     compare all ycxx-XFAIL tests before and after: `tools/test --fast` skips them, so a wrong
     answer hides there.
   - Learned on #1772.
+- **A trait trial reads `false` only from the diagnostics it lists, so a new wording of a
+  deleted function hides from it.** `trial_initialization` accepts a fixed list of
+  immediate-context diagnostics. `closure_assignment` and `const_member_assign` both report a
+  deleted copy assignment, but neither was on the list, so every assignability trait on a
+  capturing closure, and on a class with a const member, said "not supported yet". That stopped
+  10 of 89 programs of the header-used sweep at `std::thread`.
+  - Do: when you add a diagnostic for a deleted, inaccessible or ambiguous function, add it to
+    `immediate_initialization_failure` too, and probe the trait forms on the class.
+  - Learned on #3715.
 - **`Classes::classes()` is a span over a growing vector: copy it before a loop that calls into
   `Program`.** #1154 added `Program::base_offsets` calls (a fresh `Sema`, which can analyse and
   publish classes on demand) to `unit_of`. An existing loop over `classes.classes()` then read a

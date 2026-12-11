@@ -4645,7 +4645,9 @@ session's.*
   is an ordinary assignment and `To test() { return declval<From>(); }` an ordinary
   copy-initialization, so overload resolution selects implicit, defaulted, written and template
   constructors, assignment operators and conversion functions, in class template specializations
-  too, and arrays and functions decay. Ill-formed in the immediate context gives false. The object
+  too, and arrays and functions decay. Ill-formed in the immediate context gives false, a deleted
+  copy assignment of a closure with a lambda-capture or of a class with a const member among it
+  (#3715, `tests/own/lambda/closure-assignment-traits.accept.cpp`). The object
   a construction or conversion makes needs a usable destructor. The nothrow forms read the
   selected functions' exception specifications as `noexcept` does, that destructor included, as
   Clang 23 and GCC 16 count it. The trivial form calls only trivial operations, judged from the
