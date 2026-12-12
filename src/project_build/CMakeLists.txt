@@ -23,7 +23,6 @@ target_sources(ycxxc_project_build PUBLIC FILE_SET CXX_MODULES FILES
   inspection_html.cppm
   module_graph_diff.cppm
   inspection.cppm
-  module_providers.cppm
   plan.cppm
   publication.cppm
   ${YCXXC_PUBLICATION_OS}
