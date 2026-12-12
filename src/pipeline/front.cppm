@@ -666,6 +666,13 @@ ast::DeclSema module_initializer(sema::World& world, QualType type, std::string_
   return declaration;
 }
 
+ast::Child initializer_call(ast::Builder& builder, EntityId function, QualType type, QualType void_type) {
+  const ast::Child callee{builder.add(ast::DeclRef{{type, ast::ValueCategory::lvalue, 0}, function}, 0), 0};
+  const ast::Child call{builder.add(ast::Call{{void_type, ast::ValueCategory::prvalue, 0}, function, callee,
+                                            builder.list({})}, 0), 0};
+  return {builder.add(ast::ExprStmt{call}, 0), 0};
+}
+
 // Both peer ABIs call this entry from importers. A module with no dynamic
 // initialization and no imports has no work to perform at the entry.
 template <class Declare>
@@ -691,10 +698,7 @@ void imported_module_initializers(sema::World& world, TranslationUnit& tu,
   for (const auto& entry : imports) {
     const auto callee = module_initializer(world, type, entry.module, {});
     declare(callee, ast::Loc{entry.item, 0});
-    const ast::Child callee_ref{builder.add(ast::DeclRef{{type, ast::ValueCategory::lvalue, 0}, callee.entity}, 0), 0};
-    const ast::Child call{builder.add(ast::Call{{void_type, ast::ValueCategory::prvalue, 0}, callee.entity, callee_ref,
-                                              builder.list({})}, 0), 0};
-    statements.push_back({builder.add(ast::ExprStmt{call}, 0), 0});
+    statements.push_back(initializer_call(builder, callee.entity, type, void_type));
   }
   const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
   ast::DeclSema wrapper{};
@@ -784,6 +788,51 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
          prio});
     first = last;
   }
+}
+
+// Both the loader's startup array and importers may call the Itanium entry.
+// Claim the guard before running the ordinary initialization helpers.
+template <class Declare>
+void dynamic_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
+                                std::size_t first_local_initializer, Declare& declare) {
+  const auto void_type = world.types.builtin(ast::Builtin::void_);
+  const auto bool_type = world.types.builtin(ast::Builtin::bool_);
+  const auto fn_type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
+  const auto entry = module_initializer(world, fn_type, index.module_name, {});
+  const ast::ItemId item = index.ids[index.module_declaration];
+  declare(entry, ast::Loc{item, 0});
+
+  const auto symbol = module_initializer_name(index.module_name, {});
+  ast::DeclSema guard{};
+  guard.kind = ast::DeclKind::variable;
+  guard.type = bool_type;
+  guard.linkage = ast::Linkage::internal;
+  guard.entity = world.entities.entity({sema::EntityKind::variable, world.ins.names.intern(symbol + ".guard"),
+      bool_type, ast::LangLinkage::c, ast::Linkage::internal});
+  declare(guard, ast::Loc{item, 0});
+  tu.variables.push_back({guard.entity, bool_type, ast::ConstId::none, std::nullopt, true});
+
+  ast::Builder builder(world.ins);
+  const ast::Child empty{ast::NodeId::none, 0};
+  const ast::ExprInfo lvalue{bool_type, ast::ValueCategory::lvalue, 0};
+  const ast::ExprInfo prvalue{bool_type, ast::ValueCategory::prvalue, 0};
+  const ast::Child ref{builder.add(ast::DeclRef{lvalue, guard.entity}, 0), 0};
+  const ast::Child read{builder.add(ast::ImplicitConversion{prvalue, ast::ConversionKind::lvalue_to_rvalue,
+                                                           EntityId::none, ref}, 0), 0};
+  const ast::Child done{builder.add(ast::Return{empty}, 0), 0};
+  const ast::Child one{builder.add(ast::Literal{prvalue, world.values.integer(bool_type, 1)}, 0), 0};
+  const ast::Child set{builder.add(ast::Assign{lvalue, ast::AssignOp::assign, ref, one, bool_type}, 0), 0};
+  std::vector<ast::Child> statements{{builder.add(ast::If{empty, read, done, empty}, 0), 0},
+                                     {builder.add(ast::ExprStmt{set}, 0), 0}};
+  for (const auto& init : std::span(tu.init_functions).subspan(first_local_initializer))
+    statements.push_back(initializer_call(builder, init.function, world.entities.rec(init.function).type, void_type));
+  tu.init_functions.resize(first_local_initializer);
+
+  const auto body = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+  init_function_def(world, tu, entry.entity, fn_type, body.id, item);
+  const auto slot = world.entities.entity({sema::EntityKind::variable, world.ins.names.intern(symbol + ".ptr"),
+      world.types.pointer(void_type), ast::LangLinkage::c, ast::Linkage::internal});
+  tu.init_functions.push_back({entry.entity, slot});
 }
 
 void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, QualType fn_type, ast::NodeId root,
@@ -3948,6 +3997,12 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
   } else if (dynamic.empty()) {
     empty_module_initializer(world, tu, index, declare);
+  } else if (index.interface_unit && index.module_partition.empty() && imports.empty() &&
+             var_init_priorities.empty() && constructor_priorities.empty()) {
+    // Analysis reaches this path for primary interfaces without semantic dependency initializers.
+    const auto first = tu.init_functions.size();
+    init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
+    dynamic_module_initializer(world, tu, index, first, declare);
   } else {
     tu.module_dynamic_initialization = ast::Loc{dynamic.front().item, 0};
   }

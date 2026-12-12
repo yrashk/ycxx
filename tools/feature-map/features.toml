@@ -2859,8 +2859,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Interface loading, reachability, private fragments and module-owned classes and templates remain in #319.'
+issues = [319, 2897]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Import-free primary interfaces support ordinary default-priority dynamic initialization. Broader interface loading, reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'

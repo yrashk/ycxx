@@ -142,6 +142,24 @@ int main() { return 0; }
 '''
 
 [[divergence]]
+id = "module-import-initializer-priority"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[basic.start.dynamic], GNU init_priority, #2897"
+spec = "Default-priority initialization follows the module interface dependency. Explicit init_priority is a GNU extension."
+gcc = "GCC 16.2 runs the importer's priority-200 initializer before the provider's ordinary initializers in either ELF object order."
+clang = "Clang 23.1.6 runs the provider's ordinary initializers before the importer's priority-200 initializer in either ELF object order."
+limits = "On Linux x86-64 the provisional native startup build emits an unnumbered importer .init_array section in all modes. Startup follows object order in this probe with either the native driver or a separate Clang link. Explicit priority handling remains in #2897."
+evidence = ["https://github.com/yrashk/ycxx/issues/2897#issuecomment-7652518052"]
+example = '''
+// The provider calls startup_step(1) and startup_step(4) in ordinary initializers.
+import test.start;
+int startup_step(int);
+struct Early { Early() { startup_step(2); } };
+Early early __attribute__((init_priority(200)));
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
