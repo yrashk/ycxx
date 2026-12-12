@@ -2519,6 +2519,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A codegen error at a function's opening brace names no expression: bisect the body.**
+  `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements
+  from a library-free copy found `next = {a, b}`, a trivial class assignment from a constructor
+  call that `Gen::assign_class` did not materialize, unrelated to the change that exposed it.
+  Reproduce such an error on main's binary before blaming the branch (#3718).
+
 - **An included region's diagnostics can depend on the enclosing module group.** Moving
   the same include across a module declaration changes whether its import is permitted.
   Include the enclosing group in the included region's cache identity, even for nested

@@ -6821,7 +6821,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   move-only one. Defined as deleted, it is not declared ([over.match.funcs.general]/8). An
   rvalue of a class without one selects the copy.
 - `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
-  copy-list-initialized from the list ([expr.assign]/9).
+  copy-list-initialized from the list ([expr.assign]/9). By a trivial copy, the temporary is a
+  constructor call's for a class with constructors, and one with a destructor is materialized and
+  destroyed at the end of the full-expression ([class.temporary]/4, #3718,
+  `tests/own/initialization/assign-braced-class.run.cpp`).
 - What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
   an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
   base support keeps it.
