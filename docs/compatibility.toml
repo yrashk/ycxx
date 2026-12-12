@@ -2123,6 +2123,20 @@ probe = "struct alignas(16) alignas(8) alignas(0) X { char value; }; static_asse
 evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/own/layout/alignas/member-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "aligned-cleanup-deallocation"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/28, [expr.delete]/10, /11, #2149"
+prior = "A class with new-extended alignment could not be allocated by a new-expression."
+spec = "When the initialization of a new-extended-aligned class object throws, release the storage with the unsized operator delete(void*, std::align_val_t). A delete-expression uses the sized aligned function. A default-aligned object's cleanup stays sized. [expr.delete]/10 leaves sized or unsized unspecified for a global function."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux calls operator delete(void*, std::align_val_t) for the cleanup and operator delete(void*, std::size_t, std::align_val_t) for delete, at -O0."
+clang_observed = "Clang 23 does the same on x86-64 Linux."
+probe = 'struct alignas(128) B { char c[130]; B(int c) { if (c) throw 1; } }; void f() { try { new B(1); } catch (int) {} }'
+evidence = ["tests/own/aligned-allocation/new-extended-release.run.cpp", "tests/own/aligned-allocation/new-extended-replaced.run.cpp"]
+
+[[divergence]]
 id = "class-head-zero-forward-weaken"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
