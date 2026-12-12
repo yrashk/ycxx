@@ -68,6 +68,80 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-import-after-global-declaration"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "unavailable" }
+reference = "[basic.lookup.general], [basic.scope.scope], [basic.link], #2896"
+spec = "The preceding global declaration and the imported declaration denote distinct functions. A call with two equally viable candidates is ambiguous."
+gcc = "GCC 16.2 diagnoses ambiguity at the call."
+clang = "Clang 23.1.6 calls the imported function and links successfully."
+limits = "The native compiler diagnoses ambiguity in all three modes. Both peers and all three native modes diagnose a conflicting global declaration written after the import. Clang compatibility for the earlier declaration continues in #2896."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2896"]
+example = '''
+// Provider: export module sample; export int value() { return 42; }
+int value();
+import sample;
+int main() { return value() != 42; }
+'''
+
+[[divergence]]
+id = "module-import-default-from-redeclaration"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.interface]/6, [dcl.fct.default], #2893"
+spec = "A redeclaration of the exported function is implicitly exported. A reachable default argument from the same host scope is available at the call."
+gcc = "GCC 16.2 supplies the default argument from the definition and the consumer runs."
+clang = "Clang 23.1.6 rejects the consumer call with no matching function."
+limits = "Configured source import diagnoses an interface with default arguments on a projected function as unsupported. Declaration projection for this case is tracked in #2893."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2893"]
+example = '''
+// Provider
+export module sample;
+export int measure(int);
+int measure(int value = 41) { return value + 1; }
+// Consumer
+import sample;
+int main() { return measure() != 42; }
+'''
+
+[[divergence]]
+id = "module-import-asm-label-on-redeclaration"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "GNU asm labels, [module.interface]/6, #2896"
+spec = "The GNU asm-label extension controls the function's object symbol. A consumer needs the same symbol recorded by the interface."
+gcc = "GCC 16.2 honours the label on a later redeclaration and the consumer runs."
+clang = "Clang 23.1.6 rejects the label on the later redeclaration. Both peers run the control with the label on the first declaration."
+limits = "Configured source import diagnoses a provider with a custom exported symbol name as unsupported. Provider-side object emission remains available."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2896"]
+example = '''
+// Provider
+export module sample;
+export int value();
+int value() __asm__("renamed_value");
+int value() { return 42; }
+// Consumer
+import sample;
+int main() { return value() != 42; }
+'''
+
+[[divergence]]
+id = "module-import-empty-initializer-reference"
+status = "partial"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "[basic.start.dynamic], Itanium C++ ABI, #2897"
+spec = "The configured importer references the provider's initializer. Linking that object requires the provider object even when the initializer is empty. The C++ draft does not prescribe the object layout."
+gcc = "GCC 16.2 leaves out the initializer reference when the provider requires no dynamic initialization. A consumer of an empty interface links without its provider object."
+clang = "Clang 23.1.6 omits the reference in the same controls."
+limits = "On Linux x86-64 both peers emit the initializer reference when the provider has a required dynamic initialization and observe one initialization at runtime. All three native modes currently keep the reference in the empty-initializer cases. Compatibility and broader startup cases remain in #2897."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "https://github.com/yrashk/ycxx/issues/2897"]
+example = '''
+// Provider: export module sample;
+import sample;
+int main() { return 0; }
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

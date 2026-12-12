@@ -732,6 +732,7 @@ constexpr WorldId world_id(const ast::Target& target) {
 // The interners, constants, default target for given units, and sema worlds for source units.
 // The owner (`Session` or `compile`) keeps them alive as long as its engine. Each worker's `Bind`
 // makes them available to the queries it runs.
+class ModuleUnitRegistry;
 struct Universe {
   ast::Interners* in = nullptr;
   Constants* consts = nullptr;
@@ -745,6 +746,7 @@ struct Universe {
   sema::World* wasm64_unknown_world = nullptr;
   sema::World* wasm64_wasip1_world = nullptr;
   TuningStore* tuning = nullptr;
+  ModuleUnitRegistry* module_units = nullptr;
 
   sema::World* world_for(WorldId id) const {
     switch (id) {
@@ -785,17 +787,26 @@ struct TuId {
   bool operator==(const TuId&) const = default;
 };
 
+using ModuleSources = ast::SeqId<ast::u32>;
+
 // Where a unit comes from: a source file (the driver's `pp::FileText` number), or definitions
 // given as they are (tests, and units built without a front end).
 struct TuSource {
   std::string name;                   // the object's name
   std::optional<std::uint32_t> file;  // a `pp::FileId`
   TranslationUnit given;              // when there is no file
+  std::optional<ModuleSources> module_sources = std::nullopt;
 };
 struct [[=engine::input{engine::Durability::low}]] TuSourceIn {
   using Key = TuId;
   using Value = TuSource;
 };
+
+pp::FileId tu_file(engine::Ctx& cx, TuId tu) {
+  const auto& source = cx.fetch<TuSourceIn>(tu);
+  contract_assert(source.file.has_value());
+  return pp::FileId{*source.file};
+}
 
 // The cost model of a target (optimization design §8): a stub until #9 measures one; level 0
 // reads none of it, but `optimized` depends on it as later levels will.

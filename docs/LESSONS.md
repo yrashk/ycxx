@@ -2457,6 +2457,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A configured interface can publish a provider-owned declaration at a local import point.**
+  Keep the provider's entity for lookup, type information and native mangling. Use an importer
+  item for its lookup position so the parser never tries to index the provider's source items
+  in the consumer. Learned on #2852.
+
+- **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
+  can have a different provider set while the group cache still sees the same source and
+  preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
+  provider context. Select that context from the same preprocessed tokens as sema.
+  The physical provider report's diagnostic dependencies caused a second diagnostic
+  projection to run on ordinary edits. Learned on #2852.
+
 - **Configured module edges are shared across output names.** A request ID also describes
   the output and compilation stage. Key the provider query by the ordered configured sources
   so builds for different outputs can share it. Check provider reuse and the physical report

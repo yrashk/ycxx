@@ -221,6 +221,15 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   for (const Directive& d : directives_)
     if (d.alias && d.item < item + (self ? 1 : 0) && d.at == path && w_->ins.names.spelling(*d.alias) == name)
       add({ids_[d.item], ast::make_decl_ord(ast::DeclClass::syntactic, 0)}, path);
+  for (const SourceImport& source : source_imports_) {
+    if (source.item >= item + (self ? 1 : 0)) break;
+    for (u32 i = 0; i < source.exports.size(); ++i) {
+      const ModuleExport& entry = source.exports[i];
+      if (entry.scope == path && w_->ins.names.spelling(entry.name) == name &&
+          (!bound_functions || entry.declaration.kind == ast::DeclKind::function))
+        add({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)}, path);
+    }
+  }
   if (hide_tags == HideTags::none || r.size() < 2) return r;
 
   // A name hides a class or enum only within its own binding scope ([basic.lookup.general]).
@@ -560,6 +569,8 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_partition_import_position);
       else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
         s_.diag(0, Diag::module_self_import);
+      else if (p_->has_source_import(k_))
+        return;
       else
         s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
       break;

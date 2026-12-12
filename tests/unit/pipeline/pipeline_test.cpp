@@ -4,6 +4,7 @@
 // executables are run (`--run DIR`).
 import std;
 import ycxx.ast;
+import ycxx.engine;
 import ycxx.ir;
 import ycxx.irgen;
 import ycxx.pipeline;
@@ -390,6 +391,50 @@ extern "C" {
   }
 }
 
+void configured_importer_inputs() {
+  namespace eng = ycxx::engine;
+  namespace pp = ycxx::pp;
+  struct SemaTrace final : eng::Tracer {
+    std::optional<eng::TraceEvent> importer;
+    void event(eng::TraceEvent e) noexcept override {
+      if (e.kind.ends_with("TuSema") && e.key == "configured-importer.cpp") importer = std::move(e);
+    }
+  };
+
+  pl::Session session;
+  pp::Config config;
+  config.target = &ast::x86_64_linux;
+  const pl::TuId importer{0}, provider{1};
+  const std::vector inputs{importer, provider};
+  const std::string consumer_text = "import answer;\nint main() { return missing(); }\n";
+  const std::string provider_text = "export module answer;\nexport int value() { return 42; }\n";
+  const std::string importer_path = "/configured-importer.cpp";
+  const std::string provider_path = "/configured-provider.cpp";
+  session.db().set<pp::FileContent>(pp::path_id(importer_path), consumer_text);
+  session.db().set<pp::FileContent>(pp::path_id(provider_path), provider_text);
+  session.set_source(importer, importer_path, consumer_text, "consumer.o", {}, config);
+  session.set_source(provider, provider_path, provider_text, "provider.o", {}, config);
+  const auto request = session.request({.units = inputs, .until = pl::Until::syntax});
+  const auto program = session.program({.tus = inputs, .objects = {}, .identifier = "configured"});
+
+  SemaTrace build, link;
+  check(session.get<pl::Build>(request, &build).units.front().front_failed,
+        "the deliberately invalid importer fails");
+  check(!session.get<pl::Link>(program, &link).errors.empty(), "link reports the invalid importer");
+  check(build.importer && link.importer && build.importer->cell == link.importer->cell &&
+            link.importer->outcome != eng::Outcome::executed,
+        "build and link share the configured importer analysis");
+
+  const std::array ids{importer.n, provider.n};
+  const auto sources = session.interners().intern_seq<ast::u32>(ids);
+  const auto configured = session.get<pl::ConfiguredModuleUnits>(sources).front();
+  check(configured != importer, "the configured importer has a distinct semantic ID");
+  session.set_source(importer, "/renamed-importer.cpp", consumer_text, "renamed.o", {}, config);
+  const auto& rebound = session.get<pl::TuSourceIn>(configured);
+  check(rebound.name == "renamed.o" && rebound.file == importer.n && rebound.module_sources == sources,
+        "rebinding an explicit source updates existing configured inputs");
+}
+
 void unsupported_is_an_error() {
   // A variable of a type the α subset has no data for is an error, not a crash.
   World w;
@@ -456,6 +501,7 @@ int main(int argc, char** argv) {
   calls_and_globals();
   hello();
   address_constants();
+  configured_importer_inputs();
   unsupported_is_an_error();
   names_only_when_used();
   write_file_keeps_directories();
