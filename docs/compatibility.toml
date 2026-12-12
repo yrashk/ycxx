@@ -126,6 +126,22 @@ int main() { return value() != 42; }
 '''
 
 [[divergence]]
+id = "module-import-empty-initializer-reference"
+status = "partial"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "[basic.start.dynamic], Itanium C++ ABI, #2897"
+spec = "The configured importer references the provider's initializer. Linking that object requires the provider object even when the initializer is empty. The C++ draft does not prescribe the object layout."
+gcc = "GCC 16.2 leaves out the initializer reference when the provider requires no dynamic initialization. A consumer of an empty interface links without its provider object."
+clang = "Clang 23.1.6 omits the reference in the same controls."
+limits = "On Linux x86-64 both peers emit the initializer reference when the provider has a required dynamic initialization and observe one initialization at runtime. All three native modes currently keep the reference in the empty-initializer cases. Compatibility and broader startup cases remain in #2897."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "https://github.com/yrashk/ycxx/issues/2897"]
+example = '''
+// Provider: export module sample;
+import sample;
+int main() { return 0; }
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

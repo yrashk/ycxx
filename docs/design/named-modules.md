@@ -44,6 +44,10 @@ parameter and return types.
 Lookup reads the provider's exported declarations after the written import. The
 consumer uses the provider's original module-attached entity and emits a startup call
 to its module initializer. Repeated imports of the same interface share that call.
+The configured importer references the initializer even for an empty interface.
+GCC 16.2 and Clang 23.1.6 omit the reference when the provider has no dynamic work.
+Both peers reference the same initializer entry when the provider has required dynamic
+initialization. The startup work is tracked in #2897.
 The interface projection is a separate query, so provider body edits can rebuild the
 object and reuse the importer's semantics when the exported declarations agree.
 Exported using-declarations, namespace aliases, and reachable default arguments need
