@@ -118,6 +118,11 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         first, second = disk.read_bytes(), generated.read_bytes()
         assert first != second
 
+        build('disk', exit_code=41)
+        daemon = daemon_identity(ycxx, scope, resident)
+        assert daemon is not None
+        build('generated', exit_code=43)
+        build('disk', exit_code=41)
         snapshot = inspect('disk', 'first.ycmi', '"first.ycmi"')
         inspect('generated', 'second_interface/provider.ycmi', 'artifact("second_interface", "interface")')
         plan = scope / 'before.json'
@@ -125,13 +130,13 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         alias = manifest(mode).replace('file = "first.ycmi"}]',
                                        'file = "first.ycmi"}, {name = "unused", file = "first.ycmi"}]', 1)
         (scope / 'build.ycxx').write_text(alias, encoding='utf-8')
-        run(cold, 'show', 'disk', '--against', plan.name, '--format=json')
+        build('disk', exit_code=41)
+        compared = json.loads(run(cold, 'show', 'disk', '--against', plan.name, '--format=json').stdout)
+        changes = compared['module_changes']['units']
+        assert len(changes) == 1 and changes[0]['change'] == 'added', changes
+        added = changes[0]['after']
+        assert added['source'] == 'first.ycmi' and added['declarations'][0]['name'] == 'unused', added
         (scope / 'build.ycxx').write_text(manifest(mode), encoding='utf-8')
-        build('disk', exit_code=41)
-        daemon = daemon_identity(ycxx, scope, resident)
-        assert daemon is not None
-        build('generated', exit_code=43)
-        build('disk', exit_code=41)
         for target, path, original in (('disk', disk, first), ('generated', generated, second)):
             replace(path, b'invalid bytes')
             build(target, diagnostic='invalid compiled module interface')

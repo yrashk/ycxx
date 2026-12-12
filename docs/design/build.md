@@ -468,11 +468,11 @@ target and its reachable libraries share the configured provider set. Identical 
 one provider. Distinct paths for one imported name are ambiguous. The provider object joins the
 ordinary link inputs, which can use an archive as in the example.
 
-The read-only module graph shows the configured binding before any generator runs. During a
-build, a disk path is observed as a file input, and a declared generator path comes from the
-project's generated-file inputs. The compiler validates the selected interface against the
-target, compatibility mode, and other recorded settings. Project host executables have a
-separate build overlay (#2911).
+The read-only module graph shows the configured binding once the project rules are resolved.
+Inspecting the graph does not execute generators. During a build, a disk path is observed as a
+file input, and a declared generator path comes from the project's generated-file inputs. The
+compiler validates the selected interface against the target, compatibility mode, and other
+recorded settings. Project host executables have a separate build overlay (#2911).
 
 ### Explicit generated headers by link role (#1637)
 
