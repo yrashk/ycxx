@@ -69,6 +69,7 @@ struct BuildKey {
   // Empty for ordinary compilation. Otherwise indexed in the same order as units.
   std::vector<std::vector<SourceCheck>> source_checks = {};
   TuningId tuning{};
+  std::vector<ModuleArtifactInput> module_artifacts{};
   bool operator==(const BuildKey&) const = default;
 };
 // A request, numbered by the registry (`Session::request`): a key holds no vector.
@@ -573,7 +574,7 @@ engine::query_task<CheckSourceUnit::Value> CheckSourceUnit::run(engine::Ctx& cx,
 
 engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   const BuildKey& k = cx.fetch<BuildIn>(r);
-  const auto& units = co_await cx.fetch<ConfiguredModuleUnits>(module_sources(k.units));
+  const auto& units = co_await cx.fetch<ConfiguredModuleUnits>(module_inputs(k.units, k.module_artifacts));
   Built out;
   bool all = true;
   std::vector<std::reference_wrapper<const CheckedPolicies>> policies;
@@ -691,6 +692,10 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       if (k.want_dependencies && u.object) {
         const pp::Region& region = co_await cx.fetch<pp::Pp>(tu_file(cx, units[i]));
         u.dependencies = region.dependencies;
+        if (!k.module_artifacts.empty()) {
+          const auto& sema = co_await cx.fetch<TuSema>(units[i]);
+          u.dependencies.append_range(sema.module_dependencies);
+        }
       }
       all = all && v.object.has_value();
       if (u.object && k.check_policies && k.until == Until::object) {
