@@ -88,6 +88,11 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+An aggregate class template without deduction-guides deduces from the elements its initializers
+meet: `Agg a{4}` for `template <class T> struct Agg { T v; }`, with brace elision, designators,
+string literals for array members, and a trailing pack of bases, as in
+`overloaded{[](int) {…}, [](double) {…}}`. [#1707](https://github.com/yrashk/ycxx/issues/1707)
+
 A class template's argument list can expand a pack into parameters that are not packs, as in
 `cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
 arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)
@@ -512,7 +517,8 @@ dependent operands, as libycxx's `<type_traits>` uses them.
 
 `__is_empty`, `__is_standard_layout`, and `__is_final` accept dependent operands in supported
 class-template bases and variable-template initializers. The emptiness query accounts for
-inherited data members. Finality queries require complete class operands, including unions and
+inherited data members and `[[no_unique_address]]` members of empty class type.
+`__is_trivially_copyable` answers for closure types too, and in function template bodies. Finality queries require complete class operands, including unions and
 class template specializations.
 [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 

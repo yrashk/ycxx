@@ -4342,7 +4342,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   deduction-guides declared before the point. Overload resolution is `resolve` with the
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
-  type-dependent the type is dependent.
+  type-dependent the type is dependent. A nested braced-init-list is a list argument
+  (`Sema::braced_argument`).
+- **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
+  or parenthesized initializer, a class template without deduction-guides whose pattern is an
+  aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
+  `C(T1, …, Tn)` from the elements the initializers meet (`Sema::aggregate_deduction_parameters`):
+  brace elision into non-dependent subaggregates and arrays with a non-dependent bound,
+  designators, a reference for an array element meeting a list or string literal, a trailing pack
+  element as one parameter pack (`template <class... Ts> struct overloaded : Ts... {…}`), and a
+  pack that is not trailing matching nothing, so its pack must be empty. Deducing a trailing pack
+  takes its length from an earlier parameter when one deduces it
+  (`Templates::deduce_call(…, aggregate)`), and the elements past the initializers count as
+  omitted.
 - **Deduction-guides** ([temp.deduct.guide]) at namespace scope: the splitter marks the item
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
@@ -4351,10 +4363,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (14), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
-  class template's qualified name (#1706); aggregate deduction candidates and alias
-  template deduction (C++20, #1707); the initializer-list phase of [over.match.list] for
+  class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
+  through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
+  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
   guides (#1708); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
@@ -4623,6 +4636,9 @@ session's.*
   are ineligible: not trivially copyable and passed by address, as with Clang. Under
   `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
   (docs/compatibility.toml, `volatile-member-call-abi`, #641).
+  A closure type gets the same facts from its captures: defaulted copy and move constructors, an
+  implicit destructor, and with a lambda-capture a deleted copy assignment and no move assignment
+  ([expr.prim.lambda.closure]/14, `tests/own/lambda/closure-trivially-copyable.run.cpp`, #218).
   A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member whose class writes a copy or move operation, a subobject whose
   class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
@@ -4634,7 +4650,8 @@ session's.*
   position when a constructor re-reads an initializer. It reports incomplete class elements
   separately from complete classes with unknown facts. A dependent operand can appear in the
   supported single base of a primary class template, including an alias template-id, or in a
-  namespace-scope variable template initializer. The selected definition replays the written
+  namespace-scope variable template initializer, or in a function template's body, which reads it
+  again for each specialization. The selected definition replays the written
   operand at the instantiation demand and retains trait errors at the source spelling. General
   dependent substitution and wider class classification remain in
   [#218](https://github.com/yrashk/ycxx/issues/218).
@@ -4810,7 +4827,9 @@ session's.*
   standard-layout or alignment facts (unapplied layout attributes) get hard diagnostics.
   `__has_builtin` answers 0 for all three (#218).
 - `__is_empty(T)` gives false for nonclass types and unions. For a complete nonunion class, it
-  checks polymorphism, non-static data members, and emptiness of the recorded bases. Missing base
+  checks polymorphism, virtual bases, non-static data members, and emptiness of the recorded bases.
+  A `[[no_unique_address]]` member of empty class type leaves the class empty, as in Itanium §1.1,
+  even when two of them of one type make it two bytes (`is_empty_overlapping_members`, #218). Missing base
   records and skipped layout attributes are diagnosed when they prevent a result. Dependent operands
   in supported class-template bases and variable-template initializers check completeness when
   instantiated. Concrete operands in those contexts check at the source point. A surviving use of a

@@ -1922,6 +1922,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     false.
   - Learned on #218.
 
+- **Closure records skip the class-completion path.** `publish_class` builds a closure's record
+  without `record_trivial_copyability`, and leaves `member_declarations_valid` false, so every
+  class trait that starts from `TrivialCopyability` said "not supported yet" for a lambda, and a
+  closure captured by another closure was unknown too. That stopped `<functional>` on #3714.
+  - Do: when a trait or fact is "not supported" for `(lambda)`, check `publish_class` and the
+    `!record->closure` exceptions to `member_declarations_valid` before the trait itself.
+  - Learned on #218.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left
@@ -3336,6 +3344,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run tools/tsan this way before dispatching the nightly job. A canary keeps a clean run
     honest: reintroduce a known race (here, the deque's fence-based push) and see the test fail.
   - Learned on #105.
+- **A sanitizer build's libycxx is the compiler's, not the programs'.** #390 pointed ycxx's hosted
+  Linux link at the build tree's libycxx archives. In the TSan build those are instrumented, so
+  every program ycxx linked failed on undefined `__tsan_*` symbols, and the nightly TSan job stayed
+  red for eleven nights while its failure list grew from 3 to 13 tests. The PR gates never build
+  with a sanitizer, so nothing caught it before main.
+  - Do: when ycxx starts to use something of its own build as a runtime for the programs it
+    builds, take it from `ycxxc_program_runtime` (cmake/ycxx-program-runtime.cmake), and dispatch
+    the nightly with `tsan-only` before merging.
+  - Do: read a red nightly the day it turns red; a cause that is new to a tracking issue gets its
+    own issue then.
+  - Learned on #3743.
 - **GCC 16.2 can write a module interface it cannot read back.** Adding a member of a new struct
   type to `pipeline::TranslationUnit` (a reflection-serialized engine value) made every importer of
   `ycxx.pipeline` fail with `failed to read compiled module cluster N: Bad file data` and `failed
