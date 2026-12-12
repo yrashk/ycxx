@@ -6,6 +6,14 @@ import os, sys
 if sys.version_info < (3, 10):
     sys.exit('tools/test needs Python 3.10 or later')
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tests.driver.main import main  # noqa: E402
+from tests.driver.main import main, parse_args  # noqa: E402
+
+# An explicit request to use the user's daemon leaves its lifecycle with the user.
+use_user_daemon = os.environ.get('YCXX_TEST_DAEMON') == '1' and not parse_args(sys.argv[1:]).daemon
+if not use_user_daemon and sys.platform == 'linux' and os.environ.pop('_YCXX_TEST_SUPERVISED', None) != '1':
+    os.environ['_YCXX_TEST_SUPERVISED'] = '1'
+    os.execv(sys.executable, [sys.executable, '-B',
+                             os.path.join(sys.path[0], 'tests', 'daemon', 'supervise.py'),
+                             sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
 
 sys.exit(main())

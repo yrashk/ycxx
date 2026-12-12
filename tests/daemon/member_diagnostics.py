@@ -20,6 +20,7 @@ struct Callable {
 CALL = "writer.write(Point{})"
 MEMBER = '#include "writer.hpp"\nvoid test(Writer& writer) { ' + CALL + '; }\n'
 OPERATOR = '#include "writer.hpp"\nvoid test(Callable& apply) { apply(Point{}); }\n'
+DEDUCTION = "candidate 'write': template arguments could not be deduced from argument 1 of type 'Point'"
 FALLBACK = """#include "writer.hpp"
 struct Fallback {
   template<Number T> constexpr int write(T) { return 1; }
@@ -43,7 +44,7 @@ def command_line(env):
     assert "writer.hpp:4:" in member and "'write' has unsatisfied constraints" in member, member
     assert "writer.hpp:2:" in member and "constraint 'Number<Point>'" in member, member
     assert "operator '+' cannot be used with 'Point' and 'Point'" in member, member
-    assert "writer.hpp:5:" in member and 'template argument deduction failed' in member, member
+    assert f'writer.hpp:5:26: note: {DEDUCTION}' in member, member
     assert "writer.hpp:6:" in member and "argument 1 of type 'Point' cannot convert to 'int'" in member, member
 
     overload = report('operator.cpp', OPERATOR)
@@ -80,7 +81,7 @@ def editor_snapshot(env):
     assert all(note['location']['uri'] == header.as_uri() for note in related), related
     by_line = {note['location']['range']['start']['line']: note['message'] for note in related}
     assert {1, 3, 4, 5} == set(by_line), by_line
-    assert 'unsatisfied constraints' in by_line[3] and 'deduction failed' in by_line[4], by_line
+    assert 'unsatisfied constraints' in by_line[3] and by_line[4] == DEDUCTION, by_line
     assert "cannot convert to 'int'" in by_line[5] and "operator '+'" in by_line[1], by_line
 
     editor.change(header, '\n' + HEADER, 2)

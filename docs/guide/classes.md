@@ -31,6 +31,11 @@ On macOS, programs can use classes and unions with:
 Both targets accept leading `[[…]]` attributes on ordinary data and function member
 declarations. [#190](https://github.com/yrashk/ycxx/issues/190)
 
+A class can declare `static int values[];` and supply its bound in a definition outside the
+class, for example `int C::values[4];`. An expression can take the element address before the
+definition and use `sizeof(C::values)` once the definition is visible.
+[#1773](https://github.com/yrashk/ycxx/issues/1773)
+
 ### Friends
 
 On macOS, unqualified friend definitions are found by argument-dependent lookup or through a
@@ -58,9 +63,12 @@ On macOS, classes and class templates can also befriend templates and dependent 
 
 On macOS, a class or class template can befriend a namespace's function template by declaring
 it, `template <class U> friend R f(…);`, before or after the namespace declares it, granting
-access to all its specializations. ADL finds it through the class. A class template's deleted
+access to all its specializations. ADL finds it through the class. In a class template its
+template-head can have type-constraints and requires-clauses, as `std::queue`'s `operator<=>`
+does, as long as they do not name the class template's parameters. A class template's deleted
 friend operators are errors to select.
-[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
+[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181),
+[#1765](https://github.com/yrashk/ycxx/issues/1765)
 
 ### Defaulted comparisons
 
@@ -72,11 +80,11 @@ On macOS:
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
 - `!=`, reversed `==`, `<`, `<=`, `>` and `>=` are rewritten from `==` and `<=>`.
+- A class that defaults `operator<=>` and declares no `operator==` gets one implicitly, so
+  `a == b` and `a != b` work too.
 
-The `==` a defaulted `<=>` declares implicitly, and conversions between comparison categories,
-are not done yet.
-[#295](https://github.com/yrashk/ycxx/issues/295) · [#1196](https://github.com/yrashk/ycxx/issues/1196) ·
-[#339](https://github.com/yrashk/ycxx/issues/339)
+Conversions between comparison categories are not done yet.
+[#295](https://github.com/yrashk/ycxx/issues/295) · [#339](https://github.com/yrashk/ycxx/issues/339)
 
 ## Unions
 
@@ -88,8 +96,8 @@ can be left inactive. This also works when the named union is a class member.
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
-initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
-Linux subset can unwind the construction.
+initializes its selected member. If a later initializer or the constructor body throws, the
+completed member is destroyed, in union templates and anonymous union members too.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
 
 On macOS, GCC mode accepts empty union allocation when the tested variant's nested member or
@@ -168,6 +176,9 @@ On macOS, programs can use:
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
+
+Reference returns and parenthesized `decltype(auto)` return deduction treat a move-eligible
+local or parameter name as an xvalue. [#3539](https://github.com/yrashk/ycxx/issues/3539)
 
 ### Deleted members
 
@@ -389,9 +400,11 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
-- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+- In an ordinary function body, an enum can read enclosing constants and earlier
   enumerators. The completed enumerators are visible through the end of the declaring block.
-  [#1442](https://github.com/yrashk/ycxx/issues/1442)
+  A named or scoped enum there (`enum class Mode : unsigned char { off, on };`) works too: its
+  name is visible through the end of the block, and a scoped enum's enumerators are named
+  `Mode::on`. [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -461,11 +474,13 @@ parameters hide the base's. [#1150](https://github.com/yrashk/ycxx/issues/1150)
 A using-declarator can be a pack expansion, naming the member of every base in a pack
 (`template<class... Fs> struct O : Fs... { using Fs::operator()...; };`).
 [#2587](https://github.com/yrashk/ycxx/issues/2587)
-A using-declaration can inherit a non-virtual direct base's constructors (`using B::B;`), also
-through a member alias (`using base = B<T>; using base::base;`), and constructor templates are
-inherited too. A derived constructor with the same parameters hides an inherited one.
-Constructors of virtual bases and C-variadic constructors can't be inherited yet, and a by-value
-class argument is moved once more than it should be.
+A using-declaration can inherit a direct base's constructors (`using B::B;`), also through a
+member alias (`using base = B<T>; using base::base;`). It can inherit constructor templates and
+constructors of virtual bases. The most derived constructor initializes a shared virtual base
+once. A base-object constructor skips the inherited arguments for that virtual base in spec and
+GCC modes. Clang mode evaluates written arguments for their effects. A derived constructor
+with the same parameters hides an inherited one. Passing ellipsis arguments and forwarding
+class arguments by value without an extra move remain tracked in #2690.
 [#308](https://github.com/yrashk/ycxx/issues/308) · [#2690](https://github.com/yrashk/ycxx/issues/2690)
 A using-declaration also names a base's member types (`using typename base::size_type;`), data
 members, static data members and enumerators, with the using-declaration's access.
@@ -501,10 +516,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
   destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
   the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
-- Not supported yet with virtual bases: a nearly empty virtual base as a primary base
-  ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
-  ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- A nearly empty polymorphic virtual base can supply the primary vptr, including when two
+  branches of a diamond share that base. Nested virtual primaries and nearly empty primary
+  bases with additional empty subobjects still need layout support.
+  [#2492](https://github.com/yrashk/ycxx/issues/2492)
+- Covariant return types and implicit virtual assignment operators with virtual bases are
+  still open. [#2491](https://github.com/yrashk/ycxx/issues/2491) ·
+  [#2493](https://github.com/yrashk/ycxx/issues/2493)
 - The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
   otherwise, so each mode's objects match the oracle's
   ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
@@ -540,13 +558,23 @@ and run. On those targets:
 - The objects link and interoperate with Clang and GCC objects.
 - A class template can have polymorphic, dependent bases, and each specialization's table and
   virtual members are weak, instantiated where the table is used.
+- A specialization for a closure type or a class in an unnamed namespace has its own table and
+  RTTI in each unit, local to it.
+- `typeid` gives the type_info object of a type, or of a polymorphic object's dynamic type, and
+  `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
+  This covers enumerations, arrays, functions, pointers and pointers to data members too. Pointers
+  to incomplete classes, to arrays of unknown bound and to member functions are not supported yet
+  ([#3846](https://github.com/yrashk/ycxx/issues/3846)).
+- On Linux x86-64, `dynamic_cast` from a polymorphic class to a pointer or reference to another
+  class checks the object at run time: downcasts, cross-casts and casts from a secondary base. A
+  failed pointer cast gives null, and a failed reference cast throws `std::bad_cast`. The other
+  targets reject typed casts for now ([#2071](https://github.com/yrashk/ycxx/issues/2071)).
 
 Not supported yet:
 
 - internal-linkage and local classes;
-- specializations for them;
-- `delete` through a virtual destructor;
-- `typeid`.
+- specializations for them with virtual bases;
+- `delete` through a virtual destructor.
 
 [#309](https://github.com/yrashk/ycxx/issues/309) · [#1153](https://github.com/yrashk/ycxx/issues/1153) ·
 [#1154](https://github.com/yrashk/ycxx/issues/1154) · [#1155](https://github.com/yrashk/ycxx/issues/1155)
@@ -618,8 +646,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Named and scoped local enums,
-local enums in templated function bodies, and local classes with virtual functions remain open.
+Each specialization of a templated function has its own local class. Local enums in templated
+function bodies and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

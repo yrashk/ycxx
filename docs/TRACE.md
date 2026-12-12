@@ -26,7 +26,9 @@ One object per cell a request settled, in the collector's batches: whole subtree
 | `worker`, `end_worker` | integer | the pool worker it started and ended on; -1 the requesting thread |
 | `request` | string | with `ctl trace`: which request |
 | `value` | string | the kind's rendering of the value, when shown |
+| `value_annotations` | object | structured span annotations on `value` (#3712), when present: `files` (indexed file paths) and `spans` (`begin`, `end`, `line`, `column`, `end_line`, `end_column`, `kind`, and payload fields for `source_span`, `node_ref`, `origin`, `tuning`, `codegen`, `metric`, `note`) |
 | `errors`, `error_here` | string, bool | the errors the value holds; whether they start at this cell |
+| `warnings` | string | enabled diagnostics that are still warnings, in the shared plain-text layout |
 | `error_at` | integer | the event under this one where its errors start |
 | `repeat` | integer | identical instants in a row under one parent, given once |
 | `alloc_bytes`, `allocs` | integer | bytes the cell's frame allocated while it ran, and how many allocations: its query and the engine's work for it, not what it demanded; 0 for an instant; for `input`, what its provider allocated |
@@ -116,6 +118,28 @@ as it was read.
 - `{"watching":…,"pid":…}`, `{"request":n,"label":…}`, `{"ended":…}`: with `ctl trace`, the
   attached daemon, each request's start, and the end of the watch.
 - `{"note":…}` carries an informational line such as a verbose daemon reply.
+
+The `CompilerTuning` input event carries `compiler`, `target` and `profile` in its `value` when
+the target and baseline have a tuning contract or the compiler loads an explicit profile. On x86-64, `Codegen`
+shows its machine bytes as `code_hex`. Eligible units also report the typed capture as
+`tuning_graph` followed by a JSON object on the same line. The `tuning_fingerprint` line
+identifies the optimization unit for diagnostics. With a loaded profile, `tuning`
+reports the last evaluated decision's outcome, and each `tuning_rule` line identifies one of
+its candidates. `tuning_contracts=` on `CompilerTuning` lists the decision, phase, input
+encoding, and action that the exporter can use for the request's target and baseline.
+
+An active profile adds a `TuningDecision` below `Codegen`. Its visible detail names the
+outcome and rules. The `tuning_result=` line is a JSON object with `decision`, `phase`, `input`, `target`, `strategy`,
+`outcome`, `reason`, `rules`, `shadowed`, `budgetExhausted`, `fusedPairs`,
+`shortenedConstants`, `rewrittenNodes` and `savedBytes`. A unit can have multiple decisions.
+The `tuning_loads=` line at `CompilerTuning` records each supplied rule's load status.
+`ycxx tuning coverage`
+counts the decision events present in the trace, including cache hits that carry their
+values. The JSON report counts observed profile load statuses under `profileStatuses`
+and per-rule statuses under each rule's `loadStatuses`. Each rule also has a `byTarget`
+breakdown for combined traces. A reused parent query can omit its child events.
+
+[Compiler tuning guide](guide/tuning.md)
 
 The JSON is written as subtrees complete, as ever: a live trace (#939) is the browser's only.
 
@@ -224,9 +248,10 @@ terminal (`src/trace/browse.cppm`, whose model is `src/trace/view.cppm`). `?` li
     becomes the selection. With `i`, the selected cell stays selected; the filter itself applies
     to the whole tree.
   - The tree's filter applies to the histogram too.
-- **Source** (#638). The pane names the cell's `source` (`a.cpp:3:1–7:1`). `S` adds a source
-  column. `p` copies `path:line:col`. The filter's `at:a.cpp:12` keeps the cells whose span
-  touches line 12.
+- **Source** (#638, #3712). The pane names the cell's `source` (`a.cpp:3:1–7:1`). `S` adds a source
+  column. `A` toggles inline span annotations (`source_span`, `origin`, `codegen`, `tuning`, `metric`,
+  `note`) in the detail pane. `p` copies `path:line:col`. The filter's `at:a.cpp:12` keeps the cells
+  whose span touches line 12.
 - **Copy** (#636). What the browser copies goes to the system clipboard. The footer says what
   was copied, and how.
   - `y` copies the selected cell as the pane shows it: its kind and key, outcome, times, memory,

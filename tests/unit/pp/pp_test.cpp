@@ -87,6 +87,158 @@ void includes() {
   check(text(once.region) == "int o ;" && kinds(once) == std::vector{lex::LexDiag::pragma_once_in_main}, "#pragma once");
 }
 
+void module_import_operands() {
+  MemHost host;
+  host.files["unit.h"] = "#define FROM_HEADER 9\nint not_textually_included;\n";
+  pp::Config cfg;
+  cfg.angle_dirs = {"."};
+  pp::Session session(host, cfg);
+  const auto result = pp::preprocess(session,
+      "#define QUOTED \"unit.h\"\n#define ANGLED <unit.h>\n#define NAME choice.core\n"
+      "import \"unit.h\";\nimport QUOTED;\nexport import ANGLED;\nimport NAME;\nint value = FROM_HEADER;\n",
+      "importer.cpp");
+  check(kinds(result) == std::vector(3, lex::LexDiag::header_unit_unsupported),
+        "the frontend rejects header declarations after preprocessing their macros");
+  check(text(result.region) ==
+            "import \"unit.h\" ; import \"unit.h\" ; export import <unit.h> ; import choice . core ; int value = 9 ;" &&
+            result.region.tokens.front().has(lex::tok_flag::directive),
+        "all header spellings retain their directive and import macros without splicing declarations");
+}
+
+void header_unit_macros() {
+  MemHost host;
+  host.files["a.h"] =
+      "#ifdef IMPORTER\n#error importer macro leaked into header\n#endif\n"
+      "#if __COUNTER__ != 0\n#error importer counter leaked into header\n#endif\n"
+      "#define OBSERVED 10\n#define UNCONFIGURED 27\n#undef UNCONFIGURED\n"
+      "#if CONFIGURED == 7\n#define FROM_CONFIG 7\n#else\n#define FROM_CONFIG 8\n#endif\n";
+  host.files["b.h"] = "#define OBSERVED 20\n";
+  host.files["erase.h"] = "import \"a.h\";\n#undef OBSERVED\n";
+  constexpr std::string_view input =
+      "#define IMPORTER 1\n#undef CONFIGURED\nint first_counter = __COUNTER__;\n"
+      "import \"a.h\";\nimport \"b.h\";\nimport \"erase.h\";\n"
+      "import \"a.h\";\nint observed = OBSERVED;\n"
+      "int second_counter = __COUNTER__;\n#ifdef CONFIGURED\n#error imported a command-line macro\n#endif\n"
+      "int configured = FROM_CONFIG;\n#ifdef UNCONFIGURED\n#error imported an undefined macro\n#endif\n"
+      "#undef OBSERVED\nimport \"b.h\";\n#ifdef OBSERVED\n#error reactivated an undefined macro\n#endif\n";
+  pp::Config cfg;
+  cfg.macros = {{"CONFIGURED", "7"}};
+  pp::Session warm(host, cfg);
+  auto [first, diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  check(diagnostics.empty() && first.contains("int observed = 20;") && first.contains("int configured = 7;") &&
+            first.contains("int first_counter = 0;") && first.contains("int second_counter = 1;"),
+        "header preprocessing is independent and undefinitions follow individual imports");
+  const auto region = pp::preprocess(warm, input, "main.cpp").region;
+  check(std::ranges::contains(region.dependencies, std::string("a.h")) &&
+            std::ranges::contains(region.dependencies, std::string("b.h")) &&
+            std::ranges::contains(region.dependencies, std::string("erase.h")),
+        "the importer observes header contents as dependencies");
+
+  host.files["b.h"] = "#define OBSERVED 31\n";
+  warm.files.new_generation();
+  auto [edited, edited_diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  pp::Session cold(host, cfg);
+  auto [fresh, fresh_diagnostics] = pp::preprocess_to_text(cold, input, "main.cpp");
+  check(edited_diagnostics.empty() && fresh_diagnostics.empty() && edited == fresh &&
+            edited.contains("int observed = 31;"),
+        "a header edit produces identical resident and cold macro values");
+
+  cfg.macros = {{"CONFIGURED", "8"}};
+  pp::Session alternate(host, cfg);
+  auto [configured, configured_diagnostics] = pp::preprocess_to_text(alternate, input, "main.cpp");
+  check(configured_diagnostics.empty() && configured.contains("int configured = 8;"),
+        "header macros use the selected preprocessing configuration");
+
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    constexpr std::string_view imports = "import \"a.h\";\nimport \"b.h\";\n";
+    auto [unused, unused_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "#if !defined(OBSERVED)\n#error missing imported macro\n#endif\n", "main.cpp");
+    check(unused_diagnostics.empty(), "conflicting definitions can remain present and unused");
+    auto [used, used_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "int observed = OBSERVED;\n", "main.cpp");
+    const bool clang = mode == ast::Compatibility::clang;
+    check(used_diagnostics.size() == 1 && used_diagnostics.front().message.line == 3 &&
+              used_diagnostics.front().kind ==
+                  (clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict),
+          "a macro conflict is diagnosed at replacement");
+    check(used.contains(clang ? "int observed = 31;" : "int observed = OBSERVED;"),
+          "Clang mode warns and expands the most recently introduced definition");
+
+    auto [fragment, fragment_diagnostics] = pp::preprocess_to_text(session,
+        "module;\nimport \"b.h\";\nexport module sample;\nint observed = OBSERVED;\n", "fragment.cppm");
+    if (mode == ast::Compatibility::spec) {
+      check(fragment_diagnostics.size() == 1 && fragment_diagnostics.front().message.line == 2 &&
+                fragment_diagnostics.front().kind == lex::LexDiag::global_module_text,
+            "spec diagnoses a header import written in the global module fragment");
+    } else {
+      check(fragment_diagnostics.empty() && fragment.contains("int observed = 31;"),
+            "peer modes import the macros from a header written in the global module fragment");
+    }
+  }
+
+  host.files["cycle.h"] = "import \"cycle.h\";\n";
+  pp::Session cyclic(host);
+  auto [cycle, cycle_diagnostics] = pp::preprocess_to_text(cyclic, "import \"cycle.h\";\n", "main.cpp");
+  check(cycle_diagnostics.size() == 1 && cycle_diagnostics.front().kind == lex::LexDiag::header_unit_cycle &&
+            cycle_diagnostics.front().message.file == "cycle.h",
+        "recursive header imports diagnose the cycle in the independently preprocessed header");
+}
+
+void included_module_imports() {
+  MemHost host;
+  host.files["values.h"] = "#define VALUE 42\n";
+  host.files["outer.h"] = "#include \"inner.h\"\n";
+  host.files["inner.h"] = "import \"values.h\";\nimport dependency;\n";
+  host.files["once.h"] = "#pragma once\nimport \"values.h\";\n";
+  host.files["named-outer.h"] = "#include \"named-inner.h\"\n";
+  host.files["named-inner.h"] = "import dependency;\n";
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    const std::string include = "#include \"outer.h\"\n";
+    const std::string declaration = "export module example;\n";
+    const std::string use = "int observed = VALUE;\n";
+    const std::array permitted{include + use, "module;\n" + include + declaration + use,
+                               declaration + "module :private;\n" + include + use};
+    const std::string purview = declaration + include + use;
+    for (const auto& control : permitted) {
+      auto [text, diagnostics] = pp::preprocess_to_text(session, control, "main.cppm");
+      check(diagnostics.empty() && text.contains("int observed = 42;"), "inclusion outside the module group");
+
+      auto result = pp::preprocess(session, purview, "main.cppm");
+      const int expected = mode == ast::Compatibility::clang ? 0 : 2;
+      check(std::ranges::count(kinds(result), lex::LexDiag::module_import_inclusion) == expected,
+            "both nested imports in the named module group must use the selected diagnostic");
+      auto [shown, errors] = pp::preprocess_to_text(session, purview, "main.cppm");
+      check(errors.size() == (mode == ast::Compatibility::spec ? 2u : 0u) &&
+                shown.contains("int observed = 42;"),
+            "preprocess output retains imports and only spec diagnoses them");
+    }
+    auto [guarded, diagnostics] = pp::preprocess_to_text(session,
+        "module;\n#include \"once.h\"\nexport module example;\n#include \"once.h\"\n" + use, "main.cppm");
+    check(diagnostics.empty() && guarded.contains("int observed = 42;"),
+          "an already included pragma-once header produces no new import");
+
+    // Named-only imports leave the nested regions cacheable.
+    const std::string named = "#include \"named-outer.h\"\n";
+    const auto kind = lex::LexDiag::module_import_inclusion;
+    check(std::ranges::count(kinds(pp::preprocess(session, named, "cache.cppm")), kind) == 0,
+          "ordinary inclusion initially caches both nested named-import regions");
+    const auto before_reuse = session.stats.computed;
+    auto outside = pp::preprocess(session, named + "int different;\n", "cache.cppm");
+    check(std::ranges::count(kinds(outside), kind) == 0 && session.stats.computed == before_reuse + 1,
+          "changing only the outer source reuses both included regions");
+    const int expected = mode == ast::Compatibility::clang ? 0 : 1;
+    auto inside = pp::preprocess(session, declaration + named, "cache.cppm");
+    auto moved = pp::preprocess(session, "module;\n" + named + declaration, "cache.cppm");
+    check(std::ranges::count(kinds(inside), kind) == expected && std::ranges::count(kinds(moved), kind) == 0,
+          "moving an unchanged cached include across the named declaration changes the diagnostic");
+  }
+}
+
 void linux_system_includes() {
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
@@ -179,6 +331,29 @@ void explicit_and_relocated_resources() {
             !std::ranges::contains(darwin_dirs, std::string_view("/opt/ycxx/resources/linux/include")),
         "explicit system_dirs honors include_libycxx=false and Darwin resource layout");
 
+  check(pp::resource_include_dir(ast::wasm32_unknown, "/opt/ycxx/resources/") == "/opt/ycxx/resources/linux/include" &&
+            pp::resource_include_dir(ast::wasm64_wasip1, "/opt/ycxx/resources/") == "/opt/ycxx/resources/linux/include",
+        "Wasm resource_include_dir uses linux/include for 32-byte/16-aligned max_align_t");
+
+  auto wasi32_dirs =
+      pp::system_dirs(ast::wasm32_wasip1, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include", "/wasi-sysroot");
+  check(wasi32_dirs == std::vector<std::string>{"/opt/ycxx/resources/linux/include",
+                                                "/opt/ycxx/resources/common/include",
+                                                "/wasi-sysroot/include/wasm32-wasip1", "/wasi-sysroot/include"},
+        "wasm32-wasip1 system_dirs resolves resource headers and WASI sysroot include/<multiarch> + include");
+
+  auto wasi64_dirs =
+      pp::system_dirs(ast::wasm64_wasip1, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include", "/wasi-sysroot");
+  check(wasi64_dirs == std::vector<std::string>{"/opt/ycxx/resources/linux/include",
+                                                "/opt/ycxx/resources/common/include",
+                                                "/wasi-sysroot/include/wasm64-wasip1", "/wasi-sysroot/include"},
+        "wasm64-wasip1 system_dirs resolves resource headers and WASI sysroot include/<multiarch> + include");
+
+  auto wasm32_no_sysroot = pp::system_dirs(ast::wasm32_unknown, {}, false, "/opt/ycxx/resources", "/opt/ycxx/target/include");
+  check(wasm32_no_sysroot ==
+            std::vector<std::string>{"/opt/ycxx/resources/linux/include", "/opt/ycxx/resources/common/include"},
+        "freestanding Wasm without --sysroot never adds host /usr/include");
+
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
   cfg.resource_dir = "sdk/resources";
@@ -228,7 +403,8 @@ void explicit_and_relocated_resources() {
 }
 
 void source_target() {
-  for (auto target : {&ast::aarch64_darwin, &ast::x86_64_linux}) {
+  for (auto target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux,
+                      &ast::wasm32_unknown, &ast::wasm32_wasip1, &ast::wasm64_unknown, &ast::wasm64_wasip1}) {
     pp::Source source{"main.cpp", {}, {}};
     source.config.target = target;
     engine::Sink bytes;
@@ -664,14 +840,15 @@ void pool() {
 
 void has_builtin_expressions() {
   // Target-specific and general answers agree between `#if` and ordinary expressions.
-  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux}) {
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux,
+                                    &ast::wasm32_unknown, &ast::wasm32_wasip1, &ast::wasm64_unknown, &ast::wasm64_wasip1}) {
     for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
       MemHost host;
       pp::Config cfg;
       cfg.target = target;
       cfg.compatibility = mode;
       pp::Session s(host, cfg);
-      const bool linux_target = target == &ast::x86_64_linux;
+      const bool srcloc_target = target->supports(ast::NativeOperation::source_location_descriptor);
       auto p = pp::preprocess(s, R"cpp(
 #if !__has_builtin(__builtin_memcmp) || __has_builtin(__ycxx_missing) || __has_builtin(__is_constructible)
 #error unexpected directive answer
@@ -687,7 +864,7 @@ int atomic_ok = __has_builtin(__atomic_load_n);
       std::string want = std::format(
           "int memcmp_ok = 1 ; int missing_ok = 0 ; int partial_ok = 0 ; int offset_ok = 1 ; "
           "int srcloc_ok = {} ; int atomic_ok = {} ;",
-          linux_target ? 1 : 0, 1);
+          srcloc_target ? 1 : 0, 1);
       check(text(p.region) == want, "ordinary __has_builtin matches target and advertisement answers");
     }
   }
@@ -849,14 +1026,147 @@ int atomic_ok = __has_builtin(__atomic_load_n);
   }
 }
 
+void target_versioning_and_environments() {
+  // Valid target version & environment parsing and canonical round-tripping (#3676).
+  {
+    auto gnu228 = ast::parse_target("x86_64-linux-gnu.2.28");
+    check(gnu228.has_value() && gnu228->target == &ast::x86_64_linux &&
+              gnu228->environment == ast::TargetEnvironment::gnu &&
+              gnu228->version == ast::TargetVersion{2, 28, 0} &&
+              ast::format_target_spec(*gnu228) == "x86_64-pc-linux-gnu.2.28",
+          "parse x86_64-linux-gnu.2.28");
+
+    auto gnu_patch = ast::parse_target("aarch64-linux-gnu.2.34.1");
+    check(gnu_patch.has_value() && gnu_patch->target == &ast::aarch64_linux &&
+              gnu_patch->environment == ast::TargetEnvironment::gnu &&
+              gnu_patch->version == ast::TargetVersion{2, 34, 1} &&
+              ast::format_target_spec(*gnu_patch) == "aarch64-unknown-linux-gnu.2.34.1",
+          "parse aarch64-linux-gnu.2.34.1");
+
+    auto x64_ycxx = ast::parse_target("x86_64-linux-ycxx");
+    check(x64_ycxx.has_value() && x64_ycxx->target == &ast::x86_64_linux &&
+              x64_ycxx->environment == ast::TargetEnvironment::ycxx && x64_ycxx->version.empty() &&
+              ast::format_target_spec(*x64_ycxx) == "x86_64-unknown-linux-ycxx",
+          "parse x86_64-linux-ycxx");
+
+    auto a64_ycxx = ast::parse_target("aarch64-unknown-linux-ycxx");
+    check(a64_ycxx.has_value() && a64_ycxx->target == &ast::aarch64_linux &&
+              a64_ycxx->environment == ast::TargetEnvironment::ycxx && a64_ycxx->version.empty() &&
+              ast::format_target_spec(*a64_ycxx) == "aarch64-unknown-linux-ycxx",
+          "parse aarch64-unknown-linux-ycxx");
+
+    auto mac14 = ast::parse_target("arm64-apple-macos14.2");
+    check(mac14.has_value() && mac14->target == &ast::aarch64_darwin &&
+              mac14->environment == ast::TargetEnvironment::darwin &&
+              mac14->version == ast::TargetVersion{14, 2, 0} &&
+              mac14->version.darwin_min_required_macro() == 140200u &&
+              ast::format_target_spec(*mac14) == "arm64-apple-macos14.2",
+          "parse arm64-apple-macos14.2");
+
+    auto macosx12 = ast::parse_target("arm64-apple-macosx12.0");
+    check(macosx12.has_value() && macosx12->target == &ast::aarch64_darwin &&
+              macosx12->version == ast::TargetVersion{12, 0, 0} &&
+              ast::format_target_spec(*macosx12) == "arm64-apple-macos12.0",
+          "parse arm64-apple-macosx12.0");
+
+    auto darwin23 = ast::parse_target("arm64-apple-darwin23");
+    check(darwin23.has_value() && darwin23->target == &ast::aarch64_darwin &&
+              darwin23->version == ast::TargetVersion{14, 0, 0} &&
+              ast::format_target_spec(*darwin23) == "arm64-apple-macos14.0",
+          "parse arm64-apple-darwin23 as macOS 14.0");
+  }
+
+  // Malformed or unsupported target version suffixes fail cleanly.
+  for (std::string_view bad : {"x86_64-linux-gnu.", "x86_64-linux-gnu.2", "x86_64-linux-gnu.1.0",
+                               "x86_64-linux-gnu.abc", "arm64-apple-macos10.15", "arm64-apple-darwin19",
+                               "x86_64-linux-ycxx.1.0", "wasm32-wasip1.1"}) {
+    auto r = ast::parse_target(bad);
+    check(!r.has_value() && r.error().kind != ast::TargetParseErrorKind::unknown_target,
+          std::format("reject invalid/unsupported target version '{}'", bad));
+  }
+
+  // Config fingerprints separate environments and target versions.
+  {
+    pp::Config gnu_default;
+    gnu_default.target = &ast::x86_64_linux;
+    pp::Config gnu_228 = gnu_default;
+    gnu_228.target_env = ast::TargetEnvironment::gnu;
+    gnu_228.target_version = {2, 28, 0};
+    pp::Config gnu_234 = gnu_228;
+    gnu_234.target_version = {2, 34, 0};
+    pp::Config linux_ycxx = gnu_default;
+    linux_ycxx.target_env = ast::TargetEnvironment::ycxx;
+    check(gnu_default.fingerprint() != gnu_228.fingerprint(), "gnu default vs 2.28 fingerprint");
+    check(gnu_228.fingerprint() != gnu_234.fingerprint(), "gnu 2.28 vs 2.34 fingerprint");
+    check(gnu_default.fingerprint() != linux_ycxx.fingerprint(), "gnu vs linux-ycxx fingerprint");
+
+    pp::Config mac_default;
+    mac_default.target = &ast::aarch64_darwin;
+    pp::Config mac_13 = mac_default;
+    mac_13.target_version = {13, 0, 0};
+    pp::Config mac_14 = mac_default;
+    mac_14.target_version = {14, 0, 0};
+    check(mac_default.fingerprint() != mac_13.fingerprint(), "darwin default vs macOS 13 fingerprint");
+    check(mac_13.fingerprint() != mac_14.fingerprint(), "macOS 13 vs 14 fingerprint");
+  }
+
+  // Predefined macros reflect environment and target version.
+  {
+    MemHost host;
+    pp::Config ycxx_cfg;
+    ycxx_cfg.target = &ast::x86_64_linux;
+    ycxx_cfg.target_env = ast::TargetEnvironment::ycxx;
+    pp::Session s_ycxx(host, ycxx_cfg);
+    auto p_ycxx = pp::preprocess(s_ycxx,
+                                 "#if !defined(__ycxx_linux__) || defined(__gnu_linux__) || !defined(__linux__)\n"
+                                 "#error bad linux-ycxx macros\n"
+                                 "#endif\n"
+                                 "int ok = __ycxx_linux__;\n",
+                                 "ycxx.cpp");
+    check(p_ycxx.diags.empty() && text(p_ycxx.region) == "int ok = 1 ;", "linux-ycxx predefined macros");
+
+    pp::Config gnu_cfg;
+    gnu_cfg.target = &ast::x86_64_linux;
+    gnu_cfg.target_env = ast::TargetEnvironment::gnu;
+    gnu_cfg.target_version = {2, 28, 0};
+    pp::Session s_gnu(host, gnu_cfg);
+    auto p_gnu = pp::preprocess(s_gnu,
+                                "#if !defined(__gnu_linux__) || __YCXX_TARGET_GLIBC_MAJOR__ != 2 || "
+                                "__YCXX_TARGET_GLIBC_MINOR__ != 28\n"
+                                "#error bad glibc version macros\n"
+                                "#endif\n"
+                                "int ok = __YCXX_TARGET_GLIBC_MINOR__;\n",
+                                "gnu.cpp");
+    check(p_gnu.diags.empty() && text(p_gnu.region) == "int ok = 28 ;", "glibc version predefined macros");
+
+    pp::Config mac_cfg;
+    mac_cfg.target = &ast::aarch64_darwin;
+    mac_cfg.target_env = ast::TargetEnvironment::darwin;
+    mac_cfg.target_version = {14, 2, 0};
+    pp::Session s_mac(host, mac_cfg);
+    auto p_mac = pp::preprocess(s_mac,
+                                "#if __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ != 140200 || "
+                                "__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ != 140200\n"
+                                "#error bad macOS version macros\n"
+                                "#endif\n"
+                                "int ok = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__;\n",
+                                "mac.cpp");
+    check(p_mac.diags.empty() && text(p_mac.region) == "int ok = 140200 ;", "macOS version predefined macros");
+  }
+}
+
 }  // namespace
 
 int main() {
   includes();
+  module_import_operands();
+  header_unit_macros();
+  included_module_imports();
   linux_system_includes();
   linux_stddef();
   explicit_and_relocated_resources();
   source_target();
+  target_versioning_and_environments();
   object_like();
   function_like();
   expansion_names();

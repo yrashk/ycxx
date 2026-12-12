@@ -231,7 +231,7 @@ int main() {
 BAD_DIRECTIVE = '''\
 void diagnose(int bound) {
     int total = 0;
-#pragma omp parallel for schedule(dynamic) reduction(+:total)
+#pragma omp parallel for schedule(dynamic,) reduction(+:total)
     for (int i = 0; i < bound; ++i) {
         total += i;
     }
@@ -474,6 +474,34 @@ int main() {
         results[rank] = adjust_for_rank(rank);
     }
     return results[0] != 9 || results[1] != 10;
+}
+'''
+
+ATOMIC_DEFAULT_SOURCE = '''\
+#include "atomic-default.h"
+
+int default_read(int* p) {
+    int value;
+#pragma omp atomic read
+    value = *p;
+    return value;
+}
+
+void default_write(int* p) {
+#pragma omp atomic write
+    *p = 11;
+}
+
+void default_update(int* p) {
+#pragma omp atomic update
+    ++*p;
+}
+
+int explicit_read(int* p) {
+    int value;
+#pragma omp atomic read relaxed
+    value = *p;
+    return value;
 }
 '''
 
@@ -757,6 +785,64 @@ def check_ordinary_call_link(world):
         assert artifacts['cold'] == artifacts['resident'], profile
 
 
+def check_atomic_default_edit(world):
+    (world.scope / 'atomic-default.cpp').write_text(ATOMIC_DEFAULT_SOURCE)
+    header = world.scope / 'atomic-default.h'
+    cases = (
+        ('relaxed', 'relaxed', 'relaxed'),
+        ('acq_rel', 'acquire', 'release'),
+        ('seq_cst', 'seq_cst', 'seq_cst'),
+        ('release', 'relaxed', 'release'),
+        ('acquire', 'acquire', 'relaxed'),
+    )
+    for default_order, read, write in cases:
+        header.write_text(f'#pragma omp requires atomic_default_mem_order({default_order})\n')
+        args = (OPENMP, '--trace-engine=json', '-c', 'atomic-default.cpp')
+        expected = {'default_read': ('load', read), 'default_write': ('store', write),
+                    'default_update': ('rmw', default_order)}
+        for env, lane in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            log = build(world, env, *args, '-o', f'atomic-default-{lane}.o')
+            functions = {}
+            for line in log.splitlines():
+                if line.startswith(b'{'):
+                    event = json.loads(line)
+                    if event.get('kind') == 'FunctionIr' and event.get('value'):
+                        functions[event['key']] = event['value']
+            for name, (operation, order) in expected.items():
+                pattern = rf'\batomic\.{operation}\b[^\n]*\b{order}\]'
+                assert re.search(pattern, functions.get(name, '')), (default_order, lane, name, functions)
+            if lane == 'cold' or 'explicit_read' in functions:
+                assert re.search(r'\batomic\.load\b[^\n]*\brelaxed\]', functions['explicit_read']), functions
+        cold = world.scope / 'atomic-default-cold.o'
+        resident = world.scope / 'atomic-default-resident.o'
+        assert cold.read_bytes() == resident.read_bytes(), default_order
+
+
+def check_taskloop_nogroup_edit(world):
+    (world.scope / 'taskloop-nogroup.cpp').write_text('''\
+#include "taskloop-nogroup.h"
+
+void run_taskloop(int* values) {
+#pragma omp taskloop num_tasks(2) shared(values) GROUP_CLAUSE
+    for (int i = 0; i < 4; ++i) ++values[i];
+}
+''')
+    header = world.scope / 'taskloop-nogroup.h'
+    group_symbols = (b'__ycxx_omp_taskgroup_begin_v1\0', b'__ycxx_omp_taskgroup_end_v1\0')
+    for clause in ('', 'nogroup', ''):
+        header.write_text(f'#define GROUP_CLAUSE {clause}\n')
+        objects = []
+        for env, lane in ((world.cold, 'cold'), (world.daemon, 'resident')):
+            output = f'taskloop-nogroup-{lane}.o'
+            build(world, env, OPENMP, '-c', 'taskloop-nogroup.cpp', '-o', output)
+            content = (world.scope / output).read_bytes()
+            assert b'__ycxx_omp_task_submit_v1\0' in content, (clause, lane)
+            for symbol in group_symbols:
+                assert (symbol in content) == (clause == ''), (clause, lane, symbol)
+            objects.append(content)
+        assert objects[0] == objects[1], clause
+
+
 def main(ycxx, host):
     # PARITY: #2723. The first OpenMP CPU slice runs on hosted x86-64 Linux.
     if not NATIVE_LINUX:
@@ -775,6 +861,8 @@ def main(ycxx, host):
         check_data_clause_edit(world)
         check_schedule_edit(world)
         check_ordinary_call_link(world)
+        check_atomic_default_edit(world)
+        check_taskloop_nogroup_edit(world)
         check_diagnostic_range(world)
         world.same_daemon('OpenMP macro edit and diagnostics', pid)
     finally:

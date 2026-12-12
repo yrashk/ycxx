@@ -62,6 +62,12 @@ def trace(lines):
     return events, summary, result, other
 
 
+def clean_code(text):
+    """Drop verbose tuning metadata lines so the pipeline listing shows codegen output cleanly."""
+    lines = [l for l in text.splitlines() if not l.startswith(('tuning_fingerprint=', 'tuning_graph='))]
+    return '\n'.join(lines).rstrip()
+
+
 def functions(events, source_name):
     """{function: {span, l1, l2, code}} from the cells that carry a function's values."""
     out = {}
@@ -73,7 +79,7 @@ def functions(events, source_name):
         if span.get('file') and not span['file'].endswith(source_name):
             continue
         f = out.setdefault(e['key'], {'name': e['key'], 'line': span.get('line', 0), 'end_line': span.get('end_line', 0)})
-        f[stage] = e['value']
+        f[stage] = clean_code(e['value']) if stage == 'code' else e['value']
     return sorted(out.values(), key=lambda f: (f['line'], f['name']))
 
 
@@ -97,6 +103,70 @@ def reran(events, source_name):
 
 
 LISTING = re.compile(r'^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s', re.M)
+
+
+def demangle(name):
+    if not name.startswith('_Z') or not shutil.which('c++filt'):
+        return name
+    rc, so, _ = run(['c++filt', name], Path('.'))
+    return so.strip() if rc == 0 and so.strip() else name
+
+
+def disassemble_wasm(obj, functions):
+    """Append `wasm-objdump -d` instructions for each function in a WebAssembly object.
+    Disassembling ycxx's own output with any tool is allowed (DECISIONS §2.3)."""
+    if not shutil.which('wasm-objdump'):
+        return False
+    code, so, _ = run(['wasm-objdump', '-d', str(obj)], obj.parent)
+    if code != 0:
+        return False
+    blocks = {}
+    cur = None
+    for line in so.splitlines():
+        m = re.match(r'^[0-9a-f]+\s+func\[\d+\]\s+<(.+?)>:$', line)
+        if m:
+            cur = demangle(m.group(1))
+            blocks.setdefault(cur, [])
+            continue
+        if cur is not None:
+            ins = re.match(r'^\s*[0-9a-f]+:\s+[0-9a-f ]+\|\s*(.*)$', line)
+            if ins:
+                blocks[cur].append(ins.group(1))
+            elif line.strip() == '':
+                cur = None
+    filled = False
+    for f in functions:
+        names = [n for n in blocks
+                 if n == f['name']
+                 or (f['name'] == 'main' and n == '__original_main')
+                 or re.search(r'(^|\s|::)' + re.escape(f['name']) + r'\(', n)]
+        if names:
+            listing = '\n\n'.join(f'<{n}>:\n' + '\n'.join(blocks[n]) for n in names)
+            f['code'] = (f.get('code', '').rstrip() + '\n' + listing).strip()
+            f['code_from'] = 'wasm-objdump'
+            filled = True
+    return filled
+
+
+def run_wasm(wasm_path):
+    """Run a freestanding WebAssembly module exporting `main(argc, argv) -> i32`."""
+    if shutil.which('wasmtime'):
+        rc, so, se = run(['wasmtime', '--invoke', 'main', str(wasm_path), '0', '0'], wasm_path.parent, timeout=30)
+        if rc == 0:
+            lines = [l.strip() for l in so.splitlines() if l.strip()]
+            try:
+                return {'exit': int(lines[-1]), 'stdout': '', 'stderr': ''}
+            except (IndexError, ValueError):
+                return {'exit': 0, 'stdout': so[-2000:], 'stderr': se[-2000:]}
+        return {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
+    if shutil.which('node'):
+        script = ('const fs=require("fs");'
+                  'WebAssembly.instantiate(fs.readFileSync(process.argv[1]))'
+                  '.then(r=>process.exit(Number(r.instance.exports.main(0,0))))'
+                  '.catch(e=>{console.error(e);process.exit(1);});')
+        rc, so, se = run(['node', '-e', script, str(wasm_path)], wasm_path.parent, timeout=30)
+        return {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
+    return None
 
 
 def disassemble(obj, functions):
@@ -131,8 +201,10 @@ def main():
     ap.add_argument('--ycxx', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--host', default=f'{platform.system().lower()}-{platform.machine().lower()}')
+    ap.add_argument('--target', help='optional --target triple (e.g. wasm32-unknown-unknown)')
     args = ap.parse_args()
     ycxx = str(Path(args.ycxx).resolve())
+    is_wasm = bool(args.target and args.target.startswith('wasm'))
     source = EXAMPLE.read_text()
     edit = re.search(r'^(.*?)(\S.*?)\s*// edit: (.*)$', source, re.M)
     edited = source.replace(edit.group(0), edit.group(1) + edit.group(3))
@@ -144,23 +216,37 @@ def main():
         (work / 'area.cpp').write_text(source)
         code, so, se = run([ycxx, '--version'], work)
         out['version'] = (so or se).strip().splitlines()[0] if (so or se).strip() else ''
-        code, so, se = run([ycxx, '-dumpmachine'], work)
-        out['target'] = (so or se).strip()
-        code, so, se = run([ycxx, 'cxx', '--trace-engine=json', 'area.cpp', '-o', 'area'], work)
+        if args.target:
+            out['target'] = args.target
+        else:
+            code, so, se = run([ycxx, '-dumpmachine'], work)
+            out['target'] = (so or se).strip()
+        target_flags = [f'--target={args.target}'] if args.target else []
+        link_flags = ['-nostdlib', '-Wl,--no-entry', '-Wl,--export=main'] if is_wasm else []
+        out_name = 'area.wasm' if is_wasm else 'area'
+        code, so, se = run([ycxx, 'cxx', *target_flags, *link_flags, '--trace-engine=json', 'area.cpp', '-o', out_name], work)
         events, summary, result, _ = trace(se)
         out['cold'] = {'exit': code, 'summary': summary, 'diagnostics': result.get('diagnostics', ''),
                        'outcomes': outcomes(events), 'functions': functions(events, 'area.cpp'), 'events': len(events)}
-        if code == 0 and (work / 'area').exists():
+        if code == 0 and (work / out_name).exists():
             # In-process, so that the daemon's state for the edit below is the cold build's.
             env = {**os.environ, 'YCXX_NO_DAEMON': '1'}
-            obj = subprocess.run([ycxx, 'cxx', '-c', 'area.cpp', '-o', 'area.o'], cwd=work, env=env,
+            obj = subprocess.run([ycxx, 'cxx', *target_flags, '-c', 'area.cpp', '-o', 'area.o'], cwd=work, env=env,
                                  capture_output=True, text=True, timeout=300)
-            if obj.returncode == 0 and disassemble(work / 'area.o', out['cold']['functions']):
-                out['code_from'] = 'objdump -d of the object ycxx compiled'
-            rc, so, se = run([str(work / 'area')], work, timeout=30)
-            out['run'] = {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
+            if obj.returncode == 0:
+                if is_wasm and disassemble_wasm(work / 'area.o', out['cold']['functions']):
+                    out['code_from'] = 'wasm-objdump -d of the object ycxx compiled'
+                elif not is_wasm and disassemble(work / 'area.o', out['cold']['functions']):
+                    out['code_from'] = 'objdump -d of the object ycxx compiled'
+            if is_wasm:
+                res = run_wasm(work / out_name)
+                if res is not None:
+                    out['run'] = res
+            else:
+                rc, so, se = run([str(work / out_name)], work, timeout=30)
+                out['run'] = {'exit': rc, 'stdout': so[-2000:], 'stderr': se[-2000:]}
         (work / 'area.cpp').write_text(edited)
-        code, so, se = run([ycxx, 'cxx', '--trace-engine=json', 'area.cpp', '-o', 'area'], work)
+        code, so, se = run([ycxx, 'cxx', *target_flags, *link_flags, '--trace-engine=json', 'area.cpp', '-o', out_name], work)
         events, summary, result, _ = trace(se)
         out['rebuild'] = {'exit': code, 'summary': summary, 'diagnostics': result.get('diagnostics', ''),
                           'outcomes': outcomes(events), 'reran': reran(events, 'area.cpp'),

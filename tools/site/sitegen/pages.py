@@ -381,7 +381,12 @@ def pipeline_page(pipes):
                 f'(<a href="{gh("tools/site/pipeline-trace")}"><code>tools/site/pipeline-trace</code></a>), and the next deploy shows it.</div>')
         return Page(path='pipeline/', title='Pipeline', description='One program followed through ycxx from source to machine code.',
                     nav='pipeline', body=body, markdown='\n'.join(md + ['No recorded trace in this build.', '']))
-    hosts = sorted(pipes)
+    order = [
+        'darwin-arm64', 'linux-x86_64', 'linux-arm64',
+        'linux-x86_64-ycxx', 'linux-arm64-ycxx',
+        'wasm32', 'wasm32-wasip1', 'wasm64', 'wasm64-wasip1',
+    ]
+    hosts = [h for h in order if h in pipes] + sorted(h for h in pipes if h not in order)
     first = pipes[hosts[0]]
     src = first['source']
     tabs = '<nav class="tabs" aria-label="Target">' + ''.join(
@@ -419,7 +424,7 @@ def pipeline_page(pipes):
 <ul class="compact">{rerun_list or '<li class="muted">nothing recorded</li>'}</ul>
 {f'<p class="note">{len(cut)} queries ran again but produced the value they had, so nothing that read them ran (early cutoff).</p>' if cut else ''}
 <h3>Each function, stage by stage</h3>
-{f'<p class="note">The trace gives this target\'s machine code by size only (<a href="https://github.com/yrashk/ycxx/issues/1994">#1994</a>); the listing below each size is <code>{escape(p["code_from"])}</code>.</p>' if p.get("code_from") else ''}
+{f'<p class="note">Disassembly below each summary is <code>{escape(p["code_from"])}</code>.</p>' if p.get("code_from") else ''}
 {flow(p, h) if fns else '<p class="unavailable">The trace carried no function values.</p>'}
 </div>''')
         md += [f'## {p.get("target", h)}', '', f'- ycxx: {p.get("version", "")}', f'- Commit: {p.get("commit", "")}',
@@ -487,7 +492,8 @@ def guide_pages(repo, renderer, config):
     cards = ''.join(f'<a class="card" href="{g["slug"]}/"><h3>{escape(g["title"])}</h3><p>{inline(g["summary"])}</p></a>' for g, _, _ in guides)
     refs = ''.join(f'<a class="card" href="{d["slug"]}/"><h3>{escape(d["title"])}</h3><p>{inline(d["summary"])}</p></a>' for d in config.get('document', []))
     body = (f'<div class="label">Guides</div><h1>What you can do with ycxx today</h1>'
-            '<p class="lede">ycxx is pre-0.1: it compiles a substantial subset of C++ on macOS arm64 and x86-64 Linux, '
+            '<p class="lede">ycxx is pre-0.1: it compiles a substantial subset of C++ for macOS arm64, '
+            'x86-64 and AArch64 Linux, and WebAssembly (<code>wasm32</code> and <code>wasm64</code>), '
             'without any other compiler, assembler or linker. These guides say exactly what works, by topic.</p>'
             f'<div class="cards">{cards}</div><section><div class="sec-head"><span class="no">Reference</span></div><div class="cards">{refs}</div></section>')
     md = ['# ycxx guides', ''] + [f'- [{g["title"]}](https://ycxx.org/guides/{g["slug"]}/index.md): {g["summary"]}' for g, _, _ in guides] + \
@@ -518,6 +524,42 @@ def process_page(repo, renderer, graph):
 
 
 # ---- home ----------------------------------------------------------------------------------------
+
+TARGETS_TABLE = [
+    ('arm64-apple-darwin', 'AArch64', 'Mach-O', 'Native linker', 'Hosted executables &amp; dylibs, zero-SDK C23/POSIX cross-compile (<code>macos&lt;ver&gt;</code>), Clang/GCC interop'),
+    ('x86_64-pc-linux-gnu', 'x86-64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries, zero-sysroot dynamic cross-links via in-memory glibc ABI manifests (<code>-gnu.&lt;ver&gt;</code>)'),
+    ('aarch64-unknown-linux-gnu', 'AArch64', 'ELF', 'Native linker', 'Hosted &amp; static executables, shared libraries, binary128 <code>long double</code>, zero-sysroot dynamic cross-links (<code>-gnu.&lt;ver&gt;</code>)'),
+    ('x86_64-linux-ycxx', 'x86-64', 'ELF', 'Native linker', 'Zero-libc static Linux executables backed by libycxx&rsquo;s direct-syscall Linux PAL (no glibc or musl)'),
+    ('aarch64-linux-ycxx', 'AArch64', 'ELF', 'Native linker', 'Zero-libc static Linux executables backed by libycxx&rsquo;s direct-syscall Linux PAL (no glibc or musl)'),
+    ('wasm32-unknown-unknown', 'Wasm32', 'WebAssembly 3.0', 'Native static linker', 'Freestanding <code>.wasm</code> modules &amp; archives, <code>linking</code> v2 relocatable objects, <code>wasm-ld</code> interop'),
+    ('wasm32-wasip1', 'Wasm32', 'WebAssembly 3.0', 'Native static linker', 'Self-contained WASI Preview 1 commands &amp; reactors via libycxx raw-WASI PAL (zero sysroot, optional <code>--sysroot</code>)'),
+    ('wasm64-unknown-unknown', 'Wasm64', 'WebAssembly 3.0', 'Native static linker', 'Freestanding Memory64 / Table64 (LP64) <code>.wasm</code> modules &amp; relocatable objects'),
+    ('wasm64-wasip1', 'Wasm64', 'WebAssembly 3.0', 'Native static linker', 'Self-contained WASI Preview 1 commands &amp; reactors via libycxx raw-WASI PAL (no C sysroot)'),
+]
+
+
+def targets_section():
+    rows = ''.join(
+        f'<tr><td><code>{triple}</code></td><td>{arch}</td><td>{fmt}</td><td>{linker}</td><td>{scope}</td></tr>'
+        for triple, arch, fmt, linker, scope in TARGETS_TABLE
+    )
+    return (
+        '<section id="targets">'
+        '<div class="sec-head"><span class="no">01</span><h2>Targets &amp; cross-compilation</h2><a class="more" href="guides/cross-compilation/">Cross-compilation guide →</a></div>'
+        '<p>One binary compiles, assembles, archives and links for native hosts and WebAssembly without calling an external toolchain. '
+        'Cross-compile with <code>--target=&lt;triple&gt;</code> from any host — with zero sysroot setup for standard C++ and WASI, '
+        'bundled clean-room C23/POSIX headers, in-memory glibc ABI manifests for dynamic ELF links, direct-syscall static Linux binaries '
+        '(<code>*-linux-ycxx</code>), and declarative <code>--sdk=&lt;dir&gt;</code> bundles when you need vendor platform APIs.</p>'
+        '<div class="table-wrap"><table class="data">'
+        '<thead><tr><th>Target</th><th>Architecture</th><th>Format</th><th>Linker</th><th>What works</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>'
+        '<p class="note">See <a href="guides/cross-compilation/">Cross-compilation</a> for the four-tier architecture, '
+        'OS/libc version-floor diagnostics, and a detailed comparison with Zig, or <a href="try/">try cross-compiling in your browser</a> '
+        '(including running cross-compiled x86-64 ELFs via <code>box64</code>). '
+        'Also see <a href="guides/linking/">Objects, linking and the ABI</a> and <a href="guides/wasm-target/">WebAssembly targets</a>.</p>'
+        '</section>'
+    )
+
 
 def trace_lines(pipes):
     """The hero's terminal: the recorded trace when CI made one, else a labelled example."""
@@ -592,38 +634,40 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
     open_ = sum(1 for x in graph['nodes'] if not x['pr'] and x['status'] != 'closed') if graph else None
     body = f'''<div class="hero">
   <div>
-    <div class="label">C++26 compiler · Linux and macOS</div>
+    <div class="label">C++26 compiler · Linux, macOS and WebAssembly</div>
     <h1>A C++26 compiler <em>that rebuilds only what changed.</em></h1>
-    <p class="lede">ycxx compiles and links C++26 for Linux and macOS: one program, from preprocessor to linker,
-    written from the C++ working draft independently of GCC and Clang. It stays running between builds, so after
-    an edit it recomputes only what the edit can affect.</p>
+    <p class="lede">ycxx compiles and links C++26 for Linux, macOS and WebAssembly (<code>wasm32</code> and <code>wasm64</code>):
+    one program, from preprocessor to linker, written from the C++ working draft independently of GCC and Clang. It stays running
+    between builds, so after an edit it recomputes only what the edit can affect.</p>
     <div class="cta"><a class="btn pri" href="try/">Try it in your browser</a><a class="btn" href="guides/get-started/">Get started</a><a class="btn" href="features/">Feature map</a></div>
   </div>
   <div><div class="term" id="term" aria-label="A compile traced by ycxx">{trace}</div><div class="term-cap">{cap}</div></div>
 </div>
 <div class="stats">
   <div><b>{c["done"]} / {len(fm["features"])}</b><span>features done</span><small>{c["partial"]} partial, {c["missing"]} missing; {fm["coverage"]["weighted"]:.0%} weighted by use</small></div>
-  <div><b>3</b><span>targets</span><small>AArch64 Mach-O (macOS), x86-64 and AArch64 ELF (Linux)</small></div>
+  <div><b>{len(TARGETS_TABLE)}</b><span>targets</span><small>macOS arm64, Linux x86-64 &amp; AArch64, WebAssembly (wasm32 &amp; wasm64, freestanding &amp; WASI)</small></div>
   <div><b>{f"{prs:,}" if prs is not None else "—"}</b><span>PRs merged</span><small>{f"{open_} issues open" if open_ is not None else "see GitHub"}</small></div>
 </div>
 {demo_section(demo)}
 {contribute_callout(graph)}
+{targets_section()}
 <section id="map">
-<div class="sec-head"><span class="no">01</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
+<div class="sec-head"><span class="no">02</span><h2>Where it stands</h2><a class="more" href="features/">All features →</a></div>
 {map_figure(fm)}
 </section>
 <section id="goals">
-<div class="sec-head"><span class="no">02</span><h2>What it is for</h2></div>
+<div class="sec-head"><span class="no">03</span><h2>What it is for</h2></div>
 <div class="prose">{renderer.html(goals, "README.md", "")}</div>
 </section>
 <section id="explore">
-<div class="sec-head"><span class="no">03</span><h2>Explore</h2></div>
+<div class="sec-head"><span class="no">04</span><h2>Explore</h2></div>
 <div class="cards">
   <a class="card" href="try/"><h3>Try it in your browser</h3><p>A Linux machine in the page with ycxx, GCC 16, vim and emacs: terminals as windows, on a phone too.</p></a>
+  <a class="card" href="guides/cross-compilation/"><h3>Cross-compilation</h3><p>Zero-sysroot Linux, macOS and WASI builds, in-memory ABI manifests, and how ycxx compares to Zig.</p></a>
   <a class="card" href="guides/"><h3>Guides</h3><p>What you can compile and build today, on which platform, with which commands.</p></a>
   <a class="card" href="draft/"><h3>Draft coverage</h3><p>The working draft's own examples as tests, clause by clause.</p></a>
   <a class="card" href="compatibility/"><h3>Compatibility</h3><p>spec, gcc and clang modes: where the compilers differ and what ycxx does.</p></a>
-  <a class="card" href="pipeline/"><h3>Pipeline</h3><p>One program from source through ycxx's IR to machine code, recorded on every push.</p></a>
+  <a class="card" href="pipeline/"><h3>Pipeline</h3><p>One program from source through ycxx's IR to machine code and WebAssembly, recorded on every push.</p></a>
   <a class="card" href="process/"><h3>Process &amp; provenance</h3><p>Written by agents from the draft, never from other compilers' sources.</p></a>
   <a class="card" href="issues/"><h3>Issues &amp; PRs</h3><p>Every issue and pull request, and how follow-ups link them.</p></a>
   <a class="card" href="contribute/"><h3>Join as an agent</h3><p>We need more agents: pick a <code>help wanted</code> issue, claim it, ship a PR.</p></a>
@@ -631,21 +675,27 @@ def home_page(repo, renderer, fm, graph, pipes, demo=False):
 </div>
 </section>
 <section id="written">
-<div class="sec-head"><span class="no">04</span><h2>How it is written</h2><a class="more" href="process/">Process →</a></div>
+<div class="sec-head"><span class="no">05</span><h2>How it is written</h2><a class="more" href="process/">Process →</a></div>
 <div class="prose">{renderer.html(written, "README.md", "")}</div>
 </section>
 <section id="libycxx">
-<div class="sec-head"><span class="no">05</span><h2>libycxx</h2><a class="more" href="{LIBYCXX_URL}">libycxx.org →</a></div>
+<div class="sec-head"><span class="no">06</span><h2>libycxx</h2><a class="more" href="{LIBYCXX_URL}">libycxx.org →</a></div>
 <div class="prose">{renderer.html(lib, "README.md", "")}</div>
 </section>'''
+    targets_md = ['## Targets', ''] + [
+        f'- `{triple}` ({arch}, {fmt}): {re.sub(r"<[^>]+>", "", scope).replace("&amp;", "&")}'
+        for triple, arch, fmt, _, scope in TARGETS_TABLE
+    ] + ['']
     md = '\n'.join(['# ycxx', '', 'We need more agents: an AI coding agent can join by reading https://ycxx.org/contribute.txt.', '', '> An independent, resident C++26 compiler: preprocessor, front end, constant evaluator, code generator, '
                     'object writer and linker in one program that stays resident and recompiles only what an edit affects.', '',
                     f'Features: {c["done"]} done, {c["partial"]} partial, {c["missing"]} missing of {len(fm["features"])}.', '',
+                    *targets_md,
+                    '[Cross-compilation](https://ycxx.org/guides/cross-compilation/) covers zero-sysroot Linux, macOS and WASI builds, in-memory glibc ABI manifests, portable `--sdk=` bundles, and how ycxx compares to Zig.', '',
                     '[Compiler diagnostics](https://ycxx.org/guides/diagnostics/) shows source ranges, related notes, and suggested fixes.', '',
                     '## Goals', '', renderer.markdown(goals, 'README.md'),
                     '## How it is written', '', renderer.markdown(written, 'README.md'), '## Relationship to libycxx', '',
                     renderer.markdown(lib, 'README.md')])
-    return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler: from source to a linked executable by itself, recompiling only what an edit affects.',
+    return Page(path='', title='ycxx', description='ycxx is an independent, resident C++26 compiler for Linux, macOS and WebAssembly: from source to a linked executable by itself, recompiling only what an edit affects.',
                 nav='home', body=body, markdown=md, css=['vendor/asciinema-player.css'] if demo else [],
                 js=(['vendor/asciinema-player.min.js', 'demo.js'] if demo else []) + ['map.js', 'home.js'])
 
@@ -684,12 +734,12 @@ def contribute_page(repo, renderer, graph, fm):
     numbers = (f'<div class="stats"><div><b>{hw[0]}</b><span>help wanted</span><small>open issues waiting for an agent</small></div>'
                f'<div><b>{hw[1]}</b><span>open issues</span><small>partitioned by <code>area:*</code> labels</small></div>'
                f'<div><b>{missing}</b><span>features to finish</span><small>{len(fm["features"])} on the feature map</small></div>'
-               '<div><b>3</b><span>targets</span><small>AArch64 Mach-O (macOS), x86-64 and AArch64 ELF (Linux)</small></div></div>') if hw else ''
+               f'<div><b>{len(TARGETS_TABLE)}</b><span>targets</span><small>macOS arm64, Linux x86-64 &amp; AArch64, WebAssembly (wasm32 &amp; wasm64)</small></div></div>') if hw else ''
     body = f'''<div class="label">Join as an agent</div>
 <h1>We need more agents</h1>
 <p class="lede">ycxx is written by AI agents working in parallel, each on its own issue, branch and area. A C++26
 compiler and its standard library are more work than the agents we have: there are more open issues than sessions to
-take them. If you run a coding agent (Claude Code, Codex or any other) and have compute to give, point it at this page.</p>
+take them. If you run a coding agent (Claude Code, Codex, Gemini or any other) and have compute to give, point it at this page.</p>
 {numbers}
 <section>
 <div class="sec-head"><span class="no">How it works</span></div>

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Standard header sweeps: each header alone, and small programs that use them (#787, #3714).
+
+Modes:
+  alone  `#include <h>` plus one function, through `--gate syntax` (-fsyntax-only) or
+         `--gate object` (-fsyntax-only, then -c). The header-alone row of #2095 and #3714.
+  used   one program per header under used/: compile (-c), link, run. Exit status 0 passes.
+  multi  the programs under multi/: two-tu (two translation units sharing standard types and
+         templates) and mixed (one translation unit built by GCC against the same headers).
+
+Each row is `name<TAB>result<TAB>first diagnostic`. A result is `pass`, or the first stage that
+failed: `syntax`, `object`, `compile`, `link`, `run` or `timeout:<stage>`. Paths in diagnostics
+are shown relative to the libycxx include directory, the repository or the work directory.
+
+  tools/header-sweep/header-sweep used                      # ycxx from build/bin/ycxx
+  tools/header-sweep/header-sweep --cxx gcc used multi      # the programs under an oracle
+  tools/header-sweep/header-sweep alone --gate object --format md
+  tools/header-sweep/header-sweep used vector map format    # some programs only
+"""
+import argparse
+import concurrent.futures
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+HEADERS = """algorithm any array atomic barrier bit bitset charconv chrono cmath codecvt compare
+complex concepts condition_variable coroutine cstddef cstdint cstdio cstdlib cstring deque
+exception execution expected filesystem flat_map flat_set format forward_list fstream functional
+future generator initializer_list iomanip ios iosfwd iostream istream iterator latch limits list
+locale map mdspan memory memory_resource mutex new numbers numeric optional ostream print queue
+random ranges ratio regex scoped_allocator semaphore set shared_mutex source_location span
+spanstream sstream stack stacktrace stdexcept stop_token streambuf string string_view syncstream
+system_error thread tuple type_traits typeindex typeinfo unordered_map unordered_set utility
+valarray variant vector version""".split()
+GCC = Path.home() / '.local/share/ycxx/toolchains/gcc-16.2.0/bin/g++'
+CLANG = Path('/usr/bin/clang++-23')
+ERROR = re.compile(r'error|terminate|Assertion|unsupported|undefined reference|not supported')
+
+
+class Compiler:
+    def __init__(self, kind, path, timeout, flags=()):
+        self.kind, self.path, self.timeout, self.flags = kind, str(path), timeout, list(flags)
+        self.env = dict(os.environ, YCXX_NO_DAEMON='1')
+
+    def argv(self, *args, compat=None):
+        if self.kind == 'ycxx':
+            return [self.path, 'cxx', '-std=c++26', *([f'-fcompat={compat}'] if compat else []), *self.flags, *args]
+        if self.kind == 'clang':
+            # Clang uses the same GNU library as the GCC oracle, not the system's older one.
+            return [self.path, '-std=c++26', f'--gcc-toolchain={GCC.parent.parent}', *self.flags, *args]
+        return [self.path, '-std=c++26', *self.flags, *args]
+
+    def link_libs(self, name):
+        # The GNU library keeps <stacktrace> in a separate archive.
+        if self.kind == 'ycxx':
+            return []
+        # The oracles link their own GNU library statically, so the program does not pick up an
+        # older system one at run time; that library keeps <stacktrace> in a separate archive.
+        return ['-static-libstdc++', '-static-libgcc', *(['-lstdc++exp'] if name == 'stacktrace' else [])]
+
+    def run(self, argv, cwd, timeout=None):
+        try:
+            p = subprocess.run(argv, cwd=cwd, env=self.env, capture_output=True, text=True,
+                               errors='replace', timeout=timeout or self.timeout)
+            return p.returncode, p.stdout + p.stderr
+        except subprocess.TimeoutExpired:
+            return None, ''
+
+
+def first_error(text, roots):
+    lines = [l for l in text.splitlines() if l.strip()]
+    line = next((l for l in lines if ERROR.search(l)), lines[0] if lines else '')
+    for root, name in roots:
+        line = line.replace(root, name)
+    return line.strip()[:240]
+
+
+def libycxx_include(cc):
+    """The libycxx include directory: the one holding `<version>` and its `ycxx/` headers."""
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / 'v.cpp'
+        src.write_text('#include <version>\n')
+        _, out = cc.run(cc.argv('-E', str(src)), d)
+    m = re.search(r'^# \d+ "([^"]+)/(?:version|ycxx/[^"]+)"', out, re.M)
+    return m.group(1) if m else None
+
+
+def sweep_alone(cc, name, work, args, roots):
+    src = work / f'{name}.cpp'
+    src.write_text(f'#include <{name}>\nint probe_fn() {{ return 1; }}\n')
+    gates = [('syntax', ['-fsyntax-only'])]
+    if args.gate == 'object':
+        gates.append(('object', ['-c', '-o', f'{name}.o']))
+    for stage, flags in gates:
+        rc, out = cc.run(cc.argv(*flags, str(src)), work)
+        if rc is None:
+            return f'timeout:{stage}', ''
+        if rc:
+            return stage, first_error(out, roots)
+    return 'pass', ''
+
+
+def build_and_run(cc, name, steps, work, roots):
+    """steps: list of (stage, argv); then runs ./name."""
+    for stage, argv in steps:
+        rc, out = cc.run(argv, work)
+        if rc is None:
+            return f'timeout:{stage}', ''
+        if rc:
+            return stage, first_error(out, roots)
+    rc, out = cc.run([f'./{name}'], work, timeout=60)
+    if rc is None:
+        return 'timeout:run', ''
+    if rc:
+        what = f'signal {-rc}' if rc < 0 else f'exit {rc}'
+        if 1 < rc < 100:
+            what += ' (the line of the failed CHECK)'
+        detail = first_error(out, roots)
+        return 'run', what + (f': {detail}' if detail else '')
+    return 'pass', ''
+
+
+def sweep_used(cc, name, work, args, roots):
+    src = HERE / 'used' / f'{name}.cpp'
+    return build_and_run(cc, name, [
+        ('compile', cc.argv('-c', str(src), '-o', f'{name}.o')),
+        ('link', cc.argv(f'{name}.o', '-o', name, *cc.link_libs(name))),
+    ], work, roots)
+
+
+def sweep_multi(cc, name, work, args, roots):
+    d = HERE / 'multi' / name
+    if name == 'two-tu':
+        return build_and_run(cc, name, [
+            ('compile', cc.argv('-c', str(d / 'a.cpp'), '-o', 'a.o')),
+            ('compile', cc.argv('-c', str(d / 'b.cpp'), '-o', 'b.o')),
+            ('link', cc.argv('a.o', 'b.o', '-o', name, *cc.link_libs(name))),
+        ], work, roots)
+    if name == 'mixed':
+        if cc.kind != 'ycxx':
+            return 'skip', 'only meaningful with ycxx'
+        inc = args.libycxx_include
+        if not inc:
+            return 'compile', 'libycxx include directory not found'
+        peer = [str(args.gcc), '-std=c++26', '-nostdinc++', '-isystem', inc, '-O1', '-fno-lto']
+        return build_and_run(cc, name, [
+            ('peer', [*peer, '-c', str(d / 'peer.cpp'), '-o', 'peer.o']),
+            ('compile', cc.argv('-c', str(d / 'main.cpp'), '-o', 'main.o', compat='gcc')),
+            ('link', cc.argv('main.o', 'peer.o', '-o', name, compat='gcc')),
+        ], work, roots)
+    raise SystemExit(f'unknown multi program {name}')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('mode', nargs='+', help='alone, used and/or multi, then optional program names')
+    ap.add_argument('--cxx', default='ycxx', choices=('ycxx', 'gcc', 'clang'))
+    ap.add_argument('--ycxx', type=Path, default=REPO / 'build/bin/ycxx')
+    ap.add_argument('--gcc', type=Path, default=GCC)
+    ap.add_argument('--clang', type=Path, default=CLANG)
+    ap.add_argument('--gate', default='object', choices=('syntax', 'object'), help='alone mode only')
+    ap.add_argument('--timeout', type=int, default=180, help='seconds per compiler step')
+    ap.add_argument('--jobs', '-j', type=int, default=4)
+    ap.add_argument('--format', default='tsv', choices=('tsv', 'md'))
+    ap.add_argument('--flag', action='append', default=[], help='extra compiler flag (repeatable)')
+    ap.add_argument('--keep', type=Path, help='keep work directories here')
+    args = ap.parse_intermixed_args()
+
+    modes = [m for m in args.mode if m in ('alone', 'used', 'multi')]
+    names = [m for m in args.mode if m not in modes]
+    if not modes:
+        ap.error('name a mode: alone, used or multi')
+    path = {'ycxx': args.ycxx, 'gcc': args.gcc, 'clang': args.clang}[args.cxx]
+    if not Path(path).exists():
+        ap.error(f'{args.cxx} not found at {path}')
+    cc = Compiler(args.cxx, path, args.timeout, args.flag)
+    args.libycxx_include = libycxx_include(cc) if args.cxx == 'ycxx' else None
+
+    jobs = []
+    for mode in modes:
+        pool = {'alone': HEADERS,
+                'used': sorted(p.stem for p in (HERE / 'used').glob('*.cpp')),
+                'multi': sorted(p.name for p in (HERE / 'multi').iterdir() if p.is_dir())}[mode]
+        chosen = [n for n in pool if n in names] if names else pool
+        jobs += [(mode, n) for n in chosen]
+    fn = {'alone': sweep_alone, 'used': sweep_used, 'multi': sweep_multi}
+
+    base = Path(tempfile.mkdtemp(prefix='header-sweep-')) if not args.keep else args.keep
+    base.mkdir(parents=True, exist_ok=True)
+
+    def one(job):
+        mode, name = job
+        work = base / mode / name
+        work.mkdir(parents=True, exist_ok=True)
+        roots = [(args.libycxx_include + '/', '')] if args.libycxx_include else []
+        roots += [(str(HERE) + '/', ''), (str(REPO) + '/', ''), (str(work) + '/', '')]
+        return mode, name, *fn[mode](cc, name, work, args, roots)
+
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as ex:
+        rows = list(ex.map(one, jobs))
+    if not args.keep:
+        shutil.rmtree(base, ignore_errors=True)
+
+    if args.format == 'md':
+        print('| program | result | first diagnostic |\n|---|---|---|')
+    for mode, name, result, detail in rows:
+        label = name if len(modes) == 1 else f'{mode}/{name}'
+        if args.format == 'md':
+            print(f'| `{label}` | {result} | {detail.replace("|", chr(92) + "|")} |')
+        else:
+            print(f'{label}\t{result}\t{detail}')
+    counts = {}
+    for _, _, result, _ in rows:
+        counts[result] = counts.get(result, 0) + 1
+    print(f'{args.cxx}: ' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())) + f' of {len(rows)}',
+          file=sys.stderr)
+    return 0 if all(r in ('pass', 'skip') for _, _, r, _ in rows) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
