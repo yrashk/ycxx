@@ -186,6 +186,59 @@ void header_unit_macros() {
         "recursive header imports diagnose the cycle in the independently preprocessed header");
 }
 
+void included_module_imports() {
+  MemHost host;
+  host.files["values.h"] = "#define VALUE 42\n";
+  host.files["outer.h"] = "#include \"inner.h\"\n";
+  host.files["inner.h"] = "import \"values.h\";\nimport dependency;\n";
+  host.files["once.h"] = "#pragma once\nimport \"values.h\";\n";
+  host.files["named-outer.h"] = "#include \"named-inner.h\"\n";
+  host.files["named-inner.h"] = "import dependency;\n";
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    const std::string include = "#include \"outer.h\"\n";
+    const std::string declaration = "export module example;\n";
+    const std::string use = "int observed = VALUE;\n";
+    const std::array permitted{include + use, "module;\n" + include + declaration + use,
+                               declaration + "module :private;\n" + include + use};
+    const std::string purview = declaration + include + use;
+    for (const auto& control : permitted) {
+      auto [text, diagnostics] = pp::preprocess_to_text(session, control, "main.cppm");
+      check(diagnostics.empty() && text.contains("int observed = 42;"), "inclusion outside the module group");
+
+      auto result = pp::preprocess(session, purview, "main.cppm");
+      const int expected = mode == ast::Compatibility::clang ? 0 : 2;
+      check(std::ranges::count(kinds(result), lex::LexDiag::module_import_inclusion) == expected,
+            "both nested imports in the named module group must use the selected diagnostic");
+      auto [shown, errors] = pp::preprocess_to_text(session, purview, "main.cppm");
+      check(errors.size() == (mode == ast::Compatibility::spec ? 2u : 0u) &&
+                shown.contains("int observed = 42;"),
+            "preprocess output retains imports and only spec diagnoses them");
+    }
+    auto [guarded, diagnostics] = pp::preprocess_to_text(session,
+        "module;\n#include \"once.h\"\nexport module example;\n#include \"once.h\"\n" + use, "main.cppm");
+    check(diagnostics.empty() && guarded.contains("int observed = 42;"),
+          "an already included pragma-once header produces no new import");
+
+    // Named-only imports leave the nested regions cacheable.
+    const std::string named = "#include \"named-outer.h\"\n";
+    const auto kind = lex::LexDiag::module_import_inclusion;
+    check(std::ranges::count(kinds(pp::preprocess(session, named, "cache.cppm")), kind) == 0,
+          "ordinary inclusion initially caches both nested named-import regions");
+    const auto before_reuse = session.stats.computed;
+    auto outside = pp::preprocess(session, named + "int different;\n", "cache.cppm");
+    check(std::ranges::count(kinds(outside), kind) == 0 && session.stats.computed == before_reuse + 1,
+          "changing only the outer source reuses both included regions");
+    const int expected = mode == ast::Compatibility::clang ? 0 : 1;
+    auto inside = pp::preprocess(session, declaration + named, "cache.cppm");
+    auto moved = pp::preprocess(session, "module;\n" + named + declaration, "cache.cppm");
+    check(std::ranges::count(kinds(inside), kind) == expected && std::ranges::count(kinds(moved), kind) == 0,
+          "moving an unchanged cached include across the named declaration changes the diagnostic");
+  }
+}
+
 void linux_system_includes() {
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
@@ -1108,6 +1161,7 @@ int main() {
   includes();
   module_import_operands();
   header_unit_macros();
+  included_module_imports();
   linux_system_includes();
   linux_stddef();
   explicit_and_relocated_resources();

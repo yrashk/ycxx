@@ -161,6 +161,10 @@ add_test(NAME daemon.module_interface_producer
 add_test(NAME daemon.module_interface_loader
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_loader.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.module_import_inclusion
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_import_inclusion.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;daemon")
+
 add_test(NAME daemon.project_link_inputs
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
