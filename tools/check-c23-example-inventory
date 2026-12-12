@@ -53,11 +53,12 @@ def digest(data):
 
 
 def read_pdf(path):
-    if digest(path.read_bytes()) != PDF_SHA256:
+    pdf = path.read_bytes()
+    if digest(pdf) != PDF_SHA256:
         raise ValueError("N3096 PDF SHA-256 differs from the pin")
     text = subprocess.run(
-        ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
-        check=True, capture_output=True,
+        ["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"],
+        input=pdf, check=True, capture_output=True,
     ).stdout
     if digest(text) != TEXT_SHA256:
         raise ValueError("N3096 layout text SHA-256 differs from the pin (see Poppler version in the guide)")

@@ -84,7 +84,8 @@ tools/check-c23-example-inventory /path/to/n3096.pdf --emit > /tmp/c23-wg14-exam
 cmp docs/c23-wg14-examples.tsv /tmp/c23-wg14-examples.tsv
 ```
 
-The tool verifies the PDF and its layout-text SHA-256, then checks ordered
+The tool checks the PDF's SHA-256 and sends those same bytes to Poppler.
+It verifies the resulting layout-text SHA-256, then checks ordered
 identities, locations and raw hashes. `--emit` regenerates provenance to
 stdout and carries over the authored dispositions by ID. Missing,
 duplicate and unexpected IDs fail in both modes. The tool runs offline
