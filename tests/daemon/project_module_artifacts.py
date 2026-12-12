@@ -85,7 +85,9 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         result = json.loads(run(cold, 'show', target, '--format=json').stdout)
         assert scope_state(scope) == before, 'show changed the workspace'
         facts = [fact for fact in result['facts'] if fact['kind'] == 'module-provider']
-        assert len(facts) == 1 and 'resolved' in facts[0]['value'] and path in facts[0]['origin'], facts
+        assert len(facts) == 1, result['facts']
+        assert 'resolved' in facts[0]['value'] and path in facts[0]['value'], facts
+        assert facts[0]['origin'].startswith('build.ycxx:'), facts
 
     def replace(path, content):
         stage = path.with_suffix('.next')
@@ -124,6 +126,9 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         replace(disk, first)
         (scope / 'build.ycxx').write_text(manifest(mode, ambiguous=True), encoding='utf-8')
         build('disk', diagnostic='ambiguous configured providers')
+        invalid = manifest(mode).replace('name = "configured"', 'name = "configured:part"', 1)
+        (scope / 'build.ycxx').write_text(invalid, encoding='utf-8')
+        build('disk', diagnostic='expected a primary module name')
         (scope / 'build.ycxx').write_text(manifest(mode), encoding='utf-8')
         build('disk', exit_code=41)
         assert daemon_identity(ycxx, scope, resident) == daemon

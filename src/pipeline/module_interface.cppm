@@ -74,21 +74,9 @@ bool valid_interface_type(const InterfaceType& type, bool parameter) {
          (!parameter || (builtin != interface_builtin_names.begin() && type.cv == ast::Cv::none));
 }
 
-bool interface_identifier(std::string_view text) {
-  const auto first = lex::unicode::decode_utf8(text);
-  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
-  text.remove_prefix(first->length);
-  while (!text.empty()) {
-    const auto next = lex::unicode::decode_utf8(text);
-    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
-    text.remove_prefix(next->length);
-  }
-  return true;
-}
-
 bool interface_function_name(std::string_view name) {
   if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
-  return interface_identifier(name);
+  return module_identifier_spelling(name);
 }
 
 std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
@@ -97,10 +85,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty() ||
-      !std::ranges::all_of(std::views::split(interface.name, '.'), [](auto part) {
-        return interface_identifier(std::string_view(part.begin(), part.end()));
-      }))
+  if (source.failed() || !source.done() || !primary_module_spelling(interface.name) || interface.target.empty())
     return std::nullopt;
 
   std::set<std::string_view> namespaces;
@@ -109,8 +94,8 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
   for (const auto path : namespaces) {
     const auto split = path.rfind("::");
     if (split == std::string_view::npos) {
-      if (!interface_identifier(path)) return std::nullopt;
-    } else if (!namespaces.contains(path.substr(0, split)) || !interface_identifier(path.substr(split + 2))) {
+      if (!module_identifier_spelling(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !module_identifier_spelling(path.substr(split + 2))) {
       return std::nullopt;
     }
   }

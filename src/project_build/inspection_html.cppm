@@ -884,7 +884,7 @@ std::string_view module_label(std::string_view value) {
       {"interface_unit", "interface unit"}, {"implementation_unit", "implementation unit"},
       {"exported_import", "export import"}, {"generated_inputs_unavailable", "generated inputs unavailable"},
       {"preprocessing_incomplete", "preprocessing incomplete"}, {"unresolved_partition", "unresolved partition"},
-      {"external_or_unresolved", "external or unresolved"},
+      {"external_or_unresolved", "external or unresolved"}, {"configured_artifact", "configured artifact"},
   };
   const auto found = std::ranges::find(labels, value, &Label::first);
   return found == std::ranges::end(labels) ? value : found->second;

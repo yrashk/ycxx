@@ -9,6 +9,24 @@ import :lines;
 
 export namespace ycxx::pipeline {
 
+bool module_identifier_spelling(std::string_view text) {
+  const auto first = lex::unicode::decode_utf8(text);
+  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
+  text.remove_prefix(first->length);
+  while (!text.empty()) {
+    const auto next = lex::unicode::decode_utf8(text);
+    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
+    text.remove_prefix(next->length);
+  }
+  return true;
+}
+
+bool primary_module_spelling(std::string_view name) {
+  return !name.empty() && std::ranges::all_of(std::views::split(name, '.'), [](auto part) {
+    return module_identifier_spelling(std::string_view(part.begin(), part.end()));
+  });
+}
+
 enum class ModuleDirectiveKind { interface_unit, implementation_unit, import, exported_import };
 
 std::string_view module_directive_name(ModuleDirectiveKind kind) {
