@@ -5999,6 +5999,13 @@ tracks the artifact in the resident file table and in object dependency files. F
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+Native project targets configure disk and generated interfaces with `module_files` (#2904).
+The selected target and its reachable libraries share those bindings in `ModuleProviders`.
+Project inspection reports the manifest location, and graph comparisons distinguish configured
+module names even when they share a path. Provider objects travel through the normal archive
+link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
+and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
+
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.
