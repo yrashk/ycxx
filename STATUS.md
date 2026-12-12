@@ -7067,6 +7067,9 @@ That covers downcasts, cross-casts and casts from secondary bases, with peer-key
 - A cast to a reference casts the operand's address (`DynamicCastReference` around a
   `DynamicCastPointer`) and calls `__cxa_bad_cast` (§3.4) on null, which throws `std::bad_cast`
   (/9). Its frames are not proven nounwind.
+- A class whose declaration heads carry attributes (visibility, say) is refused, since its
+  descriptor's ABI could differ; a namespace's visibility attribute is not applied to
+  descriptors yet, here or for `typeid` ([#3766](https://github.com/yrashk/ycxx/issues/3766)).
 - AArch64 Linux and arm64 macOS reject typed casts (#2071); try/catch does not link on arm64
   macOS yet (#1930), so the throwing test is Linux's.
 

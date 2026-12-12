@@ -3411,9 +3411,12 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
               tu.keyless_type_info.insert(cast.source_rtti);
             // Outside the peer profiles, a polymorphic source of the general dynamic layout
             // has its descriptor with its table, as `typeid` does; so has a dynamic target, and a
-            // nonpolymorphic one has a weak descriptor here (Itanium C++ ABI §2.9.5).
+            // nonpolymorphic one has a weak descriptor here (Itanium C++ ABI §2.9.5). A written
+            // attribute (visibility, say) can change a descriptor's ABI, as for a thrown class.
             if (check->second == parse::Program::TypedCastRtti::unsupported &&
-                (classes.rec(source).dynamic || virtual_base_classes.contains(source))) {
+                (classes.rec(source).dynamic || virtual_base_classes.contains(source)) &&
+                !classes_with_unapplied_rtti_abi.contains(source) && !classes_with_unapplied_rtti_abi.contains(target) &&
+                program.class_rtti_default_visible(source) && program.class_rtti_default_visible(target)) {
               describe(source);
               describe(target);
               if (part.described_exception_classes.contains(source) && part.described_exception_classes.contains(target))

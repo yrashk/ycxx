@@ -504,6 +504,9 @@ public:
   const std::set<EntityId>& unapplied_declaration_attributes() const { return unapplied_declaration_attributes_; }
   bool class_rtti_declaration_has_unapplied_abi(EntityId cls, u32 item, bool friend_declaration) const;
   bool peer_root_vtable_visible(EntityId cls) const;
+  // Whether no attribute on the heads of the class's declarations, and no pragma, can change its
+  // descriptor's ABI. A namespace's visibility attribute is not applied to descriptors yet (#3766).
+  bool class_rtti_default_visible(EntityId cls) const;
   bool plain_class_template_type(EntityId cls) const;
   bool plain_class_template_function(EntityId pattern, u32 definition) const;
   // Empty on unsupported declarations, or EntityId::none when a peer owns the derived table.
@@ -6991,6 +6994,17 @@ bool Program::peer_root_vtable_visible(EntityId cls) const {
     if (layout_attribute(*r_, item.begin, item.end, LayoutAttributes::any)) return false;
   }
   return true;
+}
+
+bool Program::class_rtti_default_visible(EntityId cls) const {
+  if (r_->first_visibility_pragma || r_->has_clang_attribute_pragma || has_unapplied_declaration_attributes(cls))
+    return false;
+  const auto declarations = decls_.find(std::to_underlying(cls));
+  return declarations != decls_.end() && std::ranges::none_of(declarations->second, [&](const auto& d) {
+    const auto& item = items_->items[d.first];
+    const u32 end = item.kind == ItemKind::class_def ? item.brace_begin : item.end;
+    return layout_attribute(*r_, item.begin, end, LayoutAttributes::any);
+  });
 }
 
 std::optional<EntityId> Program::automatic_derived_vtable_key(EntityId cls) const {
