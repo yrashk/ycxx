@@ -2454,6 +2454,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: for an object outside the evaluation whose members are never read, return a `GlobalVar`
     with a `record` and no value instead of widening the dynamic-class layout rules.
   - Learned on #294.
+- **"cannot convert 'T' to 'T'" with two identical types is often language linkage, and the fix
+  can be in the library.** The `<cstdlib>` sweep program failed with this message for
+  `std::qsort(…, cmp)`. In `spec` mode a C function type differs from the C++ one
+  (`function-type-language-linkage` in `docs/compatibility.toml`), and the draft covers that
+  with a second, C++-linkage overload of `qsort`, `bsearch`, `atexit` and `at_quick_exit`,
+  which libycxx lacks (#3809). Changing ycxx would have broken the recorded `spec` behavior.
+  - Do: reproduce with `-fcompat=gcc` and `-fcompat=clang`. If those accept it, look for an
+    `extern "C"` declaration and check the draft's library synopsis before touching sema.
+  - Learned on #3714.
+- **A synthesized function's entity scope is not always its class.** The implicit `==` of a
+  friend `<=>` (#1196) is a namespace member, and the emitters read the class from
+  `entities.rec(decl.entity).scope`, which crashed `unit_of` on `Entities::rec(none)`.
+  - Do: ask `Program::synthesized_class` for a `Synthesized`'s class.
+  - Learned on #1196.
 
 ## Evidence and tests
 
