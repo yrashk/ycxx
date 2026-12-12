@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 82%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 98 partial, 13 missing · unmeasured partial rows (hatched) count as ½: 81.7% to 81.7% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 98 partial, 13 missing · unmeasured partial rows (hatched) count as ½: 81.8% to 81.8% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -530,8 +530,8 @@
 <text x="644.3" y="483.0" font-size="6.1" font-weight="600" text-anchor="middle" fill="#ffffff">168</text>
 </g>
 <text x="376.1" y="514.5" font-size="11" font-weight="600" fill="#f0f6fc">Templates<tspan dx="5" font-weight="400" fill="#9198a1">85%</tspan></text>
-<g><title>#14 Dependent names, `typename` and `template` keywords, two-phase lookup, SFINAE: partial, coverage 52% (draft examples 12/23), core</title>
-<rect x="376.1" y="519.5" width="97.4" height="82.1" rx="2" fill="#4a4d4d"/>
+<g><title>#14 Dependent names, `typename` and `template` keywords, two-phase lookup, SFINAE: partial, coverage 50% (draft examples 12/24), core</title>
+<rect x="376.1" y="519.5" width="97.4" height="82.1" rx="2" fill="#4a4a46"/>
 <text x="379.1" y="534.5" font-size="13.0" font-weight="600" fill="#ffffff">14</text>
 <text x="379.1" y="546.5" font-size="10" fill="#ffffff">Dependent names,</text>
 <text x="379.1" y="557.5" font-size="10" fill="#ffffff">typename and</text>
@@ -633,8 +633,8 @@
 <text x="533.0" y="796.4" font-size="10" fill="#ffffff">template</text>
 <text x="533.0" y="807.4" font-size="10" fill="#ffffff">argument …</text>
 </g>
-<g><title>#97 Explicit instantiation and `extern template`: partial, coverage 64% (draft examples 9/14), usage 1.96</title>
-<rect x="604.7" y="758.4" width="46.2" height="58.6" rx="2" fill="#495c72"/>
+<g><title>#97 Explicit instantiation and `extern template`: partial, coverage 71% (draft examples 10/14), usage 1.96</title>
+<rect x="604.7" y="758.4" width="46.2" height="58.6" rx="2" fill="#486588"/>
 <text x="607.7" y="773.4" font-size="13.0" font-weight="600" fill="#ffffff">97</text>
 <text x="607.7" y="785.4" font-size="10" fill="#ffffff">Explic…</text>
 <text x="607.7" y="796.4" font-size="10" fill="#ffffff">instan…</text>
@@ -1190,9 +1190,9 @@
 <text x="1094.9" y="596.2" font-size="10" fill="#ffffff">Fold-expa…</text>
 <text x="1094.9" y="607.2" font-size="10" fill="#ffffff">constrain…</text>
 </g>
-<text x="1159.9" y="492.2" font-size="11" font-weight="600" fill="#f0f6fc">Overloadi…<tspan dx="5" font-weight="400" fill="#9198a1">62%</tspan></text>
-<g><title>#12 Overload resolution, implicit conversion sequences, address of an overload set: partial, coverage 63% (draft examples 12/19), core</title>
-<rect x="1159.9" y="497.2" width="101.1" height="71.7" rx="2" fill="#495b6e"/>
+<text x="1159.9" y="492.2" font-size="11" font-weight="600" fill="#f0f6fc">Overloadi…<tspan dx="5" font-weight="400" fill="#9198a1">65%</tspan></text>
+<g><title>#12 Overload resolution, implicit conversion sequences, address of an overload set: partial, coverage 68% (draft examples 13/19), core</title>
+<rect x="1159.9" y="497.2" width="101.1" height="71.7" rx="2" fill="#49627f"/>
 <text x="1162.9" y="512.2" font-size="13.0" font-weight="600" fill="#ffffff">12</text>
 <text x="1162.9" y="524.2" font-size="10" fill="#ffffff">Overload</text>
 <text x="1162.9" y="535.2" font-size="10" fill="#ffffff">resolution,</text>
