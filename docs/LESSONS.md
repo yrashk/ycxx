@@ -897,6 +897,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
   preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
+- **A compiled interface and its object can outlive different dependency edits.** Both
+  pinned peers load an old facade after the leaf function body changes. After a signature
+  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
+  mapped leaf, while the old facade object still references the old symbol. Test artifact
+  admission and the provider object link independently. (#3874)
+
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -4933,9 +4939,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
-
-- **A compiled interface and its object can outlive different dependency edits.** Both
-  pinned peers load an old facade after the leaf function body changes. After a signature
-  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
-  mapped leaf, while the old facade object still references the old symbol. Test artifact
-  admission and the provider object link independently. (#3874)
