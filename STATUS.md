@@ -3755,7 +3755,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (rvalue references first); a list longer than a fixed bound does not convert ([over.ics.list]/6,
   /9). `{e}` for a reference to an array not reference-related to `e` initializes a temporary
   array ([dcl.init.list]/3.11) (#3717, `tests/own/braced-overloads/array-deduction*`).
-- Nested lists in a constructor's list remain under #231.
+- A nested list in a constructor's list is an argument of its own ([over.match.list]/1.2): it is
+  ranked by [over.ics.list] and copy-list-initializes its parameter, so `It{*this, last, {}}` and
+  `T{1, {2, 3}}` work (`Sema::construct_from_list`). `X{{…}}` considers no user-defined conversion
+  of the inner list to X's copy or move constructor ([over.best.ics]/4) (#3718,
+  `tests/own/braced-overloads/constructor-nested-lists*`). A nested list in parentheses, `T(1, {})`
+  or `T x(1, {})`, remains under #3730; a list the trial cannot rank, such as a list for a class
+  reference parameter whose constructor takes a nested list, under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
