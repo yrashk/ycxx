@@ -514,6 +514,16 @@ struct VFoldConstraint {
   bool expand_concepts = false;  // spec normalization expands bound concept packs
 };
 
+// A class template member's trailing requires-clause in a specialization (#2178): the pattern's
+// normal form `form` and the specialization's arguments, `args[i]` binding the parameter
+// `slots[i]` (depth << 16 | index). Its mappings are substituted only where the member is used
+// ([temp.inst]/17), in order when its satisfaction is checked ([temp.constr.op]).
+struct VBoundConstraint {
+  ConstId form;
+  SeqId<TemplateArg> args;
+  SeqId<u32> slots;
+};
+
 // The written form of a requires-expression in a constraint symbol.
 struct [[=dependent]] VRequiresExpression {
   SeqId<QualType> parameters;
@@ -536,7 +546,7 @@ using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity
                                VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
                                VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
                                VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
-                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex, VBoundConstraint>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;
