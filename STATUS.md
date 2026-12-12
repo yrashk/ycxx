@@ -6027,9 +6027,10 @@ functions with builtin parameter and return types from a configured, import-free
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
-tracks the artifact in the resident file table and in object dependency files. Further import
-forms and dynamic module initialization remain in #319. Header units and the standard library
-modules remain in #320.
+tracks the artifact in the resident file table and in object dependency files. Import-free
+primary interfaces support ordinary default-priority dynamic initialization through a guarded
+startup entry (#2897). Further import forms remain in #319. Header units and the standard
+library modules remain in #320.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
