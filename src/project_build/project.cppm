@@ -11,7 +11,6 @@ import ycxx.ast;
 import ycxx.build.action;
 import ycxx.build.inspection_model;
 import ycxx.build.manifest;
-import ycxx.build.module_providers;
 import ycxx.build.plan;
 import ycxx.build.publication;
 import ycxx.build.rule_protocol;
@@ -474,58 +473,10 @@ struct Demand {
   std::vector<std::string> advisories = {};
 };
 
-void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
-                        pp::FileId file, const std::string& path, const pipeline::ModuleScan& scan) {
-  const auto [first, inserted] = units.try_emplace(file, graph.size());
-  auto& unit = graph.emplace_back(ModuleUnitDependencies{path, scan.complete, {}});
-  if (!inserted) unit.same_unit_as = first->second;
-  for (const auto& directive : scan.directives)
-    unit.directives.emplace_back(directive.kind, directive.name);
-}
-
-struct ModuleGraph {
-  using Key = pipeline::RequestId;
-  using Value = std::vector<ModuleUnitDependencies>;
-
-  static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    const auto& build = cx.fetch<pipeline::BuildIn>(request);
-    const auto files = build.units | std::views::transform([](pipeline::TuId unit) { return pp::FileId{unit.n}; });
-    const auto scans = co_await cx.par_map<pipeline::ModuleDirectives>(files);
-    Value result;
-    std::map<pp::FileId, std::size_t> units;
-    for (std::size_t i = 0; i < scans.size(); ++i) {
-      const auto& source = cx.fetch<pp::SourceOf>(files[i]);
-      append_module_unit(result, units, files[i], source.path, scans[i].get());
-    }
-    co_return result;
-  }
-
-  static std::string show(const Value& graph) {
-    std::string text;
-    for (const auto& unit : graph) {
-      for (const auto& [kind, name] : unit.directives)
-        std::format_to(std::back_inserter(text), "{}: {} {}\n", unit.source, pipeline::module_directive_name(kind), name);
-      if (!unit.complete) std::format_to(std::back_inserter(text), "{}: preprocessing incomplete\n", unit.source);
-    }
-    if (text.empty()) return "no named module dependencies";
-    text.pop_back();
-    return text;
-  }
-};
-
-struct ModuleProviders {
-  using Key = ModuleGraph::Key;
-  using Value = ModuleResolution;
-
-  static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    co_return resolve_module_providers(co_await cx.fetch<ModuleGraph>(request));
-  }
-
-  static std::string show(const Value& resolution) {
-    return std::format("{} imports, {} conflicts, {} cyclic components ({})", resolution.imports.size(),
-                       resolution.conflicts.size(), resolution.cycles.size(), resolution.complete ? "complete" : "partial");
-  }
-};
+using pipeline::ModuleProviderSite;
+using pipeline::ModuleUnitDependencies;
+using pipeline::append_module_unit;
+using pipeline::resolve_module_providers;
 
 std::string module_path(const fs::path& path, const fs::path& cwd) {
   const auto relative = path.lexically_relative(cwd);
@@ -620,15 +571,16 @@ std::string module_cycle_members(std::span<const ModuleUnitLabel> units, std::sp
 }
 
 struct ModuleProviderReport {
-  using Key = ModuleProviders::Key;
+  using Key = pipeline::RequestId;
   using Value = std::string;
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
-    const auto& resolution = co_await cx.fetch<ModuleProviders>(request);
+    const auto& build = cx.fetch<pipeline::BuildIn>(request);
+    const auto sources = pipeline::module_sources(build.units);
+    const auto& resolution = co_await cx.fetch<pipeline::ModuleProviders>(sources);
     if (resolution.imports.empty() && resolution.conflicts.empty())
       co_return resolution.complete ? "no named imports or provider conflicts" : "partial graph";
-    const auto& graph = co_await cx.fetch<ModuleGraph>(request);
-    const auto& build = cx.fetch<pipeline::BuildIn>(request);
+    const auto& graph = co_await cx.fetch<pipeline::ModuleGraph>(sources);
     const auto files = build.units | std::views::transform([](pipeline::TuId unit) { return pp::FileId{unit.n}; });
     const fs::path cwd = cx.fetch<pp::SourceOf>(files[0]).cwd;
     const auto units = module_unit_labels(graph, cwd);
