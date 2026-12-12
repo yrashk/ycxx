@@ -708,6 +708,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`weakly_incrementable`, `range`, ...) and then their parts, before filing per program.
   - Learned on #3714.
 
+- **A sweep diagnostic at a use can come from a header's member, and a line reducer finds it.**
+  The `<generator>` program failed with `'=' is not supported yet` at `co_yield a;`: the cause
+  was `__gen_promise_base* __root_ = this;`, a default member initializer of a class template
+  replayed by its implicit default constructor (#118). Its later `'iterator' is an incomplete
+  type` survived several hand-written reductions of the class's shape.
+  - Do: copy the header into a scratch include directory that `-I` puts first, copy the
+    compiler binary aside so a rebuild cannot change it mid-run, and delete line chunks while
+    the same single diagnostic remains. Then rewrite what is left without the library.
+  - Learned on #3714.
+
 - **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
   an uninitialized result after inlining floating-literal type selection at `-O3`. The
   Dev build suppresses this warning class and passed the runtime cases.
@@ -877,6 +887,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   once as a control and verify that both oracles diagnose the dependent call. This confirms
   that the ordered harness exercises lookup across the module boundary.
   - Learned on #2378.
+
+- **An ordered module check needs a diagnostic at the measured step.** The peer expected
+  failures for the dependent ADL example also accepted a deliberate error in the first
+  provider. Record each peer's required diagnostic location and continue through header-unit
+  preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -2059,7 +2074,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
   - Do: `tools/build` and `tools/test` run `tools/sync-submodules` first, so the pin is enforced
     rather than remembered.
-  - Learned on the α slice (#39), 2026-11-18.
+  - Do: to build against a libycxx commit, commit the new pin before `tools/build`.
+    `tools/sync-submodules` compares with `HEAD`, so a clean submodule checked out at an
+    uncommitted commit is moved back to the old pin, and the build tests the old library: on #3809
+    a 30-minute build under load did.
+  - Learned on the α slice (#39), 2026-11-18, and #3809.
 
 - **A helper whose "no" also means "not modelled" misleads its next caller.**
   `unique_public_base` returned null both for "no unique public base" and for "a polymorphic
@@ -3516,6 +3535,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a decision names other compilers' behaviour, write the test first and run it with
     `tools/test --cxx clang` and `--cxx gcc`, then implement what they do.
   - Learned on #229.
+- **Read a clause's list item numbers from the pinned draft, not from an issue.** #1852 cited
+  [over.ics.rank]/3.2.6 for the qualification-only tie-break; in the pinned draft it is /3.2.5,
+  and /3.2.6 is the reference-binding rule ycxx's comments and docs/compatibility.toml already
+  cited by that number. Mixing the two would have made the comments contradict each other.
+  - Do: before citing a numbered item, find it in the pinned draft's `source/*.tex`
+    (`tests/draft/PINS`; `tools/draft-examples` downloads it into `build/spec-cache/`).
+  - Learned on #1852.
 - **`ycxx cxx` runs through a resident daemon, which outlives a rebuild.** After #139 made the daemon
   the default, a hand-run `ycxx cxx` after `cmake --build` could be answered by a daemon started
   from the previous binary, and a debug print went to the daemon's stderr, not the terminal: a

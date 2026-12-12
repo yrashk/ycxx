@@ -264,23 +264,27 @@ def draft_units(test):
     return units
 
 
-def defer_draft_errors(test, errors_by_path):
+def defer_draft_errors(test, errors_by_path, compiler):
     order = {path: i for i, path in enumerate(errors_by_path)}
     assigned = set()
+    deferred = {}
     for spec in test.directives['DRAFT-DIAGNOSTICS']:
         fields = spec.split()
-        if len(fields) != 2:
-            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit and an earlier source: {spec!r}')
-        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields)
+        if len(fields) not in (2, 3) or (len(fields) == 3 and fields[2] not in toolchain.ORACLES):
+            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit, earlier source, and optional oracle: {spec!r}')
+        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields[:2])
         if step not in order or source not in order or order[source] >= order[step]:
             raise Unresolved(f'DRAFT-DIAGNOSTICS needs a DRAFT-UNIT and an earlier DRAFT-UNIT: {spec!r}')
-        if source in assigned:
+        oracle = fields[2] if len(fields) == 3 else None
+        if (source, oracle) in assigned:
             raise Unresolved(f'DRAFT-DIAGNOSTICS assigns {source.name} to more than one step')
-        assigned.add(source)
-        source_errors = errors_by_path[source]
-        own_errors = {error for error in source_errors if error[0] == str(source)}
-        source_errors.difference_update(own_errors)
+        assigned.add((source, oracle))
+        if oracle is not None and oracle != compiler:
+            continue
+        own_errors = deferred.setdefault(source, {error for error in errors_by_path[source] if error[0] == str(source)})
         errors_by_path[step].update(own_errors)
+    for source, own_errors in deferred.items():
+        errors_by_path[source].difference_update(own_errors)
 
 
 def run_draft_units(test, ctx, tr, flags, timeout, work):
@@ -296,7 +300,7 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if 'DRAFT-DIAGNOSTICS' in test.directives:
-        defer_draft_errors(test, {path: errors for path, _, errors, _ in units})
+        defer_draft_errors(test, {path: errors for path, _, errors, _ in units}, ctx.cut.name)
     if any(errors for _, _, errors, _ in units) != (test.kind == 'reject'):
         raise Unresolved('DRAFT-UNIT error markers must agree with the test kind')
 

@@ -1607,6 +1607,19 @@ probe = 'struct Z {}; struct A { operator Z&(); operator const Z&(); }; const Z&
 evidence = ["tests/draft/over/over.ics.rank-7.accept.cpp", "tests/own/reference-binding/conversion-function-lvalue.run.cpp"]
 
 [[divergence]]
+id = "qualification-only-reference-binding"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[over.ics.rank]/3.2.5, [over.ics.rank] example 5, [conv.qual], #1852"
+prior = "Two sequences that differ only in their qualification conversion were indistinguishable, so `f(const void*)` and `f(const volatile void*)` were ambiguous for an `int*`."
+spec = "The sequence yielding the less qualified of two similar pointer types is better, a reference binding yielding its cv-unqualified referenced type: `int g(const int*); int g(const volatile int* const&);` calls the first for an `int*`, as the draft example says."
+gcc = "Same as spec."
+clang = "Two reference bindings, or two sequences that bind no reference, are ordered as in spec mode. A reference binding and a sequence that binds none are not: the draft example's `g(p)` is ambiguous."
+clang_observed = "Clang 23 reports the draft example's `g(p)` ambiguous and orders `const int* const&` before `const volatile int* const&`."
+probe = 'int g(const int*); int g(const volatile int* const&); int* p; int k = g(p);'
+evidence = ["tests/draft/over/over.ics.rank-5.accept.cpp", "tests/own/pointer-conversion-ranking/reference-qualification.accept.cpp", "tests/own/pointer-conversion-ranking/reference-qualification-clang.reject.cpp", "tests/own/pointer-conversion-ranking/qualification-only.run.cpp"]
+
+[[divergence]]
 id = "reference-conversion-rvalue-candidate"
 status = "recorded"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

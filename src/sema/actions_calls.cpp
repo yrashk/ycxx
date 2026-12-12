@@ -1151,6 +1151,7 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
       Ics v = binding({true, 0, function_conversion ? 1 : 0}, r.rvalue_ref, a.cat() != ValueCategory::lvalue,
                       cv_bits(object_cv(t)) - cv_bits(object_cv(a.type())));
       v.function_ref = types().is_function(t);
+      if (types().is_pointer(t)) v.yield = types().canonical(Types::unqualified(t));  // [over.ics.rank]/3.2.5
       return v;
     }
     if ((direct_cat || (!a.glvalue() && (r.rvalue_ref || object_cv(t) == Cv::const_))) &&
@@ -1234,7 +1235,12 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   if (constructor_conversion && types().is_class(from))
     if (auto choice = select_conversion(a, to, a.begin)) return conversion_function_ics(*choice);
   if (types().is_class(from) || types().is_void(from)) return {};
-  if (types().canonical(from) == types().canonical(to)) return {true, 0, 0};
+  // The pointer type a standard conversion sequence yields ([over.ics.rank]/3.2.5).
+  const auto yielding = [&](Ics v) {
+    v.yield = types().canonical(to);
+    return v;
+  };
+  if (types().canonical(from) == types().canonical(to)) return types().is_pointer(to) ? yielding({true, 0, 0}) : Ics{true, 0, 0};
   if (types().is_enum(to)) return {};
   if (types().is_enum(from)) {
     if (!is_unscoped_enum(from)) return {};
@@ -1254,16 +1260,26 @@ auto Sema::ics(const Ex& a, QualType p, bool constructor_conversion) -> Ics {
   }
   if (types().is_pointer(from) && types().is_pointer(to))
   {
-    if (qualification_convertible(from, to) || function_indirection_convertible(from, to)) return {true, 0, 1};
+    if (qualification_convertible(from, to)) return yielding({true, 0, 1});
+    if (function_indirection_convertible(from, to)) return {true, 0, 1};
+    // [conv.ptr]/3, /2, then the qualification conversion [conv.qual] adds the target's qualifiers.
     if (int d = base_depth(types().pointee(from), types().pointee(to));
         d && cv_within(Types::cv(types().pointee(from)), Types::cv(types().pointee(to)))) {
-      Ics v{true, 2, 0};
+      Ics v = yielding({true, 2, 0});
       v.base_depth = d;
       return v;
     }
-    return pointer_convertible(from, to) ? Ics{true, 2, 0} : Ics{};
+    if (!pointer_convertible(from, to)) return {};
+    Ics v = yielding({true, 2, 0});
+    v.to_void_pointer = true;
+    return v;
   }
-  if (types().is(to, Builtin::bool_) && (types().is_arithmetic(from) || types().is_pointer(from))) return {true, 2, 0};
+  if (types().is(to, Builtin::bool_) && types().is_pointer(from)) {
+    Ics v{true, 2, 0};
+    v.pointer_to_bool = true;  // [conv.bool], [over.ics.rank]/4.1
+    return v;
+  }
+  if (types().is(to, Builtin::bool_) && types().is_arithmetic(from)) return {true, 2, 0};
   // [conv.fpprom]: float to double is a promotion. Other permitted arithmetic
   // conversions have conversion rank, with [over.ics.rank] preferring an equal floating rank.
   const bool from_float = types().is_value_floating(from);
@@ -1359,7 +1375,7 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
                                            : std::optional(Ics{});
       if (!x) return std::nullopt;
       if (!x->viable) return Ics{};
-      if (worst < *x) worst = *x;
+      if (better_ics(worst, *x)) worst = *x;
     }
     return binding(worst, types().rec(parameter).rvalue_ref, true, cv_bits(object_cv(object)));
   }
@@ -1373,7 +1389,7 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
                                            : std::optional(Ics{});
       if (!x) return std::nullopt;
       if (!x->viable) return Ics{};
-      if (worst < *x) worst = *x;
+      if (better_ics(worst, *x)) worst = *x;
     }
     return binds ? worst : Ics{};
   }
@@ -5068,10 +5084,10 @@ auto Sema::select_conversion(const Ex& e, QualType target, u32 at_, bool direct,
   // then the more specialized template (/2.5, [temp.deduct.partial]/3.2), then the more
   // constrained (/2.6, [temp.func.order]/6).
   auto better = [&](const Viable& a, const Viable& b) {
-    if (b.object < a.object) return false;
-    if (a.object < b.object) return true;
-    if (b.second < a.second) return false;
-    if (a.second < b.second) return true;
+    if (better_ics(b.object, a.object)) return false;
+    if (better_ics(a.object, b.object)) return true;
+    if (better_ics(b.second, a.second)) return false;
+    if (better_ics(a.second, b.second)) return true;
     if (!a.pattern != !b.pattern) return !a.pattern;
     const QualType ra = types().canonical(types().rec(a.type).inner);
     const QualType rb = types().canonical(types().rec(b.type).inner);
