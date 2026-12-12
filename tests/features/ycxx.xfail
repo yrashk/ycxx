@@ -262,5 +262,7 @@ own/classes/dynamic-cast-void.accept.cpp@linux-arm64 'dynamic_cast' is not suppo
 own/rtti/runtime-downcast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 own/rtti/dynamic-reference-downcast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 own/rtti/dynamic-reference-bad-cast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-cast-interop.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 own/rtti/runtime-downcast.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 own/rtti/dynamic-reference-downcast.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-cast-interop.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
