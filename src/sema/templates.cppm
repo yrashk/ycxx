@@ -822,11 +822,15 @@ public:
       return type_arg(*s);
     }
     if (a.kind == TemplateArgKind::value && a.elems.index != 0) {
-      const auto reference = substitute_arg(reference_alternative(a), b);
-      if (!reference) return std::nullopt;
+      std::vector<TemplateArg> alternatives;
+      for (const TemplateArg& alternative : ins().seqs.elements(a.elems)) {
+        const auto substituted = substitute_arg(alternative, b);
+        if (!substituted) return std::nullopt;
+        alternatives.push_back(*substituted);
+      }
       auto value = substitute_arg(value_arg(a.type, a.value), b);
       TemplateArg argument = value ? *value : value_arg(a.type, ConstId::none);
-      argument.elems = ins().intern_seq({*reference});
+      argument.elems = ins().intern_seq(std::span<const TemplateArg>(alternatives));
       return argument;
     }
     QualType t = a.type;
@@ -2925,6 +2929,11 @@ public:
         return std::nullopt;
       return value_arg(t, address);
     }
+    // A class argument for a parameter of another type converts by its conversion function
+    // ([temp.arg.nontype]/1, [expr.const]/12), whose value the parser recorded.
+    if (types().is_class(a.type) && !types().is_class(t) && !types().is_dependent(t) && a.kind == TemplateArgKind::value &&
+        ins().seqs.size(a.elems) > 1)
+      return converted_value(ins().seqs.at(a.elems, 1), t);
     if (a.value == ConstId::none || types().is_reference(a.type)) return std::nullopt;
     if (needs_class_value_check(a.type, t, a.value)) {
       if (!structural_class_parameter(t)) return std::nullopt;

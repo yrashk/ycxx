@@ -87,7 +87,6 @@ struct FunctionInput {
   bool hosted_catch = false;  // the native frontend has certified this occurrence
   std::optional<std::uint32_t> catch_int_binding{};  // local index after the handler's return has been checked
   ast::NodeId cleanup_call = ast::NodeId::none;  // the certified hosted cleanup call
-  ast::EntityId constructor_cleanup = ast::EntityId::none;  // the selected union member's destructor
   UnwindCleanupChecks unwind_cleanup_checks = UnwindCleanupChecks::none;
   // A potentially throwing call with pending local destructors or exceptional obligations
   // becomes an `invoke` whose unwind edge destroys them and resumes (#1929, #1932;
@@ -266,7 +265,7 @@ class Gen {
     // A coroutine's frame has no landing pads yet: an exception in it terminates (#318).
     coroutine_function_ = fn_.body.tree != ast::NodeId::none && ast_.is<ast::CoroutineBody>(fn_.body.tree);
     const bool unwind_capable = !fn_.thunk && !fn_.hosted_catch && fn_.cleanup_call == ast::NodeId::none &&
-                                fn_.constructor_cleanup == ast::EntityId::none && fn_.exceptions_enabled &&
+                                fn_.exceptions_enabled &&
                                 !coroutine_function_;
     unwinding_ = fn_.unwind_cleanups && unwind_capable && !noexcept_function();
     catching_ = fn_.catches && unwind_capable && (unwinding_ || noexcept_function());
@@ -1443,15 +1442,13 @@ class Gen {
         initialize(p, init, false, selection);
         return 0;
       });
-      if (fn_.constructor_cleanup != ast::EntityId::none) initialized_member_ = p;
       // The initialized subobject is destroyed if a later one's initializer or the body throws
-      // ([except.ctor]/3); a variant member is not ([class.dtor]/13).
-      if (m.variant == ~0u) {
-        Obligation subobject(*this);
-        const ast::EntityId destructor = destructor_of(m.type);
-        subobject.destroy(p, m.field == ~0u ? base_destructor(destructor) : destructor);
-        subobject.keep();
-      }
+      // ([except.ctor]/3). That includes a variant member, of a union or of an anonymous union
+      // member: only a destructor leaves variant members alone ([class.dtor]/13).
+      Obligation subobject(*this);
+      const ast::EntityId destructor = destructor_of(m.type);
+      subobject.destroy(p, m.field == ~0u ? base_destructor(destructor) : destructor);
+      subobject.keep();
     } else if (is<ast::DelegatingInit>(a)) {
       if (!this_) unsupported(a, "outside a constructor");
       auto d = get<ast::DelegatingInit>(a);
@@ -4487,7 +4484,7 @@ class Gen {
           op == ast::UnaryOp::post_dec)
         return 2;
     }
-    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) ? 1 : 0;
+    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) || is<ast::TypeidDynamic>(a) ? 1 : 0;
     if (is<ast::BitCast>(a) && is_lvalue(child(a, get<ast::BitCast>(a).source))) e = 1;
     if (is<ast::ImplicitConversion>(a)) {
       auto c = get<ast::ImplicitConversion>(a);
@@ -5372,6 +5369,29 @@ class Gen {
     br(join, {most_derived});
     enter(join);
     return b_.param(join, 1);
+  }
+
+  // [expr.typeid]/3: the descriptor of the most derived object of a polymorphic glvalue, from its
+  // virtual table. In `typeid(*p)`, a null `p` throws std::bad_typeid through the runtime.
+  ValueId typeid_dynamic(At a) {
+    const auto node = get<ast::TypeidDynamic>(a);
+    const At operand = strip_parens(child(a, node.operand));
+    ValueId object;
+    if (is<ast::Unary>(operand) && get<ast::Unary>(operand).op == ast::UnaryOp::deref) {
+      object = rvalue(child(operand, get<ast::Unary>(operand).operand));
+      const ValueId nonnull = pure(ir::Op::tobool, facts_.bool_type(), {object});
+      const ir::BlockId null = new_block(), valid = new_block();
+      cond_br(nonnull, edge(valid), edge(null));
+      enter(null);
+      call_fn(node.bad_typeid, ast::builtin(facts_.interners(), ast::Builtin::void_), {});
+      emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::not_constexpr));
+      enter(valid);
+    } else {
+      object = lvalue(child(a, node.operand)).ptr;
+    }
+    const ir::Ty results[] = {vty(facts_.pointer_to(node.info.type))};
+    const ValueId operands[] = {state_, object};
+    return b_.result(emit(ir::Op::rtti__typeid, results, operands));
   }
 
   // These expressions produce null in both evaluation modes. Their operands still
@@ -6382,10 +6402,6 @@ class Gen {
       const auto invoke = emit(ir::Op::invoke, results, args, imms, ir::bit(ir::Flag::not_constexpr), successors);
       enter(exceptional);
       exit_scopes(0);
-      if (fn_.constructor_cleanup != ast::EntityId::none) {
-        if (!initialized_member_) throw Unsupported{"unwind before the union member's initialization"};
-        destroy(*initialized_member_, fn_.constructor_cleanup);
-      }
       const ValueId resume[] = {state_, b_.param(exceptional, 1)};
       emit(ir::Op::resume, {}, resume);
       block_ = normal;
@@ -7304,6 +7320,9 @@ class Gen {
       // A namespace-scope variable: its address is a constant of the entity ([basic.stc.static]).
       return global_place(d.entity, t);
     }
+    // [expr.typeid]: the type_info object, a namespace-scope object of the runtime or the unit.
+    if (is<ast::TypeidStatic>(a)) return global_place(get<ast::TypeidStatic>(a).object, t);
+    if (is<ast::TypeidDynamic>(a)) return {typeid_dynamic(a), t};
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
       ast::ConstId addr = facts_.string_address(get<ast::Literal>(a).value);
@@ -7529,7 +7548,6 @@ class Gen {
   std::vector<At> epilogue_;                 // a destructor's DestroyMember statements
   std::optional<Ending> abandoned_result_;  // a completed result while its return still cleans up
   std::optional<Ending> completed_local_;    // completed just before its initializer's temporary cleanup
-  std::optional<Place> initialized_member_;  // a constructor's exceptional cleanup only
   int branches_ = 0;                         // conditionally evaluated operands entered
   bool selecting_initializer_ = false;      // class initializer selection and its cleanup
   // Whether an exception from a call in the selected arm could unwind through this frame's
