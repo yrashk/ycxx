@@ -179,8 +179,7 @@ const std::optional<std::string>* host_overlay_content(const Config& config, std
 const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name);
 const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
 
-// The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the
-// configuration's fingerprint and stored with the target's triple.
+// A `Source` hashes the configuration's fingerprint and stores its canonical target specification.
 void hash_into(Hasher& h, const Source& s) { h.bytes(s.path).uint(u8(0)).bytes(s.cwd).uint(u8(0)).fp(s.config.fingerprint()); }
 void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, s.path);
@@ -189,7 +188,7 @@ void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, s.config.angle_dirs);
   engine::serialize(out, static_cast<std::uint64_t>(s.config.system_from));
   engine::serialize(out, s.config.macros);
-  engine::serialize(out, std::string(s.config.target->triple));
+  engine::serialize(out, ast::format_target_spec(s.config.target_spec()));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.view));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.template_depth));
   engine::serialize(out, static_cast<std::uint64_t>(s.config.call_triviality ? 1 + std::to_underlying(*s.config.call_triviality) : 0));
@@ -222,8 +221,13 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   s.config.angle_dirs = engine::deserialize<std::vector<std::string>>(in);
   s.config.system_from = static_cast<std::size_t>(engine::deserialize<std::uint64_t>(in));
   s.config.macros = engine::deserialize<std::vector<std::pair<std::string, std::optional<std::string>>>>(in);
-  if (auto target = ast::target_for_triple(engine::deserialize<std::string>(in))) s.config.target = target;
-  else in.fail();
+  if (auto spec = ast::parse_target(engine::deserialize<std::string>(in))) {
+    s.config.target = spec->target;
+    s.config.target_env = spec->environment;
+    s.config.target_version = spec->version;
+  } else {
+    in.fail();
+  }
   const auto view = engine::deserialize<std::uint64_t>(in);
   if (view > std::to_underlying(View::explicit_target_build)) in.fail();
   s.config.view = static_cast<View>(view);
@@ -721,7 +725,7 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
   }
   if (!std::exchange(cfg.nostdinc, false))
     dirs = system_dirs(*cfg.target, sdkroot, include_libycxx, resource_dir, target_include_dir, sysroot,
-                       include_wasm_generated);
+                       include_wasm_generated, cfg.target_env.value_or(ast::TargetEnvironment::none));
   auto system = dirs | std::views::transform(normal) | std::ranges::to<std::vector>();
   // A `-I` or `-isystem` directory that is a system directory is searched at the system
   // directory's place only. -isystem directories are system directories too: a `-I` directory
@@ -797,6 +801,10 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
             message.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
       }
       diagnostics::describe_lexical_diagnostic(message, d.kind);
+      if (d.kind == lex::LexDiag::include_not_found && src.config.target != native_target) {
+        message.notes.push_back(
+            {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
+      }
       message.append_trace_error(result.region.error_details, nullptr);
     }
     return result;

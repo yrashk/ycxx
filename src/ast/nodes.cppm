@@ -65,6 +65,7 @@ struct Unary {
 enum class BinaryOp : u8 { mul, div, rem, add, sub, lt, gt, le, ge, eq, ne, bit_and, bit_xor, bit_or };
 
 struct Binary {
+  static constexpr u8 rewritten_three_way = 0x80;  // The built-in comparison with a synthesized zero.
   ExprInfo info;
   BinaryOp op;
   [[=unsequenced]] Child lhs;
@@ -177,6 +178,14 @@ struct DeleteObject {
   [[=sequenced(0)]] Child address;
   [[=sequenced(1)]] Child size;
   EntityId destructor = EntityId::none;
+};
+
+// Scalar delete through a nonthrowing virtual destructor of a native class ([expr.delete]).
+// A non-null operand supplies the receiver for its deleting destructor's table slot.
+struct VirtualDelete {
+  ExprInfo info;
+  [[=sequenced(0)]] Child address;
+  u32 slot;
 };
 
 // One-dimensional array new ([expr.new]). The bound is converted to size_t, a literal when sema
@@ -549,6 +558,7 @@ struct OpenMpLoopBounds {
   Child initial;
   Child bound;
   u32 step = 1;
+  Child stride{};
 };
 
 struct OpenMpCollapsedLoop {
@@ -556,7 +566,7 @@ struct OpenMpCollapsedLoop {
   Child inner;
 };
 
-// The checked loop bounds, private local indices, and optional static chunk.
+// The checked loop bounds, private local indices, and schedule.
 struct OpenMpLoop {
   static constexpr u32 no_reduction = ~0u;
   Child bounds;
@@ -568,6 +578,7 @@ struct OpenMpLoop {
   OpenMpLastprivateIndex lastprivate_index = OpenMpLastprivateIndex::none;
   OpenMpLogicalReduction logical_reduction = OpenMpLogicalReduction::none;
   u16 unroll_factor = 1;
+  bool dynamic = false;
   bool has_reduction() const { return reduction != no_reduction; }
 };
 
@@ -578,6 +589,20 @@ struct OpenMpFor {
   SeqId<u32> private_locals;
   EntityId worker;
   u32 threads;  // Zero uses the runtime's default request.
+};
+
+struct OpenMpOrdered {
+  Child body;
+  EntityId enter;
+  EntityId leave;
+};
+
+struct OpenMpOrderedLoop {
+  Child body;
+  EntityId create;
+  EntityId destroy;
+  EntityId iteration;
+  EntityId finish;
 };
 
 struct OpenMpWorkshare {
@@ -623,12 +648,14 @@ struct OpenMpFlatten {
 struct OpenMpFuseLoop {
   Child control;
   Child body;
+  bool predeclared;
 };
 
 struct OpenMpFuse {
   ChildList before;
   ChildList loops;
   ChildList after;
+  bool update_external_index;
 };
 
 struct OpenMpSimd {
@@ -650,6 +677,8 @@ struct OpenMpSingle {
   Child body;
   EntityId rank;
   EntityId barrier = EntityId::none;
+  SeqId<u32> copyprivate_locals;
+  EntityId publish = EntityId::none;
 };
 
 struct OpenMpSections {
@@ -688,6 +717,8 @@ struct OpenMpParallelConditionBody {
   Child body;
   Child condition;
   EntityId runtime;
+  Child message;
+  bool warning = false;
 };
 
 struct OpenMpTeams {
@@ -722,14 +753,28 @@ struct OpenMpTask {
   EntityId submit;
 };
 
-struct OpenMpTaskReductionItem {
+struct OpenMpReductionItem {
   u32 local = OpenMpLoop::no_reduction;
   EntityId global = EntityId::none;
+  constexpr bool operator==(const OpenMpReductionItem&) const = default;
+};
+
+struct OpenMpScopeReduction {
+  OpenMpReductionItem item;
+  QualType type;
+  EntityId combine;
+  constexpr bool operator==(const OpenMpScopeReduction&) const = default;
+};
+
+struct OpenMpScope {
+  Child body;
+  SeqId<OpenMpScopeReduction> reductions;
+  EntityId completion;
 };
 
 struct OpenMpTaskReductionBody {
   Child body;
-  OpenMpTaskReductionItem item;
+  OpenMpReductionItem item;
   EntityId find;
   EntityId bind;
 };
@@ -769,7 +814,7 @@ struct OpenMpTaskgroup {
   Child body;
   EntityId enter;
   EntityId leave;
-  OpenMpTaskReductionItem reduction;
+  OpenMpReductionItem reduction;
 };
 
 // The outlined definition reuses the enclosing part's local indices and source offsets.
@@ -1068,7 +1113,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           IfConsteval, StaticAssert, Member, InitList, ValueInit, DefaultInit, This,
                           MemberCall, Materialize, CtorCall, MemberInit, Destructor, DestroyMember, Dependent,
                           DepName, CondDecl, Switch, Case, Default, Label, Goto, BuiltinCall, Lambda, DefaultArg,
-                          StaticInit, StaticVar, NewObject, DeleteObject, VariadicBuiltin, AssignmentCall,
+                          StaticInit, StaticVar, NewObject, DeleteObject, VirtualDelete, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
                           DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
@@ -1079,7 +1124,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpCritical, OpenMpMasked, OpenMpTaskFinalBody, OpenMpTaskyield, OpenMpLoopBounds,
                           OpenMpSections, OpenMpTaskloopControl, OpenMpTaskloopBody, OpenMpCollapsedLoop, OpenMpSimd,
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
-                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten>;
+                          OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
 using Nodes = BaseNodes::append<ExpansionStmt>;
 static_assert(Nodes::size < max_node_kinds);

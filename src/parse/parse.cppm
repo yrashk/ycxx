@@ -211,6 +211,13 @@ public:
     // What `Probe::declared_in` keeps: `by_scope` and `by_lookup_scope` together, in item order.
     Scoped by_visible_scope;
     std::map<std::string_view, std::vector<std::pair<u32, u32>>> qualified_by_name;
+    u32 global_fragment = items::none;
+    u32 global_fragment_text = items::none;
+    u32 module_declaration = items::none;
+    u32 first_non_import = items::none;
+    bool interface_unit = false;
+    std::string module_name;
+    std::string module_partition;
   };
   // Each item's namespace, from the namespace definitions that enclose it; and the using-
   // directives and aliases at namespace scope, whose targets are resolved when their items are
@@ -272,7 +279,7 @@ public:
           if (after_namespace && depth == 0 &&
               (scoped || (begin > its[k].begin && r.tokens[begin - 1].kind == lex::Tk::identifier &&
                           r.name(r.tokens[begin - 1]) == "__attribute__")))
-            Parser::read_decl_attributes(attributes, r, begin, t + 1, scoped);
+            Parser::read_decl_attributes(&attributes, r, begin, t + 1, scoped);
           continue;
         }
         if (r.tokens[t].kind == lex::Tk::identifier && t + 1 < its[k].brace_begin && r.tokens[t + 1].kind == lex::Tk::l_paren)
@@ -320,6 +327,30 @@ public:
       return path;
     };
     for (u32 k = 0; k < its.size(); ++k) x.eff_ns[k] = home(x.ns_of[k]);
+    for (u32 k : items.top) {
+      const auto directive = its[k].kind == ItemKind::module_directive
+          ? items::module_directive(r, its[k].declaration_begin()) : std::nullopt;
+      if (x.module_declaration != items::none && x.first_non_import == items::none &&
+          (!directive || directive->kind != items::ModuleDirectiveKind::import))
+        x.first_non_import = k;
+      if (!directive) continue;
+      if (directive->kind == items::ModuleDirectiveKind::global_fragment && k == items.top.front())
+        x.global_fragment = k;
+      if (directive->kind != items::ModuleDirectiveKind::declaration || x.module_declaration != items::none) continue;
+      x.module_declaration = k;
+      x.interface_unit = directive->exported;
+      const auto colon = directive->name.find(':');
+      x.module_name = directive->name.substr(0, colon);
+      if (colon != std::string::npos) x.module_partition = directive->name.substr(colon + 1);
+    }
+    if (x.global_fragment != items::none && x.module_declaration != items::none)
+      for (u32 k : items.top) {
+        if (k >= x.module_declaration) break;
+        if (k > x.global_fragment && r.site(its[k].begin).file == 0) {
+          x.global_fragment_text = k;
+          break;
+        }
+      }
     for (auto& [k, scopes] : x.name_scopes)
       for (auto& [ns, eff] : scopes) eff = home(ns);
     for (u32 k = 0; k < its.size(); ++k) {
@@ -397,6 +428,9 @@ public:
   const Result<ast::ItemSema>& item_sema(u32 item);
   std::optional<ast::DeclSema> decl_sema(DeclId d);
   std::optional<ast::DeclSema> friend_decl(const ast::MemberRec& f);
+  // The declaration the first class template specialization made of function template `f`
+  // it befriends without defining it ([temp.friend]/1), if it does (#1765).
+  std::optional<ast::DeclSema> befriended_template_decl(EntityId f);
   std::optional<ast::DeclSema> class_friend(EntityId f);
   bool unresolved_special_member_exception(EntityId entity) const {
     const auto resolved = special_member_exception_types_.find(entity);
@@ -1286,6 +1320,14 @@ public:
       if (declared_at(k) <= item) r = completed_declaration(d);
     return r;
   }
+  bool static_reference_target(EntityId e, u32 item) {
+    const auto& entity = w_->entities.rec(e);
+    if (entity.kind != sema::EntityKind::variable ||
+        (entity.scope != EntityId::none && w_->entities.rec(entity.scope).kind != sema::EntityKind::namespace_))
+      return false;
+    const auto d = declaration(e, item);
+    return d && d->storage != ast::Storage::thread_local_ && d->storage != ast::Storage::automatic;
+  }
   // Where item `k`'s declarations are reached in item order: a local class's items are inside the
   // item whose block defines the class, which names them only after the definition ([class.local]).
   u32 declared_at(u32 k) const {
@@ -2133,6 +2175,20 @@ public:
   bool may_have_virtual_layouts() const { return may_have_virtual_layouts_; }
   // An item at namespace scope: in no class, whichever namespaces enclose it.
   bool in_global_scope(u32 k) const { return !in_class_[k]; }
+  bool in_module_purview(u32 k) const {
+    return ix_->module_declaration != items::none && k > ix_->module_declaration;
+  }
+  std::string_view module_name(u32 k) const {
+    return in_module_purview(k) ? std::string_view(ix_->module_name) : std::string_view{};
+  }
+  bool is_module_interface(u32 k) const { return in_module_purview(k) && ix_->interface_unit; }
+  bool is_module_partition(u32 k) const { return in_module_purview(k) && !ix_->module_partition.empty(); }
+  bool exported(u32 k) const {
+    for (; k != items::none; k = items_->items[k].parent)
+      if (r_->tokens[items_->items[k].declaration_begin()].kind == lex::Tk::kw_export) return true;
+    return false;
+  }
+  const Index& index_facts() const { return *ix_; }
   // A member of an ordinary class ([class.mem]): every class enclosing item `k` is a named or
   // unnamed class defined at namespace scope or in such a class, with no template-head and no
   // specialization (#306).
@@ -3232,6 +3288,7 @@ public:
     const std::optional<u32> diag_point = caller < item ? std::optional(caller) : std::nullopt;
     return p_->constant_value(v, item, member_demand(item), diag_point);
   }
+  bool static_reference_target(EntityId v) override { return p_->static_reference_target(v, value_point(v)); }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);
     return {result.value, result.reason, result.diagnosed_failure()};
@@ -4057,7 +4114,7 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
     pattern_parser.set_questions(pattern_source);
     pattern_parser.seek(tokens.first);
     try {
-      (void)pattern_parser.type_id(/*placeholder_ok=*/true);
+      (void)pattern_parser.trailing_return_type();
     } catch (const TooDeep&) {
       return std::nullopt;
     }
@@ -4112,7 +4169,7 @@ std::optional<QualType> AtItem::replay_trailing_return(sema::Sema& caller, const
   parser.seek(tokens.first);
   std::optional<QualType> ret;
   try {
-    ret = parser.type_id(/*placeholder_ok=*/true);
+    ret = parser.trailing_return_type();
   } catch (const TooDeep&) {
     return std::nullopt;
   }
@@ -4609,6 +4666,7 @@ public:
   bool type_trait_instantiation_failed(EntityId e) override { return at_.type_trait_instantiation_failed(e); }
   bool variable_instantiation_failed(EntityId v) override { return p_->variable_instantiation_failed(v, p_->end()); }
   std::optional<ConstId> constant_value(EntityId v) override { return p_->constant_value(v, p_->end()); }
+  bool static_reference_target(EntityId v) override { return p_->static_reference_target(v, p_->end()); }
   sema::ConstantCallEvaluation constant_call(sema::Sema& s, const sema::Ex& call) override {
     auto result = sema::Evaluator(s, *this).evaluate(call);
     return {result.value, result.reason, result.diagnosed_failure()};
@@ -4826,6 +4884,7 @@ public:
   }
 
   void analyse();
+  void analyse_module_directive();
 
   // What a member of a local class cannot be: a template ([temp.mem]/2), or a friend function
   // defined in the class ([class.friend]/6). Diagnosed; the member is not declared.
@@ -5180,8 +5239,10 @@ private:
   // `X<args>` after `template<…> class-key X`: the specialization of the partial specialization's
   // parameters it is the pattern of; none, diagnosed, if X is no class template.
   std::optional<EntityId> partial_class(NameId name, u32 name_at) {
-    auto tmpl = s_.class_template(name);
-    if (!tmpl) {
+    const EntityId owner = p_->in_class(k_) ? s_.current_class : EntityId::none;
+    auto tmpl = owner == EntityId::none ? s_.class_template(name) : s_.type_template(name);
+    if (!tmpl || tmpl->kind != ast::DeclKind::class_ ||
+        (owner != EntityId::none && s_.world().entities.rec(tmpl->entity).scope != owner)) {
       s_.diag(name_at, Diag::not_a_template, name);
       return std::nullopt;
     }
@@ -6379,14 +6440,18 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
 // ([temp.friend]), else its own.
 std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
   if (member_patterns_.contains(std::to_underlying(f.entity))) return class_friend(f.entity);
-  if (const auto b = befriended_templates_.find(std::to_underlying(f.entity)); b != befriended_templates_.end()) {
-    if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
-        cell != class_member_cells_.end())
-      for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
-        if (d.entity == f.entity && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
-    return std::nullopt;
-  }
+  if (befriended_templates_.contains(std::to_underlying(f.entity))) return befriended_template_decl(f.entity);
   return decl_sema(f.decl);
+}
+
+std::optional<ast::DeclSema> Program::befriended_template_decl(EntityId f) {
+  const auto b = befriended_templates_.find(std::to_underlying(f));
+  if (b == befriended_templates_.end()) return std::nullopt;
+  if (const auto cell = class_member_cells_.find(std::pair(b->second.item, std::to_underlying(b->second.spec)));
+      cell != class_member_cells_.end())
+    for (const ast::DeclSema& d : w_->ins.seqs.elements(cell->second.value.decls))
+      if (d.entity == f && (d.flags & sema::decl_flag::friend_)) return completed_declaration(d);
+  return std::nullopt;
 }
 
 // The declaration a class template specialization made of the friend function or function
@@ -8823,6 +8888,7 @@ public:
   std::vector<engine::DiagnosticNote> release_constraint_bindings() {
     return evaluated_false_ ? std::move(binding_notes_) : std::vector<engine::DiagnosticNote>{};
   }
+  std::optional<engine::DiagnosticNote> integer_comparison_failure(engine::DiagnosticRange written);
 
 private:
   // An explicit-specifier's condition with the arguments substituted ([dcl.fct.spec]). Where it
@@ -8856,6 +8922,7 @@ private:
   std::optional<bool> fold_;
   std::vector<sema::Expansion> expansions_;
   std::vector<engine::DiagnosticNote> binding_notes_;
+  std::optional<interp::FailedIntegerComparison> comparison_;
   bool evaluated_false_ = false;
   bool explicit_specifier_ = false;
 };
@@ -8903,6 +8970,8 @@ std::optional<bool> Program::atom_satisfied(ConstId c, u32 point) {
     }
     if (auto requirement = analysis.release_requirement_failure()) {
       notes.push_back(std::move(*requirement));
+    } else if (auto comparison = analysis.integer_comparison_failure(written)) {
+      notes.push_back(std::move(*comparison));
     } else notes.push_back({written, sema::diag_id(Diag::constraint_false), {}});
   }
   if (!r || !hard.empty()) atom_errors_.insert(key);
@@ -9245,7 +9314,7 @@ private:
   // `MemberInit` of field `~0u`); then every member in declaration order, from its
   // mem-initializer, its default member initializer, or default-initialized; then the compound
   // statement.
-  Ex constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing);
+  Ex constructor_body(ConstructorInitializers inits, Ex body);
 
   // A default member initializer, analysed in this constructor (a complete-class context with
   // `this`, [class.mem.general]); the function's parameters are not in its scope.

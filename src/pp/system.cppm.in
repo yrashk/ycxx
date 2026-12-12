@@ -19,6 +19,7 @@ constexpr std::string_view build_libycxx_include = "@YCXX_LIBYCXX_INCLUDE@";
 constexpr std::string_view build_libycxx_generated_include = "@YCXX_LIBYCXX_GENERATED_INCLUDE@";
 constexpr std::string_view build_linux_resource_include = "@YCXX_LINUX_RESOURCE_INCLUDE@";
 constexpr std::string_view build_common_resource_include = "@YCXX_COMMON_RESOURCE_INCLUDE@";
+constexpr std::string_view build_cross_resource_include = "@YCXX_CROSS_RESOURCE_INCLUDE@";
 constexpr std::string_view libdir_to_datadir = "@YCXX_PP_LIBDIR_TO_DATADIR@";
 constexpr std::string_view bindir_to_datadir = "@YCXX_PP_BINDIR_TO_DATADIR@";
 constexpr std::string_view install_datadir = "@YCXX_PP_INSTALL_DATADIR@";
@@ -54,6 +55,7 @@ const void* pp_image_address() noexcept {
 struct DefaultPaths {
   std::string linux_resource;
   std::string common_resource;
+  std::string cross_resource;
   std::vector<std::string> target_includes;
 };
 
@@ -63,6 +65,7 @@ std::optional<DefaultPaths> from_installed_data_dir(const fs::path& data_dir) {
   DefaultPaths out;
   out.linux_resource = normalize_dir(resources / "linux/include");
   out.common_resource = normalize_dir(resources / "common/include");
+  out.cross_resource = normalize_dir(resources / "cross/include");
   const fs::path target_inc = data_dir / "target/include";
   std::error_code ec;
   if (fs::is_directory(target_inc, ec)) out.target_includes.push_back(normalize_dir(target_inc));
@@ -96,6 +99,7 @@ DefaultPaths resolve_default_paths() {
     DefaultPaths out;
     out.linux_resource = normalize_dir(fs::path(reg_resources) / "linux/include");
     out.common_resource = normalize_dir(fs::path(reg_resources) / "common/include");
+    out.cross_resource = normalize_dir(fs::path(reg_resources) / "cross/include");
     if (!reg_target.empty()) {
       std::error_code ec;
       if (fs::is_directory(fs::path(reg_target), ec)) out.target_includes.push_back(normalize_dir(fs::path(reg_target)));
@@ -113,6 +117,7 @@ DefaultPaths resolve_default_paths() {
     DefaultPaths out;
     out.linux_resource = normalize_dir(fs::path(reg_resources) / "linux/include");
     out.common_resource = normalize_dir(fs::path(reg_resources) / "common/include");
+    out.cross_resource = normalize_dir(fs::path(reg_resources) / "cross/include");
     if (!reg_target.empty()) out.target_includes.push_back(normalize_dir(fs::path(reg_target)));
     return out;
   }
@@ -120,6 +125,7 @@ DefaultPaths resolve_default_paths() {
   return DefaultPaths{
       std::string(build_linux_resource_include),
       std::string(build_common_resource_include),
+      std::string(build_cross_resource_include),
       {std::string(build_libycxx_include), std::string(build_libycxx_generated_include)},
   };
 }
@@ -175,7 +181,8 @@ std::string resource_include_dir(const ast::Target& target, std::string_view res
 // `DIR/include/<multiarch>` and `DIR/include`, and freestanding targets search `DIR/include`.
 std::vector<std::string> system_dirs(const ast::Target& target, std::string_view sdkroot = {}, bool include_libycxx = true,
                                      std::string_view resource_dir = {}, std::string_view target_include_dir = {},
-                                     std::string_view sysroot = {}, bool include_wasm_generated = true) {
+                                     std::string_view sysroot = {}, bool include_wasm_generated = true,
+                                     ast::TargetEnvironment target_env = ast::TargetEnvironment::none) {
   const DefaultPaths& defaults = default_paths();
   std::vector<std::string> dirs;
   if (target.is_wasm()) {
@@ -209,6 +216,9 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
   } else if (include_libycxx) {
     if (!target_include_dir.empty()) {
       dirs.push_back(normalize_dir(fs::path(target_include_dir)));
+    } else if (target_env == ast::TargetEnvironment::ycxx) {
+      // Zero-libc Linux target: only libycxx's target-independent include/ root, never host generated/include/.
+      if (!defaults.target_includes.empty()) dirs.push_back(defaults.target_includes.front());
     } else {
       for (const std::string& inc : defaults.target_includes) dirs.push_back(inc);
     }
@@ -216,6 +226,8 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
   const std::string primary_resource = resource_include_dir(target, resource_dir);
   const std::string common_resource =
       resource_dir.empty() ? defaults.common_resource : normalize_dir(fs::path(resource_dir) / "common/include");
+  const std::string cross_resource =
+      resource_dir.empty() ? defaults.cross_resource : normalize_dir(fs::path(resource_dir) / "cross/include");
   dirs.push_back(primary_resource);
   if (primary_resource != common_resource) dirs.push_back(common_resource);
   if (target.operating_system == ast::OperatingSystem::linux_) {
@@ -223,11 +235,16 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
       const fs::path root(sysroot);
       if (!target.multiarch.empty()) dirs.push_back(normalize_dir(root / "usr/include" / target.multiarch));
       dirs.push_back(normalize_dir(root / "usr/include"));
-    // Use the host C library only for the configured native target.
-    } else if (const auto* host = native_target; host && host->triple == target.triple) {
-      if (!target.multiarch.empty())
-        dirs.push_back(std::format("/usr/include/{}", target.multiarch));
-      dirs.push_back("/usr/include");
+    // Use the host C library only for the configured native target (never for zero-libc *-linux-ycxx).
+    } else if (target_env != ast::TargetEnvironment::ycxx) {
+      if (const auto* host = native_target; host && host->triple == target.triple) {
+        if (!target.multiarch.empty())
+          dirs.push_back(std::format("/usr/include/{}", target.multiarch));
+        dirs.push_back("/usr/include");
+      } else if (!cross_resource.empty()) {
+        // Zero-sysroot Linux cross-target: use bundled clean-room C23 + POSIX-subset headers (#3680).
+        dirs.push_back(cross_resource);
+      }
     }
   } else if (target.operating_system == ast::OperatingSystem::darwin) {
     auto sdk = fs::path(sdkroot.empty() ? std::string_view("@CMAKE_OSX_SYSROOT@") : sdkroot).lexically_normal();
@@ -235,6 +252,9 @@ std::vector<std::string> system_dirs(const ast::Target& target, std::string_view
     // Keep missing include candidates so the daemon can observe headers created later.
     if (sdk.is_absolute() && !fs::equivalent(sdk, sdk.root_path(), ec))
       dirs.push_back((sdk / "usr/include").generic_string<char>());
+    else if (!cross_resource.empty())
+      // Zero-SDK Darwin cross-target: use bundled clean-room C23 + POSIX-subset headers (#3680).
+      dirs.push_back(cross_resource);
   } else if (target.operating_system == ast::OperatingSystem::wasi ||
              target.operating_system == ast::OperatingSystem::none) {
     if (!sysroot.empty()) {

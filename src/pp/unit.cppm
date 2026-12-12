@@ -80,9 +80,11 @@ public:
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
     std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
-                                    config.exceptions_enabled);
+                                    config.exceptions_enabled, config.effective_target_env(), config.target_version);
     if (config.openmp && config.compatibility == ast::Compatibility::clang)
       s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
+    if (config.openmp && config.compatibility == ast::Compatibility::gcc)
+      s += "#define __YCXX_OPENMP_GCC_COMPAT__ 1\n";
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
@@ -191,6 +193,8 @@ private:
     std::vector<Cond> conds;
     bool in_condition = false;
     bool in_embed_probe = false;
+    bool in_global_module_fragment = false;
+    bool diagnosed_global_module_text = false;
     u32 replacing_argument = 0;  // arguments being replaced ([cpp.subst]/1)
     // The include guard: 0 nothing yet; 1 inside `#ifndef guard`'s group; 2 after its #endif; -1
     // none.
@@ -548,6 +552,14 @@ private:
     return false;
   }
 
+  // [cpp.pre]: check the raw line before macro replacement can remove its tokens.
+  void diagnose_global_module_text(Frame& f, const PTok& token) {
+    if (s_->config.compatibility != ast::Compatibility::spec || !f.in_global_module_fragment ||
+        f.diagnosed_global_module_text) return;
+    report(f, token, lex::LexDiag::global_module_text);
+    f.diagnosed_global_module_text = true;
+  }
+
   // The next token to rescan: from the innermost context, else from the file, where directives are
   // carried out.
   PTok read(Frame& f) {
@@ -568,6 +580,7 @@ private:
         directive(f, t);
         continue;
       }
+      if (t.tok.kind != Tk::eof && t.tok.has(tok_flag::line_start)) diagnose_global_module_text(f, t);
       return with_pending_space(f, t);
     }
   }
@@ -1307,6 +1320,7 @@ private:
     for (std::size_t k = 0; k <= i; ++k) line[k].tok.flags |= tok_flag::directive;
     std::size_t rest = line.size();
     if (is_name(line[i], "import")) {
+      diagnose_global_module_text(f, intro);
       if (i + 1 < line.size() && line[i + 1].tok.kind == Tk::header_name) {
         report(f, line[i + 1], lex::LexDiag::header_unit_unsupported);
         return;
@@ -1314,6 +1328,7 @@ private:
       rest = i + 1;
     } else {
       std::size_t k = i + 1;
+      f.in_global_module_fragment = i == 0 && k < line.size() && line[k].tok.kind == Tk::semi;
       auto name_part = [&] {  // identifier ( . identifier )*
         for (;;) {
           if (k >= line.size() || line[k].tok.kind != Tk::identifier) return false;
@@ -1325,6 +1340,7 @@ private:
       };
       if (k < line.size() && line[k].tok.kind == Tk::semi) {
         rest = k;  // `module ;`
+        if (k + 1 < line.size()) diagnose_global_module_text(f, line[k + 1]);
       } else if (k + 1 < line.size() && line[k].tok.kind == Tk::colon && is_name(line[k + 1], "private")) {
         rest = k + 2;  // `module : private`
       } else if (name_part() && (k >= line.size() || line[k].tok.kind != Tk::colon || (++k, name_part()))) {
@@ -1438,6 +1454,7 @@ private:
         return;
       }
       if (t.tok.kind != Tk::hash || !t.tok.has(tok_flag::line_start)) {
+        diagnose_global_module_text(f, t);
         skip_line_text(t);
         continue;
       }

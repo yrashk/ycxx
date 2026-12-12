@@ -1573,7 +1573,7 @@ def member_constraint_arguments(env):
         related = diagnostic['relatedInformation']
         [granted, required, filtered] = [note for note in related if 'this specialization supplies ' in note['message']]
         assert [note['message'].split('supplies ')[-1] for note in (granted, required, filtered)] == list(wanted), related
-        [first, second] = [note for note in related if note['message'] == 'this constraint evaluated to false']
+        [first, second] = [note for note in related if note['message'].startswith('this constraint evaluated to false')]
         assert granted['location'] == required['location'] == first['location'], related
         assert filtered['location'] == second['location'], related
         for note, index, expression in ((first, 1, '(Granted & Required) == Required'), (second, 8, 'Filter == 0')):
@@ -1808,7 +1808,7 @@ def explicit_template_argument(env):
                 and any("template 'cells' is declared here" in row and '\x1b[1;36m' in row for row in pane)
                 and any(repair in row and '\x1b[1;32m' in row for row in pane))
 
-    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(35, 400),
+    trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(46, 400),
                 command=['cxx', '--trace-engine=interactive', *flags])
     try:
         assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
@@ -2155,6 +2155,12 @@ def floating_literal_reports(env):
         warm = env.cxx([*options, *args], scope, env.daemon)
         assert warm == cold and warm[0] == 0, (mode, cold, warm)
         report = warm[2].decode()
+        for execution in (env.cold, env.daemon):
+            status, stdout, trace = env.cxx(['--trace-engine=json', *options, *args], scope, execution)
+            records = [json.loads(line) for line in trace.splitlines()]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == final['exit_status'] == 0 and stdout == warm[1] and final['diagnostics'] == report, final
+            assert not any(record.get('error_here') for record in records), records
         for number, (ty, line, token, cause, _) in enumerate(use, 1):
             column = line.index(token)
             assert f"{unit.name}:{number}:{column + 1}: warning: floating-point literal {cause} '{ty}'" in report, report
@@ -2168,15 +2174,6 @@ def floating_literal_reports(env):
 
     prep = env.cxx(['-E', '-fcompat=gcc', unit.name], scope, env.daemon)
     assert prep[0] == 0 and prep[1] and prep[2] == b'', prep
-    directive = scope / 'floating-directive.cpp'
-    (scope / 'bytes.bin').write_bytes(b'y')
-    directive.write_text('#if 0x1p128f\n#endif\n#if 0\n#elif 1e309\n#endif\n'
-                         '#embed "bytes.bin" limit(0x1p128f)\n#if 0x1p128f32\n#endif\n')
-    status, _, report = env.cxx(['-E', directive.name], scope, env.daemon)
-    assert status == 0 and report.count(b'use an integer expression in this directive') == 4, report
-    for line, column, ty in ((1, 5, 'float'), (4, 7, 'double'), (6, 26, 'float'), (7, 5, '_Float32')):
-        expected = f"{directive.name}:{line}:{column}: warning: '{ty}' literal overflows"
-        assert expected.encode() in report, report
     status, styled = terminal(env, ['-fcompat=gcc', *args])
     assert status == 0 and b'\x1b[1;33mwarning' in styled and b'\x1b[1;32mhelp' in styled, styled
 
@@ -2192,7 +2189,7 @@ def floating_literal_reports(env):
             assert headline + b"'" + kind + b"' and becomes infinity" in warm[2], warm
             assert b' ' + spelling + b';\n    | ' + b' ' * 14 + b'^' + b'~' * (len(spelling) - 1) in warm[2], warm
 
-    for mode in ('gcc', 'clang'):
+    for mode in ('spec', 'gcc', 'clang'):
         trace_args = ['-fcompat=' + mode, '-Werror', '--trace-engine=json', *args]
         for execution in (env.cold, env.daemon, env.daemon):
             status, _, trace = env.cxx(trace_args, scope, execution)
@@ -2201,33 +2198,144 @@ def floating_literal_reports(env):
             [build] = [record for record in records if record.get('kind') == 'Build']
             report = final['diagnostics']
             assert status == 1 and build['errors'] == report and '\x1b' not in report, records
-            assert report.count(': error: floating-point literal') == 4 and report.count('[lex.fcon]') == 4, report
+            expected = len(examples) - int(mode == 'spec')
+            assert report.count(': error: floating-point literal') == expected and report.count('[lex.fcon]') == expected, report
 
-    editor_units = [(mode, scope / f'floating-range-{mode}.cpp') for mode in ('gcc', 'clang')]
+    editor_units = [
+        (mode, promoted, scope / f'floating-range-{mode}-{int(promoted)}.cpp')
+        for mode in ('spec', 'gcc', 'clang') for promoted in (False, True)
+    ]
     (scope / 'compile_commands.json').write_text(json.dumps([
-        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', '-fcompat=' + mode, '-c', unit.name]}
-        for mode, unit in editor_units
+        {'directory': str(scope), 'file': unit.name,
+         'arguments': ['c++', '-fcompat=' + mode, *(['-Werror'] if promoted else []), '-c', unit.name]}
+        for mode, promoted, unit in editor_units
     ]))
     editor = Editor(env, scope)
-    for mode, unit in editor_units:
+    repaired = (source.replace('0x1p128f', '0x1p100f').replace('1e309', '1e300')
+                .replace('1e5000L', '1e30L').replace('0x1p-150f', '0x1p-120f'))
+    for mode, promoted, unit in editor_units:
         unit.write_text(source, encoding='utf-8')
         editor.open(unit, source)
         published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
-                                and m['params']['uri'] == unit.as_uri(), f'{mode} floating-point range reports')
+                                and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                f'{mode} floating-point range reports')
         assert published is not None
         warnings = published['params']['diagnostics']
-        assert len(warnings) == len(examples), (mode, warnings)
-        for number, (ty, line, token, cause, code) in enumerate(examples):
+        expected = examples[:-1] if mode == 'spec' else examples
+        assert len(warnings) == len(expected), (mode, promoted, warnings)
+        for number, (ty, line, token, cause, code) in enumerate(expected):
             warning = warnings[number]
             column = line.index(token)
             assert warning['range'] == {
                 'start': {'line': number, 'character': column},
                 'end': {'line': number, 'character': column + len(token)},
             }, warning
-            assert warning['severity'] == 2 and warning['code'] == f'literal.{code}', warning
+            assert warning['severity'] == (1 if promoted else 2) and warning['code'] == f'literal.{code}', warning
             assert warning['codeDescription']['href'].endswith('/lex.fcon'), warning
             assert f"{cause} '{ty}'" in warning['message'] and 'help:' in warning['message'], warning
+        editor.change(unit, repaired, 2)
+        assert editor.diagnostics(unit, 2, 'floating literals within range') == []
     assert editor.finish() == 0
+
+
+def floating_preprocessor_reports(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    source = ('#if 0x1p128f\n#endif\n#if 0\n#elif 1e309\n#endif\n'
+              '#embed "bytes.bin" limit(0x1p128f)\n#if 0x1p128f32\n#endif\n')
+    directive = scope / 'floating-directive.cpp'
+    directive.write_text(source)
+    (scope / 'bytes.bin').write_bytes(b'y')
+    help_line = 'help: use an integer expression in this directive'
+    cases = ((1, '0x1p128f', 'float'), (4, '1e309', 'double'),
+             (6, '0x1p128f', 'float'), (7, '0x1p128f32', '_Float32'))
+    lines = source.splitlines()
+    reports = []
+    for line, token, kind in cases:
+        row = lines[line - 1]
+        column = row.index(token)
+        cause = f"'{kind}' literal overflows and cannot be used in an integer preprocessor expression"
+        marker = '^' + '~' * (len(token) - 1)
+        reports.append((line, row, column, cause, marker))
+
+    for front in ('-E', '-fsyntax-only'):
+        for promoted in (False, True):
+            severity = 'error' if promoted else 'warning'
+            controls = ['-Werror'] if promoted else []
+            arguments = [front, *controls, directive.name]
+            expected = ''.join(f'{directive.name}:{line}:{column + 1}: {severity}: {cause}\n'
+                               f'  {line} | {row}\n    | {" " * column}{marker}\n{help_line}\n'
+                               for line, row, column, cause, marker in reports)
+            for execution in (env.cold, env.daemon):
+                assert env.cxx(arguments, scope, execution) == (int(promoted), b'', expected.encode())
+                status, out, trace = env.cxx(['--trace-engine=json', *arguments], scope, execution)
+                events = [json.loads(line) for line in trace.splitlines()]
+                [final] = [event for event in events if 'exit_status' in event]
+                assert status == final['exit_status'] == int(promoted) and not out and final['diagnostics'] == expected, final
+                origins = [event for event in events if event.get('error_here')]
+                if promoted:
+                    [origin] = origins
+                    owner = 'Preprocess' if front == '-E' else ('TuFront' if execution == env.cold else 'Build')
+                    assert origin['kind'] == owner and origin['errors'] == expected, origin
+                else:
+                    assert not origins, origins
+
+            selected = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(54, 400),
+                           command=['cxx', '--trace-engine=interactive', *arguments])
+            selected_owner = 'Preprocess' if front == '-E' else 'TuFront'
+
+            def shows_directive_reports(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                shown = [row.strip() for row in plain_lines(pane)]
+                return selected_owner in shown and all(
+                    any(f'{directive.name}:{line}:{column + 1}: error: {cause}' in row and '\x1b[1;31m' in row
+                        for row in pane)
+                    and any(shown[i:i + 2] == [f'{line} | {source_row}', f'| {" " * column}{marker}']
+                            and '\x1b[1;31m' in pane[i + 1] for i in range(len(pane) - 1))
+                    for line, source_row, column, cause, marker in reports
+                )
+
+            try:
+                assert selected.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                if promoted:
+                    selected.send(b'x')
+                    assert selected.read_until(shows_directive_reports, timeout=15), plain_lines(selected.last_frame())
+            finally:
+                selected.send(b'q')
+                status, cooked = selected.wait()
+                os.close(selected.fd)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == int(promoted) and cooked, (status, cooked)
+            _, restored, rendered = selected.out.rpartition(b'\x1b[?1049l')
+            label = b'\x1b[1;31merror' if promoted else b'\x1b[1;33mwarning'
+            assert restored and rendered.count(label) == len(cases) and b'\x1b[1;32mhelp' in rendered, rendered
+            plain = re.sub(rb'\x1b\[[0-9;]*m', b'', rendered).replace(b'\r\n', b'\n')
+            assert plain.startswith(expected.encode()), rendered
+
+    repaired = source.replace('0x1p128f32', '0').replace('0x1p128f', '0').replace('1e309', '0')
+    editor = Editor(env, scope)
+    try:
+        for promoted in (False, True):
+            document = scope / f'editor-floating-directive-{int(promoted)}.cpp'
+            document.write_text(source)
+            controls = ['-Werror'] if promoted else []
+            status, _, _ = env.cxx(['-fsyntax-only', *controls, document.name], scope, env.daemon)
+            assert status == int(promoted)
+            editor.open(document, source)
+            published = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics' and
+                                    message['params']['uri'] == document.as_uri() and message['params'].get('version') == 1,
+                                    'floating operands in preprocessor directives')
+            warnings = published['params']['diagnostics']
+            assert len(warnings) == len(reports), warnings
+            for warning, (line, _, column, cause, marker) in zip(warnings, reports):
+                assert warning['code'] == 'pp.float_operand_overflow' and warning['severity'] == (1 if promoted else 2), warning
+                assert cause in warning['message'] and help_line in warning['message'], warning
+                assert warning['range'] == {'start': {'line': line - 1, 'character': column},
+                                            'end': {'line': line - 1, 'character': column + len(marker)}}, warning
+            editor.change(document, repaired, 2)
+            assert editor.diagnostics(document, 2, 'integer expressions in preprocessor directives') == []
+    finally:
+        assert editor.finish() == 0
 
 
 def portable_variant_transfer_reports(env):
@@ -3089,6 +3197,141 @@ def policy_borrow_bindings(env):
         assert editor.finish() == 0
 
 
+def policy_resource_signatures(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    prelude = '#include "permit.hpp"\nusing namespace ycxx_affine;\n'
+    cases = (
+        ('reference', 'void read(const Permit& request) noexcept', 'request', 'resource_parameter',
+         "cannot accept parameter 'request'", 'because it aliases a resource',
+         'take the resource by value if this function should own it',
+         'void read(Permit request) noexcept { inspect(request); }'),
+        ('wrapper', 'void read(Bundle input)', 'input', 'resource_parameter',
+         "cannot accept parameter 'input'", 'because its type uses a resource indirectly',
+         'pass the registered resource itself by value', 'void read(Permit input) { inspect(input); }'),
+        ('unnamed', 'void read(int, const Permit&)', 'void read(int, const Permit&)', 'resource_parameter',
+         'cannot accept parameter 2', 'because it aliases a resource',
+         'take the resource by value if this function should own it', 'void read(int, Permit) {}'),
+        ('result', 'const Permit& escape()', 'const Permit&', 'resource_return',
+         'cannot return a resource through result type', 'Permit',
+         'return a non-resource result', 'int escape() { return 42; }'),
+        ('trailing', 'auto escape() -> const Permit&', 'auto escape() -> const Permit&', 'resource_return',
+         'cannot return a resource through result type', 'Permit',
+         'return a non-resource result', 'auto escape() -> int { return 42; }'),
+        ('factory', 'Permit issue_another() noexcept', 'Permit', 'resource_return',
+         'cannot return a resource through result type', 'Permit', 'use a registered factory',
+         'Permit issue_another() noexcept { return issue(); }\n'
+         'namespace own = ycxx::ownership;\n'
+         'using IssueAnother = own::use_policy<own::creates<decltype(&issue_another), &issue_another>>;'),
+        ('callback', 'Callback get_callback()', 'Callback', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a callback signature that takes and returns non-resource types',
+         'using SafeCallback = void (*)(int);\nSafeCallback get_callback() { return nullptr; }'),
+        ('member-pointer-parameter', 'void use_member(Member method)', 'method', 'resource_parameter',
+         "cannot accept parameter 'method'", 'because its type uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nvoid use_member(int (Reader::*method)()) {}'),
+        ('member-pointer-result', 'Member get_member()', 'Member', 'resource_return',
+         'cannot use result type', 'because it uses a resource indirectly',
+         'use a member pointer whose class and member type do not refer to a checked resource',
+         'struct Reader {};\nusing SafeMember = int (Reader::*)();\nSafeMember get_member() { for (;;) {} }'),
+        ('conversion', 'explicit operator Permit()', 'explicit operator Permit()', 'resource_return',
+         'cannot return a resource through result type', 'Permit', 'use a registered factory',
+         'explicit operator int() { return 42; }'),
+    )
+    flags = ('-ffreestanding', '-fsyntax-only', *OWNERSHIP_CONTROL_FLAGS)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': f'signature-{name}.cpp',
+         'arguments': ['c++', *flags, f'signature-{name}.cpp']} for name, *_ in cases
+    ]))
+    guide = 'https://ycxx.org/guides/editors/#check-ycxx-policies'
+    editor = Editor(env, scope)
+    try:
+        for name, declaration, span, code, cause, evidence, help_text, repair in cases:
+            unit = scope / f'signature-{name}.cpp'
+            args = [*flags, unit.name]
+            context = {'wrapper': 'struct Bundle { Permit owner; };\n',
+                       'callback': 'using Callback = void (*)(Permit&);\n',
+                       'member-pointer-parameter': 'using Member = int (Permit::*)();\n',
+                       'member-pointer-result': 'using Member = int (Permit::*)();\n',
+                       'conversion': 'struct Maker {\n'}
+            prefix = prelude + context.get(name, '')
+            suffix = '};\n' if name == 'conversion' else ''
+            line = prefix.count('\n')
+            if name in ('factory', 'conversion'):
+                body = ' { return issue(); }'
+            elif name == 'callback':
+                body = ' { return nullptr; }'
+            elif name == 'member-pointer-result':
+                body = ' { for (;;) {} }'
+            elif code == 'resource_return':
+                body = ' { auto p = issue(); const Permit& view = p; return view; }'
+            else:
+                body = ' {}'
+            text = prefix + declaration + body + '\n' + suffix
+            unit.write_text(text)
+            column = declaration.index(span)
+            excerpt = f'{line + 1} | {declaration}{body}'
+            underline = '^' + '~' * (len(span) - 1)
+            marker = f'| {" " * column}{underline}'
+            status, out, raw = env.cxx(args, scope, env.cold)
+            report = raw.decode()
+            assert (status, out) == (1, b'') and report.count(': error:') == 1, report
+            assert f'{unit.name}:{line + 1}:{column + 1}: error: ownership checking {cause}' in report, report
+            assert evidence in report and help_text in report and f'see: {guide}' in report, report
+            assert f'{excerpt}\n    {marker}\n' in report, report
+
+            for mode, outcome in ((env.cold, 'executed'), (env.daemon, 'executed'), (env.daemon, 'reused')):
+                status, out, trace = env.cxx(['--trace-engine=json', *args], scope, mode)
+                records = [json.loads(row) for row in trace.splitlines()]
+                [origin] = [event for event in records if event.get('error_here')]
+                [final] = [event for event in records if 'exit_status' in event]
+                assert (status, out, origin['kind'], origin['outcome']) == (1, b'', 'Build', outcome), origin
+                assert origin['errors'] == final['diagnostics'] == report and final['exit_status'] == 1, final
+            status, styled = terminal(env, args)
+            assert status == 1 and b'\x1b[1;31m' + underline.encode() in styled and b'\x1b[1;32mhelp' in styled, styled
+            assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+
+            def selected(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+                return ('Build' in rows
+                        and any(rows[i:i + 2] == [excerpt, marker] and '\x1b[1;31m' in pane[i + 1]
+                                for i in range(len(rows) - 1))
+                        and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(help_text in row and '\x1b[1;32m' in row for row in pane))
+
+            tty = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(39, 350),
+                      command=['cxx', '--trace-engine=interactive', *args])
+            try:
+                assert tty.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                tty.send(b'x')
+                assert tty.read_until(selected, timeout=15), plain_lines(tty.last_frame())
+            finally:
+                tty.send(b'q')
+                wait_status, cooked = tty.wait()
+                os.close(tty.fd)
+            assert os.WIFEXITED(wait_status) and os.WEXITSTATUS(wait_status) == 1 and cooked, (wait_status, cooked)
+
+            editor.open(unit, text)
+            published = editor.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                                    and m['params']['uri'] == unit.as_uri() and m['params'].get('version') == 1,
+                                    f'ownership signature in {unit.name}')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == f'policy.ownership.{code}', diagnostic
+            assert diagnostic['codeDescription']['href'] == guide and help_text in diagnostic['message'], diagnostic
+            assert diagnostic['range'] == {'start': {'line': line, 'character': column},
+                                           'end': {'line': line, 'character': column + len(span)}}, diagnostic
+            repaired = prefix + repair + '\n' + suffix
+            editor.change(unit, repaired, 2)
+            assert editor.diagnostics(unit, 2, f'repaired ownership signature in {unit.name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def policy_ownership_exit(env):
     scope = env.scope.resolve()
     unit = scope / 'linear-ownership.cpp'
@@ -3407,6 +3650,39 @@ def editor_policy_composition(env):
     assert editor.finish() == 0
 
 
+def evaluated_constraint_operands(env):
+    scope = env.scope.resolve()
+    unit = scope / 'comparison.cpp'
+    flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    source = ('constexpr int doubled(int n) { return n * 2; }\n'
+              'template<int N> requires (doubled(N) >= 2) constexpr int choose() { return N; }\n'
+              'static_assert(choose<-3>() == -3);\n')
+    unit.write_text(source)
+    status, stdout, rejected = env.cxx(flags, scope, env.cold)
+    assert status == 1 and not stdout, rejected
+    assert b"this constraint evaluated to false with '-6 >= 2'" in rejected, rejected
+    unit.write_text(source.replace('choose<-3>() == -3', 'choose<1>() == 1'))
+    assert env.cxx(flags, scope, env.cold) == (0, b'', b'')
+
+    for comparison in ('constexpr bool operator<(Item, Item) { return 4 < 3; }',
+                       'constexpr int operator<=>(Item, Item) { return 7; }'):
+        unit.write_text('struct Item {};\n' + comparison + '\n'
+                        'template<class T> requires (T{} < T{}) void select() {}\n'
+                        'void use() { select<Item>(); }\n')
+        status, stdout, rejected = env.cxx(flags, scope, env.cold)
+        assert status == 1 and not stdout, rejected
+        assert b'this constraint evaluated to false\n' in rejected, rejected
+        assert b'this constraint evaluated to false with' not in rejected, rejected
+    unit.write_text('struct Item { constexpr int operator<=>(int) { return -7; } };\n'
+                    'constexpr int operator<=>(long, Item) { return 1; }\n'
+                    'template<class T> requires (1 < T{}) void select() {}\n'
+                    'void use() { select<Item>(); }\n')
+    status, stdout, rejected = env.cxx(flags, scope, env.cold)
+    assert status == 1 and not stdout, rejected
+    assert b'this constraint evaluated to false\n' in rejected, rejected
+    assert b'this constraint evaluated to false with' not in rejected, rejected
+
+
 def policy_capability_rights(env):
     from trace_tui import Tui, plain_lines
 
@@ -3436,6 +3712,8 @@ def policy_capability_rights(env):
     status, _, report = env.cxx(flags, scope, env.daemon)
     assert status == 1 and cause.encode() in report and rights_note.encode() in report, report
     assert requirement.encode() in report and f'capabilities.hpp:{zero_line}:5: note:'.encode() not in report, report
+    comparison = "this constraint evaluated to false with '2 == 0'"
+    assert comparison.encode() in report, report
     bindings = ('this specialization supplies Granted = 1', 'this specialization supplies Required = 2')
     assert all(report.count(binding.encode()) == 1 for binding in bindings), report
     status, colored = terminal(env, flags)
@@ -3451,7 +3729,7 @@ def policy_capability_rights(env):
 
     trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 380),
                 command=['cxx', '--trace-engine=interactive', *flags])
-    constraint_note = f'{header}:{rights_line}:5: note: this constraint evaluated to false'
+    constraint_note = f'{header}:{rights_line}:5: note: {comparison}'
     cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
 
     def shows_requirement(output):
@@ -3485,6 +3763,7 @@ def policy_capability_rights(env):
     assert diagnostic['code'] == 'overload.no_viable' and cause in diagnostic['message'], diagnostic
     assert diagnostic['range']['start'] == {'line': 4, 'character': 2}, diagnostic
     [note] = [note for note in diagnostic['relatedInformation'] if 'this constraint evaluated to false' in note['message']]
+    assert note['message'] == comparison, note
     assert note['location']['uri'] == header.as_uri(), note
     assert note['location']['range']['start'] == {'line': rights_line - 1, 'character': 4}, note
     supplied = [item for item in diagnostic['relatedInformation'] if item['message'].startswith('this specialization supplies ')]
@@ -3498,6 +3777,11 @@ def policy_capability_rights(env):
     status, _, partial = env.cxx(flags, scope, env.daemon)
     assert status == 1 and partial.count(b'this specialization supplies ') == 2, partial
     assert b'this specialization supplies Granted = 1' in partial and b'this specialization supplies Required = 3' in partial, partial
+    assert comparison.encode() in partial, partial
+
+    unit.write_text(source.replace('require<2>', 'require<0x8000000000000000ULL>'))
+    status, _, high_bit = env.cxx(flags, scope, env.daemon)
+    assert status == 1 and b"this constraint evaluated to false with '9223372036854775808 == 0'" in high_bit, high_bit
 
     unit.write_text(source.replace('require<2>', 'require<0>'))
     status, colored = terminal(env, flags)
@@ -3506,6 +3790,7 @@ def policy_capability_rights(env):
     assert requirement.encode() not in colored, colored
     assert colored.count(b'this specialization supplies ') == 1, colored
     assert b'this specialization supplies Required = 0' in colored, colored
+    assert b"this constraint evaluated to false with '0 != 0'" in colored, colored
 
 
 def policy_capability_constraint_cases(env):
@@ -3524,6 +3809,7 @@ def policy_capability_constraint_cases(env):
          'void publish() {}\nvoid use() { publish<2>(); }\n',
          'detail::missing_requested_rights(Granted, Required) == 0', ('Granted = 1', 'Required = 2')),
     )
+    comparisons = {'empty-rights.cpp': '0 != 0', 'consumer-grants.cpp': '2 == 0'}
     flags = ['--target=x86_64-linux-gnu', '-ffreestanding', '-I', str(POLICIES_INCLUDE), '-fsyntax-only']
     cyan_span = re.compile(r'^(?:\x1b\[0m)? \x1b\[1;36m([^\x1b]*)\x1b\[0m')
     (scope / 'compile_commands.json').write_text(json.dumps([
@@ -3538,7 +3824,7 @@ def policy_capability_constraint_cases(env):
         [line] = [line for line, text in enumerate(declarations) if requirement in text]
         column = declarations[line].index(requirement)
         headline = f"no matching function for call to '{function}'"
-        note = 'this constraint evaluated to false'
+        note = f"this constraint evaluated to false with '{comparisons[name]}'"
         bindings = ['this specialization supplies ' + value for value in values]
 
         status, stdout, report = env.cxx(options, scope, env.daemon)
@@ -3716,6 +4002,144 @@ def primary_once_warning(env):
     assert env.cxx([target, '-Werror', '-fsyntax-only', 'unity.cpp'], scope, env.daemon) == (0, b'', b'')
 
 
+def immediate_runtime_call_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    unit = scope / 'sensor.cpp'
+    written = 'int read() { return encode(read_sensor()); }'
+    source = ('int read_sensor() { return 41; }\n'
+              'consteval int encode(int value) { return value + 1; }\n' + written + '\n')
+    primary, enclosing = 'read_sensor()', 'encode(read_sensor())'
+    cause = "call to runtime function 'read_sensor' prevents compile-time evaluation"
+    context = "this immediate call to 'encode' must be evaluated at compile time"
+    help_text = "pass a constant argument to 'encode', or use a function that can accept runtime input"
+    args = ['--target=x86_64-linux-gnu', '-ffreestanding', '-fsyntax-only', unit.name]
+    unit.write_text(source)
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args]},
+    ]))
+    status, stdout, raw = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(args, scope, env.daemon), raw
+    report = raw.decode()
+    first, outer = written.index(primary), written.index(enclosing)
+    primary_mark, enclosing_mark = '^' + '~' * (len(primary) - 1), '^' + '~' * (len(enclosing) - 1)
+    assert report.startswith(f'{unit.name}:3:{first + 1}: error: {cause}\n'), report
+    assert f'{unit.name}:3:{outer + 1}: note: {context}\n' in report, report
+    assert f'  3 | {written}\n    | {" " * first}{primary_mark}\n' in report, report
+    assert f'  3 | {written}\n    | {" " * outer}{enclosing_mark}\n' in report, report
+    assert f'help: {help_text}\n' in report and '/expr.const)' in report, report
+    status, ansi = terminal(env, args)
+    assert status == 1 and re.sub(rb'\x1b\[[0-9;]*m', b'', ansi) == raw, ansi
+    assert b'\x1b[1;31m' + primary_mark.encode() in ansi and b'\x1b[1;36m' + enclosing_mark.encode() in ansi, ansi
+    assert b'\x1b[1;32mhelp' in ansi, ansi
+
+    for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+        status, stdout, results = env.cxx(['--trace-engine=json', *args], scope, execution)
+        events = [json.loads(line) for line in results.splitlines()]
+        [origin] = [entry for entry in events if entry.get('error_here')]
+        [final] = [entry for entry in events if 'exit_status' in entry]
+        assert status == final['exit_status'] == 1 and not stdout, results
+        assert origin['kind'] == owner and origin['outcome'] == outcome, origin
+        assert origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+    view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(42, 400),
+               command=['cxx', '--trace-engine=interactive', *args])
+
+    def selected_runtime_call(output):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return ('TuFront' in rows
+                and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                and any(context in row and '\x1b[1;36m' in row for row in pane)
+                and any(help_text in row and '\x1b[1;32m' in row for row in pane)
+                and any(marker == f'| {" " * first}{primary_mark}' and '\x1b[1;31m' in row
+                        for marker, row in zip(rows, pane))
+                and any(marker == f'| {" " * outer}{enclosing_mark}' and '\x1b[1;36m' in row
+                        for marker, row in zip(rows, pane)))
+
+    try:
+        assert view.read_until(lambda out: b'the build has ended' in out, timeout=15)
+        view.send(b'x')
+        assert view.read_until(selected_runtime_call, timeout=15), plain_lines(view.last_frame())
+    finally:
+        view.send(b'q')
+        state, cooked = view.wait()
+        os.close(view.fd)
+    assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+    runtime = source.replace('consteval int encode', 'constexpr int encode')
+    constant = source.replace(enclosing, 'encode(41)') + 'static_assert(encode(41) == 42);\n'
+    editor = Editor(env, scope)
+    try:
+        def editor_report(version, line):
+            published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                    and item['params']['uri'] == unit.as_uri()
+                                    and item['params'].get('version') == version, 'runtime call in immediate invocation')
+            [diagnostic] = published['params']['diagnostics']
+            assert diagnostic['code'] == 'constant.not_constant' and cause in diagnostic['message'], diagnostic
+            assert help_text in diagnostic['message'] and diagnostic['codeDescription']['href'].endswith('/expr.const'), diagnostic
+            assert diagnostic['range'] == ownership_source_range(line, first, primary), diagnostic
+            [related] = diagnostic['relatedInformation']
+            assert related == {'message': context, 'location': {
+                'uri': unit.as_uri(), 'range': ownership_source_range(line, outer, enclosing),
+            }}, diagnostic
+
+        editor.open(unit, source)
+        editor_report(1, 2)
+        editor.change(unit, '\n' + source, 2)
+        editor_report(2, 3)
+        for version, repaired in enumerate((runtime, constant), 3):
+            editor.change(unit, repaired, version)
+            assert editor.diagnostics(unit, version, 'valid immediate or runtime call') == []
+            unit.write_text(repaired)
+            assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+    def check_variant_terminal(report, name, outer_call, line, written):
+        first = written.index(primary)
+        outer = written.index(outer_call)
+        outer_mark = '^' + '~' * (len(outer_call) - 1)
+        headline = f'{unit.name}:{line}:{first + 1}: error: {cause}\n'
+        note = (f"{unit.name}:{line}:{outer + 1}: note: this immediate call to '{name}' "
+                "must be evaluated at compile time\n")
+        help_line = f"help: pass a constant argument to '{name}', or use a function that can accept runtime input"
+        assert report.startswith(headline.encode()) and note.encode() in report and help_line.encode() in report, report
+        assert f'  {line} | {written}\n    | {" " * first}{primary_mark}\n'.encode() in report, report
+        assert f'  {line} | {written}\n    | {" " * outer}{outer_mark}\n'.encode() in report, report
+        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31m' + primary_mark.encode() in styled, styled
+        assert b'\x1b[1;36m' + outer_mark.encode() in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == report, styled
+
+    unit.write_text(source.replace(written, 'int read(int value) { return encode(value); }'))
+    status, stdout, fallback = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
+    assert cause.encode() not in fallback, fallback
+
+    with_default = source.replace('encode(int value)', 'encode(int value = read_sensor())')
+    unit.write_text(with_default.replace(enclosing, 'encode()'))
+    status, stdout, fallback = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout and b'not a constant expression' in fallback, fallback
+    assert cause.encode() not in fallback, fallback
+    unit.write_text(with_default)
+    status, stdout, explicit = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout, explicit
+    check_variant_terminal(explicit, 'encode', enclosing, 3, written)
+
+    escalated = ('consteval int inner(int x) { return x; }\n'
+                 'template<class T> constexpr int wrap(T x) { return inner(x); }\n'
+                 'int read_sensor() { return 41; }\n'
+                 'int read() { return wrap(read_sensor()); }\n')
+    unit.write_text(escalated)
+    status, stdout, report = env.cxx(args, scope, env.cold)
+    assert status == 1 and not stdout, report
+    check_variant_terminal(report, 'wrap', 'wrap(read_sensor())', 4, escalated.splitlines()[-1])
+    unit.write_text(escalated.replace('wrap(read_sensor())', 'wrap(41)') + 'static_assert(wrap(41) == 41);\n')
+    assert env.cxx(args, scope, env.cold) == (0, b'', b'')
+
+
 def openmp_ignored_suffix_diagnostics(env):
     from trace_tui import Tui, plain_lines
 
@@ -3859,6 +4283,142 @@ def openmp_ignored_suffix_diagnostics(env):
         assert editor.finish() == 0
 
 
+def openmp_aligned_diagnostics(env):
+    from trace_tui import Tui, plain_lines
+
+    class Case(NamedTuple):
+        name: str
+        directive: str
+        highlight: str
+        code: str
+        cause: str
+        help: str
+        repaired: str
+
+    type_cause = "'scalar' has type 'int'. OpenMP 'aligned' requires a pointer or array"
+    type_help = 'name an aligned array or a pointer to aligned data'
+    value_cause = "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"
+    value_help = 'write the intended alignment in bytes as a decimal integer from 1 to 2147483647'
+    first_note = "the first alignment for 'data' is here"
+    reference = 'https://www.openmp.org/spec-html/6.1/openmpse80.html#aligned-clause'
+    cases = (
+        Case('aligned-scalar', '#pragma omp simd aligned(scalar:64)', 'scalar', 'item_type',
+             type_cause, type_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-repeat', '#pragma omp parallel for simd aligned(data:64) aligned(data:32)', 'data', 'repeat',
+             "'data' appears more than once in OpenMP 'aligned' clauses",
+             "keep one 'aligned' item for this variable", '#pragma omp parallel for simd aligned(data:64)'),
+        Case('aligned-zero', '#pragma omp simd aligned(data:0)', '0', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-too-large', '#pragma omp simd aligned(data:2147483648)', '2147483648', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-no-value', '#pragma omp simd aligned(data:)', ':', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-expression', '#pragma omp simd aligned(data:32 * (1 + 1))', '32 * (1 + 1)', 'value',
+             value_cause, value_help, '#pragma omp simd aligned(data:64)'),
+        Case('aligned-combined-expression', '#pragma omp parallel for simd aligned(data:(64))', '(64)', 'value',
+             value_cause, value_help, '#pragma omp parallel for simd aligned(data:64)'),
+        Case('aligned-pragma', '  _Pragma("omp simd aligned(scalar:64)")', '_Pragma', 'item_type',
+             type_cause, type_help, '  _Pragma("omp simd aligned(data:64)")'),
+    )
+    scope = env.scope.resolve()
+    mode = ['--target=x86_64-pc-linux-gnu', '-ffreestanding', '-fsyntax-only', '-fopenmp=experimental']
+    prefix = 'void run(int* data, int scalar) noexcept {\n'
+    suffix = '  for (int i = 0; i < 5; ++i) data[i]++;\n}\n'
+    (scope / 'compile_commands.json').write_text(json.dumps([
+        {'directory': str(scope), 'file': case.name + '.cpp', 'arguments': ['c++', *mode, case.name + '.cpp']}
+        for case in cases
+    ]))
+    editor = Editor(env, scope)
+    try:
+        for case in cases:
+            unit = scope / (case.name + '.cpp')
+            source = prefix + case.directive + '\n' + suffix
+            unit.write_text(source)
+            flags = [*mode, unit.name]
+            column = case.directive.rindex(case.highlight)
+            primary = '^' + '~' * (len(case.highlight) - 1)
+            previous = case.directive.index(case.highlight)
+            repeated = case.code == 'repeat'
+            status, stdout, raw = env.cxx(flags, scope, env.cold)
+            assert status == 1 and not stdout and (status, stdout, raw) == env.cxx(flags, scope, env.daemon), raw
+            report = raw.decode()
+            assert report.count(': error:') == 1 and report.startswith(f'{unit.name}:2:{column + 1}: error: {case.cause}\n'), report
+            assert f'  2 | {case.directive}\n    | {" " * column}{primary}\n' in report, report
+            assert f'help: {case.help}\n' in report and f'see: {reference}\n' in report, report
+            if repeated:
+                assert f'{unit.name}:2:{previous + 1}: note: {first_note}\n' in report, report
+                assert f'  2 | {case.directive}\n    | {" " * previous}{primary}\n' in report, report
+
+            for execution, owner, outcome in ((env.cold, 'TuFront', 'executed'), (env.daemon, 'Build', 'reused')):
+                status, stdout, trace = env.cxx(['--trace-engine=json', *flags], scope, execution)
+                events = [json.loads(payload) for payload in trace.splitlines()]
+                [origin] = [entry for entry in events if entry.get('error_here')]
+                [final] = [entry for entry in events if 'exit_status' in entry]
+                assert status == final['exit_status'] == 1 and not stdout, (origin, final)
+                assert origin['kind'] == owner and origin['outcome'] == outcome, origin
+                assert origin['errors'] == final['diagnostics'] == report, (origin, final)
+
+            status, styled = terminal(env, flags)
+            assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;31m' + primary.encode() in styled, styled
+            assert b'\x1b[1;32mhelp' in styled and re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+            if repeated:
+                assert b'\x1b[1;36mnote' in styled and b'\x1b[1;36m' + primary.encode() in styled, styled
+
+            view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(40, 340),
+                       command=['cxx', '--trace-engine=interactive', *flags])
+
+            def selected_alignment(output):
+                pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
+                rows = [row.strip() for row in plain_lines(pane)]
+
+                def has_marker(at, color):
+                    return any(excerpt == f'2 | {case.directive}' and marker == f'| {" " * at}{primary}'
+                               and color in styled for excerpt, marker, styled in zip(rows, rows[1:], pane[1:]))
+
+                return ('TuFront' in rows and any(case.cause in row and '\x1b[1;31m' in row for row in pane)
+                        and any(case.help in row and '\x1b[1;32m' in row for row in pane)
+                        and has_marker(column, '\x1b[1;31m')
+                        and (not repeated or (has_marker(previous, '\x1b[1;36m')
+                                              and any(first_note in row and '\x1b[1;36m' in row for row in pane))))
+
+            try:
+                assert view.read_until(lambda output: b'the build has ended' in output, timeout=15)
+                view.send(b'x')
+                assert view.read_until(selected_alignment, timeout=15), plain_lines(view.last_frame())
+            finally:
+                view.send(b'q')
+                state, cooked = view.wait()
+                os.close(view.fd)
+            assert os.WIFEXITED(state) and os.WEXITSTATUS(state) == 1 and cooked, (state, cooked)
+
+            def verify_editor(version, line, indent):
+                published = editor.wait(lambda item: item.get('method') == 'textDocument/publishDiagnostics'
+                                        and item['params']['uri'] == unit.as_uri()
+                                        and item['params'].get('version') == version, case.name)
+                [finding] = published['params']['diagnostics']
+                assert finding['code'] == f'openmp.aligned.{case.code}' and finding['severity'] == 1, finding
+                assert finding['codeDescription'] == {'href': reference}, finding
+                assert finding['range'] == ownership_source_range(line, column + indent, case.highlight), finding
+                assert case.cause in finding['message'] and case.help in finding['message'], finding
+                if repeated:
+                    [related] = finding['relatedInformation']
+                    assert related['message'] == first_note and related['location'] == {
+                        'uri': unit.as_uri(), 'range': ownership_source_range(line, previous + indent, case.highlight),
+                    }, finding
+
+            editor.open(unit, source)
+            verify_editor(1, 1, 0)
+            editor.change(unit, prefix + '\n  ' + case.directive + '\n' + suffix, 2)
+            verify_editor(2, 2, 2)
+            repaired = prefix + case.repaired + '\n' + suffix
+            editor.change(unit, repaired, 3)
+            assert editor.diagnostics(unit, 3, f'repair {case.name}') == []
+            unit.write_text(repaired)
+            assert env.cxx(flags, scope, env.cold) == env.cxx(flags, scope, env.daemon) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
 def conflicting_namespace_declarations(env):
     from trace_tui import Tui, plain_lines
 
@@ -3892,6 +4452,10 @@ def conflicting_namespace_declarations(env):
         Case('conflicting-return', 'status', 'int status();', 'double status();', 'int status();',
              'sema.conflicting_function_return', 'over.load',
              "'status' returns 'double' here and 'int' in its earlier declaration"),
+        Case('conflicting-qualified-return', 'reading', 'namespace metrics { int reading(); }',
+             'long metrics::reading() { return 42; }', 'int metrics::reading() { return 42; }',
+             'sema.conflicting_function_return', 'over.load',
+             "'reading' returns 'long' here and 'int' in its earlier declaration"),
         Case('conflicting-alias', 'Count', 'using Count = int;', 'using Count = double;', 'using Count = int;',
              'sema.conflicting_alias_type', 'dcl.typedef',
              "'Count' aliases 'double' here and 'int' in its earlier declaration"),
@@ -3927,6 +4491,10 @@ def conflicting_namespace_declarations(env):
             assert f'| {" " * first}^{"~" * (width - 1)}' in report and 'help:' in report, report
             if case.name == 'conflicting-array':
                 assert re.search(r"type 'int *\[3\]'", report) and re.search(r"type 'int *\[2\]'", report), report
+            if case.name == 'conflicting-qualified-return':
+                underline = '^' + '~' * (width - 1)
+                assert f'  2 | {case.written}\n    | {" " * column}{underline}\n' in report, report
+                assert 'help: use the same return type on both declarations of this function\n' in report, report
 
             status, styled = terminal(env, args)
             assert status == 1 and all(marker in styled for marker in (b'\x1b[1;31merror', b'\x1b[1;31m^',
@@ -3953,17 +4521,21 @@ def conflicting_namespace_declarations(env):
                 'uri': header.as_uri(), 'range': ownership_source_range(line - 1, first, case.identifier),
             }, diagnostic
 
-            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-alias'):
-                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(36, 330),
+            if case.name in ('conflicting-object', 'conflicting-return', 'conflicting-qualified-return', 'conflicting-alias'):
+                view = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(43, 340),
                            command=['cxx', '--trace-engine=interactive', *args])
 
                 def selected(output):
                     pane = [row.partition('│')[2] for row in Tui.frame_of(output)]
                     rows = list(zip(plain_lines(pane), pane))
-                    return ('TuFront' in [text.strip() for text, _ in rows]
+                    plain = [text.strip() for text, _ in rows]
+                    underline = f'^{"~" * (width - 1)}'
+                    return ('TuFront' in plain
                             and any(cause in text and '\x1b[1;31m' in styled for text, styled in rows)
                             and any(note in text and '\x1b[1;36m' in styled for text, styled in rows)
-                            and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows))
+                            and any('help:' in text and '\x1b[1;32m' in styled for text, styled in rows)
+                            and any(plain[i:i + 2] == [f'{line} | {previous}', f'| {" " * first}{underline}']
+                                    and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1)))
 
                 try:
                     assert view.read_until(lambda out: b'the build has ended' in out, timeout=15), plain_lines(view.last_frame())
@@ -3980,6 +4552,163 @@ def conflicting_namespace_declarations(env):
             assert editor.diagnostics(unit, 2, f'repair {case.name}') == []
             unit.write_text(repaired)
             assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
+
+        control = scope / 'qualified-return-controls.cpp'
+        for text, spelling in (
+            ('namespace metrics { int reading(); }\nlong metrics::reading(double);\n', 'reading'),
+            ('namespace metrics { int reading(); }\nlong metrics::missing();\n', 'missing'),
+            ('namespace outside { int reading(); }\nnamespace metrics { using outside::reading; }\n'
+             'long metrics::reading();\n', 'reading'),
+            ('namespace metrics { inline namespace A { int reading(); } '
+             'inline namespace B { double reading(); } }\nlong metrics::reading();\n', 'reading'),
+        ):
+            control.write_text(text)
+            status, output, report = env.cxx([*options, control.name], scope, env.cold)
+            assert status == 1 and not output and f"no member named '{spelling}' in the namespace".encode() in report, report
+            assert b'returns' not in report and b'the earlier declaration is here' not in report, report
+
+        control.write_text('namespace metrics { int reading(int); long reading(double); }\n'
+                           'long metrics::reading(double) { return 42; }\n')
+        assert env.cxx([*options, control.name], scope, env.cold) == (0, b'', b'')
+    finally:
+        assert editor.finish() == 0
+
+
+def policy_verified_effect_definition(env):
+    from trace_tui import Tui, plain_lines
+
+    scope = env.scope.resolve()
+    header = scope / 'bounded.hpp'
+    unit = scope / 'caller.cpp'
+    prefix = ('#include <ycxx/effects.hpp>\nnamespace fx = ycxx::effects;\nstruct Send;\n'
+              'using One = fx::set<fx::at_most<Send, 1>>;\n'
+              '[[=fx::trusted_contract<One>{}]] int transmit(int) noexcept;\n'
+              '[[=fx::contract<One>{}]] int send(int) noexcept;\n')
+    body = 'int send(int n) noexcept { return transmit(n); }\n'
+    caller = ('#include "bounded.hpp"\n[[=fx::contract<One>{}]] int run(int n) noexcept {\n'
+              '  return send(n);\n}\n')
+    guide = 'https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts'
+    args = ['-fcheck-policies', '-I', str(POLICIES_INCLUDE), '-fsyntax-only', unit.name]
+    (scope / 'compile_commands.json').write_text(json.dumps([{
+        'directory': str(scope), 'file': unit.name, 'arguments': ['c++', *args],
+    }]))
+    inline = 'inline ' + body
+    header.write_text(prefix)
+    for name, contents, reason, advice in (
+        ('missing', caller, 'the checked inputs have no supported definition',
+         'if its definition is in another source file, include that file in the checked invocation'),
+        ('inline', caller + inline, 'its externally linked definition is inline',
+         "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+         "Remove any written 'inline' specifier"),
+    ):
+        unit.write_text(contents)
+        cause = f"cannot verify the effect contract for 'send' because {reason}"
+        status, stdout, raw = env.cxx(args, scope, env.cold)
+        assert status == 1 and not stdout and cause.encode() in raw and guide.encode() in raw, raw
+        assert advice.encode() in raw and b'bounded.hpp:6:3: error:' in raw, raw
+        if name == 'inline':
+            assert b'caller.cpp:5:12: note: the inline definition is here' in raw and b'    |            ^~~~\n' in raw, raw
+        else:
+            assert b'the inline definition is here' not in raw, raw
+
+        status, styled = terminal(env, args)
+        assert status == 1 and b'\x1b[1;31merror' in styled and b'\x1b[1;32mhelp' in styled, styled
+        assert re.sub(rb'\x1b\[[0-9;]*m', b'', styled) == raw, styled
+        for execution, outcome in ((env.cold, 'executed'), (env.daemon, 'reused')):
+            assert env.cxx(args, scope, execution) == (1, b'', raw)
+            status, stdout, stream = env.cxx(['--trace-engine=json', *args], scope, execution)
+            records = [json.loads(line) for line in stream.splitlines()]
+            [owner] = [record for record in records if record.get('error_here')]
+            [final] = [record for record in records if 'exit_status' in record]
+            assert status == 1 and not stdout and owner['kind'] == 'Build' and owner['outcome'] == outcome, records
+            assert owner['errors'] == final['diagnostics'] == raw.decode(), records
+
+        trace = Tui(env.ycxx, scope, dict(env.cold, TERM='xterm-256color', NO_COLOR=''), size=(44, 385),
+                    command=['cxx', '--trace-engine=interactive', *args])
+
+        def selected(output):
+            pane = [line.partition('│')[2] for line in Tui.frame_of(output)]
+            shown = [line.strip() for line in plain_lines(pane)]
+            return ('Build' in shown
+                    and any(cause in row and '\x1b[1;31m' in row for row in pane)
+                    and any(advice in row and '\x1b[1;32m' in row for row in pane)
+                    and (name == 'missing'
+                         or any(shown[i:i + 2] == [f'5 | {inline.rstrip()}', '|            ^~~~']
+                                and '\x1b[1;36m' in pane[i + 1] for i in range(len(pane) - 1))))
+
+        try:
+            assert trace.read_until(lambda out: b'the build has ended' in out, timeout=15)
+            trace.send(b'x')
+            assert trace.read_until(selected, timeout=15), plain_lines(trace.last_frame())
+        finally:
+            trace.send(b'q')
+            status, cooked = trace.wait()
+            os.close(trace.fd)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1 and cooked, (status, cooked)
+
+    immediate = scope / 'consteval.cpp'
+    immediate.write_text(prefix.rsplit('\n', 2)[0] + '\n'
+                         '[[=fx::contract<One>{}]] consteval int immediate_send(int n) noexcept { return n; }\n')
+    status, stdout, report = env.cxx([*args[:-1], immediate.name], scope, env.cold)
+    assert status == 1 and not stdout and b"'immediate_send' because the checked inputs have no supported definition" in report, report
+
+    provider = scope / 'provider.cpp'
+    include = '#include "bounded.hpp"\n'
+    unit.write_text(caller)
+    assert env.cxx(args, scope, env.cold)[0] == 1
+    for blanks in (0, 2):
+        provider.write_text('\n' * blanks + include + inline)
+        for execution in (env.cold, env.daemon):
+            status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+            assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+            assert f'provider.cpp:{2 + blanks}:12: note: the inline definition is here'.encode() in report, report
+            assert b'    |            ^~~~\n' in report, report
+    provider.write_text(include + body)
+    header.write_text(prefix.replace(']] int send(', ']] inline int send('))
+    for execution in (env.cold, env.daemon):
+        status, stdout, report = env.cxx([*args, provider.name], scope, execution)
+        assert status == 1 and not stdout and b'its externally linked definition is inline' in report, report
+        assert b'provider.cpp:2:5: note: the inline definition is here' in report, report
+        assert b"Remove any written 'inline' specifier" in report, report
+    header.write_text(prefix)
+    for execution in (env.cold, env.daemon):
+        assert env.cxx([*args, provider.name], scope, execution) == (0, b'', b'')
+
+    unit.write_text(caller + inline)
+    editor = Editor(env, scope)
+    try:
+        editor.open(header, prefix)
+        editor.open(unit, caller)
+        missing = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                              and message['params']['uri'] == header.as_uri()
+                              and any('the checked inputs have no supported definition' in report['message']
+                                      for report in message['params']['diagnostics']),
+                              'the effect declaration needs a supported definition')
+        [missing_diagnostic] = missing['params']['diagnostics']
+        assert missing_diagnostic['code'] == 'policy.effect_definition'
+        assert missing_diagnostic['codeDescription'] == {'href': guide}
+        assert missing_diagnostic['range'] == ownership_source_range(5, 2, '='), missing_diagnostic
+        assert 'include that file in the checked invocation' in missing_diagnostic['message'], missing_diagnostic
+        assert not missing_diagnostic.get('relatedInformation'), missing_diagnostic
+
+        editor.change(unit, caller + inline, 2)
+        publication = editor.wait(lambda message: message.get('method') == 'textDocument/publishDiagnostics'
+                                  and message['params']['uri'] == header.as_uri()
+                                  and any('externally linked definition is inline' in report['message']
+                                          for report in message['params']['diagnostics']),
+                                  'the effect declaration points to an inline definition')
+        [diagnostic] = publication['params']['diagnostics']
+        assert diagnostic['code'] == 'policy.effect_definition'
+        [definition] = diagnostic['relatedInformation']
+        assert definition['message'] == 'the inline definition is here' and definition['location'] == {
+            'uri': unit.as_uri(), 'range': ownership_source_range(4, 11, 'send'),
+        }, diagnostic
+        repaired = caller + body
+        editor.change(unit, repaired, 3)
+        editor.change(header, prefix + '\n', 2)
+        assert editor.diagnostics(header, 2, 'single supported effect definition') == []
+        unit.write_text(repaired)
+        assert env.cxx(args, scope, env.cold) == env.cxx(args, scope, env.daemon) == (0, b'', b'')
     finally:
         assert editor.finish() == 0
 
@@ -3998,6 +4727,20 @@ def main():
             function_deduction_reports(env)
         elif sys.argv[2:] == ['borrow-bindings']:
             policy_borrow_bindings(env)
+        elif sys.argv[2:] == ['verified-effect-definitions']:
+            policy_verified_effect_definition(env)
+        elif sys.argv[2:] == ['resource-signatures']:
+            policy_resource_signatures(env)
+        elif sys.argv[2:] == ['conflicting-namespace-declarations']:
+            conflicting_namespace_declarations(env)
+        elif sys.argv[2:] == ['openmp-aligned']:
+            openmp_aligned_diagnostics(env)
+        elif sys.argv[2:] == ['constraint-comparisons']:
+            evaluated_constraint_operands(env)
+            policy_capability_rights(env)
+            policy_capability_constraint_cases(env)
+        elif sys.argv[2:] == ['immediate-runtime-call']:
+            immediate_runtime_call_diagnostics(env)
         else:
             command_line(env)
             class_semicolon_trace(env)
@@ -4022,14 +4765,20 @@ def main():
             policy_borrow_bindings(env)
             policy_ownership_exit(env)
             policy_variant_selection(env)
+            policy_resource_signatures(env)
             editor_multicharacter_literal(env)
             floating_literal_reports(env)
+            floating_preprocessor_reports(env)
             policy_budget_missing_limit(env)
+            policy_verified_effect_definition(env)
             policy_runtime_budget_constraint(env)
             policy_runtime_mode_reports(env)
             portable_variant_transfer_reports(env)
+            immediate_runtime_call_diagnostics(env)
             primary_once_warning(env)
+            openmp_aligned_diagnostics(env)
             openmp_ignored_suffix_diagnostics(env)
+            evaluated_constraint_operands(env)
             policy_capability_rights(env)
             policy_capability_constraint_cases(env)
             conflicting_namespace_declarations(env)

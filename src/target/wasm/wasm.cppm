@@ -3,6 +3,7 @@
 export module ycxx.target.wasm;
 
 import std;
+import ycxx.annotations;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.ir;
@@ -55,6 +56,7 @@ struct MachineCode {
   bool uses_indirect_table = false;             // uses call_indirect or function address
   bool uses_memory = false;                     // touches linear memory
   bool uses_bulk_memory = false;                // emits memory.copy / memory.fill
+  std::vector<annotations::CodeOrigin> origins{};
   bool operator==(const MachineCode&) const = default;
 };
 
@@ -144,7 +146,8 @@ std::expected<obj::object, CodegenError> assemble(std::string name,
 std::expected<obj::object, CodegenError> codegen(const Unit& unit, obj::target arch = obj::target::wasm32);
 
 // Human-readable instruction/local summary for engine traces (`Optimized::show`).
-std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name);
+std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name,
+                        std::vector<annotations::RecordedSpan>* spans = nullptr);
 
 }  // namespace ycxx::wasm
 

@@ -556,8 +556,9 @@ class Server {
   void serve_await_change(int fd, const AwaitChange& r) {
     const ast::Target* native_target = nullptr;
     if (r.project && r.project->target_triple) {
-      native_target = ast::target_for_triple(*r.project->target_triple);
-      if (!native_target) return;
+      auto parsed = ast::parse_target(*r.project->target_triple);
+      if (!parsed) return;
+      native_target = parsed->target;
     }
     const auto revision = [&] {
       std::lock_guard g(stats_mu_);
@@ -620,12 +621,12 @@ class Server {
     }
     const ast::Target* native_target = nullptr;
     if (r.target_triple) {
-      native_target = ast::target_for_triple(*r.target_triple);
-      if (!native_target) {
-        send(fd, Kind::project_build_done, ProjectBuildDone{
-            1, {}, {std::format("unsupported target '{}'", *r.target_triple)}, 0});
+      auto parsed = ast::parse_target(*r.target_triple);
+      if (!parsed) {
+        send(fd, Kind::project_build_done, ProjectBuildDone{1, {}, {parsed.error().message}, 0});
         return;
       }
+      native_target = parsed->target;
     }
     if (r.dry_run && (r.watch || r.trace || r.probe_toolchain)) {
       send(fd, Kind::project_build_done, ProjectBuildDone{1, {}, {"invalid dry-run options"}, 0});

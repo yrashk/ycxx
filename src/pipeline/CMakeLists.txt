@@ -141,6 +141,32 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarc
     COMMENT "libycxx's runtime for hosted AArch64 Linux executables")
 endif()
 
+# Also stage libycxx's x86-64 Linux runtime in lib/ycxx/x86_64-pc-linux-gnu/ beside bin/ on
+# x86-64 Linux builds so cross-host packaging (e.g. ycxx.org/try's arm64 playground image with
+# box64) can carry it for zero-sysroot x86-64 C++ dynamic linking.
+set(_x86_64_linux_runtime_dir "${PROJECT_BINARY_DIR}/lib/ycxx/x86_64-pc-linux-gnu")
+set(_x86_64_linux_runtime FALSE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$"
+   AND NOT CMAKE_CROSSCOMPILING AND TARGET ycxx AND TARGET ycxx_abi AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(_x86_64_linux_runtime TRUE)
+  file(MAKE_DIRECTORY "${_x86_64_linux_runtime_dir}")
+  foreach(_file libgcc.a libgcc_eh.a)
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=${_file}
+                    OUTPUT_VARIABLE _path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(EXISTS "${_path}")
+      configure_file("${_path}" "${_x86_64_linux_runtime_dir}/${_file}" COPYONLY)
+    endif()
+  endforeach()
+  get_target_property(_libycxx_dir ycxx BINARY_DIR)
+  if(EXISTS "${_libycxx_dir}/ycxx-link-options")
+    configure_file("${_libycxx_dir}/ycxx-link-options" "${_x86_64_linux_runtime_dir}/link-options" COPYONLY)
+  endif()
+  add_custom_target(ycxxc_x86_64_linux_runtime
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ycxx> $<TARGET_FILE:ycxx_abi> "${_x86_64_linux_runtime_dir}"
+    DEPENDS ycxx ycxx_abi
+    COMMENT "libycxx's runtime for hosted x86-64 Linux executables")
+endif()
+
 # Optional prebuilt WASI runtime staging into lib/ycxx/<triple>/ beside bin/ (#2548).
 # All variables default to empty so unmodified host builds and CI are unaffected.
 set(YCXXC_WASM32_WASIP1_RUNTIME_DIR "" CACHE PATH "Optional prebuilt wasm32-wasip1 libycxx build directory to stage")
@@ -221,6 +247,9 @@ endif()
 # The programs ycxx links on arm64 Linux need the runtime directory filled (see above).
 if(_aarch64_linux_runtime)
   add_dependencies(ycxxc_pipeline ycxxc_aarch64_linux_runtime)
+endif()
+if(_x86_64_linux_runtime)
+  add_dependencies(ycxxc_pipeline ycxxc_x86_64_linux_runtime)
 endif()
 # The programs ycxx links on arm64 macOS need the runtime archives built (see above).
 if(YCXXC_DARWIN_RUNTIME_ARCHIVES)

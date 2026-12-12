@@ -10,6 +10,8 @@ using unit::check;
 
 namespace {
 
+constexpr std::array profiles{ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang};
+
 void guarded_source() {
   pp::DiskHost host;
   pp::Config cpp_config;
@@ -87,6 +89,127 @@ int value;
   check(db.diags_of<pp::Pp>(file).empty(), "the restored C++ preprocessing has no diagnostics");
 }
 
+void versioned_targets() {
+  struct TargetCase {
+    std::string_view spelling;
+    std::string_view equivalent;
+    std::string_view declaration;
+  };
+  constexpr std::array cases{
+      TargetCase{"x86_64-pc-linux-gnu", "x86_64-linux-gnu", "gnu_default"},
+      TargetCase{"x86_64-pc-linux-gnu.2.28", "x86_64-unknown-linux-gnu.2.28", "gnu_228"},
+      TargetCase{"x86_64-pc-linux-gnu.2.34", "x86_64-linux-gnu.2.34.0", "gnu_234"},
+      TargetCase{"x86_64-unknown-linux-ycxx", "x86_64-linux-ycxx", "linux_ycxx"},
+      TargetCase{"arm64-apple-darwin", "aarch64-apple-macos", "darwin_default"},
+      TargetCase{"arm64-apple-macos13.0", "arm64-apple-darwin22", "macos_13"},
+      TargetCase{"arm64-apple-macos14.0", "aarch64-apple-darwin23", "macos_14"},
+  };
+  constexpr std::string_view input = R"(#if defined(__ycxx_linux__)
+int linux_ycxx;
+#elif __YCXX_TARGET_GLIBC_MINOR__ == 28
+int gnu_228;
+#elif __YCXX_TARGET_GLIBC_MINOR__ == 34
+int gnu_234;
+#elif defined(__gnu_linux__)
+int gnu_default;
+#elif __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ == 130000
+int macos_13;
+#elif __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ == 140000
+int macos_14;
+#else
+int darwin_default;
+#endif
+)";
+  constexpr pp::FileId file{0};
+  engine::Db db;
+  db.set<pp::FileText>(file, std::string(input));
+  std::set<Fp128> identities;
+  std::set<const pp::Session*> sessions;
+  for (const auto& entry : cases) {
+    const auto target = ast::parse_target(entry.spelling);
+    const auto alias = ast::parse_target(entry.equivalent);
+    check(target && alias && *target == *alias, "equivalent target spellings have the same specification");
+    if (!target || !alias) continue;
+    const auto canonical = ast::format_target_spec(*target);
+    for (const auto profile : profiles) {
+      pp::Source cpp{"target.c", {}, {}};
+      cpp.config.target = target->target;
+      cpp.config.target_env = target->environment;
+      cpp.config.target_version = target->version;
+      cpp.config.compatibility = profile;
+      auto c = cpp;
+      c.config.standard = lex::SourceStandard::c23;
+      engine::Sink cpp_bytes;
+      engine::serialize(cpp_bytes, cpp);
+      for (const auto& source : {cpp, c}) {
+        identities.insert(fingerprint(source));
+        sessions.insert(&pp::session_for(source.config));
+
+        engine::Sink bytes;
+        engine::serialize(bytes, source);
+        engine::Source in(bytes.bytes());
+        const auto restored = engine::deserialize<pp::Source>(in);
+        check(!in.failed() && in.done() && restored.config.target_spec() == *target &&
+                  restored.config.standard == source.config.standard && restored.config.compatibility == profile &&
+                  fingerprint(restored) == fingerprint(source),
+              "source round trip preserves the canonical target specification, standard, and profile");
+
+        auto equivalent = source;
+        equivalent.config.target = alias->target;
+        equivalent.config.target_env = alias->environment;
+        equivalent.config.target_version = alias->version;
+        engine::Sink alias_bytes;
+        engine::serialize(alias_bytes, equivalent);
+        check(fingerprint(equivalent) == fingerprint(source) &&
+                  &pp::session_for(equivalent.config) == &pp::session_for(source.config) &&
+                  std::ranges::equal(alias_bytes.bytes(), bytes.bytes()),
+              "target aliases share a cache identity, session, and wire representation");
+
+        auto wire = std::ranges::to<std::vector>(bytes.bytes());
+        if (source.config.standard == lex::SourceStandard::c23) {
+          wire[wire.size() - 5] ^= std::byte{2};  // Bit 33, followed by the statics byte.
+          check(std::ranges::equal(wire, cpp_bytes.bytes()), "C23 adds only its standard bit to the existing target record");
+        }
+        const auto target_bytes = std::as_bytes(std::span(canonical.data(), canonical.size()));
+        const auto encoded_target = std::ranges::search(wire, target_bytes);
+        check(!encoded_target.empty(), "the source record contains the formatted target specification");
+        if (!encoded_target.empty()) {
+          *encoded_target.begin() = std::byte{'?'};
+          engine::Source malformed(wire);
+          (void)engine::deserialize<pp::Source>(malformed);
+          check(malformed.failed(), "the source codec rejects an invalid encoded target");
+        }
+      }
+      if (target->environment == ast::default_environment(*target->target)) {
+        auto implied = cpp;
+        implied.config.target_env.reset();
+        engine::Sink implied_bytes;
+        engine::serialize(implied_bytes, implied);
+        check(fingerprint(implied) == fingerprint(cpp) && std::ranges::equal(implied_bytes.bytes(), cpp_bytes.bytes()),
+              "the explicit default environment retains the implied default's key and bytes");
+      }
+
+      db.set<pp::SourceOf>(file, cpp);
+      const auto& accepted = db.get<pp::Pp>(file);
+      const auto before = fingerprint(accepted);
+      check(accepted.size() == 4 && accepted.spelling(accepted.tokens[1]) == entry.declaration &&
+                db.diags_of<pp::Pp>(file).empty(),
+            "resident C++ sees only the selected target's predefined macros");
+      db.set<pp::SourceOf>(file, c);
+      const auto& rejected = db.get<pp::Pp>(file);
+      check(rejected.size() == 1 && rejected.error_details.contains("C23 preprocessing is unavailable") &&
+                db.diags_of<pp::Pp>(file).size() == 1,
+            "the resident guarded C request cannot reuse the C++ target result");
+      db.set<pp::SourceOf>(file, cpp);
+      check(fingerprint(db.get<pp::Pp>(file)) == before && db.diags_of<pp::Pp>(file).empty(),
+            "restoring C++ recovers the original target result and diagnostics");
+    }
+  }
+  const auto expected = cases.size() * profiles.size() * 2;
+  check(identities.size() == expected && sessions.size() == expected,
+        "distinct effective target specifications, profiles, and standards use distinct keys and sessions");
+}
+
 }  // namespace
 
 int main() {
@@ -96,7 +219,6 @@ int main() {
         "C++26 is the default and the source standard determines the language");
 
   const std::array targets{&ast::wasm32_wasip1, &ast::wasm64_wasip1, &ast::x86_64_linux};
-  const std::array profiles{ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang};
   std::set<Fp128> identities;
   for (const auto* target : targets) {
     for (const auto profile : profiles) {
@@ -158,5 +280,6 @@ int main() {
   // Each WASI target contributes six identities, and threaded Linux contributes twelve.
   check(identities.size() == 24, "source identities isolate language, profile, and target across the matrix");
   guarded_source();
+  versioned_targets();
   return unit::result("pp.source_standard");
 }

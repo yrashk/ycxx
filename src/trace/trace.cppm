@@ -30,6 +30,9 @@ Event to_event(const engine::TraceEvent& e, std::chrono::steady_clock::time_poin
   ev.worker = e.worker;
   ev.end_worker = e.end_worker;
   ev.value = e.value;
+  ev.value_files = e.value_files;
+  ev.value_strings = e.value_strings;
+  ev.value_annotations = e.value_annotations;
   ev.errors = e.errors;
   ev.cell = e.cell;
   ev.alloc_bytes = e.alloc_bytes;
@@ -37,6 +40,7 @@ Event to_event(const engine::TraceEvent& e, std::chrono::steady_clock::time_poin
   ev.peak_bytes = e.peak_bytes;
   ev.retained_bytes = e.retained_bytes;
   ev.span = e.span;
+  ev.warnings = e.warnings;
   return ev;
 }
 
@@ -209,7 +213,8 @@ class Collector final : public engine::Tracer {
   }
 
   static bool same_instant(const Event& a, const Event& b) {
-    return a.cell == b.cell && a.kind == b.kind && a.outcome == b.outcome && a.errors == b.errors && a.start_ns == a.end_ns;
+    return a.cell == b.cell && a.kind == b.kind && a.outcome == b.outcome && a.errors == b.errors &&
+           a.warnings == b.warnings && a.start_ns == a.end_ns;
   }
 
   Sink sink_;

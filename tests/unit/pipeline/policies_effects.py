@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as directory:
         [[=fx::contract<Read>{}]] int run(int) noexcept;
     """)
     syntax(*sources, direct_annotations)
-    syntax(rules, caller, error="verified effect bound requires a unique supported definition")
+    syntax(rules, caller, error="cannot verify the effect contract for 'step' because the checked inputs have no supported definition")
     narrower = write("narrower.cpp", metadata.replace("&run, Read", "&run, Empty"))
     syntax(narrower, provider, caller, error="'step' may use effect")
     wrong_domain = write("wrong_domain.cpp", metadata.replace("&run, Read", "&run, fx::set<net::Read>"))
@@ -346,7 +346,7 @@ with tempfile.TemporaryDirectory() as directory:
     syntax(write("issuer_forward.cpp", direct_token_source.replace(
         "Token Store::grant() noexcept { return Token(1); }",
         "Token&& existing() noexcept;\nToken Store::grant() noexcept { return Token(existing()); }")),
-        error="disallows resource returns")
+        error="ownership checking cannot return a resource through result type")
     issuer_source = direct_token_source.replace("Token Store::grant()", """\
         struct Receipt { caps::scope_id scope; };
         Receipt issue_receipt() noexcept { return {1}; }
@@ -361,7 +361,7 @@ with tempfile.TemporaryDirectory() as directory:
            error="an ownership protocol operation requires a named owner")
     syntax(write("issuer_leaks_receipt.cpp", issuer_source.replace(
         "{ return Token(1); }", "{ auto receipt = issue_receipt(); return Token(1); }")),
-        error="disallows resource returns")
+        error="ownership checking cannot return a resource through result type")
     syntax(write("unrelated_release.cpp", direct_token_source + """\
         struct Unrelated { int state_; void release() noexcept { ++state_; } };
         using Extra = own::use_policy<own::affine<Unrelated>>;

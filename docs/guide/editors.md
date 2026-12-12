@@ -41,6 +41,11 @@ before borrowing it. If a condition selects the owner, put the borrow and its us
 corresponding branch. A declaration like `const Permit& view = view;` names the reference being
 declared, even if an outer reference has the same name.
 
+A parameter that transfers ownership into a checked function takes the registered resource by
+value. To inspect a caller's resource through a reference, use a registered observer. Keep local
+borrows inside the function and return a non-resource value, such as an integer copied by an
+observer. Use a registered factory when the function's purpose is to issue a new resource.
+
 To borrow an owner stored in a fixed array, write an in-bounds integer literal at each index in
 the owner path. Choose among elements with a branch, then use the selected element's literal
 index inside that branch. This lets the checker track each element's lifetime independently.
@@ -75,6 +80,10 @@ See the [YCXX Policies package](../../packages/ycxx-policies/README.md).
 
 `fx::contract<Effects>` requires YCXX to check the function definition against the declared
 effects. A caller that uses `fx::trusted_contract<Effects>` relies on that bound as a promise.
+For a verified contract on an externally linked function, put the contract on the declaration
+and provide one non-inline definition among the checked source files. If the definition lives
+in another file, include that file in the checked invocation.
+
 When checked objects disagree about the same function, the link report names both objects and
 says whether the conflicting object records a verified guarantee or requires a verified definition.
 

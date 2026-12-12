@@ -193,20 +193,20 @@ public:
     default: return EntityId::none;
     }
   }
-  // Whether a declared type holds a placeholder still to be deduced ([dcl.type.auto.deduct]): as
-  // the type, or as what it points or refers to, an array's element or a function's return type.
-  bool has_placeholder(QualType q) const {
+  // The placeholder to be deduced in the declared type, if any ([dcl.type.auto.deduct]).
+  std::optional<QualType> placeholder_in(QualType q) const {
     TypeRec r = rec(q);
     switch (r.kind) {
-    case TypeKind::placeholder: return true;
+    case TypeKind::placeholder: return q;
     case TypeKind::pointer:
     case TypeKind::member_pointer:
     case TypeKind::reference:
     case TypeKind::array:
-    case TypeKind::function: return has_placeholder(r.inner);
-    default: return false;
+    case TypeKind::function: return placeholder_in(r.inner);
+    default: return std::nullopt;
     }
   }
+  bool has_placeholder(QualType q) const { return placeholder_in(q).has_value(); }
   // `TT<args>` of a template template parameter, and `__make_integer_seq<args>` while dependent.
   QualType dep_spec(u16 depth, u16 index, bool pack, std::span<const ast::TemplateArg> args) {
     return ins_->intern_type(ast::TDepSpec{depth, index, u8(pack), ins_->intern_seq(args)});
@@ -722,6 +722,7 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+  std::optional<NameId> named_module{};
 
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
@@ -740,6 +741,7 @@ public:
     if (a.kind == ast::TemplateArgKind::template_ && a.templ != EntityId::none) return ast::mix(f, ins_->entities.fp(a.templ));
     f = ast::mix(f, types_->fp(types_->canonical(a.type)));
     if (a.value != ConstId::none) f = ast::mix(f, ins_->values.fp(a.value));
+    if (a.kind == ast::TemplateArgKind::value && a.elems.index != 0) f = ast::mix(f, ins_->seqs.fp(a.elems));
     return f;
   }
   explicit Entities(ast::Interners& ins, Types& types) : ins_(&ins), types_(&types) {}
@@ -752,6 +754,8 @@ public:
     f = ast::mix(f, std::to_underlying(r.kind));
     f = ast::mix(f, ins_->names.fp(r.name));
     if (r.scope != EntityId::none) f = ast::mix(f, ins_->entities.fp(r.scope));
+    if (r.named_module)
+      f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.named-module")), ins_->names.fp(*r.named_module));
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
@@ -1872,6 +1876,9 @@ struct World {
     types.class_dependent = [this](EntityId e) {
       for (EntityId cls = e; cls != EntityId::none;) {
         const EntityRec& r = entities.rec(cls);
+        // A local class, including a closure, belongs to the function template's pattern until
+        // its enclosing function is instantiated ([temp.pre], [temp.dep.type]).
+        if (r.kind == EntityKind::function_template) return true;
         if (r.kind != EntityKind::class_) break;
         if (r.closure_pattern || std::ranges::any_of(r.args, [&](const ast::TemplateArg& a) { return arg_dependent(a); })) return true;
         cls = r.scope;
@@ -2079,7 +2086,8 @@ struct World {
   // Whether a template argument depends on a template parameter; a pack, whether an element does.
   bool arg_dependent(const ast::TemplateArg& a) const {
     if (a.kind == ast::TemplateArgKind::type) return types.is_dependent(a.type);
-    if (a.kind == ast::TemplateArgKind::value) return ins.values.is_dependent(a.value);
+    if (a.kind == ast::TemplateArgKind::value)
+      return ins.values.is_dependent(a.value) || (a.elems.index != 0 && arg_dependent(ins.seqs.at(a.elems, 0)));
     if (a.kind == ast::TemplateArgKind::template_) return a.templ == EntityId::none;
     return std::ranges::any_of(ins.seqs.elements(a.elems), [&](const ast::TemplateArg& x) { return arg_dependent(x); });
   }

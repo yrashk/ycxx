@@ -170,6 +170,10 @@ struct Config {
   std::vector<std::pair<std::string, std::optional<std::string>>> macros;
   // The target selects predefined macros (:predefined) and system include directories (:system).
   const ast::Target* target = &ast::aarch64_darwin;
+  // Optional explicit target environment (`gnu` vs `ycxx` on Linux, #3676); unset uses target default.
+  std::optional<ast::TargetEnvironment> target_env;
+  // Optional minimum OS/libc version parsed from `--target` (#3676).
+  ast::TargetVersion target_version{};
   // `-ffreestanding` selects the hostedness predefined macro independently of the target.
   bool freestanding = false;
   // `-fno-exceptions` disables exception handling in semantic analysis and native lowering.
@@ -216,6 +220,15 @@ struct Config {
     return {};
   }
 
+  ast::TargetEnvironment effective_target_env() const noexcept {
+    if (target_env) return *target_env;
+    return target ? ast::default_environment(*target) : ast::TargetEnvironment::none;
+  }
+
+  ast::TargetSpec target_spec() const noexcept {
+    return ast::TargetSpec{target, effective_target_env(), target_version, false};
+  }
+
   ast::CallTriviality calls() const {
     if (call_triviality) return *call_triviality;
     if (compatibility == ast::Compatibility::gcc) return ast::CallTriviality::gcc;
@@ -250,7 +263,11 @@ struct Config {
     if (!proposals.empty()) h.uint(u8(10)).uint(proposals.bits);
     if (openmp) h.uint(u8(11));
     if (!threadsafe_statics && target->threads) h.uint(u8(12));
-    if (standard != lex::SourceStandard::cxx26) h.uint(u8(13)).uint(std::to_underlying(standard));
+    if (const auto env = effective_target_env(); env != ast::default_environment(*target))
+      h.uint(u8(13)).uint(std::to_underlying(env));
+    if (!target_version.empty())
+      h.uint(u8(14)).uint(target_version.major).uint(target_version.minor).uint(target_version.patch);
+    if (standard != lex::SourceStandard::cxx26) h.uint(u8(15)).uint(std::to_underlying(standard));
     return h.finish();
   }
 };

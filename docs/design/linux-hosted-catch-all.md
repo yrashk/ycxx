@@ -126,6 +126,9 @@ lifetime rules. A same-unit caller whose whole body constructs one such automati
 union supplies a cleanup-free frame. Its destructor runs only if construction
 succeeds. The hosted peer supplies the exception runtime and the handler.
 
-The wider lifetime model and Darwin parity are tracked in [#89] and [#648].
+*Superseded (#203):* irgen's general landing pads now record a constructor's completed variant
+member as an exceptional obligation, like any other subobject ([except.ctor]/3), on every
+target with landing pads and for any constructor shape. The profile above and its pipeline
+special case were removed.
 
 [#648]: https://github.com/yrashk/ycxx/issues/648

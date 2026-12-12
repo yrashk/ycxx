@@ -48,26 +48,46 @@ std::optional<u32> positive_decimal(std::string_view text) {
   return static_cast<u32>(value);
 }
 
+auto openmp_aligned_close(std::span<const pp::OpenMpToken> operands) {
+  unsigned nested = 0;
+  for (auto token = operands.begin(); token != operands.end(); ++token) {
+    if (token->kind == Tk::l_paren) ++nested;
+    if (token->kind == Tk::r_paren) {
+      if (!nested) return token;
+      --nested;
+    }
+  }
+  return operands.end();
+}
+
 std::optional<bool> openmp_boolean_literal(std::string_view text) {
   if (text == "true" || positive_decimal(text)) return true;
   if (text == "false" || text == "0") return false;
   return std::nullopt;
 }
 
-std::optional<u32> openmp_static_chunk(std::span<const pp::OpenMpToken>& clauses) {
+struct OpenMpSchedule {
+  u32 chunk;
+  bool dynamic;
+};
+
+std::optional<OpenMpSchedule> openmp_schedule(std::span<const pp::OpenMpToken>& clauses, bool allow_dynamic) {
   const auto take = [&](std::string_view value) {
     if (clauses.empty() || clauses.front().spelling != value) return false;
     clauses = clauses.subspan(1);
     return true;
   };
-  if (!take("(") || !take("static")) return std::nullopt;
-  std::optional<u32> chunk = 0;
+  if (!take("(")) return std::nullopt;
+  const bool dynamic = allow_dynamic && take("dynamic");
+  if (!dynamic && !take("static")) return std::nullopt;
+  std::optional<u32> chunk = dynamic ? 1 : 0;
   if (take(",")) {
     if (clauses.empty()) return std::nullopt;
     chunk = positive_decimal(clauses.front().spelling);
     clauses = clauses.subspan(1);
   }
-  return take(")") ? chunk : std::nullopt;
+  if (!take(")") || !chunk) return std::nullopt;
+  return OpenMpSchedule{*chunk, dynamic};
 }
 
 std::optional<ir::MemOrder> openmp_memory_order(pp::OpenMpMemoryOrder order) {
@@ -221,8 +241,8 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
   const bool standalone_simd = region == OpenMpRegion::simd || region == OpenMpRegion::concurrent_simd;
   const bool worksharing = (loop && !standalone_simd && region != OpenMpRegion::unroll &&
                             region != OpenMpRegion::task) ||
-                            region == OpenMpRegion::sections;
-  const bool restrict_team = worksharing || region == OpenMpRegion::single || critical;
+                            region == OpenMpRegion::sections || region == OpenMpRegion::scope;
+  const bool restrict_team = worksharing || region == OpenMpRegion::single || region == OpenMpRegion::ordered || critical;
   const bool restrict_masked = (worksharing || region == OpenMpRegion::single) &&
                                s_->compatibility() != ast::Compatibility::spec;
   const bool check_concurrent_api = region == OpenMpRegion::concurrent_simd ||
@@ -241,7 +261,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         s_->local(index).entity == EntityId::none) captures.insert(index);
   };
   auto check = [&](this auto&& walk, const ast::Red& node) -> void {
-    if (region == OpenMpRegion::teams && node.is<ast::OpenMpParallel>()) {
+    if ((region == OpenMpRegion::parallel || region == OpenMpRegion::teams) && node.is<ast::OpenMpParallel>()) {
       const auto parallel = node.get<ast::OpenMpParallel>();
       for (const auto locals : {parallel.shared, parallel.firstprivate_locals})
         for (const auto local : s_->ins().seqs.elements(locals)) capture(local);
@@ -253,7 +273,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
       return;
     }
     const bool nested_worksharing = node.is<ast::OpenMpWorkshare>() || node.is<ast::OpenMpSingle>() ||
-                                    node.is<ast::OpenMpSections>();
+                                    node.is<ast::OpenMpSections>() || node.is<ast::OpenMpScope>();
     if (region == OpenMpRegion::concurrent_loop &&
         (node.is<ast::OpenMpTask>() || node.is<ast::OpenMpTaskwait>() || node.is<ast::OpenMpTaskgroup>() ||
          node.is<ast::OpenMpTaskyield>() || node.is<ast::OpenMpCritical>() || node.is<ast::OpenMpMasked>())) {
@@ -262,8 +282,13 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
     }
     if ((region == OpenMpRegion::task && (node.is<ast::OpenMpBarrier>() || nested_worksharing ||
                                         node.is<ast::OpenMpMasked>())) ||
-        (region == OpenMpRegion::combined_loop && node.is<ast::OpenMpTask>())) {
+        ((region == OpenMpRegion::combined_loop || region == OpenMpRegion::ordered_loop) && node.is<ast::OpenMpTask>())) {
       s_->diag(node.offset(), Diag::openmp_task_nesting);
+      return;
+    }
+    if (node.is<ast::OpenMpOrdered>() && (region == OpenMpRegion::ordered ||
+        (loop && region != OpenMpRegion::ordered_loop))) {
+      s_->diag(node.offset(), Diag::openmp_ordered_binding);
       return;
     }
     if (region == OpenMpRegion::masked && (node.is<ast::OpenMpBarrier>() || nested_worksharing)) {
@@ -290,7 +315,7 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
                        node.is<ast::Throw>() || node.is<ast::TryBlock>() || node.is<ast::CoReturn>() ||
                        node.is<ast::CoAwait>() || node.is<ast::Lambda>() || node.is<ast::OpenMpFor>() ||
                        node.is<ast::OpenMpParallel>() || node.is<ast::OpenMpTeams>() ||
-                       node.is<ast::NewObject>() || node.is<ast::DeleteObject>() ||
+                       node.is<ast::NewObject>() || node.is<ast::DeleteObject>() || node.is<ast::VirtualDelete>() ||
                        node.is<ast::NewArray>() || node.is<ast::DeleteArray>() || node.is<ast::CtorCall>() ||
                        node.is<ast::MemberCall>() || node.is<ast::VirtualMemberCall>() || node.is<ast::StaticInit>();
     if (node.is<ast::LocalVar>()) unsupported |= node.get<ast::LocalVar>().destructor != ast::EntityId::none;
@@ -383,6 +408,14 @@ std::vector<u32> Parser::openmp_captures(NodeId root, u32 offset, std::optional<
         for (const auto local : s_->ins().seqs.elements(data.lastprivate_locals)) capture(local);
         if (data.reduction != ast::OpenMpLoop::no_reduction) capture(data.reduction);
       }
+    }
+    if (node.is<ast::OpenMpScope>()) {
+      for (const auto& reduction : s_->ins().seqs.elements(node.get<ast::OpenMpScope>().reductions))
+        if (reduction.item.global == EntityId::none) capture(reduction.item.local);
+    }
+    if (node.is<ast::OpenMpFuseLoop>()) {
+      const auto fused = node.get<ast::OpenMpFuseLoop>();
+      if (fused.predeclared) capture(s_->ins().ast.get<ast::OpenMpLoop>(fused.control.id).induction);
     }
     if (node.is<ast::OpenMpWorkshare>()) {
       const auto workshare = node.get<ast::OpenMpWorkshare>();
@@ -522,7 +555,19 @@ Ex Parser::openmp_scalar_condition(u32 begin, std::span<const pp::OpenMpToken> t
   return s_->binary(tokens[1].spelling == "==" ? Sema::BinOp::eq : Sema::BinOp::ne, left, right, begin);
 }
 
-std::optional<ast::OpenMpTaskReductionItem> Parser::openmp_task_reduction_item(
+std::optional<ast::OpenMpReductionItem> Parser::openmp_reduction_storage(Ex expression) {
+  if (const auto ref = s_->as<ast::LocalRef>(expression)) {
+    const auto local = s_->local(ref->local);
+    if (local.entity == EntityId::none) return ast::OpenMpReductionItem{.local = ref->local};
+    if (!s_->types().is_reference(local.type)) return ast::OpenMpReductionItem{.global = local.entity};
+  }
+  if (const auto ref = s_->as<ast::DeclRef>(expression); ref && !ref->reference &&
+      s_->world().entities.rec(ref->entity).kind == sema::EntityKind::variable)
+    return ast::OpenMpReductionItem{.global = ref->entity};
+  return std::nullopt;
+}
+
+std::optional<ast::OpenMpReductionItem> Parser::openmp_task_reduction_item(
     u32 begin, std::span<const pp::OpenMpToken>& tokens) {
   const auto malformed = [&] {
     s_->diag(begin, Diag::openmp_task_reduction_item);
@@ -534,11 +579,7 @@ std::optional<ast::OpenMpTaskReductionItem> Parser::openmp_task_reduction_item(
   if (!expression.ok()) return std::nullopt;
   if (s_->types().canonical(expression.type()) != s_->builtin(sema::Builtin::int_)) return malformed();
   tokens = tokens.subspan(5);
-  if (const auto ref = s_->as<ast::LocalRef>(expression); ref && s_->local(ref->local).entity == EntityId::none)
-    return ast::OpenMpTaskReductionItem{.local = ref->local};
-  if (const auto ref = s_->as<ast::DeclRef>(expression); ref && !ref->reference &&
-      s_->world().entities.rec(ref->entity).kind == sema::EntityKind::variable)
-    return ast::OpenMpTaskReductionItem{.global = ref->entity};
+  if (const auto item = openmp_reduction_storage(expression)) return item;
   return malformed();
 }
 
@@ -611,6 +652,30 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
       result.parallel_condition = expression;
       clauses = clauses.subspan(end + 1);
       continue;
+    }
+    if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+      if (take("message")) {
+        if (result.parallel_message || !take("(") || clauses.empty() || clauses.front().kind != Tk::string_lit)
+          return malformed();
+        const auto& spelling = clauses.front().spelling;
+        if (spelling.size() < 2 || spelling.front() != '"' || spelling.back() != '"') return malformed();
+        lex::Literal literal{};
+        literal.spelling = spelling;
+        std::array run{&literal};
+        bool invalid = false;
+        lex::concatenate_strings(run, [&](std::size_t, u32, lex::LexDiag, u64, u64) { invalid = true; });
+        clauses = clauses.subspan(1);
+        if (invalid || literal.bad || !take(")")) return malformed();
+        result.parallel_message = s_->rvalue(s_->string_literal(literal, begin, begin + 1));
+        continue;
+      }
+      if (take("severity")) {
+        if (result.parallel_warning || !take("(")) return malformed();
+        const bool warning = take("warning");
+        if ((!warning && !take("fatal")) || !take(")")) return malformed();
+        result.parallel_warning = warning;
+        continue;
+      }
     }
     if (taskloop && take("nogroup")) {
       if (result.taskloop_nogroup) return malformed();
@@ -714,8 +779,9 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (distribute && take("dist_schedule")) {
       if (result.distribute_chunk) return malformed();
-      result.distribute_chunk = openmp_static_chunk(clauses);
-      if (!result.distribute_chunk) return malformed();
+      const auto schedule = openmp_schedule(clauses, false);
+      if (!schedule) return malformed();
+      result.distribute_chunk = schedule->chunk;
       continue;
     }
     if (teams) {
@@ -732,6 +798,15 @@ std::optional<Parser::OpenMpDataClauses> Parser::openmp_data_clauses(
     }
     if (!workshare && !task && !simd && !teams && !result.threads && take("num_threads")) {
       if (!take("(") || clauses.empty()) return malformed();
+      if (construct == OpenMpDataConstruct::parallel && s_->compatibility() != ast::Compatibility::gcc) {
+        if (take("strict")) {
+          if (!take(":")) return malformed();
+          result.strict_threads = true;
+        } else if (s_->compatibility() == ast::Compatibility::spec && take("relaxed")) {
+          if (!take(":")) return malformed();
+        }
+      }
+      if (clauses.empty()) return malformed();
       const auto count = positive_decimal(clauses.front().spelling);
       clauses = clauses.subspan(1);
       if (!count || !take(")")) return malformed();
@@ -833,7 +908,7 @@ bool Parser::openmp_has_structured_body(NodeId root) {
          tree.is<ast::OpenMpTask>(root) || tree.is<ast::OpenMpUnroll>(root) || tree.is<ast::OpenMpSimd>(root) ||
          tree.is<ast::OpenMpTile>(root) || tree.is<ast::OpenMpStripe>(root) ||
          tree.is<ast::OpenMpFuse>(root) || tree.is<ast::OpenMpFlatten>(root) ||
-         tree.is<ast::OpenMpSingle>(root) ||
+         tree.is<ast::OpenMpSingle>(root) || tree.is<ast::OpenMpScope>(root) || tree.is<ast::OpenMpOrdered>(root) ||
          tree.is<ast::OpenMpMasked>(root) || tree.is<ast::OpenMpWorkshare>(root) || tree.is<ast::OpenMpSections>(root) ||
          tree.is<ast::OpenMpTaskgroup>(root);
 }
@@ -914,11 +989,12 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   if (!body.ok()) return body;
   auto& builder = s_->builder();
   const auto root = builder.commit(body.id);
-  if (!openmp_has_structured_body(root)) {
+  if (!openmp_has_structured_body(root) && !s_->ins().ast.is<ast::OpenMpParallel>(root)) {
     s_->diag(begin, Diag::openmp_parallel_body);
     return body;
   }
-  auto shared_locals = openmp_captures(root, body.begin, first_local, std::nullopt, parsed->private_locals);
+  auto shared_locals = openmp_captures(root, body.begin, first_local, std::nullopt,
+                                       parsed->private_locals, OpenMpRegion::parallel);
   // Only references in the region require a firstprivate copy (OpenMP 6.1 §7.3.3).
   std::vector<u32> copied_locals;
   std::erase_if(shared_locals, [&](u32 local) {
@@ -931,16 +1007,33 @@ Ex Parser::openmp_parallel_statement(u32 begin, std::span<const pp::OpenMpToken>
   const auto firstprivate_locals = builder.seq(std::span<const u32>(copied_locals));
   const auto worker = openmp_worker_entity();
   ast::Child worker_body{builder.adopt(root), body.begin - begin};
-  if (parsed->parallel_condition) {
+  if (parsed->parallel_condition || parsed->strict_threads) {
     auto runtime = EntityId::none;
-    if (s_->compatibility() == ast::Compatibility::clang) {
+    Ex message;
+    const bool clang = s_->compatibility() == ast::Compatibility::clang;
+    const bool warning = parsed->parallel_warning.value_or(false);
+    const bool custom = parsed->strict_threads && (warning || parsed->parallel_message);
+    if (clang || parsed->strict_threads) {
       const auto void_type = s_->builtin(sema::Builtin::void_);
+      const auto bool_type = s_->builtin(sema::Builtin::bool_);
+      const auto char_type = s_->types().add_cv(s_->builtin(sema::Builtin::char_), ast::Cv::const_);
+      const auto message_type = s_->types().pointer(char_type);
       const QualType params[] = {s_->types().pointer(void_type), s_->types().pointer(s_->world().entities.rec(worker).type),
-                                 s_->builtin(sema::Builtin::unsigned_int), s_->builtin(sema::Builtin::bool_)};
-      runtime = openmp_runtime_entity("__ycxx_omp_parallel_if_clang_v1", void_type, params);
+                                 s_->builtin(sema::Builtin::unsigned_int), bool_type, message_type, bool_type};
+      auto entry = "__ycxx_omp_parallel_if_clang_v1";
+      if (custom) {
+        entry = clang ? "__ycxx_omp_parallel_diagnostic_clang_v1" : "__ycxx_omp_parallel_diagnostic_v1";
+        message = parsed->parallel_message ? *parsed->parallel_message :
+                  s_->convert(s_->nullptr_literal(begin, begin + 1), message_type, begin);
+      } else if (parsed->strict_threads) {
+        entry = clang ? "__ycxx_omp_parallel_strict_clang_v1" : "__ycxx_omp_parallel_strict_v1";
+      }
+      runtime = openmp_runtime_entity(entry, void_type, std::span(params).first(custom ? 6 : 4));
     }
+    const auto condition = parsed->parallel_condition ? *parsed->parallel_condition
+        : s_->bool_literal(true, begin, begin + 1);
     const auto configured = s_->node(ast::OpenMpParallelConditionBody{
-        worker_body, sema::Sema::at(*parsed->parallel_condition, begin), runtime}, begin, pos());
+        worker_body, sema::Sema::at(condition, begin), runtime, sema::Sema::at(message, begin), warning}, begin, pos());
     worker_body = sema::Sema::at(configured, begin);
   }
   return s_->node(ast::OpenMpParallel{worker_body, shared, private_locals,
@@ -1027,7 +1120,8 @@ Ex Parser::openmp_distribute_statement(u32 begin, std::span<const pp::OpenMpToke
   if (!clauses.empty()) {
     if (clauses.front().spelling == "dist_schedule") {
       clauses = clauses.subspan(1);
-      chunk = openmp_static_chunk(clauses);
+      const auto schedule = openmp_schedule(clauses, false);
+      chunk = schedule ? std::optional(schedule->chunk) : std::nullopt;
     }
   }
   if (!chunk || !clauses.empty()) {
@@ -1216,11 +1310,58 @@ std::optional<Parser::OpenMpCanonicalControl> Parser::openmp_canonical_control(
   return OpenMpCanonicalControl{parts->induction, std::move(parts->inputs), sema::Sema::at(canonical, begin), parts->body};
 }
 
+bool Parser::openmp_aligned_items(u32 begin, u32 offset, std::span<const pp::OpenMpToken> operands,
+                                  std::map<NameId, u32>& aligned) {
+  const auto at = s_->diagnostic_location(begin);
+  const auto range = [at](u32 token, u32 width = 1) {
+    return engine::DiagnosticRange{at, 1, engine::DiagnosticTokenSlice{token, width}};
+  };
+  const auto separator = std::ranges::find(operands, Tk::colon, &pp::OpenMpToken::kind);
+  if (separator != operands.end()) {
+    if (operands.end() - separator != 2 || !positive_decimal(separator[1].spelling)) {
+      const auto value = separator + 1 == operands.end() ? separator : separator + 1;
+      engine::Diagnostic report{at, sema::diag_id(Diag::openmp_aligned_value), {},
+          range(offset + u32(value - operands.begin()), u32(operands.end() - value))};
+      report.notes.push_back({{}, sema::diag_id(Diag::openmp_aligned_value_help), {}, true});
+      s_->emit_diagnostic(std::move(report));
+      return false;
+    }
+    operands = operands.first(static_cast<std::size_t>(separator - operands.begin()));
+  }
+  if (operands.empty() || operands.size() % 2 == 0) return false;
+  for (std::size_t i = 0; i < operands.size(); i += 2) {
+    if (operands[i].kind != Tk::identifier || (i && operands[i - 1].kind != Tk::comma)) return false;
+    const auto name = s_->ins().names.intern(operands[i].spelling);
+    const auto [previous, fresh] = aligned.try_emplace(name, offset + u32(i));
+    if (!fresh) {
+      engine::Diagnostic report{at, sema::diag_id(Diag::openmp_aligned_repeat), {s_->arg(name)}, range(offset + u32(i))};
+      report.notes.push_back({range(previous->second), sema::diag_id(Diag::openmp_aligned_first), {s_->arg(name)}});
+      report.notes.push_back({{}, sema::diag_id(Diag::openmp_aligned_repeat_help), {}, true});
+      s_->emit_diagnostic(std::move(report));
+      return false;
+    }
+    const auto object = s_->name_expr(name, begin, begin + 1);
+    if (!object.ok() || !object.glvalue()) return false;
+    auto type = s_->types().canonical(object.type());
+    if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+    if (!s_->types().is_pointer(type) && !s_->types().is_array(type)) {
+      engine::Diagnostic report{at, sema::diag_id(Diag::openmp_aligned_item_type),
+          {s_->arg(name), s_->arg(type)}, range(offset + u32(i))};
+      report.notes.push_back({{}, sema::diag_id(Diag::openmp_aligned_item_help), {}, true});
+      s_->emit_diagnostic(std::move(report));
+      return false;
+    }
+  }
+  return true;
+}
+
 Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   Ex condition;
   std::optional<u32> simdlen, safelen;
   std::optional<u32> reduction;
   std::vector<pp::OpenMpToken> data_clauses;
+  std::map<NameId, u32> aligned;
+  const auto& written_tokens = r_->openmp_directives[r_->tokens[begin_ + begin].payload].tokens;
   bool concurrent = false, nontemporal = false;
   const auto before = s_->diag_count();
   const bool valid = [&] {
@@ -1230,9 +1371,12 @@ Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> cla
       first = false;
       if (clauses.size() < 4 || clauses[1].kind != Tk::l_paren) return false;
       const auto name = clauses.front().spelling;
-      const auto close = std::ranges::find(clauses.subspan(2), Tk::r_paren, &pp::OpenMpToken::kind);
+      const auto tail = clauses.subspan(2);
+      const auto close = name == "aligned" ? openmp_aligned_close(tail)
+                                         : std::ranges::find(tail, Tk::r_paren, &pp::OpenMpToken::kind);
       if (close == clauses.end()) return false;
       const auto count = static_cast<std::size_t>(close - clauses.begin()) + 1;
+      const auto offset = u32(written_tokens.size() - clauses.size() + 2);
       const auto clause = clauses.first(count);
       auto operands = clause.subspan(2, count - 3);
       clauses = clauses.subspan(count);
@@ -1258,6 +1402,11 @@ Ex Parser::openmp_simd_statement(u32 begin, std::span<const pp::OpenMpToken> cla
             (type != s_->builtin(sema::Builtin::int_) && type != s_->builtin(sema::Builtin::float_) &&
              type != s_->builtin(sema::Builtin::double_))) return bad_reduction();
         reduction = local->local;
+      } else if (name == "aligned") {
+        if (!openmp_aligned_items(begin, offset, operands, aligned)) {
+          if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_simd_alignment);
+          return false;
+        }
       } else if (name == "simdlen" && !simdlen && operands.size() == 1) {
         simdlen = positive_decimal(operands.front().spelling);
         if (!simdlen) return false;
@@ -1546,7 +1695,7 @@ Ex Parser::openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken
     s_->diag(begin, Diag::openmp_context);
     return substatement();
   }
-  std::optional<ast::OpenMpTaskReductionItem> reduction;
+  std::optional<ast::OpenMpReductionItem> reduction;
   if (!clauses.empty()) {
     if (clauses.front().spelling == ",") clauses = clauses.subspan(1);
     if (clauses.empty() || clauses.front().spelling != "task_reduction") {
@@ -1573,7 +1722,7 @@ Ex Parser::openmp_taskgroup_statement(u32 begin, std::span<const pp::OpenMpToken
   return openmp_taskgroup_body(begin, body, reduction);
 }
 
-Ex Parser::openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTaskReductionItem> reduction) {
+Ex Parser::openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpReductionItem> reduction) {
   const auto void_type = s_->builtin(sema::Builtin::void_);
   const auto handle = s_->types().pointer(void_type);
   const auto integer_pointer = s_->types().pointer(s_->builtin(sema::Builtin::int_));
@@ -1582,7 +1731,7 @@ Ex Parser::openmp_taskgroup_body(u32 begin, Ex body, std::optional<ast::OpenMpTa
                                : openmp_runtime_entity("__ycxx_omp_taskgroup_begin_v1", handle, {});
   const auto leave = openmp_runtime_entity("__ycxx_omp_taskgroup_end_v1", void_type, {&handle, 1});
   return s_->node(ast::OpenMpTaskgroup{sema::Sema::at(body, begin), enter, leave,
-                                     reduction.value_or(ast::OpenMpTaskReductionItem{})}, begin, pos());
+                                     reduction.value_or(ast::OpenMpReductionItem{})}, begin, pos());
 }
 
 Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -1590,13 +1739,53 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
     s_->diag(begin, Diag::openmp_single_body);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  const bool nowait = clauses.size() == 1 && clauses.front().spelling == "nowait";
-  if (!clauses.empty() && !nowait) {
-    s_->diag(begin, Diag::openmp_single_clause);
-    return substatement();
-  }
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
+    return substatement();
+  }
+  bool nowait = false;
+  std::vector<u32> copied;
+  const auto take = [&](std::string_view word) {
+    if (clauses.empty() || clauses.front().spelling != word) return false;
+    clauses = clauses.subspan(1);
+    return true;
+  };
+  const auto parse_clauses = [&] {
+    while (!clauses.empty()) {
+      if (!nowait && take("nowait")) {
+        nowait = true;
+      } else {
+        if (!take("copyprivate") || !take("(")) return false;
+        do {
+          if (clauses.empty() || clauses.front().kind != Tk::identifier) return false;
+          const auto name = s_->ins().names.intern(clauses.front().spelling);
+          clauses = clauses.subspan(1);
+          const auto expression = s_->name_expr(name, begin, begin + 1);
+          const auto ref = s_->as<ast::LocalRef>(expression);
+          if (!ref) return false;
+          const auto local = s_->local(ref->local);
+          const auto type = s_->types().canonical(local.type);
+          if (local.entity != EntityId::none || openmp_task_shared(ref->local) ||
+              ast::cv_of(type) != ast::Cv::none || !openmp_task_value_type(type) ||
+              std::ranges::contains(copied, ref->local)) {
+            s_->diag(begin, Diag::openmp_copyprivate_item);
+            return false;
+          }
+          copied.push_back(ref->local);
+        } while (take(","));
+        if (!take(")")) return false;
+      }
+      if (take(",") && clauses.empty()) return false;
+    }
+    return true;
+  };
+  const auto before = s_->diag_count();
+  if (!parse_clauses()) {
+    if (!s_->has_error_since(before)) s_->diag(begin, Diag::openmp_single_clause);
+    return substatement();
+  }
+  if (nowait && !copied.empty()) {
+    s_->diag(begin, Diag::openmp_copyprivate_nowait);
     return substatement();
   }
   const auto body = substatement();
@@ -1610,7 +1799,12 @@ Ex Parser::openmp_single_statement(u32 begin, std::span<const pp::OpenMpToken> c
   openmp_captures(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::single);
   const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
   const auto barrier = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
-  return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier}, begin, pos());
+  const auto opaque = s_->types().pointer(s_->builtin(sema::Builtin::void_));
+  const auto publish = copied.empty() ? EntityId::none
+                                     : openmp_runtime_entity("__ycxx_omp_copyprivate_publish_v1", opaque, {&opaque, 1});
+  const auto locals = builder.seq(std::span<const u32>(copied));
+  return s_->node(ast::OpenMpSingle{{builder.adopt(root), body.begin - begin}, rank, barrier, locals, publish},
+                  begin, pos());
 }
 
 Ex Parser::openmp_sections_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
@@ -1926,6 +2120,33 @@ Ex Parser::openmp_atomic_statement(u32 begin, std::span<const pp::OpenMpToken> c
   return s_->openmp_atomic(body, form_kind == Form::read, memory_order, begin);
 }
 
+Ex Parser::openmp_ordered_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  if (!clauses.empty() && (clauses.size() != 1 || clauses.front().spelling != "threads")) {
+    s_->diag(begin, Diag::openmp_ordered_clause);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  if (is(Tk::r_brace) || is(Tk::eof)) {
+    s_->diag(begin, Diag::openmp_ordered_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto body = substatement();
+  if (!body.ok()) return body;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return body;
+  }
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  if (!openmp_has_structured_body(root)) {
+    s_->diag(begin, Diag::openmp_ordered_body);
+    return body;
+  }
+  openmp_captures(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::ordered);
+  const auto enter = openmp_runtime_entity("__ycxx_omp_ordered_enter_v1", sema::Builtin::void_);
+  const auto leave = openmp_runtime_entity("__ycxx_omp_ordered_leave_v1", sema::Builtin::void_);
+  return s_->node(ast::OpenMpOrdered{{builder.adopt(root), body.begin - begin}, enter, leave}, begin, pos());
+}
+
 Ex Parser::openmp_critical_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
   const auto recover = [&] {
     return is(Tk::r_brace) || is(Tk::eof) ? s_->node(ast::ExprStmt{}, begin, pos()) : substatement();
@@ -2172,12 +2393,75 @@ Ex Parser::openmp_flatten_statement(u32 begin, std::span<const pp::OpenMpToken> 
                   begin, pos());
 }
 
-Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
-  if (s_->compatibility() == ast::Compatibility::gcc) return substatement();
-  std::optional<u32> first, count;
-  bool depth = false;
+Ex Parser::openmp_scope_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  std::vector<ast::OpenMpScopeReduction> reductions;
+  std::set<NameId> listed;
+  bool nowait = false;
+  const auto take = [&](std::string_view spelling) {
+    if (clauses.empty() || clauses.front().spelling != spelling) return false;
+    clauses = clauses.subspan(1);
+    return true;
+  };
+  const auto before = s_->diag_count();
   const auto valid = [&] {
     while (!clauses.empty()) {
+      if (!nowait && take("nowait")) {
+        nowait = true;
+      } else {
+        if (!take("reduction") || !take("(") || !take("+") || !take(":")) return false;
+        do {
+          if (clauses.empty() || clauses.front().kind != Tk::identifier) return false;
+          const auto name = s_->ins().names.intern(clauses.front().spelling);
+          clauses = clauses.subspan(1);
+          if (!listed.insert(name).second) return false;
+          const auto expression = s_->name_expr(name, begin, begin + 1);
+          if (!expression.ok() || !expression.glvalue()) return false;
+          const auto item = openmp_reduction_storage(expression);
+          auto type = s_->types().canonical(expression.type());
+          if (s_->types().is_reference(type)) type = s_->types().canonical(s_->types().referee(type));
+          const bool floating = type == s_->builtin(sema::Builtin::float_);
+          if (!item || (!floating && type != s_->builtin(sema::Builtin::int_))) return false;
+          const QualType params[] = {s_->types().pointer(type), type};
+          const auto symbol = floating ? "__ycxx_omp_scope_add_float_v1" : "__ycxx_omp_scope_add_int_v1";
+          const auto combine = openmp_runtime_entity(symbol, s_->builtin(sema::Builtin::void_), params);
+          reductions.push_back({*item, type, combine});
+        } while (take(","));
+        if (!take(")")) return false;
+      }
+      if (take(",") && clauses.empty()) return false;
+    }
+    return true;
+  }();
+  if (!valid && !s_->has_error_since(before)) s_->diag(begin, Diag::openmp_scope_clause);
+  if (!is(Tk::l_brace)) {
+    s_->diag(begin, Diag::openmp_scope_body);
+    return s_->node(ast::ExprStmt{}, begin, pos());
+  }
+  const auto body = compound_statement();
+  if (!body.ok() || !valid) return body;
+  if (!s_->openmp_function()) {
+    s_->diag(begin, Diag::openmp_context);
+    return body;
+  }
+  auto& builder = s_->builder();
+  const auto root = builder.commit(body.id);
+  openmp_captures(root, body.begin, std::nullopt, std::nullopt, {}, OpenMpRegion::scope);
+  const auto complete = nowait ? EntityId::none : openmp_runtime_entity("__ycxx_omp_barrier_v1", sema::Builtin::void_);
+  const auto items = builder.seq(std::span<const ast::OpenMpScopeReduction>(reductions));
+  return s_->node(ast::OpenMpScope{sema::Sema::at(body, begin), items, complete}, begin, pos());
+}
+
+Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> clauses) {
+  const auto mode = s_->compatibility();
+  if (mode == ast::Compatibility::gcc) return substatement();
+  std::optional<u32> first, count;
+  bool depth = false, apply = false;
+  const auto valid = [&] {
+    while (!clauses.empty()) {
+      if (mode == ast::Compatibility::clang && clauses[0].spelling == "apply") {
+        s_->diag(begin, Diag::openmp_fuse_apply_ignored);
+        break;
+      }
       if (!first && clauses.size() >= 6 && clauses[0].spelling == "looprange" &&
           clauses[1].kind == Tk::l_paren && clauses[3].kind == Tk::comma && clauses[5].kind == Tk::r_paren) {
         first = positive_decimal(clauses[2].spelling);
@@ -2188,6 +2472,11 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
                  clauses[1].kind == Tk::l_paren && clauses[2].spelling == "1" && clauses[3].kind == Tk::r_paren) {
         depth = true;
         clauses = clauses.subspan(4);
+      } else if (!apply && clauses.size() >= 6 && clauses[0].spelling == "apply" &&
+                 clauses[1].kind == Tk::l_paren && clauses[2].spelling == "fused" && clauses[3].kind == Tk::colon &&
+                 clauses[4].spelling == "unroll" && clauses[5].kind == Tk::r_paren) {
+        apply = true;
+        clauses = clauses.subspan(6);
       } else return false;
       if (!clauses.empty() && clauses[0].kind == Tk::comma) {
         clauses = clauses.subspan(1);
@@ -2227,21 +2516,31 @@ Ex Parser::openmp_fuse_statement(u32 begin, std::span<const pp::OpenMpToken> cla
   };
   for (const auto loop : loops.first(offset)) before.push_back(preserve(loop));
   for (const auto loop : loops.subspan(offset + length)) after.push_back(preserve(loop));
+  std::set<u32> indices;
+  std::vector<u32> inputs;
   for (const auto loop : loops.subspan(offset, length)) {
     const auto loop_begin = statement.begin + loop.at;
     const auto loop_end = loop_begin + tree.width(loop.id);
     const auto original = tree.get<ast::For>(loop.id);
     const auto control = openmp_canonical_control(loop.id, loop_begin, loop_end, OpenMpCanonicalForm::strided);
-    if (!control || !tree.is<ast::DeclStmt>(original.init.id)) {
+    if (!control) {
       s_->diag(loop_begin, Diag::openmp_fuse_loops);
       return statement;
     }
+    indices.insert(control->induction);
+    inputs.insert(inputs.end(), control->inputs.begin(), control->inputs.end());
     openmp_captures(original.body.id, loop_begin + control->body.at, std::nullopt,
                     OpenMpLoopLocals{control->induction, std::nullopt, control->inputs}, {}, OpenMpRegion::unroll);
-    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body}, loop_begin, loop_end);
+    const bool predeclared = tree.is<ast::ExprStmt>(original.init.id);
+    const auto fused_loop = s_->node(ast::OpenMpFuseLoop{control->loop, control->body, predeclared}, loop_begin, loop_end);
     fused.push_back(sema::Sema::at(fused_loop, begin));
   }
-  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after)}, begin, pos());
+  if (std::ranges::any_of(inputs, [&](u32 local) { return indices.contains(local); })) {
+    s_->diag(begin, Diag::openmp_fuse_variant_bound);
+    return statement;
+  }
+  return s_->node(ast::OpenMpFuse{builder.list(before), builder.list(fused), builder.list(after),
+                                   mode == ast::Compatibility::clang}, begin, pos());
 }
 
 Ex Parser::openmp_tile_statement(u32 begin, std::span<const pp::OpenMpToken> clauses,
@@ -2481,6 +2780,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("tile")) return openmp_tile_statement(begin, std::span(directive).subspan(next));
   if (word("stripe")) return openmp_stripe_statement(begin, std::span(directive).subspan(next));
   if (word("fuse")) return openmp_fuse_statement(begin, std::span(directive).subspan(next));
+  if (word("scope")) return openmp_scope_statement(begin, std::span(directive).subspan(next));
   if (word("flatten")) return openmp_flatten_statement(begin, std::span(directive).subspan(next));
   if (word("teams")) {
     const bool distribute = word("distribute");
@@ -2511,6 +2811,7 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if (word("master")) return masked(false, true);
   if (word("atomic")) return openmp_atomic_statement(begin, std::span(directive).subspan(next), pragma.atomic_default);
   if (word("critical")) return openmp_critical_statement(begin, std::span(directive).subspan(next));
+  if (word("ordered")) return openmp_ordered_statement(begin, std::span(directive).subspan(next));
   const bool combined = word("parallel");
   if (combined && !word("for")) {
     if (word("masked")) return masked(true, false);
@@ -2534,15 +2835,18 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   const OpenMpIntegralReduction* reduction_operator = nullptr;
   std::vector<std::string_view> lastprivate_names;
   std::vector<pp::OpenMpToken> data_clauses;
-  u32 chunk = 0;
+  std::map<NameId, u32> aligned;
+  std::optional<u32> simdlen, safelen;
+  OpenMpSchedule loop_schedule{};
   bool schedule = false;
   bool nowait = false;
   auto binding = OpenMpLoopBinding::none;
   bool order_concurrent = false;
+  bool ordered = false;
   u32 collapse = 0;
   bool clauses_ok = true;
-  auto clause_error = generic ? Diag::openmp_generic_loop_clause
-                              : combined ? Diag::openmp_clause : Diag::openmp_workshare_clause;
+  std::optional<Diag> clause_error = generic ? Diag::openmp_generic_loop_clause
+                                    : combined ? Diag::openmp_clause : Diag::openmp_workshare_clause;
   OpenMpUnrollClauses unroll{OpenMpUnrollMode::bare, 1};
   bool has_unroll = serial_unroll;
   if (serial_unroll) {
@@ -2571,12 +2875,39 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       if (clauses_ok && word("1")) collapse = 1;
       else if (clauses_ok && word("2")) collapse = 2;
       clauses_ok = collapse && word(")");
+    } else if (simd && word("aligned")) {
+      const auto before = s_->diag_count();
+      clauses_ok = word("(");
+      if (clauses_ok) {
+        const auto remaining = std::span(directive).subspan(next);
+        const auto end = openmp_aligned_close(remaining);
+        if (end == remaining.end()) clauses_ok = false;
+        else {
+          const auto count = static_cast<std::size_t>(end - remaining.begin());
+          clauses_ok = openmp_aligned_items(begin, u32(next), remaining.first(count), aligned);
+          next += count + 1;
+        }
+      }
+      if (!clauses_ok) {
+        if (s_->has_error_since(before)) clause_error.reset();
+        else clause_error = Diag::openmp_simd_alignment;
+      }
+    } else if (simd && ((!simdlen && word("simdlen")) || (!safelen && word("safelen")))) {
+      const bool preferred = directive[next - 1].spelling == "simdlen";
+      clauses_ok = word("(") && next < directive.size();
+      if (clauses_ok) {
+        auto& length = preferred ? simdlen : safelen;
+        length = positive_decimal(directive[next++].spelling);
+        clauses_ok = length.has_value() && word(")");
+      }
+    } else if (combined && !simd && !ordered && word("ordered")) {
+      ordered = true;
     } else if (!generic && !schedule && word("schedule")) {
       auto remaining = std::span(directive).subspan(next);
-      const auto count = openmp_static_chunk(remaining);
+      const auto parsed = openmp_schedule(remaining, combined && !simd);
       next = directive.size() - remaining.size();
-      clauses_ok = schedule = count.has_value();
-      if (count) chunk = *count;
+      clauses_ok = schedule = parsed.has_value();
+      if (parsed) loop_schedule = *parsed;
     } else if (!generic && !combined && !nowait && word("nowait")) {
       nowait = true;
     } else if (!combined && word("lastprivate")) {
@@ -2655,15 +2986,15 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
       const auto transform = pos();
       bump();
       const auto tile_clauses = std::span(associated).subspan(1);
-      if (!clauses_ok || generic || simd || order_concurrent || reduction_name || !lastprivate_names.empty() ||
-          (!combined && !data_clauses.empty())) {
+      if (!clauses_ok || generic || simd || ordered || order_concurrent || loop_schedule.dynamic || reduction_name ||
+          !lastprivate_names.empty() || (!combined && !data_clauses.empty())) {
         s_->diag(begin, Diag::openmp_tile_workshare);
         return openmp_tile_statement(transform, tile_clauses);
       }
       const auto parse_workshare = [&] {
         const auto region = combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
         const auto before = s_->diag_count();
-        const auto tile = openmp_tile_statement(transform, tile_clauses, region, chunk);
+        const auto tile = openmp_tile_statement(transform, tile_clauses, region, loop_schedule.chunk);
         if (!tile.ok() || s_->has_error_since(before)) return tile;
         const auto rank = openmp_runtime_entity("omp_get_thread_num", sema::Builtin::int_);
         const auto threads = openmp_runtime_entity("omp_get_num_threads", sema::Builtin::int_);
@@ -2694,12 +3025,20 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(has_unroll ? pos() : begin, Diag::openmp_loop);
     return s_->node(ast::ExprStmt{}, begin, pos());
   }
-  if (!clauses_ok) {
-    s_->diag(begin, clause_error);
+  if (!clauses_ok || (ordered && (has_unroll || order_concurrent))) {
+    if (clause_error) s_->diag(begin, *clause_error);
     return for_statement();
   }
   if (!s_->openmp_function()) {
     s_->diag(begin, Diag::openmp_context);
+    return for_statement();
+  }
+  if (simdlen && safelen && *simdlen > *safelen) {
+    s_->diag(begin, Diag::openmp_simd_length);
+    return for_statement();
+  }
+  if (order_concurrent && safelen && s_->compatibility() == ast::Compatibility::spec) {
+    s_->diag(begin, Diag::openmp_simd_concurrent_safelen);
     return for_statement();
   }
   if (generic && binding == OpenMpLoopBinding::none) binding = default_binding;
@@ -2864,8 +3203,22 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
   if ((!inclusive && condition.op != ast::BinaryOp::lt && condition.op != ast::BinaryOp::ne) ||
       openmp_local_ref(condition.lhs.id) != induction ||
       s_->types().canonical(bound.type) != int_type ||
-      !openmp_control_inputs(initializer, control_inputs) || !openmp_control_inputs(condition.rhs.id, control_inputs) ||
-      std::ranges::contains(control_inputs, *induction) ||
+      !openmp_control_inputs(initializer, control_inputs) || !openmp_control_inputs(condition.rhs.id, control_inputs))
+    return canonical_error();
+  const auto step = openmp_positive_step(f.increment.id, *induction);
+  ast::Child runtime_step{};
+  if (!step) {
+    const auto increment = openmp_value_child(f.increment);
+    if (!combined || simd || has_unroll || condition.op == ast::BinaryOp::ne || !tree.is<ast::Assign>(increment.id))
+      return canonical_error();
+    const auto assignment = tree.get<ast::Assign>(increment.id);
+    const auto stride = openmp_local_ref(assignment.rhs.id);
+    if (assignment.op != ast::AssignOp::add || openmp_local_ref(assignment.lhs.id) != induction || !stride ||
+        s_->types().canonical(s_->expression_info(assignment.rhs.id).type) != int_type) return canonical_error();
+    control_inputs.push_back(*stride);
+    runtime_step = {assignment.rhs.id, increment.at + assignment.rhs.at};
+  } else if (*step != 1 && (has_unroll || condition.op == ast::BinaryOp::ne)) return canonical_error();
+  if (std::ranges::contains(control_inputs, *induction) ||
       (reduction && std::ranges::contains(control_inputs, *reduction))) return canonical_error();
   if (std::ranges::any_of(control_inputs, [&](u32 local) {
         return std::ranges::binary_search(data->private_locals, local);
@@ -2873,12 +3226,9 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     s_->diag(loop.begin, Diag::openmp_private_bound);
     return loop;
   }
-  const auto step = openmp_positive_step(f.increment.id, *induction);
-  if (!step || (*step != 1 && (has_unroll || condition.op == ast::BinaryOp::ne))) return canonical_error();
-
   std::erase(data->private_locals, *induction);
   const auto region = concurrent ? OpenMpRegion::concurrent_loop : serial_unroll ? OpenMpRegion::unroll
-      : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
+      : ordered ? OpenMpRegion::ordered_loop : combined ? OpenMpRegion::combined_loop : OpenMpRegion::ordinary;
   const auto captures = openmp_captures(f.body.id, loop.begin + f.body.at,
                                         combined ? std::optional(first_local) : std::nullopt,
                                         OpenMpLoopLocals{*induction, reduction, control_inputs}, data->private_locals,
@@ -2912,20 +3262,39 @@ Ex Parser::openmp_statement(bool immediate_substatement) {
     if (copies > 1 && !openmp_unroll_budget(ast::Red(tree, f.body.id, loop.begin + f.body.at), copies))
       return loop;
   }
-  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at}, *step},
-                             initial_at, bound_end);
+  auto controls_end = bound_end;
+  if (runtime_step.id != NodeId::none) {
+    const auto stride_at = loop.begin + runtime_step.at;
+    controls_end = std::max(controls_end, stride_at + tree.width(runtime_step.id));
+    runtime_step = {builder.adopt(runtime_step.id), stride_at - initial_at};
+  }
+  const Ex bounds = s_->node(ast::OpenMpLoopBounds{{initial_expr, 0}, {bound_expr, bound_at - initial_at},
+                                                  step.value_or(1), runtime_step}, initial_at, controls_end);
   auto logical_reduction = ast::OpenMpLogicalReduction::none;
   if (reduction_operator && reduction_operator->logical)
     logical_reduction = s_->compatibility() == ast::Compatibility::clang ? ast::OpenMpLogicalReduction::preserve_empty
                                                                         : ast::OpenMpLogicalReduction::normalize_empty;
   const Ex loop_control = s_->node(ast::OpenMpLoop{{bounds.id, 0}, *induction,
-                                                 reduction.value_or(ast::OpenMpLoop::no_reduction), chunk,
+                                                 reduction.value_or(ast::OpenMpLoop::no_reduction), loop_schedule.chunk,
                                                  reduction_operator ? reduction_operator->identity : 0,
                                                  inclusive, lastprivate_index, logical_reduction,
-                                                 static_cast<std::uint16_t>(unroll.factor)},
-                                   initial_at, bound_end);
+                                                 static_cast<std::uint16_t>(unroll.factor),
+                                                 loop_schedule.dynamic},
+                                   initial_at, controls_end);
   const auto control = sema::Sema::at(loop_control, begin);
-  const ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  ast::Child body{builder.adopt(f.body.id), loop.begin + f.body.at - begin};
+  if (ordered) {
+    const auto void_type = s_->builtin(sema::Builtin::void_);
+    const auto pointer = s_->types().pointer(void_type);
+    const auto wide = s_->builtin(s_->world().target.ptrdiff_type);
+    const QualType iteration[] = {pointer, wide};
+    const auto create = openmp_runtime_entity("__ycxx_omp_ordered_create_v1", pointer, {&wide, 1});
+    const auto destroy = openmp_runtime_entity("__ycxx_omp_ordered_destroy_v1", void_type, {&pointer, 1});
+    const auto begin_iteration = openmp_runtime_entity("__ycxx_omp_ordered_iteration_v1", void_type, iteration);
+    const auto finish = openmp_runtime_entity("__ycxx_omp_ordered_finish_v1", sema::Builtin::void_);
+    const auto ordered_body = s_->node(ast::OpenMpOrderedLoop{body, create, destroy, begin_iteration, finish}, begin, pos());
+    body = sema::Sema::at(ordered_body, begin);
+  }
   if (serial_unroll) return s_->node(ast::OpenMpUnroll{control, body, full, full_count}, begin, pos());
   const auto private_locals = builder.seq(std::span<const u32>(data->private_locals));
   if (combined) {
