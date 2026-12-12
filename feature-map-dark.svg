@@ -1085,7 +1085,7 @@
 <text x="846.9" y="557.2" font-size="10" fill="#ffffff">and closure</text>
 <text x="846.9" y="568.2" font-size="10" fill="#ffffff">types</text>
 </g>
-<g><title>#78 Generic lambdas (`auto` parameters): partial, coverage 90% (conformance cases 26/26), usage 3.59</title>
+<g><title>#78 Generic lambdas (`auto` parameters): partial, coverage 90% (conformance cases 44/44), usage 3.59</title>
 <rect x="843.9" y="591.6" width="72.4" height="65.6" rx="2" fill="#407bc4"/>
 <text x="846.9" y="606.6" font-size="13.0" font-weight="600" fill="#ffffff">78</text>
 <text x="846.9" y="618.6" font-size="10" fill="#ffffff">Generic</text>
