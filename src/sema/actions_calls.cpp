@@ -1887,7 +1887,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
           if (!expanded || !types().rec(*expanded).params.empty()) {
             const std::size_t inserted = expanded ? types().rec(*expanded).params.size() : 0;
             reject(Diag::candidate_too_few, ConstId::none, u64(types().rec(*st).params.size() + inserted),
-                   u64(args.size()));
+                   u64(call_args.size()));
             continue;
           }
         }
@@ -1898,7 +1898,7 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
         if (g.kind == GuideKind::aggregate) {
           const std::size_t n = types().rec(*st).params.size();
           k.defaults.assign(n, NodeId::none);
-          for (std::size_t j = args.size(); j < n; ++j) k.defaults[j] = NodeId{};
+          for (std::size_t j = call_args.size(); j < n; ++j) k.defaults[j] = NodeId{};
         }
         if (g.decl.explicit_condition != ConstId::none) {
           auto is_explicit = explicit_specialization(g.decl, *targs);
@@ -1911,12 +1911,12 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
       } else {
         TypeRec fr = types().rec(g.decl.type);
         const auto required = k.required(fr.params.size());
-        if (args.size() < required) {
-          reject(Diag::candidate_too_few, ConstId::none, u64(required), u64(args.size()));
+        if (call_args.size() < required) {
+          reject(Diag::candidate_too_few, ConstId::none, u64(required), u64(call_args.size()));
           continue;
         }
-        if (args.size() > fr.params.size() && !fr.variadic) {
-          reject(Diag::candidate_too_many, ConstId::none, u64(fr.params.size()), u64(args.size()));
+        if (call_args.size() > fr.params.size() && !fr.variadic) {
+          reject(Diag::candidate_too_many, ConstId::none, u64(fr.params.size()), u64(call_args.size()));
           continue;
         }
         if (!trailing_constraints_satisfied(g.decl.constraints)) {

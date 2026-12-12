@@ -41,6 +41,14 @@ template <class T> struct Defaulted {
   int n;
 };
 
+// A non-template initializer-list guide takes the whole list as its one argument too.
+template <class T> struct Explicit {
+  Explicit(std::initializer_list<T> il) : n(int(il.size())) {}
+  Explicit(T, T) : n(-1) {}
+  int n;
+};
+Explicit(std::initializer_list<int>) -> Explicit<long>;
+
 int main() {
   Vec v{1, 2, 3};
   static_assert(same<decltype(v), Vec<int, Alloc<int>>>::value);
@@ -55,5 +63,10 @@ int main() {
   static_assert(same<decltype(d), Defaulted<long>>::value);
   if (d.n != 30) return 4;
   Pair q = {5, 6, 7};
-  return q.n == 3 ? 0 : 5;
+  if (q.n != 3) return 5;
+  Explicit e{1, 2};
+  static_assert(same<decltype(e), Explicit<long>>::value);
+  Explicit f = {1, 2, 3};
+  static_assert(same<decltype(f), Explicit<long>>::value);
+  return e.n == 2 && f.n == 3 ? 0 : 6;
 }
