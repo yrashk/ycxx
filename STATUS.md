@@ -3627,6 +3627,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([expr.cond]/4.3.1, #1876). A volatile arm keeps the unchecked value conversion. A selected prvalue can initialize the result even when copy and move are deleted.
   The result's lifetime starts before temporary destruction, which precedes destruction
   of the function's locals ([stmt.return], [basic.life]).
+- A by-value return can also initialize its result object from a comma, as the call of a static
+  member function or static `operator()` through an object forms: libycxx's `pair` `operator<=>`
+  returns `__synth_three_way(x, y)` ([expr.call]/2, [over.call.object], #3104). Tests:
+  `tests/own/class-selection/return-static-member-receiver.run.cpp`,
+  `tests/own/class-selection/return-static-call-operator.run.cpp`.
 - A selected arm may call a potentially throwing function unless the frame unwinds through
   cleanups: only a certified hosted catch or cleanup frame has unwind information with cleanups.
   An exception reaching any other frame terminates there ([except.terminate]), and a
@@ -5292,6 +5297,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - A member access or call whose object, callee or argument has a dependent type is
   type-dependent ([temp.dep.expr]/3, /5), so an operator on it, as `t.value == u.value` or
   `__x.base() != y.base()` in `std::reverse_iterator`, adds ADL at the point of instantiation.
+  So do a cast to a dependent type, as `static_cast<_Tp&&>(t) < ...` in `std::ranges::less`, and
+  a variable declared with a placeholder and a type-dependent initializer, as
+  `auto first = ranges::begin(r)` compared with its end in `ranges::minmax` (#3738). Tests:
+  `tests/own/argument-dependent-lookup/dependent-binary-cast-operand.run.cpp`,
+  `tests/own/argument-dependent-lookup/dependent-binary-deduced-local.run.cpp`,
+  `tests/own/argument-dependent-lookup/dependent-binary-nondependent-cast.reject.cpp`.
   ADL there instantiates a class template specialization that only the instantiation's arguments
   name, where its arguments are complete ([temp.point]). A generic lambda's fold over its own
   pack, read in its enclosing function's instantiation, captures what it names. `std::pair`
