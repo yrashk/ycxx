@@ -58,6 +58,7 @@ struct GroupResult {
   std::vector<parse::Program::ModuleExport> module_exports;
   std::vector<parse::Program::ModuleExport> module_bindings;
   std::set<EntityId> unprojectable_module_functions;
+  std::set<EntityId> primary_function_definitions;
   bool unsupported_export = false;
   bool unsupported_module_binding = false;
   bool depth_at_end = false;  // its depth-limit message, if any, came from its END worklist
@@ -499,12 +500,15 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
         if (decls[i].entity == EntityId::none) continue;
-        if (primary_purview && decls[i].kind == ast::DeclKind::function && !projectable_module_function(world, decls[i]))
-          r.unprojectable_module_functions.insert(decls[i].entity);
+        if (primary_purview && decls[i].kind == ast::DeclKind::function) {
+          if (!projectable_module_function(world, decls[i])) r.unprojectable_module_functions.insert(decls[i].entity);
+          if (decls[i].flags & sema::decl_flag::definition) r.primary_function_definitions.insert(decls[i].entity);
+          // A friend first declared in a class has no ordinary namespace binding.
+          if (decls[i].linkage == ast::Linkage::module && !program.in_class(k) &&
+              !collect_module_binding(program, k, decls[i], r.module_bindings))
+            r.unsupported_module_binding = true;
+        }
         if (module_export) collect_module_export(program, k, decls[i], r);
-        if (primary_purview && decls[i].kind == ast::DeclKind::function && decls[i].linkage == ast::Linkage::module &&
-            !collect_module_binding(program, k, decls[i], r.module_bindings))
-          r.unsupported_module_binding = true;
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
           if (const auto policy = policy_alias(world, annotation.type); policy && policy->active)
@@ -693,6 +697,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::map<MessageKey, PriorMessage> said;
   std::set<EntityId> exported_entities;
   std::set<EntityId> unprojectable_module_functions;
+  std::set<EntityId> primary_function_definitions;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
@@ -718,6 +723,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     out.policy_aliases.append_range(r.policy_aliases);
     out.policy_annotations.append_range(r.policy_annotations);
     unprojectable_module_functions.insert(r.unprojectable_module_functions.begin(), r.unprojectable_module_functions.end());
+    primary_function_definitions.insert(r.primary_function_definitions.begin(), r.primary_function_definitions.end());
     if (r.unsupported_export) out.primary_module_exports.reset();
     if (out.primary_module_exports)
       for (const auto& entry : r.module_exports)
@@ -889,8 +895,13 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
                                                 !symbol.import_name.empty() || !symbol.import_module.empty());
           }))
         out.primary_module_bindings.reset();
-      else
+      else {
         bindings.append_range(*out.primary_module_exports);
+        // A reachable definition may follow the declaration selected for this binding.
+        for (auto& entry : bindings)
+          if (primary_function_definitions.contains(entry.declaration.entity))
+            entry.declaration.flags |= sema::decl_flag::definition;
+      }
     } else {
       out.primary_module_bindings.reset();
     }

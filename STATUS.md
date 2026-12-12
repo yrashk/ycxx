@@ -6012,12 +6012,14 @@ functions with builtin parameter and return types from a configured, import-free
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
-tracks the artifact in the resident file table and in object dependency files. Further import
+tracks the artifact in the resident file table and in object dependency files. An ordinary
+implementation unit implicitly imports a configured source primary interface and sees the
+supported namespace functions with module linkage (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
-`ModuleProviders` resolves written imports within the reachable module
-graph before native compilation (#1353). It reports missing, unique and
+`ModuleProviders` resolves written and implicit primary imports within the reachable module
+graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.
 `ModuleProviderReport` and read-only inspection add physical import and
 provider locations. A location-only edit can update the report while

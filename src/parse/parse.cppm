@@ -137,6 +137,16 @@ public:
   bool has_source_import(u32 item) const {
     return std::ranges::contains(source_imports_, item, &SourceImport::item);
   }
+  bool has_imported_definition(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      if (std::ranges::any_of(source.exports, [&](const ModuleExport& entry) {
+            return entry.declaration.entity == entity && (entry.declaration.flags & sema::decl_flag::definition);
+          }))
+        return true;
+    }
+    return false;
+  }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])

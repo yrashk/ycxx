@@ -3202,8 +3202,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& source_import : program.source_imports())
     if (first <= source_import.item && source_import.item < end)
       for (const auto& entry : source_import.exports)
-        if (entry.declaration.kind == ast::DeclKind::function)
-          declare(entry.declaration, ast::Loc{program.id(source_import.item), 0});
+        if (entry.declaration.kind == ast::DeclKind::function) {
+          auto declaration = entry.declaration;
+          declaration.flags &= ~sema::decl_flag::definition;
+          declare(declaration, ast::Loc{program.id(source_import.item), 0});
+        }
   // The tables of the dynamic classes this unit defines: strong where the key function is
   // defined here and not inline; weak where it has none (or an inline one) and a constructor or
   // destructor emitted here installs it (Itanium C++ ABI §5.2.3). A derived descriptor names

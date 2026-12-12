@@ -95,14 +95,17 @@ def main():
         (work / "partition.cppm").write_text(PARTITION)
         (work / "provider.cppm").write_text(
             'export module sample.source;\n'
-            'export int measure(int n) { return n + 1; }\n'
+            'export int measure(int n);\n'
+            'int measure(int n) { return n + 1; }\n'
             'export int from_implementation();\n'
             'namespace detail { int adjust(int n) { return n + 8; } }\n'
             'static int private_to_file() { return 3; }\n'
+            'struct FriendOwner { friend int hidden_friend(int); friend int visible_friend(int); };\n'
+            'int visible_friend(int n) { return n + 1; }\n'
         )
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
         (work / "implementation.cpp").write_text(
-            'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
+            'module sample.source;\nint from_implementation() { return detail::adjust(visible_friend(33)); }\n'
         )
         object_path = work / "module.o"
 
@@ -142,6 +145,7 @@ def main():
                 for name in ("_ZGIW6sampleW6source", "_ZW6sampleW6source7measurei"):
                     assert consumer.get(prefix + name) is False, (target, mode, consumer)
                     assert provider.get(prefix + name) is True, (target, mode, provider)
+                (work / "implementation.o").unlink(missing_ok=True)
                 implemented = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
                                               "-c", "provider.cppm", "implementation.cpp"], env=env, cwd=work,
                                              capture_output=True, text=True, timeout=60)
@@ -152,16 +156,27 @@ def main():
                 assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
 
         for mode in ("spec", "gcc", "clang"):
-            for declaration, expression, diagnostic in (
-                ('module sample.source;', 'private_to_file()', "use of undeclared identifier 'private_to_file'"),
-                ('module sample.source:part;', 'measure(2)', "use of undeclared identifier 'measure'"),
-                ('import sample.source;', 'detail::adjust(2)', "'detail' is not a namespace or class"),
+            for declaration, body, diagnostic in (
+                ('module sample.source;', 'int use() { return private_to_file(); }',
+                 "use of undeclared identifier 'private_to_file'"),
+                ('module sample.source;', 'int use() { return hidden_friend(1); }',
+                 "use of undeclared identifier 'hidden_friend'"),
+                ('module sample.source:part;', 'int use() { return measure(2); }',
+                 "use of undeclared identifier 'measure'"),
+                ('import sample.source;', 'int use() { return detail::adjust(2); }',
+                 "'detail' is not a namespace or class"),
+                ('module sample.source;', 'import sample.source;', 'cannot import its own primary interface'),
+                ('module sample.source;', 'int measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'int measure(int);\nint measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int) { return 0; } }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int); }\nint detail::adjust(int) { return 0; }',
+                 'redefinition'),
             ):
-                (work / "unchecked.cpp").write_text(f'{declaration}\nint use() {{ return {expression}; }}\n')
+                (work / "unchecked.cpp").write_text(f'{declaration}\n{body}\n')
                 checked = subprocess.run([ycxx, "cxx", "-std=c++26", f"-fcompat={mode}", "-fsyntax-only",
                                           "provider.cppm", "unchecked.cpp"], env=env, cwd=work,
                                          capture_output=True, text=True, timeout=60)
-                assert checked.returncode == 1 and diagnostic in checked.stderr, (mode, declaration, checked.stderr)
+                assert checked.returncode == 1 and diagnostic in checked.stderr, (mode, body, checked.stderr)
             for code, diagnostic in INVALID:
                 (work / "invalid.cppm").write_text(code)
                 result = compile_("invalid.cppm", targets[0][0], mode)

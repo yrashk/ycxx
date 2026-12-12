@@ -2483,6 +2483,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   item for its lookup position so the parser never tries to index the provider's source items
   in the consumer. Learned on #2852.
 
+- **Same-module lookup needs the provider's binding and definition state.** A friend first
+  declared in a class can have module linkage without an ordinary namespace binding. A later
+  provider redeclaration can add a reachable definition. Project ordinary bindings and retain
+  their definition state for semantic checks. Emit the imported functions as references in the
+  implementation object. Learned on #2892.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
