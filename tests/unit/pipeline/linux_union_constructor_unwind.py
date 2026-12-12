@@ -1,4 +1,4 @@
-"""Check hosted propagation before and after the active union member's lifetime begins."""
+"""Check hosted propagation before and after the active union member's lifetime begins (#738, #203)."""
 
 import os
 from pathlib import Path
@@ -25,23 +25,22 @@ def main():
                      sources / f'{consumer}.cpp', 'constructor.o', '-o', 'mixed'], scope, cold)
                 run(['./mixed'], scope, cold)
 
+        # Shapes the first hosted profile refused (#738) now take the general landing pads (#203):
+        # a second body call, a caller that returns a value and a constructor template.
         original = (sources / 'constructor.cpp').read_text()
-        unsupported = Path(scope) / 'unsupported.cpp'
-        for source, diagnostic in (
-            (original.replace('{ external_throw(); }', '{ external_throw(); external_throw(); }'),
-             'unsupported unwind from a union constructor with a nontrivial active member'),
-            (original.replace('void probe() { Storage object; }', 'int probe() { Storage object; return 0; }'),
-             'unsupported caller of a potentially throwing union constructor'),
+        widened = Path(scope) / 'widened.cpp'
+        for source in (
+            original.replace('{ external_throw(); }', '{ external_throw(); external_throw(); }'),
+            original.replace('void probe() { Storage object; }',
+                             'int probe_value() { Storage object; return 0; }\nvoid probe() { probe_value(); }'),
+            original.replace('Storage() :', 'template<class T> Storage(T) :').replace('Storage object;',
+                                                                                 'Storage object(0);'),
         ):
-            unsupported.write_text(source)
-            run([*target, '-c', unsupported, '-o', 'rejected.o'], scope, cold, error=diagnostic)
-            assert not (Path(scope) / 'rejected.o').exists()
-
-        pattern = original.replace('Storage() :', 'template<class T> Storage(T) :')
-        unsupported.write_text(pattern.replace('Storage object;', 'Storage object(0);'))
-        run([*target, '-fsyntax-only', unsupported], scope, cold,
-            error='potentially throwing union construction with a nontrivial member')
-
+            widened.write_text(source)
+            run([*target, '-c', widened, '-o', 'constructor.o'], scope, cold)
+            run([peer, '-std=c++26', '-pedantic-errors', '-fno-lto', '-O2', sources / 'peer.cpp', 'constructor.o',
+                 '-o', 'mixed'], scope, cold)
+            run(['./mixed'], scope, cold)
 
 if __name__ == '__main__':
     main()

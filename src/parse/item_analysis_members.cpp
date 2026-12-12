@@ -4004,7 +4004,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         if (move) source = s_.static_cast_to(source, parameter, 0);
         root = p_->copy_constructor_body(s_, s_.current_class, source, root, move);
       } else {
-        root = constructor_body(std::move(inits), root, signature.fn_noexcept);
+        root = constructor_body(std::move(inits), root);
       }
     }
     if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root, templated_pattern());
@@ -4092,7 +4092,7 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Re
       inits.subobjects.emplace(virtual_base_initializer_key(rec, base), init_base(base, callee));
   }
   Ex body = s_.node(ast::Compound{b_.list({})}, 0, 0);
-  Ex root = constructor_body(std::move(inits), body, s_.types().rec(ctor.type).fn_noexcept);
+  Ex root = constructor_body(std::move(inits), body);
   s_.pop_scope();
   if (s_.has_error_since(0)) root = {};  // a deleted constructor (`validate_dynamic_constructors`)
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
@@ -4506,18 +4506,12 @@ void Program::check_delegation_cycles(u32 first, u32 group_end) {
   }
 }
 
-auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing) -> Ex {
+auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body) -> Ex {
   std::vector<ast::Child> stmts;
   const sema::ClassRec& rec = p_->classes_.rec(s_.current_class);
   if (inits.delegation) {
     const Ex& init = *inits.delegation;
     if (!init.ok()) return {};
-    if (rec.union_ && !nonthrowing && std::ranges::any_of(rec.fields, [&](const sema::FieldRec& field) {
-          return s_.destructor_of(field.type) != EntityId::none;
-        })) {
-      s_.diag(init.begin, Diag::union_constructor_unwind);
-      return {};
-    }
     Ex delegate = s_.node(ast::DelegatingInit{sema::Sema::at(init, init.begin)}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(delegate, 0));
     stmts.push_back(sema::Sema::at(body, 0));
@@ -4587,19 +4581,9 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     else init = s_.default_init(f.type, 0, 0);
     if (!init.ok()) continue;
     if (rec.union_) {
+      // [class.base.init]/12: the selected variant's destructor is potentially invoked. If a later
+      // step throws, irgen destroys the completed variant ([except.ctor]/3).
       if (!s_.check_destructor_access(s_.types().innermost_array_element(f.type), init.begin)) return {};
-      // [except.ctor]: if construction unwinds, the completed variant must be cleaned up.
-      // Only the ordinary written bodies collected by the Linux pipeline get this proof.
-      // Generated and template bodies retain the source diagnostic.
-      const bool native_cleanup = (s_.types().target().triple == ast::x86_64_linux.triple ||
-                                   s_.types().target().triple == ast::aarch64_linux.triple) &&
-                                  !inst_ && !it_->specialization && !templated_pattern() &&
-                                  p_->world().entities.rec(s_.current_class).templ == EntityId::none &&
-                                  (p_->in_global_scope(k_) || p_->namespace_class_friend(k_));
-      if (!nonthrowing && s_.destructor_of(f.type) != EntityId::none && !native_cleanup) {
-        s_.diag(init.begin, Diag::union_constructor_unwind);
-        return {};
-      }
     }
     stmts.push_back({s_.node(ast::MemberInit{i, f.type, {init.id, 0}}, 0, 0).id, 0});
   }

@@ -96,8 +96,8 @@ can be left inactive. This also works when the named union is a class member.
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
-initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
-Linux subset can unwind the construction.
+initializes its selected member. If a later initializer or the constructor body throws, the
+completed member is destroyed, in union templates and anonymous union members too.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
 
 On macOS, GCC mode accepts empty union allocation when the tested variant's nested member or

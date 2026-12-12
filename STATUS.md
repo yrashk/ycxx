@@ -541,8 +541,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - LSDAs in `.gcc_except_table` (LPStart omitted, ULEB128 call sites, one row per BL or BLR) for the
   x86-64 Linux subset: `throw` of an `int` or a certified record, landing pads that destroy
   pending locals and temporaries and resume (#1929), the hosted `catch (int)` and `catch (...)`
-  around one call, and the single-cleanup and union-constructor profiles (#663, #738).
-  `pipeline::front`, the union-constructor gate in `parse` and `Lower` give AArch64 Linux the
+  around one call, and the single-cleanup profile (#663).
+  `pipeline::front` and `Lower` give AArch64 Linux the
   same eligibility and `LowerConfig` as x86-64 Linux, and irgen refuses the same calls
   (`UnwindCleanupChecks::all_calls`); `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
   into each landing pad's header and selector, lowers `unwind_br` and the handler's `invoke`, and
@@ -1843,13 +1843,16 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   continuation destroys it once as well. The cleanup-only landing pad resumes the original
   exception; the mixed-object test checks both paths and the peer's typed handler.
   [Design](docs/design/linux-hosted-catch-all.md#hosted-local-cleanup-663) · [#663](https://github.com/yrashk/ycxx/issues/663)
-- A hosted nondelegating no-argument union constructor can initialize one scalar aggregate
-  variant with a nonthrowing destructor, then run one external `void()` call. If that call
-  throws, the active member is destroyed and the original exception resumes. If an optional
-  external `int()` in the initializer throws first, neither destructor runs. A caller that
-  only constructs one such automatic union in the same unit supplies a cleanup-free frame.
+- A potentially throwing constructor of a union, or of a class with an anonymous union member,
+  destroys its completed variant member when a later initializer or its body throws
+  ([except.ctor]/3), on every target with landing pads. A variant whose own initializer throws
+  is not destroyed. Union templates such as libycxx's `optional` and `expected` storage are
+  included; parse no longer refuses these constructors, and irgen records the variant member's
+  obligation like any other subobject's. The first hosted profile and its pipeline special case
+  are gone. `tests/own/unions/throwing-construction-cleanup.run.cpp` counts the destructor
+  calls; `unit.linux_union_constructor_unwind` keeps the mixed-object peers.
   [Design](docs/design/linux-hosted-catch-all.md#hosted-union-constructor-cleanup-738)
-  · [#738](https://github.com/yrashk/ycxx/issues/738) · [Darwin parity #648](https://github.com/yrashk/ycxx/issues/648)
+  · [#738](https://github.com/yrashk/ycxx/issues/738) · [#203](https://github.com/yrashk/ycxx/issues/203)
 - Explicit native static links keep the first input ELF COMDAT group for each signature. The reader
   validates group membership, including relocation sections, and selection precedes startup and
   layout. `unit.linux_elf_comdat` checks whole-group selection, retained references, startup and
