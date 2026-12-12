@@ -32,6 +32,11 @@ cmake -S "$root" -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DYCXXC_SANITIZE=th
 cmake --build "$dir" ${jobs:+-j "$jobs"}
 TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1 suppressions=$root/tests/tsan.supp${TSAN_OPTIONS:+ $TSAN_OPTIONS}"
 export TSAN_OPTIONS
+# An instrumented Debug ycxx compiles a unit that includes <string> in about two minutes, over the
+# timeouts the Python tests give their steps: tests/timeout-scale multiplies them (#3743).
+YCXX_TEST_TIMEOUT_SCALE=${YCXX_TEST_TIMEOUT_SCALE:-4}
+PYTHONPATH="$root/tests/timeout-scale${PYTHONPATH:+:$PYTHONPATH}"
+export YCXX_TEST_TIMEOUT_SCALE PYTHONPATH
 # The unit tests, and the daemon's, which drive the instrumented, multithreaded ycxxc.
 ctest --test-dir "$dir" --output-on-failure ${jobs:+-j "$jobs"} -R '^(unit|daemon)\.'
 # What runs threads or pools, again: the scheduler and the engine, the interners, the
