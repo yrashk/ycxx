@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Check the C clause inventory against the pinned public WG14 PDF."""
+
+import argparse
+from collections import Counter
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INVENTORY = ROOT / "docs/c23-clauses.toml"
+CORPUS = ROOT / "tests/own/c23"
+# The pinned PDF's interior headings are indented. Its lowercase titles are
+# listed here to distinguish headings from numbered clause citations in prose.
+HEADING = re.compile(
+    r"^ {4,6}([456]\.|[56](?:\.[0-9]+)+) +"
+    r"([A-Z#].*|nullptr_t|(?:limit|suffix|prefix|if_empty) parameter)$"
+)
+DIRECT_TEXT = re.compile(r"^(?:[0-9]+ {2,}| {4,6}(?:Syntax|Constraints|Semantics)$)")
+
+
+def clause_headings(text):
+    lines = text.splitlines()
+    start = lines.index("    4. Conformance")
+    end = lines.index("    7. Library", start)
+    headings = []
+    for index in range(start, end):
+        match = HEADING.fullmatch(lines[index].rstrip())
+        if match:
+            number, title = match.groups()
+            headings.append((index, number.rstrip("."), title))
+
+    clauses = {}
+    boundaries = headings[1:] + [(end, "", "")]
+    for (index, number, title), (next_index, next_number, _) in zip(headings, boundaries):
+        if not next_number.startswith(number + "."):
+            clauses[number] = (title, "leaf")
+        elif any(DIRECT_TEXT.match(line) for line in lines[index + 1 : next_index]):
+            clauses[number] = (title, "preamble")
+    return clauses
+
+
+def fixture_exists(test_id):
+    path = (CORPUS / test_id).resolve()
+    if not path.is_relative_to(CORPUS):
+        return False
+    if path.is_file():
+        return path.suffix == ".c"
+    return path.is_dir() and any(source.is_file() for source in path.glob("*.c"))
+
+
+def check(inventory, expected):
+    entries = inventory["clauses"]
+    ids = Counter(entry["id"] for entry in entries)
+    issues = inventory["owners"]
+    errors = [f"duplicate clause: {number}" for number, count in ids.items() if count > 1]
+    errors.extend(f"missing clause: {number}" for number in expected.keys() - ids.keys())
+    errors.extend(f"unexpected clause: {number}" for number in ids.keys() - expected.keys())
+    if inventory["coverage"]["default_ycxx_status"] != "pending":
+        errors.append("default YCXX coverage status must be pending")
+
+    for entry in entries:
+        number = entry["id"]
+        title_and_scope = (entry["title"], entry["scope"])
+        if number in expected and title_and_scope != expected[number]:
+            errors.append(f"{number}: expected {expected[number]}, got {title_and_scope}")
+        for issue in [entry["owner"], *entry.get("related", [])]:
+            if str(issue) not in issues:
+                errors.append(f"{number}: unknown issue #{issue}")
+        tests = entry.get("tests", [])
+        if len(tests) != len(set(tests)):
+            errors.append(f"{number}: duplicate test reference")
+        errors.extend(
+            f"{number}: missing fixture {test}" for test in tests if not fixture_exists(test)
+        )
+    return sorted(errors)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf", type=Path, help="local copy of the pinned N3220 PDF")
+    parser.add_argument("--inventory", type=Path, default=INVENTORY)
+    args = parser.parse_args()
+
+    try:
+        with args.inventory.open("rb") as source:
+            inventory = tomllib.load(source)
+        digest = hashlib.sha256(args.pdf.read_bytes()).hexdigest()
+        if digest != inventory["reference"]["public_pdf_sha256"]:
+            raise ValueError("N3220 PDF SHA-256 differs from the inventory pin")
+        text = subprocess.run(
+            ["pdftotext", "-enc", "UTF-8", "-layout", str(args.pdf), "-"],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        ).stdout
+        expected = clause_headings(text)
+        errors = check(inventory, expected)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"C23 clause inventory: {error}", file=sys.stderr)
+        return 1
+
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+
+    leaves = sum(scope == "leaf" for _, scope in expected.values())
+    print(f"C23 clause inventory: {leaves} leaves and {len(expected) - leaves} preambles checked")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

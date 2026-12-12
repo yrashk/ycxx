@@ -1,0 +1,1503 @@
+# Public-draft clause inventory for issue #3425. See c23-corpus.md for the schema.
+schema_version = 1
+inventory_issue = 3425
+
+[reference]
+published_edition = "ISO/IEC 9899:2024"
+published_url = "https://www.iso.org/standard/82075.html"
+published_reconciliation = "pending"
+public_draft = "WG14 N3220"
+public_pdf_url = "https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf"
+public_pdf_sha256 = "bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113"
+
+[coverage]
+default_ycxx_status = "pending"
+targets = ["x86_64-linux", "aarch64-linux", "arm64-macos"]
+fcompat_modes = ["spec", "gcc", "clang"]
+observations = []
+
+[owners]
+3418 = "Preprocessing, lexical grammar and compatibility"
+3419 = "First native executable and mixed linkage"
+3420 = "Declarations, scope, types and linkage"
+3421 = "Expressions, conversions, initialization and sequencing"
+3422 = "Variably modified types and dynamic automatic storage"
+3423 = "Advanced scalar types, atomics and the object memory model"
+3424 = "Hosted/freestanding integration and target ABI"
+3425 = "Independent corpus and clause inventory"
+3429 = "Integration and conformance gate"
+
+[[clauses]]
+id = "4"
+title = "Conformance"
+scope = "leaf"
+owner = 3429
+tags = ["implementation-defined", "unspecified", "locale-specific", "conditional", "library-provider"]
+note = "Clause 4 specifies conformance in both environments and how guarded use of conditional facilities can conform."
+
+[[clauses]]
+id = "5"
+title = "Environment"
+scope = "preamble"
+owner = 3424
+tags = ["library-provider"]
+
+[[clauses]]
+id = "5.1.1.1"
+title = "Program structure"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/link/c-to-c",
+]
+
+[[clauses]]
+id = "5.1.1.2"
+title = "Translation phases"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/phase2/adjacent.pp.c",
+  "preprocess/phase2/space-before-newline.pp.c",
+  "preprocess/phase3/digraph-boundary.pp.c",
+  "preprocess/phase3/literal-boundaries.pp.c",
+]
+
+[[clauses]]
+id = "5.1.1.3"
+title = "Diagnostics"
+scope = "leaf"
+owner = 3429
+related = [3425]
+tags = ["implementation-defined"]
+tests = [
+  "atomic/array-specifier.reject.c",
+  "atomic/function-specifier.reject.c",
+  "atomic/nested-specifier.reject.c",
+  "atomic/qualified-specifier.reject.c",
+  "bit-precise/above-advertised-limit.reject.c",
+  "bit-precise/nonconstant-width.reject.c",
+  "bit-precise/signed-width-one.reject.c",
+  "bit-precise/unsigned-width-zero.reject.c",
+  "declarations/scalar-specifiers/conflicting-sign.reject.c",
+  "declarations/scalar-specifiers/duplicate-base.reject.c",
+  "declarations/scalar-specifiers/floating-and-integer.reject.c",
+  "declarations/scalar-specifiers/too-many-longs.reject.c",
+  "first-native/cxx-reference-declarator.reject.c",
+  "first-native/empty-parameter-list.reject.c",
+  "first-native/pointer-qualifier-loss.reject.c",
+  "initialization/empty-incomplete-array.reject.c",
+  "initialization/nonconstant-array-designator.reject.c",
+  "initialization/out-of-bounds-designator.reject.c",
+  "initialization/unknown-member-designator.reject.c",
+  "preprocess/embed/missing-resource.reject.c",
+  "variably-modified/file-scope-vm-pointer.reject.c",
+  "variably-modified/goto-into-vm-typedef.reject.c",
+  "variably-modified/static-vla-object.reject.c",
+  "variably-modified/vm-record-member.reject.c",
+]
+
+[[clauses]]
+id = "5.1.2.1"
+title = "General"
+scope = "leaf"
+owner = 3424
+tags = ["unspecified"]
+
+[[clauses]]
+id = "5.1.2.2"
+title = "Freestanding environment"
+scope = "leaf"
+owner = 3424
+tags = ["implementation-defined", "library-provider"]
+
+[[clauses]]
+id = "5.1.2.3.1"
+title = "General"
+scope = "leaf"
+owner = 3424
+
+[[clauses]]
+id = "5.1.2.3.2"
+title = "Program startup"
+scope = "leaf"
+owner = 3419
+related = [3424]
+tags = ["implementation-defined", "library-provider"]
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+  "first-native/control-flow.run.c",
+  "first-native/cxx-keywords-as-identifiers.run.c",
+  "first-native/link/c-to-c",
+  "first-native/pointer-roundtrip.run.c",
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "5.1.2.3.3"
+title = "Program execution"
+scope = "leaf"
+owner = 3424
+tags = ["library-provider"]
+
+[[clauses]]
+id = "5.1.2.3.4"
+title = "Program termination"
+scope = "leaf"
+owner = 3419
+related = [3424]
+tags = ["unspecified", "library-provider"]
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+  "first-native/control-flow.run.c",
+  "first-native/cxx-keywords-as-identifiers.run.c",
+  "first-native/link/c-to-c",
+  "first-native/pointer-roundtrip.run.c",
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "5.1.2.4"
+title = "Program semantics"
+scope = "leaf"
+owner = 3423
+tags = ["implementation-defined", "unspecified"]
+
+[[clauses]]
+id = "5.1.2.5"
+title = "Multi-threaded executions and data races"
+scope = "leaf"
+owner = 3423
+related = [3424]
+tags = ["implementation-defined", "conditional", "library-provider"]
+note = "The execution model includes the conditional hosted threads facility. Use of atomics and the language memory model has separate requirements."
+
+[[clauses]]
+id = "5.2.1"
+title = "Character sets"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "locale-specific"]
+
+[[clauses]]
+id = "5.2.2"
+title = "Multibyte characters"
+scope = "leaf"
+owner = 3418
+tags = ["locale-specific"]
+
+[[clauses]]
+id = "5.2.3"
+title = "Character display semantics"
+scope = "leaf"
+owner = 3424
+tags = ["implementation-defined", "unspecified", "locale-specific", "library-provider"]
+
+[[clauses]]
+id = "5.2.4"
+title = "Signals and interrupts"
+scope = "leaf"
+owner = 3424
+tags = ["library-provider"]
+
+[[clauses]]
+id = "5.2.5.1"
+title = "General"
+scope = "leaf"
+owner = 3429
+
+[[clauses]]
+id = "5.2.5.2"
+title = "Translation limits"
+scope = "leaf"
+owner = 3429
+
+[[clauses]]
+id = "5.2.5.3.1"
+title = "General"
+scope = "leaf"
+owner = 3424
+
+[[clauses]]
+id = "5.2.5.3.2"
+title = "Characteristics of integer types <limits.h>"
+scope = "leaf"
+owner = 3424
+tags = ["implementation-defined", "library-provider"]
+tests = [
+  "bit-precise/advertised-limit.accept.c",
+]
+
+[[clauses]]
+id = "5.2.5.3.3"
+title = "Characteristics of floating types <float.h>"
+scope = "leaf"
+owner = 3423
+related = [3424]
+tags = ["implementation-defined", "unspecified", "library-provider"]
+
+[[clauses]]
+id = "5.2.5.3.4"
+title = "Characteristics of decimal floating types in <float.h>"
+scope = "leaf"
+owner = 3423
+related = [3424]
+tags = ["implementation-defined", "unspecified", "conditional", "library-provider"]
+note = "Decimal floating limits apply with the corresponding decimal floating facility."
+
+[[clauses]]
+id = "6.1"
+title = "Notation"
+scope = "leaf"
+owner = 3425
+tags = ["notation"]
+
+[[clauses]]
+id = "6.2.1"
+title = "Scopes of identifiers, type names, and compound literals"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.2.2"
+title = "Linkages of identifiers"
+scope = "leaf"
+owner = 3420
+tests = [
+  "first-native/link/c-to-c",
+]
+
+[[clauses]]
+id = "6.2.3"
+title = "Name spaces of identifiers"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.2.4"
+title = "Storage durations of objects"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+tests = [
+  "variably-modified/automatic-vla-scope-exits.run.c",
+]
+
+[[clauses]]
+id = "6.2.5"
+title = "Types"
+scope = "leaf"
+owner = 3423
+related = [3420, 3421, 3422]
+tags = ["implementation-defined", "conditional"]
+note = "Complex, decimal floating and atomic types are conditional subfacilities. The scalar type and representation rules also contain mandatory requirements."
+tests = [
+  "atomic/atomic-types.accept.c",
+  "bit-precise/minimum-widths.run.c",
+  "bit-precise/promotions-and-conversions.run.c",
+  "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.2.6.1"
+title = "General"
+scope = "leaf"
+owner = 3423
+tags = ["implementation-defined", "unspecified"]
+tests = [
+  "atomic/core-operations.run.c",
+]
+
+[[clauses]]
+id = "6.2.6.2"
+title = "Integer types"
+scope = "leaf"
+owner = 3423
+tags = ["unspecified"]
+tests = [
+  "bit-precise/minimum-widths.run.c",
+]
+
+[[clauses]]
+id = "6.2.7"
+title = "Compatible type and composite type"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined", "unspecified"]
+
+[[clauses]]
+id = "6.2.8"
+title = "Alignment of objects"
+scope = "leaf"
+owner = 3423
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.2.9"
+title = "Encodings"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.3"
+title = "Conversions"
+scope = "preamble"
+owner = 3421
+
+[[clauses]]
+id = "6.3.1.1"
+title = "Boolean, characters, and integers"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "bit-precise/advertised-limit.accept.c",
+  "bit-precise/promotions-and-conversions.run.c",
+]
+
+[[clauses]]
+id = "6.3.1.2"
+title = "Boolean type"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+]
+
+[[clauses]]
+id = "6.3.1.3"
+title = "Signed and unsigned integers"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "bit-precise/promotions-and-conversions.run.c",
+]
+
+[[clauses]]
+id = "6.3.1.4"
+title = "Real floating and integer"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined", "unspecified"]
+
+[[clauses]]
+id = "6.3.1.5"
+title = "Real floating types"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.3.1.6"
+title = "Complex types"
+scope = "leaf"
+owner = 3423
+tags = ["conditional"]
+note = "Complex conversions apply when complex types are supported."
+
+[[clauses]]
+id = "6.3.1.7"
+title = "Real and complex"
+scope = "leaf"
+owner = 3423
+tags = ["conditional"]
+note = "Real-to-complex and complex-to-real conversions apply when complex types are supported."
+
+[[clauses]]
+id = "6.3.1.8"
+title = "Usual arithmetic conversions"
+scope = "leaf"
+owner = 3421
+tests = [
+  "bit-precise/advertised-limit.accept.c",
+  "bit-precise/promotions-and-conversions.run.c",
+]
+
+[[clauses]]
+id = "6.3.2.1"
+title = "Lvalues, arrays, and function designators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "atomic/atomic-types.accept.c",
+  "atomic/core-operations.run.c",
+]
+
+[[clauses]]
+id = "6.3.2.3"
+title = "Pointers"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "first-native/pointer-roundtrip.run.c",
+]
+
+[[clauses]]
+id = "6.3.2.4"
+title = "nullptr_t"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.4"
+title = "Lexical elements"
+scope = "preamble"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/identifiers/identifier-token-forms.pp.c",
+  "preprocess/identifiers/macro-identifier-equivalence.pp.c",
+  "preprocess/phase3/digraph-boundary.pp.c",
+  "preprocess/phase3/literal-boundaries.pp.c",
+  "preprocess/phase3/scope-punctuator.pp.c",
+]
+
+[[clauses]]
+id = "6.4.1"
+title = "Keywords"
+scope = "leaf"
+owner = 3418
+tags = ["unspecified"]
+tests = [
+  "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "first-native/boolean-short-circuit.run.c",
+  "first-native/cxx-keywords-as-identifiers.run.c",
+  "preprocess/phase3/operator-word-macros.pp.c",
+]
+
+[[clauses]]
+id = "6.4.2.1"
+title = "General"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+note = "The Unicode fixtures exercise an XID_Start symbol and XID_Continue marks in NFC identifiers. YCXX native observations are pending under #3418."
+tests = [
+  "first-native/cxx-keywords-as-identifiers.run.c",
+  "preprocess/identifiers/identifier-token-forms.pp.c",
+  "preprocess/identifiers/macro-identifier-equivalence.pp.c",
+]
+
+[[clauses]]
+id = "6.4.2.2"
+title = "Predefined identifiers"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.4.3"
+title = "Universal character names"
+scope = "leaf"
+owner = 3418
+note = "The pinned peers print equivalent UCN and literal character spellings. Native handling remains pending under #3418."
+tests = [
+  "preprocess/identifiers/identifier-token-forms.pp.c",
+  "preprocess/identifiers/macro-identifier-equivalence.pp.c",
+]
+
+[[clauses]]
+id = "6.4.4.1"
+title = "General"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.4.4.2"
+title = "Integer constants"
+scope = "leaf"
+owner = 3418
+related = [3423]
+tests = [
+  "bit-precise/literal-suffix-type.accept.c",
+]
+
+[[clauses]]
+id = "6.4.4.3"
+title = "Floating constants"
+scope = "leaf"
+owner = 3418
+related = [3423]
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.4.4.4"
+title = "Enumeration constants"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.4.4.5"
+title = "Character constants"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/phase3/literal-boundaries.pp.c",
+]
+
+[[clauses]]
+id = "6.4.4.6"
+title = "Predefined constants"
+scope = "leaf"
+owner = 3418
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+]
+
+[[clauses]]
+id = "6.4.5"
+title = "String literals"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "unspecified"]
+tests = [
+  "preprocess/phase3/literal-boundaries.pp.c",
+]
+
+[[clauses]]
+id = "6.4.6"
+title = "Punctuators"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/phase3/digraph-boundary.pp.c",
+  "preprocess/phase3/scope-punctuator.pp.c",
+]
+
+[[clauses]]
+id = "6.4.7"
+title = "Header names"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.4.8"
+title = "Preprocessing numbers"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.4.9"
+title = "Comments"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.5.1"
+title = "General"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.5.2"
+title = "Primary expressions"
+scope = "preamble"
+owner = 3421
+
+[[clauses]]
+id = "6.5.2.1"
+title = "Generic selection"
+scope = "leaf"
+owner = 3421
+tests = [
+  "atomic/atomic-types.accept.c",
+  "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
+  "declarations/scalar-specifiers/scalar-spellings.accept.c",
+]
+
+[[clauses]]
+id = "6.5.3.1"
+title = "General"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.3.2"
+title = "Array subscripting"
+scope = "leaf"
+owner = 3421
+tests = [
+  "variably-modified/adjusted-matrix-parameter.run.c",
+]
+
+[[clauses]]
+id = "6.5.3.3"
+title = "Function calls"
+scope = "leaf"
+owner = 3419
+related = [3421, 3424]
+tests = [
+  "first-native/empty-parameter-list.reject.c",
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.5.3.4"
+title = "Structure and union members"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.5.3.5"
+title = "Postfix increment and decrement operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "atomic/core-operations.run.c",
+]
+
+[[clauses]]
+id = "6.5.3.6"
+title = "Compound literals"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.4"
+title = "Unary operators"
+scope = "preamble"
+owner = 3421
+
+[[clauses]]
+id = "6.5.4.1"
+title = "Prefix increment and decrement operators"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.4.2"
+title = "Address and indirection operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/pointer-roundtrip.run.c",
+]
+
+[[clauses]]
+id = "6.5.4.3"
+title = "Unary arithmetic operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "bit-precise/promotions-and-conversions.run.c",
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.5.4.4"
+title = "The sizeof and alignof operators"
+scope = "leaf"
+owner = 3421
+related = [3422, 3423]
+tags = ["implementation-defined"]
+tests = [
+  "variably-modified/adjusted-matrix-parameter.run.c",
+  "variably-modified/typedef-bound-evaluation.run.c",
+]
+
+[[clauses]]
+id = "6.5.5"
+title = "Cast operators"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.6"
+title = "Multiplicative operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.5.7"
+title = "Additive operators"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.5.8"
+title = "Bitwise shift operators"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "bit-precise/promotions-and-conversions.run.c",
+]
+
+[[clauses]]
+id = "6.5.9"
+title = "Relational operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/scalar-call.run.c",
+]
+
+[[clauses]]
+id = "6.5.10"
+title = "Equality operators"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/pointer-roundtrip.run.c",
+]
+
+[[clauses]]
+id = "6.5.11"
+title = "Bitwise AND operator"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.12"
+title = "Bitwise exclusive OR operator"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.13"
+title = "Bitwise inclusive OR operator"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.14"
+title = "Logical AND operator"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+]
+
+[[clauses]]
+id = "6.5.15"
+title = "Logical OR operator"
+scope = "leaf"
+owner = 3421
+tests = [
+  "first-native/boolean-short-circuit.run.c",
+]
+
+[[clauses]]
+id = "6.5.16"
+title = "Conditional operator"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.17.1"
+title = "General"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.5.17.2"
+title = "Simple assignment"
+scope = "leaf"
+owner = 3421
+tests = [
+  "atomic/core-operations.run.c",
+  "first-native/pointer-qualifier-loss.reject.c",
+  "first-native/pointer-roundtrip.run.c",
+]
+
+[[clauses]]
+id = "6.5.17.3"
+title = "Compound assignment"
+scope = "leaf"
+owner = 3421
+tests = [
+  "atomic/core-operations.run.c",
+]
+
+[[clauses]]
+id = "6.5.18"
+title = "Comma operator"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.6"
+title = "Constant expressions"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined"]
+tests = [
+  "initialization/aggregate-designators.run.c",
+]
+
+[[clauses]]
+id = "6.7.1"
+title = "General"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.2"
+title = "Storage-class specifiers"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.3.1"
+title = "General"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+tests = [
+  "bit-precise/above-advertised-limit.reject.c",
+  "bit-precise/advertised-limit.accept.c",
+  "bit-precise/minimum-widths.run.c",
+  "bit-precise/nonconstant-width.reject.c",
+  "bit-precise/signed-width-one.reject.c",
+  "bit-precise/unsigned-width-zero.reject.c",
+  "declarations/scalar-specifiers/conflicting-sign.reject.c",
+  "declarations/scalar-specifiers/duplicate-base.reject.c",
+  "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
+  "declarations/scalar-specifiers/floating-and-integer.reject.c",
+  "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "declarations/scalar-specifiers/too-many-longs.reject.c",
+]
+
+[[clauses]]
+id = "6.7.3.2"
+title = "Structure and union specifiers"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined", "unspecified"]
+tests = [
+  "variably-modified/vm-record-member.reject.c",
+]
+
+[[clauses]]
+id = "6.7.3.3"
+title = "Enumeration specifiers"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.3.4"
+title = "Tags"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.3.5"
+title = "Atomic type specifiers"
+scope = "leaf"
+owner = 3423
+tags = ["conditional"]
+note = "Atomic type support is conditional. See __STDC_NO_ATOMICS__ in 6.10.10.4."
+tests = [
+  "atomic/array-specifier.reject.c",
+  "atomic/atomic-types.accept.c",
+  "atomic/function-specifier.reject.c",
+  "atomic/nested-specifier.reject.c",
+  "atomic/qualified-specifier.reject.c",
+]
+
+[[clauses]]
+id = "6.7.3.6"
+title = "Typeof specifiers"
+scope = "leaf"
+owner = 3421
+related = [3422]
+tests = [
+  "atomic/atomic-types.accept.c",
+]
+
+[[clauses]]
+id = "6.7.4.1"
+title = "General"
+scope = "leaf"
+owner = 3423
+tags = ["implementation-defined", "conditional"]
+note = "The _Atomic qualifier depends on atomic type support. The const, volatile and restrict rules remain applicable."
+tests = [
+  "atomic/atomic-types.accept.c",
+  "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
+]
+
+[[clauses]]
+id = "6.7.4.2"
+title = "Formal definition of restrict"
+scope = "leaf"
+owner = 3423
+
+[[clauses]]
+id = "6.7.5"
+title = "Function specifiers"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined", "unspecified"]
+
+[[clauses]]
+id = "6.7.6"
+title = "Alignment specifier"
+scope = "leaf"
+owner = 3423
+
+[[clauses]]
+id = "6.7.7.1"
+title = "General"
+scope = "leaf"
+owner = 3420
+tests = [
+  "first-native/cxx-reference-declarator.reject.c",
+]
+
+[[clauses]]
+id = "6.7.7.2"
+title = "Pointer declarators"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.7.3"
+title = "Array declarators"
+scope = "leaf"
+owner = 3422
+related = [3420]
+tags = ["unspecified", "conditional"]
+note = "Automatic-storage VLA objects are conditional. Variably modified types and parameter declarations adjusted to pointers remain required. See 6.10.10.4."
+tests = [
+  "variably-modified/adjusted-matrix-parameter.run.c",
+  "variably-modified/file-scope-vm-pointer.reject.c",
+  "variably-modified/static-vla-object.reject.c",
+  "variably-modified/typedef-bound-evaluation.run.c",
+]
+
+[[clauses]]
+id = "6.7.7.4"
+title = "Function declarators"
+scope = "leaf"
+owner = 3420
+tests = [
+  "first-native/empty-parameter-list.reject.c",
+  "variably-modified/adjusted-matrix-parameter.run.c",
+]
+
+[[clauses]]
+id = "6.7.8"
+title = "Type names"
+scope = "leaf"
+owner = 3420
+tags = ["unspecified"]
+
+[[clauses]]
+id = "6.7.9"
+title = "Type definitions"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+tests = [
+  "variably-modified/typedef-bound-evaluation.run.c",
+]
+
+[[clauses]]
+id = "6.7.10"
+title = "Type inference"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.11"
+title = "Initialization"
+scope = "leaf"
+owner = 3421
+tags = ["implementation-defined", "unspecified"]
+tests = [
+  "atomic/core-operations.run.c",
+  "first-native/pointer-roundtrip.run.c",
+  "initialization/aggregate-designators.run.c",
+  "initialization/array-designators.run.c",
+  "initialization/empty-incomplete-array.reject.c",
+  "initialization/empty-initializer.run.c",
+  "initialization/nonconstant-array-designator.reject.c",
+  "initialization/out-of-bounds-designator.reject.c",
+  "initialization/unknown-member-designator.reject.c",
+]
+
+[[clauses]]
+id = "6.7.12"
+title = "Static assertions"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
+id = "6.7.13.1"
+title = "Introduction"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.13.2"
+title = "General"
+scope = "leaf"
+owner = 3420
+tests = [
+  "preprocess/phase3/scope-punctuator.pp.c",
+]
+
+[[clauses]]
+id = "6.7.13.3"
+title = "The nodiscard attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.4"
+title = "The maybe_unused attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.5"
+title = "The deprecated attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.6"
+title = "The fallthrough attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.7"
+title = "The noreturn and _Noreturn attributes"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.8.1"
+title = "General"
+scope = "leaf"
+owner = 3420
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.7.13.8.2"
+title = "The reproducible type attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.7.13.8.3"
+title = "The unsequenced type attribute"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.8.1"
+title = "General"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.2"
+title = "Labeled statements"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.3"
+title = "Compound statement"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.4"
+title = "Expression and null statements"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.5.1"
+title = "General"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.5.2"
+title = "The if statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+]
+
+[[clauses]]
+id = "6.8.5.3"
+title = "The switch statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+]
+
+[[clauses]]
+id = "6.8.6.1"
+title = "General"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.6.2"
+title = "The while statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+]
+
+[[clauses]]
+id = "6.8.6.3"
+title = "The do statement"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.6.4"
+title = "The for statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+]
+
+[[clauses]]
+id = "6.8.7.1"
+title = "General"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.8.7.2"
+title = "The goto statement"
+scope = "leaf"
+owner = 3419
+related = [3422]
+tests = [
+  "variably-modified/automatic-vla-scope-exits.run.c",
+  "variably-modified/goto-into-vm-typedef.reject.c",
+]
+
+[[clauses]]
+id = "6.8.7.3"
+title = "The continue statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+  "variably-modified/automatic-vla-scope-exits.run.c",
+]
+
+[[clauses]]
+id = "6.8.7.4"
+title = "The break statement"
+scope = "leaf"
+owner = 3419
+tests = [
+  "first-native/control-flow.run.c",
+  "variably-modified/automatic-vla-scope-exits.run.c",
+]
+
+[[clauses]]
+id = "6.8.7.5"
+title = "The return statement"
+scope = "leaf"
+owner = 3419
+
+[[clauses]]
+id = "6.9.1"
+title = "General"
+scope = "leaf"
+owner = 3420
+tests = [
+  "first-native/link/c-to-c",
+]
+
+[[clauses]]
+id = "6.9.2"
+title = "Function definitions"
+scope = "leaf"
+owner = 3419
+tags = ["unspecified"]
+tests = [
+  "first-native/link/c-to-c",
+  "variably-modified/adjusted-matrix-parameter.run.c",
+]
+
+[[clauses]]
+id = "6.9.3"
+title = "External object definitions"
+scope = "leaf"
+owner = 3420
+
+[[clauses]]
+id = "6.10.1"
+title = "General"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+
+[[clauses]]
+id = "6.10.2"
+title = "Conditional inclusion"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/embed/status.pp.c",
+  "preprocess/predefined-language.pp.c",
+]
+
+[[clauses]]
+id = "6.10.3"
+title = "Source file inclusion"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "library-provider"]
+tests = [
+  "preprocess/phase2/space-before-newline.pp.c",
+]
+
+[[clauses]]
+id = "6.10.4.1"
+title = "#embed preprocessing directive"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/embed/missing-resource.reject.c",
+  "preprocess/embed/resource-bytes.pp.c",
+  "preprocess/embed/status.pp.c",
+]
+
+[[clauses]]
+id = "6.10.4.2"
+title = "limit parameter"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/embed/resource-bytes.pp.c",
+  "preprocess/embed/status.pp.c",
+]
+
+[[clauses]]
+id = "6.10.4.3"
+title = "suffix parameter"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/embed/resource-bytes.pp.c",
+]
+
+[[clauses]]
+id = "6.10.4.4"
+title = "prefix parameter"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/embed/resource-bytes.pp.c",
+]
+
+[[clauses]]
+id = "6.10.4.5"
+title = "if_empty parameter"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/embed/resource-bytes.pp.c",
+]
+
+[[clauses]]
+id = "6.10.5"
+title = "Macro replacement"
+scope = "preamble"
+owner = 3418
+tests = [
+  "preprocess/identifiers/macro-identifier-equivalence.pp.c",
+  "preprocess/phase2/adjacent.pp.c",
+  "preprocess/phase3/digraph-boundary.pp.c",
+  "preprocess/phase3/literal-boundaries.pp.c",
+  "preprocess/phase3/operator-word-macros.pp.c",
+]
+
+[[clauses]]
+id = "6.10.5.1"
+title = "Argument substitution"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.10.5.2"
+title = "The # operator"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "unspecified"]
+
+[[clauses]]
+id = "6.10.5.3"
+title = "The ## operator"
+scope = "leaf"
+owner = 3418
+tags = ["unspecified"]
+tests = [
+  "preprocess/phase3/digraph-boundary.pp.c",
+  "preprocess/phase3/scope-punctuator.pp.c",
+]
+
+[[clauses]]
+id = "6.10.5.4"
+title = "Rescanning and further replacement"
+scope = "leaf"
+owner = 3418
+tags = ["unspecified"]
+
+[[clauses]]
+id = "6.10.5.5"
+title = "Scope of macro definitions"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.10.6"
+title = "Line control"
+scope = "leaf"
+owner = 3418
+tags = ["unspecified"]
+
+[[clauses]]
+id = "6.10.7"
+title = "Diagnostic directives"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.10.8"
+title = "Pragma directive"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "library-provider"]
+
+[[clauses]]
+id = "6.10.9"
+title = "Null directive"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.10.10.1"
+title = "General"
+scope = "leaf"
+owner = 3418
+tests = [
+  "preprocess/predefined-language.pp.c",
+]
+
+[[clauses]]
+id = "6.10.10.2"
+title = "Mandatory macros"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined"]
+tests = [
+  "preprocess/embed/resource-bytes.pp.c",
+  "preprocess/embed/status.pp.c",
+  "preprocess/phase2/adjacent.pp.c",
+  "preprocess/phase2/space-before-newline.pp.c",
+  "preprocess/predefined-language.pp.c",
+]
+
+[[clauses]]
+id = "6.10.10.3"
+title = "Environment macros"
+scope = "leaf"
+owner = 3418
+tags = ["implementation-defined", "conditional"]
+note = "The encoding predicates govern whether these environment macros are defined."
+
+[[clauses]]
+id = "6.10.10.4"
+title = "Conditional feature macros"
+scope = "leaf"
+owner = 3418
+related = [3422, 3423, 3424]
+tags = ["conditional", "library-provider"]
+note = "Record each optional facility and its macro predicate independently. An unavailable automatic-storage VLA facility leaves adjusted array parameter support mandatory."
+
+[[clauses]]
+id = "6.10.11"
+title = "Pragma operator"
+scope = "leaf"
+owner = 3418
+
+[[clauses]]
+id = "6.11.1"
+title = "Floating types"
+scope = "leaf"
+owner = 3423
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.2"
+title = "Linkages of identifiers"
+scope = "leaf"
+owner = 3420
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.3"
+title = "External names"
+scope = "leaf"
+owner = 3420
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.4"
+title = "Character escape sequences"
+scope = "leaf"
+owner = 3418
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.5"
+title = "Storage-class specifiers"
+scope = "leaf"
+owner = 3420
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.6"
+title = "Pragma directives"
+scope = "leaf"
+owner = 3418
+tags = ["future-directions"]
+
+[[clauses]]
+id = "6.11.7"
+title = "Predefined macro names"
+scope = "leaf"
+owner = 3418
+tags = ["future-directions"]
