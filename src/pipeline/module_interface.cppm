@@ -4,6 +4,7 @@ module ycxx.pipeline:module_interface;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
@@ -69,7 +70,25 @@ std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interfa
 bool valid_interface_type(const InterfaceType& type, bool parameter) {
   const auto builtin = std::ranges::find(interface_builtin_names, type.fundamental);
   return builtin < interface_builtin_names.begin() + std::to_underlying(ast::Builtin::dependent) &&
-         type.cv <= ast::Cv::const_volatile && (!parameter || builtin != interface_builtin_names.begin());
+         type.cv <= ast::Cv::const_volatile &&
+         (!parameter || (builtin != interface_builtin_names.begin() && type.cv == ast::Cv::none));
+}
+
+bool interface_identifier(std::string_view text) {
+  const auto first = lex::unicode::decode_utf8(text);
+  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
+  text.remove_prefix(first->length);
+  while (!text.empty()) {
+    const auto next = lex::unicode::decode_utf8(text);
+    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
+    text.remove_prefix(next->length);
+  }
+  return true;
+}
+
+bool interface_function_name(std::string_view name) {
+  if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
+  return interface_identifier(name);
 }
 
 std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
@@ -78,15 +97,33 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty()) return std::nullopt;
+  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty() ||
+      !std::ranges::all_of(std::views::split(interface.name, '.'), [](auto part) {
+        return interface_identifier(std::string_view(part.begin(), part.end()));
+      }))
+    return std::nullopt;
 
   std::set<std::string_view> namespaces;
   for (const auto& name : interface.namespaces)
-    if (name.empty() || name.contains('\0') || !namespaces.insert(name).second) return std::nullopt;
+    if (!namespaces.insert(name).second) return std::nullopt;
+  for (const auto path : namespaces) {
+    const auto split = path.rfind("::");
+    if (split == std::string_view::npos) {
+      if (!interface_identifier(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !interface_identifier(path.substr(split + 2))) {
+      return std::nullopt;
+    }
+  }
+  std::set<std::tuple<std::string_view, std::string_view, std::vector<std::string_view>, bool>> signatures;
   for (const auto& function : interface.functions) {
-    if (function.name.empty() || function.name.contains('\0') ||
+    if (!interface_function_name(function.name) ||
         (!function.scope.empty() && !namespaces.contains(function.scope)) || !valid_interface_type(function.result, false) ||
         !std::ranges::all_of(function.parameters, [](const InterfaceType& type) { return valid_interface_type(type, true); }))
+      return std::nullopt;
+    auto parameters = function.parameters | std::views::transform([](const InterfaceType& type) {
+      return std::string_view(type.fundamental);
+    }) | std::ranges::to<std::vector>();
+    if (!signatures.emplace(function.scope, function.name, std::move(parameters), function.variadic).second)
       return std::nullopt;
   }
   return interface;
@@ -99,22 +136,23 @@ struct ReadModuleInterface {
     std::string error;
   };
 
-  static Value run(engine::SyncCtx& cx, Key path) {
+  static engine::query_task<Value> run(engine::Ctx& cx, Key path) {
     const auto& bytes = cx.fetch<pp::FileContent>(path);
-    if (!bytes) return {std::nullopt, "cannot read compiled module interface"};
-    if (auto interface = decode_module_interface(*bytes)) return {std::move(interface), {}};
-    return {std::nullopt, "invalid compiled module interface"};
+    if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
+    if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
+    co_return Value{std::nullopt, "invalid compiled module interface"};
   }
 };
 
 struct ArtifactExportKey {
-  std::string module;
-  std::string path;
-  std::string target;
+  ast::NameId module;
+  pp::PathId path;
+  ast::NameId target;
   ast::Compatibility compatibility;
   WorldId world;
   bool exceptions;
   bool rtti;
+  bool operator==(const ArtifactExportKey&) const = default;
 };
 
 std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface,
@@ -122,17 +160,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
   auto& in = world.ins;
   const auto module = in.names.intern(interface.name);
   const auto no_name = in.names.intern("");
-  std::map<std::string, EntityId, std::less<>> scopes{{"", EntityId::none}};
-  const auto namespace_entity = [&](this auto&& lookup, const std::string& path) -> EntityId {
-    if (const auto found = scopes.find(path); found != scopes.end()) return found->second;
-    const auto split = path.rfind("::");
-    const auto parent = split == std::string::npos ? EntityId::none : lookup(path.substr(0, split));
-    const auto name = in.names.intern(split == std::string::npos ? path : path.substr(split + 2));
-    const auto entity = world.entities.entity({sema::EntityKind::namespace_, name, {}, ast::LangLinkage::cxx,
-                                                ast::Linkage::external, {}, parent});
-    scopes.emplace(path, entity);
-    return entity;
-  };
+  std::map<std::string_view, EntityId> scopes{{"", EntityId::none}};
   const auto type = [&](const InterfaceType& record) {
     const auto builtin = std::ranges::find(interface_builtin_names, record.fundamental);
     return ast::with_cv(world.types.builtin(static_cast<ast::Builtin>(builtin - interface_builtin_names.begin())),
@@ -156,11 +184,18 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
   };
 
   std::vector<parse::Program::ModuleExport> exports;
-  for (const auto& path : interface.namespaces) {
-    const auto entity = namespace_entity(path);
-    const auto name = world.entities.rec(entity).name;
+  const auto namespaces = interface.namespaces | std::views::transform([](const std::string& path) {
+    return std::string_view(path);
+  }) | std::ranges::to<std::set>();
+  // Every recorded parent sorts before its children. Restore without recursing on file input.
+  for (const auto path : namespaces) {
     const auto split = path.rfind("::");
-    exports.push_back({split == std::string::npos ? std::string{} : path.substr(0, split), name,
+    const auto parent = split == std::string_view::npos ? std::string_view{} : path.substr(0, split);
+    const auto name = in.names.intern(split == std::string_view::npos ? path : path.substr(split + 2));
+    const auto entity = world.entities.entity({sema::EntityKind::namespace_, name, {}, ast::LangLinkage::cxx,
+                                                ast::Linkage::external, {}, scopes.at(parent)});
+    scopes.emplace(path, entity);
+    exports.push_back({std::string(parent), name,
                        declaration(entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_)});
   }
   for (const auto& function : interface.functions) {
@@ -169,7 +204,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
         ast::LangLinkage::cxx, ast::Cv::none, ast::RefQual::none, function.nonthrowing);
     const auto name = in.names.intern(function.name);
     const auto entity = world.entities.entity({.kind = sema::EntityKind::function, .name = name,
-        .type = function_type, .linkage = ast::Linkage::external, .scope = namespace_entity(function.scope),
+        .type = function_type, .linkage = ast::Linkage::external, .scope = scopes.at(function.scope),
         .named_module = module});
     auto imported = declaration(entity, function_type, ast::DeclKind::function);
     if (function.variadic) imported.flags |= sema::decl_flag::variadic;
@@ -191,13 +226,15 @@ struct ModuleArtifactExports {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(pp::path_id(key.path));
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(key.path);
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
     const auto& interface = *loaded.interface;
-    if (interface.name != key.module)
+    auto& names = universe().in->names;
+    const auto target = names.spelling(key.target);
+    if (interface.name != names.spelling(key.module))
       co_return Value{std::nullopt, std::format("compiled module interface declares '{}'", interface.name)};
-    if (interface.target != key.target)
-      co_return Value{std::nullopt, std::format("compiled module interface target is '{}', expected '{}'", interface.target, key.target)};
+    if (interface.target != target)
+      co_return Value{std::nullopt, std::format("compiled module interface target is '{}', expected '{}'", interface.target, target)};
     if (interface.compatibility != interface_compatibility(key.compatibility))
       co_return Value{std::nullopt, "compiled module interface has a different compatibility mode"};
     if (interface.exceptions != key.exceptions)

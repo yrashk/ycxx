@@ -14,6 +14,7 @@ export module example.artifact;
 namespace example {
   export TYPE value(int argument) noexcept { return argument + 1; }
 }
+export int operator""_amount(unsigned long long argument) { return static_cast<int>(argument); }
 '''
 
 CONSUMER = '''\
@@ -21,7 +22,7 @@ import example.artifact;
 static_assert(sizeof(TYPE) == sizeof(long));
 static_assert(sizeof(example::value(0)) == sizeof(short));
 static_assert(noexcept(example::value(0)));
-int main() { return example::value(41) != 42; }
+int main() { return example::value(41) != 42 || 42_amount != 42; }
 '''
 
 
@@ -57,8 +58,14 @@ def check(ycxx, scope, resident, mode):
         run(cold, '-c', '-DTYPE=short', 'provider.cppm', '-o', 'provider.o')
         (scope / 'provider.cppm').unlink()
 
+        alternate = '-fmodule-file=example.artifact=long.ycmi'
         for env in (resident, cold):
             check_consumer(env)
+            run(env, '-DTYPE=long', alternate, '-fsyntax-only', 'consumer.cpp', diagnostic='static assertion')
+            check_consumer(env)
+            run(env, '-DTYPE=long', mapping, mapping, '-fsyntax-only', 'consumer.cpp')
+            run(env, '-DTYPE=long', mapping, alternate, '-fsyntax-only', 'consumer.cpp',
+                diagnostic='ambiguous configured providers')
             run(env, '-DTYPE=long', mapping, 'consumer.cpp', 'provider.o', '-o', 'program')
             result = subprocess.run([scope / 'program'], cwd=scope, timeout=15)
             assert result.returncode == 0, result.returncode
@@ -71,7 +78,10 @@ def check(ycxx, scope, resident, mode):
         replace(original)
         for env in (resident, cold):
             check_consumer(env)
-        for broken in (b'not a module interface', original[:-1]):
+        binding = (7).to_bytes(8, 'little') + b'example'
+        orphan = original.replace(binding, (7).to_bytes(8, 'little') + b'a::deep', 1)
+        assert orphan != original
+        for broken in (b'not a module interface', original[:-1], orphan):
             replace(broken)
             for env in (resident, cold):
                 check_consumer(env, 'invalid compiled module interface')

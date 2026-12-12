@@ -46,8 +46,16 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
 
 // Provider resolution depends on the ordered inputs, independent of the build output and stage.
 ModuleInputs module_inputs(std::span<const TuId> units, std::span<const ModuleArtifactInput> artifacts = {}) {
+  auto& in = *universe().in;
   const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
-  return {universe().in->intern_seq<ast::u32>(ids), {artifacts.begin(), artifacts.end()}};
+  std::set<std::pair<std::string_view, std::string_view>> seen;
+  std::vector<ast::NameId> names;
+  for (const auto& artifact : artifacts) {
+    if (!seen.emplace(artifact.module, artifact.path).second) continue;
+    names.push_back(in.names.intern(artifact.module));
+    names.push_back(in.names.intern(artifact.path));
+  }
+  return {in.intern_seq<ast::u32>(ids), in.intern_seq<ast::NameId>(names)};
 }
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -84,8 +92,13 @@ struct ModuleGraph {
       const auto& source = cx.fetch<pp::SourceOf>(file);
       append_module_unit(result, seen, file, source.path, scans[scanned++].get());
     }
-    for (const auto& artifact : configured.artifacts)
-      result.push_back({artifact.path, true, {{ModuleDirectiveKind::interface_unit, artifact.module}}});
+    auto& in = *universe().in;
+    const auto artifacts = in.seqs.elements(configured.artifacts);
+    for (std::size_t i = 0; i < artifacts.size(); i += 2) {
+      const std::string name(in.names.spelling(artifacts[i]));
+      const std::string path(in.names.spelling(artifacts[i + 1]));
+      result.push_back({path, true, {{ModuleDirectiveKind::interface_unit, name}}});
+    }
     co_return result;
   }
 
@@ -129,7 +142,7 @@ class ModuleUnitRegistry {
  private:
   std::mutex mutex_;
   std::vector<TuSource> sources_;
-  std::map<std::tuple<ast::u32, ast::u32, std::vector<ModuleArtifactInput>>, TuId> ids_;
+  std::map<std::tuple<ast::u32, ast::u32, ast::u32>, TuId> ids_;
 };
 
 struct ConfiguredModuleUnits {
@@ -244,7 +257,7 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
 }
 
 TuId ModuleUnitRegistry::add(TuId unit, const ModuleInputs& inputs, const TuSource& input, std::string_view path) {
-  const std::tuple key{unit.n, inputs.sources.index, inputs.artifacts};
+  const std::tuple key{unit.n, inputs.sources.index, inputs.artifacts.index};
   std::lock_guard lock(mutex_);
   if (const auto found = ids_.find(key); found != ids_.end()) return found->second;
   contract_assert(sources_.size() < first);
@@ -266,7 +279,7 @@ std::vector<std::pair<TuId, TuSource>> ModuleUnitRegistry::replace_source(
     TuId unit, const TuSource& input, const std::string& filename) {
   std::lock_guard lock(mutex_);
   std::vector<std::pair<TuId, TuSource>> updates;
-  for (auto it = ids_.lower_bound({unit.n, 0, {}}); it != ids_.end() && std::get<0>(it->first) == unit.n; ++it) {
+  for (auto it = ids_.lower_bound({unit.n, 0, 0}); it != ids_.end() && std::get<0>(it->first) == unit.n; ++it) {
     const auto id = it->second;
     auto& source = sources_.at(id.n - first);
     auto configured = input;

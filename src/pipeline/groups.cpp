@@ -362,24 +362,31 @@ struct ResolvedSourceImport {
 
 engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
                                                                    pp::FileId importer, const pp::Config& config) {
-  const auto units = universe().in->seqs.elements(sources.sources);
+  auto& in = *universe().in;
+  const auto units = in.seqs.elements(sources.sources);
+  const auto artifacts = in.seqs.elements(sources.artifacts);
   const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   std::vector<ResolvedSourceImport> resolved;
   std::set<std::string_view> seen;
   for (const auto& edge : providers.imports) {
     const auto [unit, directive] = edge.importer;
-    if (cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer) || edge.providers.size() != 1)
-      continue;
+    if (cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer)) continue;
     const auto& [kind, name] = graph[unit].directives[directive];
     if (kind != ModuleDirectiveKind::import || name.contains(':') || !seen.insert(name).second) continue;
+    if (edge.providers.size() != 1) {
+      if (std::ranges::any_of(edge.providers, [&](const ModuleProviderSite& site) { return site.unit >= units.size(); }))
+        resolved.push_back({name, nullptr, {}, std::format("ambiguous configured providers for module '{}'", name)});
+      continue;
+    }
     const auto provider = edge.providers.front().unit;
     if (provider >= units.size()) {
-      const auto& artifact = sources.artifacts[provider - units.size()];
-      const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifact.module, artifact.path,
-          ast::format_target_spec(config.target_spec()), config.compatibility, world_id(*config.target),
-          config.exceptions_enabled, config.rtti_enabled});
-      resolved.push_back({name, value.exports ? &*value.exports : nullptr, artifact.path, value.error});
+      const auto artifact = (provider - units.size()) * 2;
+      const auto path = in.names.spelling(artifacts[artifact + 1]);
+      const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
+      const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifacts[artifact], pp::path_id(path),
+          target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled});
+      resolved.push_back({name, value.exports ? &*value.exports : nullptr, std::string(path), value.error});
       continue;
     }
     const auto& provider_graph = graph[provider];
@@ -436,7 +443,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       } else {
         imports.push_back({k, {}});
         if (first)
-          out.messages.push_back({true, std::format("{}: {}", found->artifact_path, found->error),
+          out.messages.push_back({true, found->artifact_path.empty() ? found->error
+                                  : std::format("{}: {}", found->artifact_path, found->error),
                                   items.items[k].declaration_begin()});
       }
     }

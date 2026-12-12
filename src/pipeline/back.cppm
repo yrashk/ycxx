@@ -792,18 +792,18 @@ using ModuleSources = ast::SeqId<ast::u32>;
 struct ModuleArtifactInput {
   std::string module;
   std::string path;  // absolute path in the session's file table
-  auto operator<=>(const ModuleArtifactInput&) const = default;
+  bool operator==(const ModuleArtifactInput&) const = default;
 };
 
 struct ModuleInputs {
   ModuleSources sources;
-  std::vector<ModuleArtifactInput> artifacts{};
+  ast::SeqId<ast::NameId> artifacts{};  // ordered pairs of module name and absolute path
   bool operator==(const ModuleInputs&) const = default;
 };
 
 void trace_describe(std::string& out, const ModuleInputs& inputs) {
   std::format_to(std::back_inserter(out), "{}", inputs.sources.index);
-  if (!inputs.artifacts.empty()) std::format_to(std::back_inserter(out), ", {} artifacts", inputs.artifacts.size());
+  if (inputs.artifacts.index) std::format_to(std::back_inserter(out), ", artifact set {}", inputs.artifacts.index);
 }
 
 // Where a unit comes from: a source file (the driver's `pp::FileText` number), or definitions
