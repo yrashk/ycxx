@@ -721,12 +721,6 @@ auto Sema::explicit_object_call(Ex callee, std::vector<Ex> args, u32 end, u32 pa
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
-    if (!lists.empty() && deduces_array_from_list(td, lists)) {
-      // Keep a possible candidate so it cannot disappear before viability is checked (#231).
-      cands.push_back({c->entity, c->type, true, c->is_deleted, &td, c->defaults});
-      recs.push_back(c);
-      continue;
-    }
     Templates t = templates_for_use(callee.begin);
     CallDeductionFailure deduction;
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
@@ -861,13 +855,6 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
     auto tmpl = q_->template_decl(c->entity);
     if (!tmpl) continue;
     const ast::DeclSema& td = patterns.emplace_back(*tmpl);
-    if (!lists.empty() && deduces_array_from_list(td, lists)) {
-      // Keep the potential candidate until the other arguments are checked (#231).
-      cands.push_back({c->entity, c->type, c->is_static, c->is_deleted, &td, c->defaults});
-      recs.push_back(c);
-      deduced.emplace_back();
-      continue;
-    }
     Templates t = templates_for_use(callee.begin);
     CallDeductionFailure deduction;
     auto targs = t.deduce_call(td, shapes, explicit_args, c->defaults, &deduction);
@@ -1326,6 +1313,26 @@ auto Sema::list_ics(const Braced& list, QualType parameter) -> std::optional<Ics
     const auto temporary = list_ics(list, object_unqualified(object));
     if (!temporary || !temporary->viable) return temporary;
     return binding(*temporary, types().rec(parameter).rvalue_ref, true, cv_bits(object_cv(object)));
+  }
+  // [over.ics.list]/6, /9: a reference to "array of N X" binds the temporary array the list
+  // initializes, converted by the worst conversion of an element to X; a list longer than N
+  // converts to none. (A parameter is never an array itself, [dcl.fct]/5.)
+  if (types().is_reference(parameter) && types().is_array(object)) {
+    const TypeRec array = types().rec(types().canonical(object));
+    if (array.bound_value != ConstId::none && !ins().values.is<ast::VInt>(array.bound_value)) return std::nullopt;
+    if (array.bound_value != ConstId::none && list.clauses.size() > array.bound) return Ics{};
+    if (!binds) return Ics{};
+    Ics worst{true};
+    for (const Braced::Clause& c : list.clauses) {
+      if (c.designated) return std::nullopt;
+      std::optional<Ics> x = c.list ? list_ics(*c.list, array.inner)
+                             : c.expr.ok() ? std::optional(ics(c.expr, array.inner))
+                                           : std::optional(Ics{});
+      if (!x) return std::nullopt;
+      if (!x->viable) return Ics{};
+      if (worst < *x) worst = *x;
+    }
+    return binding(worst, types().rec(parameter).rvalue_ref, true, cv_bits(object_cv(object)));
   }
   // [over.ics.list]/5: std::initializer_list<X> takes the worst conversion of an element to X.
   if (const auto element = initializer_list_element(Types::unqualified(types().canonical(object)))) {
@@ -2557,6 +2564,12 @@ auto Sema::extended(Ex e) -> Ex {
 
 auto Sema::extended_aggregate(Ex e) -> Ex {
   if (!e.ok()) return e;
+  // A std::initializer_list's backing array lives as long as the list ([dcl.init.list]/6).
+  if (auto list = initializer_list_backings_.find(std::to_underlying(e.id)); list != initializer_list_backings_.end()) {
+    const InitializerListBacking parts = list->second;
+    Ex r = initializer_list_object(parts, true);
+    return r.ok() ? Ex{r.id, e.begin, e.end, r.info} : e;
+  }
   if (auto p = as<ast::Paren>(e)) {
     Ex inner = extended_aggregate({p->operand.id, e.begin + p->operand.at, e.end, {}});
     if (inner.id == p->operand.id) return e;

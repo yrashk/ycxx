@@ -3633,6 +3633,11 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   ([expr.cond]/4.3.1, #1876). A volatile arm keeps the unchecked value conversion. A selected prvalue can initialize the result even when copy and move are deleted.
   The result's lifetime starts before temporary destruction, which precedes destruction
   of the function's locals ([stmt.return], [basic.life]).
+- A by-value return can also initialize its result object from a comma, as the call of a static
+  member function or static `operator()` through an object forms: libycxx's `pair` `operator<=>`
+  returns `__synth_three_way(x, y)` ([expr.call]/2, [over.call.object], #3104). Tests:
+  `tests/own/class-selection/return-static-member-receiver.run.cpp`,
+  `tests/own/class-selection/return-static-call-operator.run.cpp`.
 - A selected arm may call a potentially throwing function unless the frame unwinds through
   cleanups: only a certified hosted catch or cleanup frame has unwind information with cleanups.
   An exception reaching any other frame terminates there ([except.terminate]), and a
@@ -3703,8 +3708,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
     ([over.match.list], [over.best.ics]/4), so `Box b{1, 2}` with `Box(T, A)` and `A(int)` works,
     and `pick({1, 2})` against `Box(T, A)` and `Other(int, int)` is ambiguous, as in GCC and
     Clang (#2474, `tests/own/braced-overloads/constructor-argument-conversions*`).
-- Deducing an array bound and element from a list, nested lists in a constructor's list and array
-  cases remain under #231.
+- A `P'[N]` parameter, after its reference, deduces `P'` from each element of a non-empty list and
+  a constant parameter `N` from its length ([temp.deduct.call]/1), so `std::to_array({1, 2, 3})`
+  works. A reference to an array takes the worst element conversion and binds the temporary array
+  (rvalue references first); a list longer than a fixed bound does not convert ([over.ics.list]/6,
+  /9). `{e}` for a reference to an array not reference-related to `e` initializes a temporary
+  array ([dcl.init.list]/3.11) (#3717, `tests/own/braced-overloads/array-deduction*`).
+- Nested lists in a constructor's list remain under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
@@ -3739,10 +3749,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   - A narrowing element is an error, with no fallback to the next phase ([dcl.init.list]/3.7).
   - Two constructors taking different `std::initializer_list<E>` types are ranked by their
     elements' worst conversion ([over.ics.list]/5).
+- `auto x = {…}` and a braced for-range-initializer deduce `std::initializer_list<U>` from the
+  elements, which must agree ([dcl.type.auto.deduct]/2.1, [stmt.ranged]/1; `{}`, nested and
+  designated lists deduce nothing). The backing array of a list that initializes a variable or a
+  `__range` reference lives as long as it ([dcl.init.list]/6), explicitly typed variables included
+  (#3717, `tests/own/range-for/braced-range*`, `tests/own/auto/initializer-list*`).
 - Not yet:
   - A constructor template whose first parameter deduces from the list,
     `template <class U> X(std::initializer_list<U>)` (#329).
-  - Named nonempty lists and braced ranges (#329).
+  - `auto x = {…}` at namespace scope or as a static data member (#286).
 - Tests: `unit.linux_compile` with the pinned libycxx header,
   `tests/own/initializer-list-constructors/` and `tests/own/headers/vector-initializer-list.run.cpp`.
 
@@ -5288,6 +5303,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
 - A member access or call whose object, callee or argument has a dependent type is
   type-dependent ([temp.dep.expr]/3, /5), so an operator on it, as `t.value == u.value` or
   `__x.base() != y.base()` in `std::reverse_iterator`, adds ADL at the point of instantiation.
+  So do a cast to a dependent type, as `static_cast<_Tp&&>(t) < ...` in `std::ranges::less`, and
+  a variable declared with a placeholder and a type-dependent initializer, as
+  `auto first = ranges::begin(r)` compared with its end in `ranges::minmax` (#3738). Tests:
+  `tests/own/argument-dependent-lookup/dependent-binary-cast-operand.run.cpp`,
+  `tests/own/argument-dependent-lookup/dependent-binary-deduced-local.run.cpp`,
+  `tests/own/argument-dependent-lookup/dependent-binary-nondependent-cast.reject.cpp`.
   ADL there instantiates a class template specialization that only the instantiation's arguments
   name, where its arguments are complete ([temp.point]). A generic lambda's fold over its own
   pack, read in its enclosing function's instantiation, captures what it names. `std::pair`
