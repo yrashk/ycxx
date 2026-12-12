@@ -692,6 +692,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Keep shared lexical checks at the lexer boundary.** Importing the full pipeline into the
+  project planner for module-name validation made bootstrap GCC fail while instantiating
+  `basic_ifstream`. Share the spelling check through the existing lexer import and use the
+  same check for the manifest and compiled-interface reader. Learned on #2904.
+
 - **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
   header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
   `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older

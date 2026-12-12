@@ -446,6 +446,12 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
   return result;
 }
 
+std::vector<pipeline::ModuleArtifactInput> native_module_artifacts(const ProjectPlan& plan) {
+  return plan.module_files | std::views::transform([](const auto& module) {
+    return pipeline::ModuleArtifactInput{module.name, module.path};
+  }) | std::ranges::to<std::vector>();
+}
+
 Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<Fp128>>& keys,
                       LookupActionOutputs output_at) {
   std::vector<std::pair<std::string_view, Fp128>> generated;
@@ -458,7 +464,10 @@ Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<F
   }
   // Ordered archive bytes enter the link. A recipe edit with the same output
   // retains the existing native request, irrespective of the action receipt key.
-  return fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
+  const auto key = fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
+  if (plan.module_files.empty()) return key;
+  const auto modules = native_module_artifacts(plan);
+  return fingerprint(std::tie(key, modules));
 }
 
 struct Demand {
@@ -485,7 +494,9 @@ std::string module_path(const fs::path& path, const fs::path& cwd) {
 }
 
 std::string module_site(const pipeline::ModuleDirective& directive, const fs::path& cwd) {
-  return std::format("{}:{}:{}", module_path(directive.path, cwd), directive.line, directive.column);
+  auto path = module_path(directive.path, cwd);
+  if (directive.line == 0) return path;
+  return std::format("{}:{}:{}", path, directive.line, directive.column);
 }
 
 struct ModuleUnitLabel {
@@ -577,7 +588,7 @@ struct ModuleProviderReport {
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
     const auto& build = cx.fetch<pipeline::BuildIn>(request);
-    const auto sources = pipeline::module_inputs(build.units);
+    const auto sources = pipeline::module_inputs(build.units, build.module_artifacts);
     const auto& resolution = co_await cx.fetch<pipeline::ModuleProviders>(sources);
     if (resolution.imports.empty() && resolution.conflicts.empty())
       co_return resolution.complete ? "no named imports or provider conflicts" : "partial graph";
@@ -586,7 +597,12 @@ struct ModuleProviderReport {
     const fs::path cwd = cx.fetch<pp::SourceOf>(files[0]).cwd;
     const auto units = module_unit_labels(graph, cwd);
     const auto scans = co_await cx.par_map<pipeline::ModuleDirectives>(files);
+    const auto artifacts = build.module_artifacts | std::views::transform([](const auto& artifact) {
+      return pipeline::ModuleDirective{
+          pipeline::ModuleDirectiveKind::interface_unit, artifact.module, artifact.path, 0, 0};
+    }) | std::ranges::to<std::vector>();
     const auto at = [&](ModuleProviderSite site) -> const pipeline::ModuleDirective& {
+      if (site.unit >= scans.size()) return artifacts[site.unit - scans.size()];
       return scans[site.unit].get().directives[site.directive];
     };
     std::string text;
@@ -772,11 +788,13 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
   const auto view = native_triple.empty() ? pp::View::build : pp::View::explicit_target_build;
   for (const auto& source : plan.sources)
     build.units.push_back(register_project_unit(session, cwd, source, native_target, view));
+  build.module_artifacts = native_module_artifacts(plan);
   auto archives = archive_link_inputs(plan.link_inputs, build.units.size(), native_target, [&](const auto& input) {
     return link_artifact(plan, input, output_at, native_triple);
   });
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = target,
-                                   .archive_link = std::move(archives), .check_policies = build.check_policies});
+                                   .archive_link = std::move(archives), .check_policies = build.check_policies,
+                                   .module_artifacts = build.module_artifacts});
   return session.request(std::move(build));
 }
 
@@ -804,7 +822,7 @@ std::vector<ModuleCandidateInspection> module_candidate_ids(std::span<const Modu
 void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const fs::path& cwd,
                      const ast::Target* target, std::string_view native_triple) {
   auto& report = inspection.module_graph.emplace(ModuleGraphInspection{.native_target = std::string(target->triple)});
-  if (plan.sources.empty()) return;
+  if (plan.sources.empty() && plan.module_files.empty()) return;
   pipeline::Session session;
   auto& db = session.db();
   std::set<engine::CellId> unavailable;
@@ -871,6 +889,18 @@ void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const 
                                   directive.name, module_site(directive, cwd)});
     }
     scans.push_back(std::move(scan));
+  }
+  for (const auto& module : plan.module_files) {
+    const auto unit_id = graph.size();
+    pipeline::append_artifact_module_unit(graph, module.name, module.path);
+    const auto path = module_path(module.path, cwd);
+    pipeline::ModuleDirective directive{pipeline::ModuleDirectiveKind::interface_unit, module.name, "build.ycxx",
+                                        static_cast<std::uint32_t>(module.location.line),
+                                        static_cast<std::uint32_t>(module.location.column)};
+    report.units.push_back({unit_id, path, "configured_artifact",
+                            {{0, "interface_unit", module.name, module_location(directive, cwd)}},
+                            ModuleUnitConfiguration{logical_module_path(path, native_triple), {}}});
+    scans.push_back({{std::move(directive)}, true});
   }
   auto resolution = resolve_module_providers(graph);
   report.complete = resolution.complete;

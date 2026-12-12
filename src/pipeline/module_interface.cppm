@@ -74,21 +74,9 @@ bool valid_interface_type(const InterfaceType& type, bool parameter) {
          (!parameter || (builtin != interface_builtin_names.begin() && type.cv == ast::Cv::none));
 }
 
-bool interface_identifier(std::string_view text) {
-  const auto first = lex::unicode::decode_utf8(text);
-  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
-  text.remove_prefix(first->length);
-  while (!text.empty()) {
-    const auto next = lex::unicode::decode_utf8(text);
-    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
-    text.remove_prefix(next->length);
-  }
-  return true;
-}
-
 bool interface_function_name(std::string_view name) {
   if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
-  return interface_identifier(name);
+  return lex::identifier_spelling(name);
 }
 
 std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
@@ -97,10 +85,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty() ||
-      !std::ranges::all_of(std::views::split(interface.name, '.'), [](auto part) {
-        return interface_identifier(std::string_view(part.begin(), part.end()));
-      }))
+  if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty())
     return std::nullopt;
 
   std::set<std::string_view> namespaces;
@@ -109,8 +94,8 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
   for (const auto path : namespaces) {
     const auto split = path.rfind("::");
     if (split == std::string_view::npos) {
-      if (!interface_identifier(path)) return std::nullopt;
-    } else if (!namespaces.contains(path.substr(0, split)) || !interface_identifier(path.substr(split + 2))) {
+      if (!lex::identifier_spelling(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !lex::identifier_spelling(path.substr(split + 2))) {
       return std::nullopt;
     }
   }
@@ -130,14 +115,19 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
 }
 
 struct ReadModuleInterface {
-  using Key = pp::PathId;
+  struct Key {
+    pp::PathId path;
+    bool generated;
+    bool operator==(const Key&) const = default;
+  };
   struct Value {
     std::optional<ModuleInterface> interface;
     std::string error;
   };
 
-  static engine::query_task<Value> run(engine::Ctx& cx, Key path) {
-    const auto& bytes = cx.fetch<pp::FileContent>(path);
+  static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
+    const auto& bytes = key.generated ? cx.fetch<pp::GeneratedFile>(key.path)
+                                      : cx.fetch<pp::FileContent>(key.path);
     if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
     if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
     co_return Value{std::nullopt, "invalid compiled module interface"};
@@ -152,6 +142,7 @@ struct ArtifactExportKey {
   WorldId world;
   bool exceptions;
   bool rtti;
+  bool generated;
   bool operator==(const ArtifactExportKey&) const = default;
 };
 
@@ -226,7 +217,7 @@ struct ModuleArtifactExports {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(key.path);
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated});
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
     const auto& interface = *loaded.interface;
     auto& names = universe().in->names;
