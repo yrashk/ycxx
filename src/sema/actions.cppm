@@ -620,6 +620,17 @@ EntityId type_info_entity(World& world, EntityId cls) {
                                 ast::Linkage::external, {}, cls});
 }
 
+// The descriptor of `type`, a canonical cv-unqualified enumeration, array, function, pointer or
+// pointer to data member type, which each unit naming it defines with vague linkage (Itanium C++
+// ABI §2.9.5): a type_info entity without a class, whose single argument is the type. The back
+// end derives its layout from the type (`compound_type_info_shape`).
+EntityId compound_type_info_entity(World& world, QualType type) {
+  EntityRec r{.kind = EntityKind::type_info, .name = world.ins.names.intern("typeinfo"),
+              .type = world.types.builtin(Builtin::unsigned_char)};
+  r.args.push_back({ast::TemplateArgKind::type, type, ConstId::none});
+  return world.entities.entity(std::move(r));
+}
+
 // Itanium C++ ABI §3.2.6: the entry of a pure virtual function in a table.
 EntityId pure_virtual_handler(World& world) {
   const auto lang = LangLinkage::c;
@@ -7676,8 +7687,8 @@ public:
   // [expr.typeid]/1, /7: `const std::type_info`, which <typeinfo> declares.
   std::optional<QualType> typeid_result(u32 at_);
   // The Itanium descriptor of `t`, a cv-unqualified non-reference type, or none where ycxx does
-  // not emit or import one yet.
-  EntityId type_info_object(QualType t);
+  // not emit or import one yet. The descriptors it names are used as `type_info` objects too.
+  EntityId type_info_object(QualType t, QualType type_info);
 
   // [except.handle]: no void, rvalue reference, or incomplete object, with the cv void* exception.
   bool check_handler_type(QualType type, u32 at_) {

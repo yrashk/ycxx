@@ -3210,6 +3210,10 @@ struct TuSymbolAddresses {
       const auto e = indexed(index.entities, t.entity);
       if (e && u.entities[*e].has_local_binding()) out.direct.push_back(t.entity);
     }
+    // So is a compound type's local descriptor (`CompoundTypeInfo`).
+    for (const Entity& e : u.entities)
+      if (e.special == Special::type_info && e.scope == EntityId::none && e.has_local_binding())
+        out.direct.push_back(e.id);
     if (target_is_linux) {
       for (const Entity& e : u.entities)
         if (!e.has_local_binding() && (e.linkage == ast::Linkage::external || e.linkage == ast::Linkage::module))
@@ -3913,6 +3917,22 @@ struct KeylessTypeInfo {
   std::string type_encoding;
 };
 
+// The descriptor of an enumeration, array, function, pointer or pointer to data member type
+// (Itanium C++ ABI §2.9.5), which each unit naming it defines with vague linkage, or locally when
+// the type names a class or enumeration local to the unit. `__pbase_type_info`'s `__flags` and
+// `__pointee` follow the name of a pointer's and a member pointer's, and `__context` a member
+// pointer's. The descriptors it names are by type encoding.
+struct CompoundTypeInfo {
+  EntityId entity;
+  std::string encoding;
+  std::string_view runtime_class{};  // the table of its `__cxxabiv1` class
+  bool pbase = false;
+  std::uint32_t flags = 0;
+  std::string pointee{};
+  std::string context{};
+  bool local = false;
+};
+
 obj::reloc_kind linux_relocation(x86_64::RelocKind kind) {
   switch (kind) {
     case x86_64::RelocKind::pc32: return obj::reloc_kind::x86_64_pc32;
@@ -4258,12 +4278,55 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
   }
 }
 
+// `CompoundTypeInfo` in an ELF or Mach-O object, at `symbol`, as `emit_dynamic_descriptor` emits a
+// keyless class's: an ELF COMDAT group of its own keyed by its name, or on Mach-O a hidden weak
+// definition whose name pointer has bit 63 set (Apple's arm64 non-unique RTTI). The descriptors it
+// names are found by name, so this runs after the dynamic tables have defined theirs.
+void emit_compound_type_info(obj::object& o, const CompoundTypeInfo& info, std::uint32_t symbol) {
+  using S = obj::standard_section;
+  const bool macho = o.arch == obj::target::aarch64_macos;
+  const std::uint64_t ptr_size = rtti_pointer_size(o.arch);
+  const std::string prefix = macho ? "_" : "";
+  auto section = [&](S kind) {
+    const obj::section standard = obj::section::standard(kind);
+    if (macho)
+      for (std::uint32_t i = 0; i < o.sections.size(); ++i)
+        if (o.sections[i].segment == standard.segment && o.sections[i].name == standard.name) return i;
+    return o.add_section(standard);
+  };
+  auto named = [&](const std::string& name) {
+    for (std::uint32_t i = 0; i < o.symbols.size(); ++i)
+      if (o.symbols[i].name_view() == name) return i;
+    return o.add_symbol({name, obj::binding::global, std::nullopt, 0, false});
+  };
+  const bool weak = !info.local;
+  const auto pointers = !macho && weak ? o.add_section(S::data_const) : section(S::data_const);
+  o.sections[pointers].align(rtti_align_log2(o.arch));
+  const auto bind = info.local ? obj::binding::local : macho ? obj::binding::hidden : obj::binding::global;
+  auto& descriptor = o.symbols[symbol];
+  descriptor.bind = bind;
+  descriptor.section = pointers;
+  descriptor.offset = o.sections[pointers].size();
+  descriptor.weak = weak;
+  descriptor.object_size = 2 * ptr_size + (info.pbase ? std::max<std::uint64_t>(4, ptr_size) + ptr_size : 0) +
+                           (info.context.empty() ? 0 : ptr_size);
+  if (!macho && weak) o.comdat_groups.push_back({std::string(descriptor.name_view()), {pointers}});
+  const auto name = emit_type_info_name(o, section(S::rodata), info.encoding, bind);
+  emit_rtti_pointer(o, pointers, o.reference(prefix + std::string(info.runtime_class)), std::int64_t(2 * ptr_size));
+  emit_rtti_pointer(o, pointers, name, macho && weak ? std::numeric_limits<std::int64_t>::min() : 0);
+  if (!info.pbase) return;
+  o.sections[pointers].emit32(info.flags);
+  if (ptr_size == 8) o.sections[pointers].emit32(0);
+  emit_rtti_pointer(o, pointers, named(prefix + "_ZTI" + info.pointee));
+  if (!info.context.empty()) emit_rtti_pointer(o, pointers, named(prefix + "_ZTI" + info.context));
+}
+
 std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     const std::string& name, std::span<const LinuxFunction> functions,
     std::span<const aarch64::DataDef> data, std::span<const aarch64::Symbol> symbols,
     const std::optional<VirtualTable>& table, std::span<const KeylessTypeInfo> keyless_type_info,
     std::span<const EntityId> asm_hidden, std::span<const DynamicTableOut> dynamic_tables,
-    const std::set<EntityId>& template_parameter_objects) {
+    std::span<const CompoundTypeInfo> compound_type_info, const std::set<EntityId>& template_parameter_objects) {
   obj::object o;
   o.name = name;
   o.arch = obj::target::x86_64_linux;
@@ -4283,6 +4346,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
   for (const auto& t : keyless_type_info) definitions.emplace(t.entity, false);
   if (table) definitions.emplace(table->entity, false);
   for (const auto& t : dynamic_tables) definitions.emplace(t.entity, t.weak);
+  for (const auto& t : compound_type_info) definitions.emplace(t.entity, !t.local);
   std::map<std::string_view, std::pair<EntityId, bool>> defined_name;  // name → definition, weak
   for (const auto& s : symbols) {
     const auto d = definitions.find(s.entity);
@@ -4491,6 +4555,11 @@ std::expected<obj::object, aarch64::CodegenError> assemble_linux(
     }
     emit_dynamic_table(o, dynamic, symbol->second, slots, descriptors);
   }
+  for (const auto& info : compound_type_info) {
+    const auto symbol = symbol_of.find(info.entity);
+    if (symbol == symbol_of.end()) return missing(info.entity);
+    emit_compound_type_info(o, info, symbol->second);
+  }
   // The directive changes only visibility. Keep the symbol indices that relocations use and
   // the binding, type, size and section determined by ordinary emission.
   for (EntityId e : asm_hidden) o.symbols[symbol_of.at(e)].bind = obj::binding::hidden;
@@ -4640,7 +4709,7 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
     const std::map<EntityId, std::uint32_t>& init_priorities, std::span<const aarch64::Symbol> symbols,
     const std::optional<VirtualTable>& virtual_table, std::span<const KeylessTypeInfo> keyless_type_info,
     std::span<const EntityId> asm_hidden, std::span<const DynamicTableOut> dynamic_tables,
-    const std::set<EntityId>& template_parameter_objects) {
+    std::span<const CompoundTypeInfo> compound_type_info, const std::set<EntityId>& template_parameter_objects) {
   std::set<EntityId> defined_fn_entities;
   std::set<EntityId> called_fn_entities;
   for (const wasm::CompiledFunction& cf : wasm_fns) {
@@ -4923,6 +4992,28 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
       emit_dyn_descriptor(dt, *ti_ent);
       descriptors.emplace(dt.type_encoding, *ti_ent);
     }
+  }
+  // The compound types' descriptors (`CompoundTypeInfo`), each one in a COMDAT group of its own
+  // unless it is local. A local one is named by its entity, not by its name.
+  for (const CompoundTypeInfo& info : compound_type_info) descriptors.emplace(info.encoding, info.entity);
+  for (const CompoundTypeInfo& info : compound_type_info) {
+    if (!defined_data_entities.insert(info.entity).second) continue;
+    const auto descriptor = [&](const std::string& encoding) {
+      const auto found = descriptors.find(encoding);
+      return found != descriptors.end() ? found->second : get_or_add_rtti_entity("_ZTI" + encoding);
+    };
+    std::vector<std::uint8_t> bytes;
+    std::vector<wasm::DataReloc> rels;
+    emit_ptr(bytes, rels, get_or_add_rtti_entity(std::string(info.runtime_class)), std::int64_t(addr_point));
+    emit_ptr(bytes, rels, emit_zts(info.encoding));
+    if (info.pbase) {
+      emit_u32(bytes, info.flags);
+      if (ptr_size == 8) emit_u32(bytes, 0);
+      emit_ptr(bytes, rels, descriptor(info.pointee));
+      if (!info.context.empty()) emit_ptr(bytes, rels, descriptor(info.context));
+    }
+    wasm_data.push_back({info.entity, wasm::DataKind::data_const, std::move(bytes), 0, ptr_align, std::move(rels),
+                         !info.local, info.local ? std::string{} : "_ZTI" + info.encoding});
   }
 
   return wasm::assemble(name, wasm_fns, wasm_data, wasm_symbols, arch).transform_error([](wasm::CodegenError e) {
@@ -5386,6 +5477,9 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     for (EntityId slot : table.slots)
       if (slot != EntityId::none) use_entity(ir::raw(slot));
   }
+  // A compound type's descriptor is emitted wherever `typeid` names it, and so are those it names.
+  for (const Entity& e : tu.entities)
+    if (e.special == Special::type_info && e.scope == EntityId::none) use_entity(ir::raw(e.id));
   for (const aarch64::DataDef& d : data) {
     use_entity(ir::raw(d.entity));
     for (const aarch64::DataReloc& r : d.relocs) use_entity(ir::raw(r.target));
@@ -5481,9 +5575,53 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     symbols.push_back({entity, std::format("{}.str.{}", macho ? "l_" : ".L", n++), obj::binding::local});
   }
 
+  // A compound type's descriptor (`sema::compound_type_info_entity`): its layout from its type.
+  const auto compound_type_info_of = [&](const Entity& e) -> std::expected<CompoundTypeInfo, std::string> {
+    const ast::QualType type = e.template_args.front().type;
+    auto encoding = mangled_type(in, type, names, compatibility, target);
+    if (!encoding) return std::unexpected(encoding.error());
+    CompoundTypeInfo info{.entity = e.id, .encoding = std::move(*encoding), .local = e.has_local_binding()};
+    const ast::QualType c = in.types.canon(type);
+    // A `__pbase_type_info`'s `__flags` (§2.9.5): the pointee's qualifiers, and `__noexcept_mask`
+    // for a noexcept function, whose descriptor without it is the pointee.
+    const auto pointee = [&](ast::QualType t) -> std::expected<void, std::string> {
+      t = in.canonical(t);
+      auto pointee_encoding = mangled_type(in, ast::without_cv(t), names, compatibility, target);
+      if (!pointee_encoding) return std::unexpected(pointee_encoding.error());
+      info.pbase = true;
+      info.flags = std::uint32_t(std::to_underlying(ast::cv_of(t)));
+      if (pointee_encoding->starts_with("Do")) {
+        info.flags |= 0x40;
+        pointee_encoding->erase(0, 2);
+      }
+      info.pointee = std::move(*pointee_encoding);
+      return {};
+    };
+    if (in.types.is<ast::TEnum>(c)) {
+      info.runtime_class = "_ZTVN10__cxxabiv116__enum_type_infoE";
+    } else if (in.types.is<ast::TArray>(c)) {
+      info.runtime_class = "_ZTVN10__cxxabiv117__array_type_infoE";
+    } else if (in.types.is<ast::TFunction>(c)) {
+      info.runtime_class = "_ZTVN10__cxxabiv120__function_type_infoE";
+    } else if (in.types.is<ast::TPointer>(c)) {
+      info.runtime_class = "_ZTVN10__cxxabiv119__pointer_type_infoE";
+      if (auto done = pointee(in.types.get<ast::TPointer>(c).pointee); !done) return std::unexpected(done.error());
+    } else if (in.types.is<ast::TMemberPtr>(c)) {
+      info.runtime_class = "_ZTVN10__cxxabiv129__pointer_to_member_type_infoE";
+      const auto member = in.types.get<ast::TMemberPtr>(c);
+      if (auto done = pointee(member.member); !done) return std::unexpected(done.error());
+      auto context = mangled_type(in, in.canonical(member.cls), names, compatibility, target);
+      if (!context) return std::unexpected(context.error());
+      info.context = std::move(*context);
+    } else {
+      return std::unexpected("a type without a descriptor");
+    }
+    return info;
+  };
   std::optional<VirtualTable> virtual_table;
   std::vector<KeylessTypeInfo> keyless_type_info;
   std::vector<DynamicTableOut> dynamic_tables;
+  std::vector<CompoundTypeInfo> compound_type_info;
   std::vector<const Entity*> locals;  // named after their functions, below
   std::map<std::uint32_t, std::string> mangled;  // by function entity
   std::map<EntityId, std::string> base_object_names;
@@ -5509,6 +5647,17 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     }
     if (e.local_function != EntityId::none || e.guarded_variable != EntityId::none) {
       locals.push_back(&e);
+      continue;
+    }
+    if (e.special == Special::type_info && e.scope == EntityId::none) {
+      auto info = compound_type_info_of(e);
+      if (!info) {
+        errors.push_back({e.at, std::format("the RTTI object's type name: {} is not supported yet", info.error())});
+        continue;
+      }
+      symbols.push_back({e.id, std::format("{}_ZTI{}", macho ? "_" : "", info->encoding),
+                         info->local ? obj::binding::local : obj::binding::global});
+      compound_type_info.push_back(std::move(*info));
       continue;
     }
     if (e.special == Special::virtual_table || e.special == Special::type_info) {
@@ -5783,6 +5932,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
                         unwinds[i], name, catch_int});
       }
       return assemble_linux(tu.name, code, data, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
+                            compound_type_info,
                             template_parameter_objects);
     }
     if (obj::is_wasm(arch)) {
@@ -5810,7 +5960,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       }
       return assemble_wasm(tu.name, arch, target, in, layout, shapes, shape_index, tu, by_id, code, data,
                            init_priorities, symbols, virtual_table, keyless_type_info, asm_hidden, dynamic_tables,
-                           template_parameter_objects);
+                           compound_type_info, template_parameter_objects);
     }
     std::vector<aarch64::CompiledFunction> code;
     for (std::size_t i = 0; i < fns.size(); ++i) {
@@ -5844,7 +5994,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       alias.name = base_name;
       o->add_symbol(std::move(alias));
     }
-    if (!virtual_table && dynamic_tables.empty()) return o;
+    if (!virtual_table && dynamic_tables.empty() && compound_type_info.empty()) return o;
     // The table and its slots by name: the code may or may not have referred to them.
     auto symbol = [&](EntityId e) -> std::expected<std::uint32_t, aarch64::CodegenError> {
       const auto named = std::ranges::find(symbols, e, &aarch64::Symbol::entity);
@@ -5880,6 +6030,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         slots.push_back(*s);
       }
       emit_dynamic_table(*o, dynamic, *table, slots, descriptors);
+    }
+    for (const auto& info : compound_type_info) {
+      const auto descriptor = symbol(info.entity);
+      if (!descriptor) return std::expected<obj::object, aarch64::CodegenError>(std::unexpected(descriptor.error()));
+      emit_compound_type_info(*o, info, *descriptor);
     }
     return o;
   }();

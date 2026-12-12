@@ -7066,9 +7066,19 @@ they are the ones GCC and Clang objects name, on every target.
   `std::bad_typeid`.
 - `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
   object outside the evaluation, whose address is constant and whose value is not read.
-- Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
-  functions and pointers to members, #3747).
-- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
+- Enumerations, arrays, functions, pointers and pointers to data members (#3747) have descriptors
+  of vague linkage in each unit that names them, as GCC and Clang emit them (§2.9.5): weak COMDAT
+  on ELF and Wasm, weak hidden with a non-unique name on Mach-O, and local when the type names a
+  class or enumeration local to the unit. A pointer's and a member pointer's `__flags` hold the
+  pointee's qualifiers and `__noexcept_mask`, and their `__pointee` and `__context` name the
+  descriptors this unit also emits. Sema makes one `type_info` entity per type
+  (`compound_type_info_entity`); the back end derives the layout from the type
+  (`compound_type_info_of`, `emit_compound_type_info`).
+- Not yet: pointers whose pointee chain reaches an incomplete class or an array of unknown bound,
+  pointers to member functions, and cv- or ref-qualified function types, where GCC and Clang
+  disagree (#3846, `docs/compatibility.toml`).
+- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` and `typeid-compound-interop.run.cpp`
+  link a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
 
