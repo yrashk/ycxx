@@ -198,7 +198,6 @@ draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supporte
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet
-draft/temp/temp.inst-1.accept.cpp 'template' not supported yet
 draft/temp/temp.inst-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.inst-4.reject.cpp errors elsewhere: 'Inner' does not name a class
 draft/temp/temp.inst-6.reject.cpp errors elsewhere: 'template' not supported yet
