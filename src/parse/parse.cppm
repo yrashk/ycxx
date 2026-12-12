@@ -5459,6 +5459,8 @@ private:
   // `defer_layout`: in a class template's definition, its class's layout is not known yet.
   bool member_requires_clause(const std::vector<parse::Param>& params, std::optional<QualType> object = std::nullopt,
                               bool defer_layout = false);
+  // `c` with each atom spelled in class `from` looked up in class `to` instead.
+  ConstId atoms_looked_up_in(ConstId c, EntityId from, EntityId to);
   // The identity a non-template member's trailing requires-clause gives it ([basic.scope.scope]/4):
   // its own tokens, never a template-head's; none without one.
   sema::Fp128 member_constraints_fp() const {
