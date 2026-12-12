@@ -138,8 +138,11 @@ auto Sema::exact_conversion_call(Ex object, QualType target, u32 at_, bool allow
 
 auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) -> Ex {
   if (!e.ok()) return e;
+  // [temp.dep.expr]/3: a cast to a dependent type is type-dependent, so an operator that takes
+  // it as an operand also finds candidates by ADL at instantiation ([temp.dep.candidate]).
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)));
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)),
+                          ValueCategory::prvalue, types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   if (address_set(e)) return convert(e, to, at_);  // [over.over]: a cast supplies a target type
   QualType target = Types::unqualified(to);
   if (types().is_void(target)) {
@@ -235,7 +238,8 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
     const ValueCategory category = written.kind != TypeKind::reference ? ValueCategory::prvalue :
         lvalue_reference ? ValueCategory::lvalue : ValueCategory::xvalue;
     const QualType type = written.kind == TypeKind::reference ? written.inner : Types::unqualified(types().canonical(to));
-    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category);
+    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   }
   const QualType target = Types::unqualified(types().canonical(to));
   if (types().is_pointer(target) && types().is_void(types().pointee(target)))
@@ -366,7 +370,8 @@ auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   const ValueCategory category = !reference ? ValueCategory::prvalue :
       destination.rvalue_ref ? ValueCategory::xvalue : ValueCategory::lvalue;
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category);
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   const auto invalid = [&] {
     diag(at_, Diag::no_conversion, e.type(), to);
     return fail;
@@ -417,7 +422,8 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   const ValueCategory category = !reference ? ValueCategory::prvalue :
       destination.rvalue_ref ? ValueCategory::xvalue : ValueCategory::lvalue;
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category);
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   const auto unsupported = [&] {
     diag(at_, Diag::not_supported, lex::Tk::kw_reinterpret_cast);
     return fail;

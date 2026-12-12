@@ -4261,6 +4261,10 @@ public:
       return member(object, false, l.name, end, begin, begin);
     }
     u8 flags = l.flags & local_flag::value_dependent ? expr_flag::dependent : 0;
+    // A variable declared with a placeholder and a type-dependent initializer is named by a
+    // type-dependent id-expression ([temp.dep.expr]/3), so an operator taking it also finds
+    // candidates by ADL at instantiation ([temp.dep.candidate]).
+    if (types().is(types().referee(l.type), Builtin::dependent)) flags |= expr_flag::type_dependent;
     ExprInfo info{types().referee(l.type), ValueCategory::lvalue, flags};
     return node(ast::LocalRef{info, key}, begin, end, info);
   }
