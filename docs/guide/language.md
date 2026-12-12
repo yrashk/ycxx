@@ -424,6 +424,15 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
+### Header unit declarations
+
+An ordinary translation unit can import source headers containing namespace definitions and
+ordinary external C++ function declarations with builtin parameter and return types. The
+preprocessor reads the header independently and imports its macro state. Its declarations
+become visible at the written import. Compile a function definition in a separate translation
+unit and link it as usual. Broader declarations, re-exports and compiled header artifacts
+remain in [#2898](https://github.com/yrashk/ycxx/issues/2898).
+
 ## Attributes and GNU extensions
 
 The facts in this section apply on macOS unless they name another platform.

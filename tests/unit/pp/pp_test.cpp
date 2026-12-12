@@ -97,8 +97,13 @@ void module_import_operands() {
       "#define QUOTED \"unit.h\"\n#define ANGLED <unit.h>\n#define NAME choice.core\n"
       "import \"unit.h\";\nimport QUOTED;\nexport import ANGLED;\nimport NAME;\nint value = FROM_HEADER;\n",
       "importer.cpp");
-  check(kinds(result) == std::vector(3, lex::LexDiag::header_unit_unsupported),
-        "the frontend rejects header declarations after preprocessing their macros");
+  check(kinds(result).empty(), "header declaration checks run after preprocessing");
+  check(result.region.header_units.size() == 1 &&
+            result.region.header_imports == std::vector<pp::Region::HeaderImport>{{0, 0}, {3, 0}, {6, 0}},
+        "all three written imports retain one independently prepared header");
+  const auto prepared = pp::header_unit_region(result.region.header_units.front());
+  check(prepared && text(*prepared) == "int not_textually_included ;",
+        "the prepared header has its own declaration tokens");
   check(text(result.region) ==
             "import \"unit.h\" ; import \"unit.h\" ; export import <unit.h> ; import choice . core ; int value = 9 ;" &&
             result.region.tokens.front().has(lex::tok_flag::directive),

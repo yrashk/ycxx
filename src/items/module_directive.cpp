@@ -42,7 +42,10 @@ std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, 
     }
     return false;
   };
-  if (is_import && take(Tk::colon)) {
+  const bool header_name = is_import && kind() == Tk::header_name;
+  if (header_name) {
+    name = region.names[region.tokens[pos++].payload];
+  } else if (is_import && take(Tk::colon)) {
     name += ':';
     if (!dotted_name()) return {};
   } else {
@@ -76,7 +79,7 @@ std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, 
     if (!take(Tk::r_square)) return {};
   }
   if (!take(Tk::semi)) return {};
-  return ModuleDirectiveSyntax{is_import ? Kind::import : Kind::declaration, exported, std::move(name), pos};
+  return ModuleDirectiveSyntax{is_import ? Kind::import : Kind::declaration, exported, std::move(name), pos, header_name};
 }
 
 }  // namespace ycxx::items

@@ -1,0 +1,95 @@
+"""Check ordinary function declarations from source header units (#2898)."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from project_build import daemon_identity, env_for, run_client
+from project_build_watch import replace_source
+from runtime_dir import runtime_root
+
+
+def header(type_, marker):
+    return f'''\
+#ifdef IMPORTER_ONLY
+namespace probe {{ short read(short); }}
+#else
+namespace probe {{ {type_} read({type_}); }}
+#endif
+#define FROM_HEADER {marker}
+'''
+
+
+def consumer(type_):
+    return f'''\
+#define IMPORTER_ONLY 1
+import "api.hpp";
+import "./api.hpp";
+static_assert(sizeof(probe::read(0)) == sizeof({type_}));
+int main() {{ return probe::read(FROM_HEADER); }}
+'''
+
+
+def check(ycxx, scope, resident, mode):
+    scope.mkdir()
+    (scope / '.ycxx').mkdir()
+    cold = {name: value for name, value in resident.items() if name != 'YCXX_DAEMON'}
+    cold['YCXX_NO_DAEMON'] = '1'
+    replace_source(scope, 'api.hpp', header('int', 37))
+    replace_source(scope, 'definition.cpp', 'namespace probe { int read(int n) { return n + 5; } }\n')
+    replace_source(scope, 'main.cpp', consumer('int'))
+
+    def run(env, *args, diagnostic=None):
+        result = run_client(ycxx, scope, env, 'cxx', '-std=c++26', f'-fcompat={mode}', *args)
+        if diagnostic is None:
+            assert result.returncode == 0, (mode, args, result.stderr)
+        else:
+            assert result.returncode == 1 and diagnostic in result.stderr, (mode, args, result.stderr)
+
+    def check_runtime(value):
+        for env in (resident, cold):
+            run(env, 'main.cpp', 'definition.cpp', '-o', 'program')
+            result = subprocess.run([scope / 'program'], cwd=scope, timeout=15)
+            assert result.returncode == value, (mode, result.returncode, value)
+
+    try:
+        check_runtime(42)
+        daemon = daemon_identity(ycxx, scope, resident)
+        assert daemon is not None
+        replace_source(scope, 'main.cpp', 'int early() { return probe::read(0); }\nimport "api.hpp";\n')
+        for env in (resident, cold):
+            run(env, '-fsyntax-only', 'main.cpp', diagnostic="'probe' is not a namespace or class")
+        replace_source(scope, 'main.cpp', consumer('int'))
+        replace_source(scope, 'api.hpp', header('long', 38))
+        for env in (resident, cold):
+            run(env, '-fsyntax-only', 'main.cpp', diagnostic='static assertion')
+        replace_source(scope, 'definition.cpp', 'namespace probe { long read(long n) { return n + 5; } }\n')
+        replace_source(scope, 'main.cpp', consumer('long'))
+        check_runtime(43)
+
+        replace_source(scope, 'main.cpp', 'import "invalid.hpp";\n')
+        for declaration in ('int value = 7;', 'int defined_in_header() { return 7; }'):
+            replace_source(scope, 'invalid.hpp', declaration + '\n')
+            for env in (resident, cold):
+                run(env, '-fsyntax-only', 'main.cpp', diagnostic='non-inline external definition')
+
+        replace_source(scope, 'api.hpp', header('int', 37))
+        replace_source(scope, 'definition.cpp', 'namespace probe { int read(int n) { return n + 5; } }\n')
+        replace_source(scope, 'main.cpp', consumer('int'))
+        check_runtime(42)
+        assert daemon_identity(ycxx, scope, resident) == daemon
+    finally:
+        run_client(ycxx, scope, resident, 'ctl', 'shutdown')
+
+
+def main():
+    ycxx = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(prefix='ycxx-header-functions-') as temporary, \
+         tempfile.TemporaryDirectory(prefix='ym', dir=runtime_root('ym')) as runtime:
+        for mode in ('spec', 'gcc', 'clang'):
+            check(ycxx, Path(temporary).resolve() / mode, env_for(runtime), mode)
+
+
+if __name__ == '__main__':
+    main()

@@ -4933,3 +4933,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+
+- **Header imports need both the prepared header and the written location.** The second
+  spelling of a resolved header can share its prepared declarations and imported macro
+  definitions. Its occurrence still belongs at its own import point. Keep the header's
+  independent token stream available to sema and preserve that import point as a separate
+  value. (#2898)

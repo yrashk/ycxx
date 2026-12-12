@@ -115,6 +115,7 @@ public:
     u32 item;
     std::span<const ModuleExport> exports;
     bool cyclic = false;
+    std::optional<sema::Diag> header_error = std::nullopt;
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).

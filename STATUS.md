@@ -6042,6 +6042,12 @@ tracks the artifact in the resident file table and in object dependency files. F
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+Ordinary translation units can import source header units with ordinary namespace function
+declarations (#2898). The declarations retain global module attachment and become visible
+at the written import. The header's independent preprocessing also supplies imported macro
+state. Cold and resident builds track the selected header through declaration and macro edits.
+Header-local definitions, named re-exports and compiled header artifacts remain in #2898.
+
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
 Project inspection reports the manifest location, and graph comparisons distinguish configured

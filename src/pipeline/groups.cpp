@@ -75,12 +75,13 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
          });
 }
 
-void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out,
+                           bool header_unit = false) {
   auto& world = program.world();
   const auto& entity = world.entities.rec(declaration.entity);
   const auto kind = declaration.kind;
   if (kind == ast::DeclKind::function) {
-    if (declaration.linkage != ast::Linkage::external || !entity.named_module) {
+    if (declaration.linkage != ast::Linkage::external || static_cast<bool>(entity.named_module) == header_unit) {
       out.unsupported_export = true;
       return;
     }
@@ -434,6 +435,61 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
   co_return resolved;
 }
 
+struct HeaderDeclarations {
+  std::vector<parse::Program::ModuleExport> bindings;
+  std::optional<sema::Diag> error;
+};
+
+HeaderDeclarations load_header_declarations(sema::World& world, const pp::Config& config,
+                                            const pp::Region::HeaderUnit& header) {
+  constexpr auto unsupported = sema::Diag::module_header_import_unsupported;
+  if (header.errors) return {{}, unsupported};
+  const auto region = pp::header_unit_region(header);
+  if (!region) return {{}, unsupported};
+  const auto header_items = items::split(*region, fingerprint128(header.path));
+  parse::Program program(world, *region, header_items, config);
+  program.analyze_all();
+  const auto count = static_cast<std::uint32_t>(header_items.items.size());
+  if (std::ranges::any_of(program.diagnostics(0, count), [](const engine::Diagnostic& diagnostic) {
+        const auto kind = sema::sema_diag_of(diagnostic.id);
+        return kind && sema::message_of(*kind).severity == sema::Severity::error;
+      }))
+    return {{}, unsupported};
+
+  std::vector<std::pair<std::uint32_t, ast::DeclSema>> declarations;
+  std::set<EntityId> inline_declarations;
+  for (std::uint32_t item = 0; item < count; ++item) {
+    const auto* analysed = program.analysed_item(item);
+    if (!analysed) continue;
+    const auto& syntax = header_items.items[item];
+    const auto entries = world.ins.seqs.elements(analysed->decls);
+    if (syntax.kind == items::ItemKind::module_directive ||
+        (syntax.kind == items::ItemKind::declaration && entries.empty()))
+      return {{}, unsupported};
+    for (const auto& declaration : entries) {
+      if (declaration.entity == EntityId::none) return {{}, unsupported};
+      if (declaration.flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_))
+        inline_declarations.insert(declaration.entity);
+      declarations.emplace_back(item, declaration);
+    }
+  }
+  for (const auto& [item, declaration] : declarations)
+    if ((declaration.kind == ast::DeclKind::function || declaration.kind == ast::DeclKind::variable) &&
+        declaration.linkage == ast::Linkage::external && (declaration.flags & sema::decl_flag::definition) &&
+        !inline_declarations.contains(declaration.entity))
+      return {{}, sema::Diag::module_header_noninline_definition};
+
+  GroupResult projected;
+  for (const auto& [item, declaration] : declarations) {
+    if (declaration.kind == ast::DeclKind::function &&
+        !projectable_module_function(world, declaration))
+      return {{}, unsupported};
+    collect_module_export(program, item, declaration, projected, /*header_unit=*/true);
+    if (projected.unsupported_export) return {{}, unsupported};
+  }
+  return {std::move(projected.module_exports), {}};
+}
+
 engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
   contract_assert(src.file.has_value());  // a unit given as definitions has no front end
@@ -454,6 +510,22 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::set<EntityId> shaped, enumerated;
   const auto index = parse::Program::make_index(world, region, items);
   std::vector<parse::Program::SourceImport> imports;
+  std::vector<std::optional<HeaderDeclarations>> headers(region.header_units.size());
+  if (index->module_declaration == items::none && index->global_fragment == items::none) {
+    for (const auto& header : region.header_imports) {
+      const auto site = std::ranges::find(items.top, header.token, [&](std::uint32_t item) {
+        return items.items[item].declaration_begin();
+      });
+      if (site == items.top.end() || items.items[*site].kind != items::ItemKind::module_directive) continue;
+      const auto directive = items::module_directive(region, header.token);
+      if (!directive || !directive->header_name || directive->exported) continue;
+      auto& selected = headers[header.unit];
+      const bool first = !selected;
+      if (first) selected = load_header_declarations(world, unit_source.config, region.header_units[header.unit]);
+      imports.push_back({*site, first ? std::span<const parse::Program::ModuleExport>{selected->bindings}
+                                     : std::span<const parse::Program::ModuleExport>{}, false, selected->error});
+    }
+  }
   std::vector<SourceModuleInitializer> initializers;
   if (src.module_inputs) {
     const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
@@ -464,7 +536,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     for (const auto k : items.top) {
       if (items.items[k].kind != items::ItemKind::module_directive) continue;
       const auto directive = items::module_directive(region, items.items[k].declaration_begin());
-      if (!directive || directive->kind != items::ModuleDirectiveKind::import) continue;
+      if (!directive || directive->kind != items::ModuleDirectiveKind::import || directive->header_name) continue;
       const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
       if (cyclic.contains({kind, directive->name})) {
         imports.push_back({k, {}, true});
@@ -785,7 +857,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // A group's analysis is reused when what it read gives the same answers (`GroupTrace`). Token
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
-  const bool traceable = cache && !src.module_inputs && region.possibly_packed.empty() && !region.first_visibility_pragma &&
+  const bool traceable = cache && !src.module_inputs && region.header_imports.empty() &&
+                         region.possibly_packed.empty() && !region.first_visibility_pragma &&
                          !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
                          index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())

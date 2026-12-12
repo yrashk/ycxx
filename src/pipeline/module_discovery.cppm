@@ -77,6 +77,7 @@ engine::query_task<ModuleScan> ModuleDirectives::run(engine::Ctx& cx, Key file) 
     if (!directive) continue;
     const auto site = region.site(i);
     i = directive->end - 1;
+    if (directive->header_name) continue;
     using Syntax = items::ModuleDirectiveKind;
     if (directive->kind != Syntax::import && directive->kind != Syntax::declaration) continue;
     const bool is_import = directive->kind == Syntax::import;

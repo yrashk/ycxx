@@ -2274,6 +2274,15 @@ private:
     }
   }
 
+  void record_header_import(Frame& f, const PTok& at, const Tree& tree, bool repeated) {
+    if (!tree.main) return;
+    std::vector<Bound> bindings;
+    for (const RootBinding& binding : tree.main_bindings)
+      bindings.push_back({file_index(f, binding.file, binding.file_name), binding.offset, false, 0});
+    f.out.includes.push_back({static_cast<u32>(f.out.tokens.size()), written(f, at),
+                              tree.main, std::move(bindings), true, repeated});
+  }
+
   void header_import(Frame& f, const PTok& at, std::string_view spelling) {
     // The textual region cache stores a delta by spelling. Definition identities are local to
     // this import graph, so only the complete main file may be cached after an import.
@@ -2289,8 +2298,12 @@ private:
     ask(Question{Ask::content, std::to_underlying(r->file), 0, 0, 0, content->fp});
     const auto known = headers_->find(r->file);
     if (known != headers_->end()) {
-      if (known->second) import_header_macros(*known->second);
-      else report(f, at, lex::LexDiag::header_unit_cycle);
+      if (known->second) {
+        record_header_import(f, at, known->second->tree, true);
+        import_header_macros(*known->second);
+      } else {
+        report(f, at, lex::LexDiag::header_unit_cycle);
+      }
       return;
     }
     if (header_depth_ >= max_include_depth) {
@@ -2305,11 +2318,7 @@ private:
     if (!slot->tree.main) return;
     for (const Question& q : slot->tree.main->trace)
       if (q.ask == Ask::include || q.ask == Ask::content) ask(q);
-    std::vector<Bound> bindings;
-    for (const RootBinding& b : slot->tree.main_bindings)
-      bindings.push_back({file_index(f, b.file, b.file_name), b.offset, false, 0});
-    f.out.includes.push_back({static_cast<u32>(f.out.tokens.size()), written(f, at),
-                              slot->tree.main, std::move(bindings), true});
+    record_header_import(f, at, slot->tree, false);
     if (slot->tree.main->fatal) {
       fatal_ = true;
       return;
