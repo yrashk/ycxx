@@ -2256,6 +2256,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     default: return false;
     }
   };
+  // Whether a compound type names a class or enumeration local to the unit, whose descriptors are
+  // local too (Itanium C++ ABI §2.9.5, [basic.link]/4).
+  const auto internal_component = [&](this auto&& self, QualType t) -> bool {
+    const sema::TypeRec r = world.types.rec(t);
+    switch (r.kind) {
+    case sema::TypeKind::class_: return internal_class(r.entity);
+    case sema::TypeKind::enum_: return world.entities.rec(r.entity).linkage == ast::Linkage::internal;
+    case sema::TypeKind::pointer: case sema::TypeKind::reference: case sema::TypeKind::array: return self(r.inner);
+    case sema::TypeKind::member_pointer: return self(r.member_owner) || self(r.inner);
+    case sema::TypeKind::function: return self(r.inner) || std::ranges::any_of(r.params, self);
+    default: return false;
+    }
+  };
   // The linkage of the symbol of the entity `d` declares.
   auto symbol_linkage = [&](const ast::DeclSema& d) -> ast::Linkage {
     // A member of a class local to the unit is local too.
@@ -2277,6 +2290,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           return names_tu_local(program, arg, /*include_value_types=*/false);
         })) linkage = ast::Linkage::internal;
     if (linkage == ast::Linkage::external && fn && tu_local_class_friend(e)) linkage = ast::Linkage::internal;
+    if (linkage == ast::Linkage::external && r.kind == sema::EntityKind::type_info && !r.args.empty() &&
+        internal_component(r.args.front().type))
+      linkage = ast::Linkage::internal;
     // The table, VTT and descriptor of a class local to the unit are local too, as its
     // constructors are below: one per unit, never shared by name ([basic.link]/4, #1155).
     if (!fn && r.kind != sema::EntityKind::variable && linkage == ast::Linkage::external &&
@@ -2330,6 +2346,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const ast::Linkage linkage = symbol_linkage(d);
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
+    // A compound type's descriptor carries its type (`sema::compound_type_info_entity`).
+    if (special == Special::type_info && r.scope == EntityId::none) emitted.template_args = r.args;
     emitted.explicit_object = fn && d.explicit_object;
     emitted.non_static_member = world.target.is_wasm() && fn && (d.flags & sema::decl_flag::member) &&
                                 !(d.flags & sema::decl_flag::static_) && !d.explicit_object;
@@ -3105,7 +3123,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<std::size_t> on_use;
   const auto emit_synthesized = [&](std::size_t i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     declare(s.decl, std::nullopt);
     tu.functions.push_back({s.decl.entity, s.decl, program.synthesized_body(i), program.id(s.item), 0, program.this_type(s.decl)});
     tu.functions.back().vague = true;
@@ -3122,7 +3140,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   };
   for (std::size_t i = 0; i < program.synthesized().size(); ++i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     // A class template's current instantiation is not code ([temp.dep.type]).
     if (world.types.is_dependent(world.types.class_type(cls))) continue;
     // A deleted implicit constructor of a dynamic class has no body (`validate_dynamic_constructors`).
@@ -3391,7 +3409,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // A class `typeid` names has its descriptor where its table is, or a weak one here
   // ([expr.typeid], Itanium C++ ABI §2.9.5), on every target.
   for (EntityId e : program.type_info_uses())
-    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
+    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info && r.scope != EntityId::none)
+      describe(r.scope);
   if (describes_classes)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;
@@ -3449,6 +3468,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     // Any definition that can reach native emission needs its RTTI checked here. The object
     // stage can omit an unreferenced immediate definition after these checks.
     std::map<std::pair<EntityId, EntityId>, parse::Program::TypedCastRtti> checked;
+    bool bad_cast_declared = false;
     auto scan_casts = [&](ast::ItemId item, ast::NodeId tree, std::uint32_t offset) {
       if (tree == ast::NodeId::none) return;
       auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
@@ -3464,6 +3484,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             check->second = program.peer_typed_dynamic_cast(source, target);
             if (check->second == parse::Program::TypedCastRtti::keyless_base)
               tu.keyless_type_info.insert(cast.source_rtti);
+            // Outside the peer profiles, a polymorphic source of the general dynamic layout
+            // has its descriptor with its table, as `typeid` does; so has a dynamic target, and a
+            // nonpolymorphic one has a weak descriptor here (Itanium C++ ABI §2.9.5). A written
+            // attribute (visibility, say) can change a descriptor's ABI, as for a thrown class.
+            if (check->second == parse::Program::TypedCastRtti::unsupported &&
+                (classes.rec(source).dynamic || virtual_base_classes.contains(source)) &&
+                !classes_with_unapplied_rtti_abi.contains(source) && !classes_with_unapplied_rtti_abi.contains(target) &&
+                program.class_rtti_default_visible(source) && program.class_rtti_default_visible(target)) {
+              describe(source);
+              describe(target);
+              if (part.described_exception_classes.contains(source) && part.described_exception_classes.contains(target))
+                check->second = parse::Program::TypedCastRtti::described;
+            }
             for (EntityId id : {cast.source_rtti, cast.target_rtti, cast.runtime}) {
               ast::DeclSema d{};
               d.kind = id == cast.runtime ? ast::DeclKind::function : ast::DeclKind::variable;
@@ -3473,6 +3506,15 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             }
           }
           part.typed_casts.push_back({at, source, target, check->second});
+        }
+        if (node.is<ast::DynamicCastReference>() && !bad_cast_declared) {
+          const EntityId bad_cast = node.get<ast::DynamicCastReference>().bad_cast;
+          ast::DeclSema d{};
+          d.kind = ast::DeclKind::function;
+          d.entity = bad_cast;
+          d.type = world.entities.rec(bad_cast).type;
+          declare(d, ast::Loc{item, node.offset()});
+          bad_cast_declared = true;
         }
         node.for_each_child(visit);
       };

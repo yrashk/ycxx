@@ -88,6 +88,10 @@ struct GenericClosure {
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
   std::vector<ast::PackExtentRec> pack_extents{};
+  // The enclosing packs' elements, as `ClosureDef::pack_types` and `pack_fields`: its
+  // specializations declare them again and name the captured ones by their fields.
+  std::vector<QualType> pack_types{};
+  std::vector<u32> pack_fields{};
   // The closure's fields that capture constants, with the constants' values
   // (`LambdaFrame::const_fields`): its specializations read them as those values.
   std::vector<std::pair<u32, ConstId>> const_fields{};
@@ -616,6 +620,17 @@ EntityId type_info_entity(World& world, EntityId cls) {
                                 ast::Linkage::external, {}, cls});
 }
 
+// The descriptor of `type`, a canonical cv-unqualified enumeration, array, function, pointer or
+// pointer to data member type, which each unit naming it defines with vague linkage (Itanium C++
+// ABI §2.9.5): a type_info entity without a class, whose single argument is the type. The back
+// end derives its layout from the type (`compound_type_info_shape`).
+EntityId compound_type_info_entity(World& world, QualType type) {
+  EntityRec r{.kind = EntityKind::type_info, .name = world.ins.names.intern("typeinfo"),
+              .type = world.types.builtin(Builtin::unsigned_char)};
+  r.args.push_back({ast::TemplateArgKind::type, type, ConstId::none});
+  return world.entities.entity(std::move(r));
+}
+
 // Itanium C++ ABI §3.2.6: the entry of a pure virtual function in a table.
 EntityId pure_virtual_handler(World& world) {
   const auto lang = LangLinkage::c;
@@ -628,6 +643,13 @@ EntityId bad_typeid_runtime(World& world) {
   const auto lang = LangLinkage::c;
   const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
   return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_typeid"), type, lang});
+}
+
+// `void __cxa_bad_cast()` (Itanium C++ ABI §3.4): throws std::bad_cast.
+EntityId bad_cast_runtime(World& world) {
+  const auto lang = LangLinkage::c;
+  const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
+  return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_cast"), type, lang});
 }
 
 EntityId dynamic_cast_runtime(World& world) {
@@ -3824,6 +3846,12 @@ public:
   void replay_pack_extent(NameId name, u32 count) {
     replayed_pack_extents_.push_back({name, count, u32(scopes_.size() - 1)});
   }
+  // An enclosing function parameter pack, for a generic lambda's specialization: its elements
+  // as locals of the enclosing context, which the lambda captures as its definition did.
+  void replay_pack_elements(NameId name, std::span<const QualType> types) {
+    declare_param_pack(name);
+    for (QualType t : types) declare_pack_element(name, t);
+  }
   std::optional<std::size_t> init_capture_pack_scope(NameId name) {
     const auto pack = find_param_pack(name);
     return pack == param_packs_.end() ? std::nullopt : pack->init_capture_scope;
@@ -3842,8 +3870,18 @@ public:
     for (auto f = frames_.rbegin(); f != frames_.rend(); ++f)
       if (std::ranges::contains(f->packs, PackRef{0, 0, name}))
         return f->index < it->locals.size() ? std::optional(it->locals[f->index]) : std::nullopt;
+    note_enclosing_pack(*it);
     return std::nullopt;
   }
+  // In `ClosureDef::pack_fields`, an element its lambda does not capture.
+  static constexpr u32 uncaptured_element = ~0u;
+  // `pack` is named whole in the lambdas between its context and here: each generic one captures
+  // all its elements (`capture_named_packs`), as its specializations may expand it.
+  void note_enclosing_pack(const auto& pack) {
+    if (unevaluated > 0) return;
+    for (std::size_t j = pack.ctx; j < lambdas_.size(); ++j) lambdas_[j].named_packs.insert(pack.name);
+  }
+
   // `sizeof...(name)` ([expr.sizeof]/5): a template parameter pack's or a function parameter
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
@@ -4212,6 +4250,9 @@ public:
     std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
     std::set<u32> dependent_fields;       // the fields of captured value-dependent constants
+    // The enclosing function parameter packs its body names whole, not one element: a generic
+    // lambda captures each of their elements, which its specializations expand.
+    std::set<NameId> named_packs;
     std::optional<u32> this_field;
     bool star_this = false;
     std::vector<ast::TemplateParamSema> head;  // a generic lambda's
@@ -4329,6 +4370,13 @@ public:
     Ex src = j == ctx ? source_expr(ctx, key, f.begin, f.begin) : field_expr(j - 1, *inner, f.begin, f.begin);
     return add_capture(f, ctx, key, name, f.default_capture == 2, src);
   }
+  // Before a generic lambda closes: its captures of each element of the packs its body names
+  // whole ([expr.prim.lambda.capture]/8, [temp.variadic]/5).
+  void capture_named_packs();
+  // The elements of each pack of `extents` after a lambda closes, as `ClosureDef::pack_types`, and
+  // the fields of its `captures` that capture them, as `ClosureDef::pack_fields`.
+  void captured_pack_elements(const std::vector<ast::PackExtentRec>& extents, const std::vector<Capture>& captures,
+                              std::vector<QualType>& types, std::vector<u32>& fields);
   // A field of lambda `f`'s closure for an entity captured by copy or by reference, initialized
   // from `src` in the enclosing context ([expr.prim.lambda.capture]/10, /12, /15).
   std::optional<u32> add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_ref, Ex src);
@@ -5894,43 +5942,63 @@ public:
   }
 
   // An implicit conversion sequence's ranking ([over.ics.rank]): exact match, promotion,
-  // conversion, then a tie-break among exact matches (an added qualification, or a reference
-  // to a more cv-qualified type, is worse); `viable` false when there is none.
+  // conversion, then the tie-breaks `better_ics` applies; `viable` false when there is none.
   struct Ics {
     static constexpr int user_defined = 3;
     static constexpr int ellipsis = 4;
     bool viable = false;
     int rank = 0;
-    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.5)
+    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.1)
     bool ref = false;         // a reference binding: the tie-breaks of /3.2.3 and /3.2.6 apply
     bool rvalue_ref = false;  // binding an rvalue reference
     bool to_rvalue = false;   // to an rvalue
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
-    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
+    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.5)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
     bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    bool pointer_to_bool = false;   // a boolean conversion of a pointer ([over.ics.rank]/4.1)
+    bool to_void_pointer = false;   // a pointer conversion to cv void* ([over.ics.rank]/4.4)
     u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    // The canonical pointer type a standard conversion sequence yields, for a reference binding
+    // the cv-unqualified referenced type: the qualification tie-break ([over.ics.rank]/3.2.5)
+    // compares two of them. None when the sequence ends otherwise, or in a null pointer
+    // conversion, which no qualification conversion follows.
+    std::optional<QualType> yield = std::nullopt;
     EntityId conversion_function = EntityId::none;
     ast::SeqId<TemplateArg> conversion_arguments{};
     QualType conversion_result{};
-    bool operator<(const Ics& o) const {
-      if (rank != o.rank) return rank < o.rank;
-      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
-      // the same conversion function or template specialization.
-      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
-      if (result_rank != o.result_rank) return result_rank < o.result_rank;
-      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
-      if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
-      if (ref && o.ref) {
-        if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
-        if (to_rvalue && o.to_rvalue && rvalue_ref != o.rvalue_ref) return rvalue_ref;  // /3.2.3
-        if (function_ref && o.function_ref && rvalue_ref != o.rvalue_ref) return !rvalue_ref;  // /3.2.4
-        return ref_cv < o.ref_cv;                                                         // /3.2.6
-      }
-      if (!ref && !o.ref) return sub < o.sub;
-      return false;
-    }
   };
+  // Whether `s1` is a better conversion sequence than `s2` for the same argument ([over.ics.rank]).
+  bool better_ics(const Ics& s1, const Ics& s2) {
+    if (s1.rank != s2.rank) return s1.rank < s2.rank;
+    // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+    // the same conversion function or template specialization.
+    if (s1.conversion_function != s2.conversion_function || s1.conversion_arguments != s2.conversion_arguments)
+      return false;
+    if (s1.result_rank != s2.result_rank) return s1.result_rank < s2.result_rank;
+    // The tie-breaks of one rank ([over.ics.rank]/4), then those of /3.2.1 and /3.2.3 to /3.2.6.
+    if (s1.pointer_to_bool != s2.pointer_to_bool) return s2.pointer_to_bool;                  // /4.1
+    if (s1.equal_float_rank != s2.equal_float_rank) return s1.equal_float_rank;              // /4.3
+    if (s1.to_void_pointer != s2.to_void_pointer && (s1.base_depth || s2.base_depth))         // /4.4
+      return s2.to_void_pointer;
+    if (s1.base_depth && s2.base_depth && s1.base_depth != s2.base_depth) return s1.base_depth < s2.base_depth;  // /4.5
+    if (!s1.ref && !s2.ref && s1.sub != s2.sub) return s1.sub < s2.sub;                      // /3.2.1
+    if (s1.ref && s2.ref) {
+      if (s1.function_ref && s2.function_ref && s1.sub != s2.sub) return s1.sub < s2.sub;
+      if (s1.to_rvalue && s2.to_rvalue && s1.rvalue_ref != s2.rvalue_ref) return s1.rvalue_ref;     // /3.2.3
+      if (s1.function_ref && s2.function_ref && s1.rvalue_ref != s2.rvalue_ref) return !s1.rvalue_ref;  // /3.2.4
+    }
+    // /3.2.5: the sequences differ only in their qualification conversion when, from the same
+    // argument, they yield distinct similar types, one convertible to the other by it. Clang 23
+    // does not compare a reference binding with a sequence that binds none this way.
+    if (s1.yield && s2.yield && *s1.yield != *s2.yield &&
+        (s1.ref == s2.ref || compatibility() != ast::Compatibility::clang)) {
+      if (qualification_convertible(*s1.yield, *s2.yield)) return true;
+      if (qualification_convertible(*s2.yield, *s1.yield)) return false;
+    }
+    if (s1.ref && s2.ref) return s1.ref_cv < s2.ref_cv;                                      // /3.2.6
+    return false;
+  }
   static Ics binding(Ics v, bool rvalue_ref, bool to_rvalue, int cv) {
     v.ref = true;
     v.rvalue_ref = rvalue_ref;
@@ -6058,11 +6126,11 @@ public:
 
   // No answer when the conversion sequences are indistinguishable, so the caller
   // can apply candidate tie-breaks ([over.match.best.general]).
-  static std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
+  std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
     bool some = false;
     for (std::size_t i = 0; i < left.size(); ++i) {
-      if (right[i] < left[i]) return false;
-      some = some || left[i] < right[i];
+      if (better_ics(right[i], left[i])) return false;
+      some = some || better_ics(left[i], right[i]);
     }
     if (some) return true;
     return std::nullopt;
@@ -7610,6 +7678,7 @@ public:
 
   // [expr.dynamic.cast]: the pointer must designate the source polymorphic subobject.
   Ex dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end);
+  std::int8_t dynamic_cast_hint(EntityId target, EntityId source);
 
   // [expr.typeid]: `typeid(type-id)` and `typeid(expression)`, lvalues of `const std::type_info`.
   Ex typeid_of_type(QualType t, u32 begin, u32 end);
@@ -7618,8 +7687,8 @@ public:
   // [expr.typeid]/1, /7: `const std::type_info`, which <typeinfo> declares.
   std::optional<QualType> typeid_result(u32 at_);
   // The Itanium descriptor of `t`, a cv-unqualified non-reference type, or none where ycxx does
-  // not emit or import one yet.
-  EntityId type_info_object(QualType t);
+  // not emit or import one yet. The descriptors it names are used as `type_info` objects too.
+  EntityId type_info_object(QualType t, QualType type_info);
 
   // [except.handle]: no void, rvalue reference, or incomplete object, with the cv void* exception.
   bool check_handler_type(QualType type, u32 at_) {

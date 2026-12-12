@@ -904,6 +904,10 @@ public:
       QualType source = t;
       if (ins().values.is<ast::VInt>(*v)) source = ins().values.get<ast::VInt>(*v).type;
       if (ins().values.is<ast::VFloat>(*v)) source = ins().values.get<ast::VFloat>(*v).type;
+      // An enumeration constant's value has the underlying type; the variable has the
+      // enumeration's, which converts to a parameter of that type ([temp.arg.nontype]/1).
+      if (ins().values.is<ast::VInt>(*v) && types().is_enum(t))
+        if (auto declared = variable_value_type(a.value, b); declared && types().is_enum(*declared)) source = *declared;
       return converted_value(value_arg(source, *v), t);
     }
     return TemplateArg{TemplateArgKind::value, t, *v};
@@ -3592,6 +3596,16 @@ private:
       return keep_reference();
     }
     return read ? read(spec) : std::nullopt;
+  }
+
+  // The unqualified type of the specialization a dependent `v<args>` names once `b` is bound.
+  std::optional<QualType> variable_value_type(ConstId v, const Bindings& b) {
+    const auto& ref = ins().values.get<ast::VDepVariable>(v);
+    auto args = substitute_args(ins().seqs.elements(ref.args), b);
+    if (!args || std::ranges::any_of(*args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) return std::nullopt;
+    auto type = declared_variable_type(specialize_variable(ref.templ, *args), ref.templ, *args);
+    if (!type) return std::nullopt;
+    return types().canonical(Types::unqualified(types().referee(*type)));
   }
 
   std::optional<QualType> declared_variable_type(EntityId spec, EntityId templ, std::span<const TemplateArg> args) {

@@ -800,6 +800,8 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
+    // A compound type's descriptor is the one of its type ([expr.typeid], `compound_type_info_entity`).
+    if (r.kind == EntityKind::type_info && !r.args.empty()) f = mix_arg(f, r.args.front());
     if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(ast::mix(f, u64(r.ordinal)), u64(r.vcall_offset));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)

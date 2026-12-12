@@ -7,7 +7,9 @@
 // - a feature-test macro only for a feature ycxx implements (`feature_macros`, which a slice that
 //   completes a feature updates, as it updates the README's Status);
 // - `__cpp_exceptions`, which the draft's table does not list, where the flip rule of #2050 holds
-//   (`exceptions_macro`).
+//   (`exceptions_macro`);
+// - `__cpp_rtti` and `__GXX_RTTI`, which it does not list either, in a unit with RTTI, under the
+//   same rule (`rtti_macros`, #3748).
 // `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__` and `__COUNTER__` are dynamic (:unit).
 export module ycxx.pp:predefined;
 
@@ -378,9 +380,14 @@ bool exceptions_macro(const ast::Target& t, bool exceptions) {
   return exceptions && t.operating_system == ast::OperatingSystem::linux_;
 }
 
+// `__cpp_rtti` 199711L and `__GXX_RTTI` 1, as GCC and Clang define them, in a unit with RTTI: the
+// header matrix and driver suite pass at least as much with them as without (#3748). Every
+// -fcompat mode and target has the same answer.
+bool rtti_macros(bool rtti) { return rtti; }
+
 // The text of `<built-in>` for a language mode and target.
 std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
-                            bool exceptions, std::optional<ast::TargetEnvironment> env = std::nullopt,
+                            bool exceptions, bool rtti, std::optional<ast::TargetEnvironment> env = std::nullopt,
                             ast::TargetVersion version = {}) {
   std::string s;
   auto def = [&](std::string_view name, auto value) { s += std::format("#define {} {}\n", name, value); };
@@ -434,6 +441,10 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__STDCPP_FLOAT64_T__", 1);
   for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
   if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
+  if (rtti_macros(rtti)) {
+    def("__cpp_rtti", "199711L");
+    def("__GXX_RTTI", 1);
+  }
   return s + target_macros(t, compatibility, env.value_or(ast::default_environment(t)), version);
 }
 

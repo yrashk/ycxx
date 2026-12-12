@@ -288,6 +288,10 @@ struct ClosureDef {
   // position: its specializations read those fields as the values.
   SeqId<u32> const_fields{};
   SeqId<ConstId> const_field_values{};
+  // The elements of each pack in `pack_extents`, `count` entries per pack in order: their
+  // declared types, and the fields that capture them, `~0u` for one it does not capture.
+  SeqId<QualType> pack_types{};
+  SeqId<u32> pack_fields{};
   constexpr bool operator==(const ClosureDef&) const = default;
 };
 
