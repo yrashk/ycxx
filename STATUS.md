@@ -6040,6 +6040,11 @@ tracks the artifact in the resident file table and in object dependency files. F
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+Named interfaces and partitions check ordinary inline namespace function bodies for exposure of
+internal-linkage functions (#3372). Spec mode checks at lookup, including the overload set.
+GCC mode diagnoses evaluated references to the selected function at object or interface emission.
+Clang mode warns about the selected function under `-WTU-local-entity-exposure`.
+
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.

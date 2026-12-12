@@ -408,6 +408,11 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   namespace objects can use `export`, including inside an export block.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
+- In module interface and partition purview, spec mode diagnoses an ordinary non-TU-local inline
+  function body that names an internal-linkage function. GCC mode diagnoses evaluated references
+  to the selected function when emitting an object or interface. Clang mode uses
+  `-WTU-local-entity-exposure` for references to the selected function.
+  [#3372](https://github.com/yrashk/ycxx/issues/3372)
 - Put the source of an import-free primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and

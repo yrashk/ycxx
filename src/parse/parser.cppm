@@ -5804,7 +5804,7 @@ public:
         s_->diag(*params.explicit_object_at, Diag::explicit_object_position);
         ok = false;
       }
-      ok = ok && s_->diag_count() == param_diags;
+      ok = ok && !s_->has_error_since(param_diags);
       if (writing && (!params.params.empty() || s_->compatibility() != ast::Compatibility::gcc))
         ++written_requires_depth_;
       // A function parameter pack instantiated with its elements: its name stands for them in
@@ -5947,7 +5947,7 @@ public:
         if (!expect(Tk::semi)) skip_to_semi();
         if (i_ == before) bump();  // no progress: drop the token
       }
-      if (s_->diag_count() > n || failed) {
+      if (failed || s_->has_error_since(n)) {
         const bool stop = substitution_failed();
         if (stop && s_->satisfying_atom && !failed_requirement) {
           const u32 count = i_ - before;

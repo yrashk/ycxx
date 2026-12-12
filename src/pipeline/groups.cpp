@@ -543,6 +543,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const auto spec = sema::message_of(*kind);
       const auto [code, clause] = sema::diagnostic_reference(*kind, d.insertion.has_value());
       SemaDiagnosticDetails details{d.range, {}, d.insertion, std::string(code), std::string(clause)};
+      details.emission_error = *kind == sema::Diag::module_inline_exposure_gcc;
       for (const auto& note : d.notes) {
         const auto id = sema::sema_diag_of(note.id);
         if (!id) continue;

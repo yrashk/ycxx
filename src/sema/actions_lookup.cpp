@@ -4821,7 +4821,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
-                                                       using_enums, diag_count() > fr.diags_at};
+                                                       using_enums, has_error_since(fr.diags_at)};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
     generic_closures_[std::to_underlying(fr.call)].pack_types = pack_types;

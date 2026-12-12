@@ -4194,6 +4194,32 @@ auto Sema::va_call(lex::VaBuiltin builtin_op, Ex cursor, std::optional<Ex> sourc
   return node(ast::VariadicBuiltin{info, op, b_->list(children)}, begin, end, info);
 }
 
+void Sema::diagnose_module_inline_reference(EntityId entity, u32 at) {
+  if (!module_inline_exposure_owner || entity == EntityId::none) return;
+  const auto& referenced = w_->entities.rec(entity);
+  if (referenced.kind != EntityKind::function || referenced.linkage != ast::Linkage::internal ||
+      (referenced.scope != EntityId::none && w_->entities.rec(referenced.scope).kind != EntityKind::namespace_))
+    return;
+  Diag diagnostic = Diag::module_inline_exposure;
+  if (compatibility() == ast::Compatibility::gcc) {
+    if (unevaluated || no_return_deduction) return;
+    diagnostic = Diag::module_inline_exposure_gcc;
+  } else if (compatibility() == ast::Compatibility::clang) {
+    diagnostic = Diag::module_inline_exposure_clang;
+  }
+  const auto location = diagnostic_location(at);
+  if (std::ranges::any_of(*diags_, [&](const engine::Diagnostic& seen) {
+        return seen.id == diag_id(diagnostic) && seen.at == location;
+      })) return;
+  diag_at(location, diagnostic, referenced.name, *module_inline_exposure_owner);
+}
+
+void Sema::diagnose_module_inline_overloads(std::span<const ast::DeclSema> candidates, u32 at) {
+  // [basic.link]/13: the id-expression names functions in its overload set before selection.
+  if (module_inline_exposure_owner && compatibility() == ast::Compatibility::spec)
+    for (const ast::DeclSema& candidate : candidates) diagnose_module_inline_reference(candidate.entity, at);
+}
+
 auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u32 begin, u32 end,
                      bool callee, ExprLookup lookup, std::optional<u32> name_at) -> Ex {
   std::erase_if(found, [](const ast::DeclSema& d) { return d.kind == ast::DeclKind::namespace_; });
@@ -4227,6 +4253,7 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
       diag(name_at.value_or(begin), Diag::ambiguous_name, name);  // [basic.lookup.general]/1: two entities
       return {NodeId::none, begin, end};
     }
+    diagnose_module_inline_overloads(set, begin);
     ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};
     Ex r = node(ast::DeclRef{info, d.entity}, begin, end, info);
     if (adl) unqualified_[std::to_underlying(r.id)] = set;
@@ -4257,6 +4284,9 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
     auto t = deduced_function(d.entity, d.type, begin);
     if (!t) return {NodeId::none, begin, end};
     dt = *t;
+    diagnose_module_inline_reference(d.entity, begin);
+  } else if (d.kind == ast::DeclKind::function && compatibility() == ast::Compatibility::spec) {
+    diagnose_module_inline_reference(d.entity, begin);
   }
   u8 flags = 0;
   if (immediate) {
@@ -4604,6 +4634,7 @@ auto Sema::resolve_address(Ex e, const AddressSet& set, std::optional<QualType> 
     diag(set.name.begin, Diag::deleted_function, name);
     return fail;
   }
+  diagnose_module_inline_reference(match.entity, set.name.begin);
   // Taking a specialization's address in a potentially-evaluated expression demands its
   // definition ([temp.inst]/4, [basic.def.odr]).
   if (!unevaluated && (match.decl->flags & decl_flag::template_))

@@ -3843,6 +3843,7 @@ auto Sema::with_adl(Ex callee, NameId name, std::span<const Ex> args, bool depen
   add(false);
   if (dependent_call) add(true);
   if (!changed) return callee;
+  diagnose_module_inline_overloads(set, callee.begin);
   ExprInfo info{builtin(Builtin::overload_set), ValueCategory::lvalue, 0};
   Ex r = node(ast::DeclRef{info, set.front().entity}, callee.begin, callee.end, info);
   if (auto ex = explicit_args_.find(std::to_underlying(callee.id)); ex != explicit_args_.end())
