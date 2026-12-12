@@ -1816,6 +1816,16 @@ class Lowering {
         out(n, 0, add_offset(in(n, 0), -offset(derived, path_at(imms, 1))));
         return {};
       }
+      case Op::rtti__typeid: {
+        // Itanium C++ ABI §2.5.2: the word before the address point of the polymorphic object's
+        // virtual table holds the type_info pointer of its most derived object.
+        const ValueId state = in(n, 0), object = in(n, 1);
+        const ValueId table = emit1(Op2::load, T::ptr, {state, object}, {0});
+        const ValueId header = constant(ptr_int(), -std::int64_t(config_.pointer_bytes));
+        const ValueId slot = emit1(Op2::ptradd, T::ptr, {table, header});
+        out(n, 0, emit1(Op2::load, T::ptr, {state, slot}, {0}));
+        return {};
+      }
       case Op::rtti__most_derived_addr: {
         if (!config_.sysv_amd64 && !config_.wasm_abi)
           return fail("dynamic_cast to a void pointer requires the Linux x86-64 peer ABI");

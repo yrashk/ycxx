@@ -211,6 +211,9 @@ public:
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
+  // A type_info object, or the runtime function, that a `typeid` expression names
+  // ([expr.typeid]); `type_info` is the class std::type_info.
+  virtual void use_type_info(EntityId, QualType /*type_info*/) {}
   // Check the selected implicitly declared copy assignment against its subobjects.
   virtual CopyAssignment require_copy_assignment(EntityId) { return CopyAssignment::unsupported; }
   // [except.spec]: whether the implicit exception specification of `f`, a special member defaulted
@@ -614,6 +617,13 @@ EntityId pure_virtual_handler(World& world) {
   const auto lang = LangLinkage::c;
   const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
   return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_pure_virtual"), type, lang});
+}
+
+// `void __cxa_bad_typeid()` (Itanium C++ ABI §3.4): throws std::bad_typeid.
+EntityId bad_typeid_runtime(World& world) {
+  const auto lang = LangLinkage::c;
+  const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
+  return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_typeid"), type, lang});
 }
 
 EntityId dynamic_cast_runtime(World& world) {
@@ -7580,6 +7590,16 @@ public:
 
   // [expr.dynamic.cast]: the pointer must designate the source polymorphic subobject.
   Ex dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end);
+
+  // [expr.typeid]: `typeid(type-id)` and `typeid(expression)`, lvalues of `const std::type_info`.
+  Ex typeid_of_type(QualType t, u32 begin, u32 end);
+  Ex typeid_of_expression(Ex e, u32 begin, u32 end);
+  Ex typeid_static(QualType t, QualType result, u32 begin, u32 end);
+  // [expr.typeid]/1, /7: `const std::type_info`, which <typeinfo> declares.
+  std::optional<QualType> typeid_result(u32 at_);
+  // The Itanium descriptor of `t`, a cv-unqualified non-reference type, or none where ycxx does
+  // not emit or import one yet.
+  EntityId type_info_object(QualType t);
 
   // [except.handle]: no void, rvalue reference, or incomplete object, with the cv void* exception.
   bool check_handler_type(QualType type, u32 at_) {

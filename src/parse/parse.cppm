@@ -1538,6 +1538,12 @@ public:
     item = complete_class_point(item);
     if (!diag_point && caller_item < item) diag_point = caller_item;
     if (const auto* entity = w_->entities.find(v)) {
+      // [expr.const]: a type_info object `typeid` designates is a specific object whose address
+      // is constant and whose value is not usable in constant expressions.
+      // Its record is opaque: nothing reads its members during constant evaluation.
+      if (type_info_class_ && entity->kind != sema::EntityKind::function && std::ranges::contains(type_info_uses_, v))
+        return interp::GlobalVar{*type_info_class_, std::nullopt, false,
+                                 interp::ConstantRecordLayout{.size = 2 * u64(w_->target.pointer_size)}};
       if (entity->kind == sema::EntityKind::template_parameter_object)
         return interp::GlobalVar{entity->type, entity->args.front().value, true};
       if (entity->constant_object != ConstId::none)
@@ -2097,6 +2103,8 @@ public:
   // The C library functions the unit's builtins call (`World::library_function`), in order of first use.
   std::span<const EntityId> library_functions() const { return library_functions_; }
   std::span<const EntityId> template_parameter_objects() const { return template_parameter_objects_; }
+  // The type_info objects and the runtime function `typeid` expressions name, in order of first use.
+  std::span<const EntityId> type_info_uses() const { return type_info_uses_; }
   // The calls of a template's body that were dependent at its definition, by the template's item
   // ([temp.dep.candidate]); its instantiations add argument-dependent lookup to them.
   // Whether a call of the templated body of `item` at `offset` was dependent, read from the
@@ -2625,6 +2633,8 @@ private:
   std::vector<EntityId> implicit_allocation_functions_;  // in order of first use
   std::vector<EntityId> library_functions_;              // in order of first use
   std::vector<EntityId> template_parameter_objects_;     // in order of first use
+  std::vector<EntityId> type_info_uses_;                 // in order of first use
+  std::optional<QualType> type_info_class_;              // std::type_info, once `typeid` names it
   bool has_typed_dynamic_cast_ = false;
   std::map<u32, std::optional<irgen::FunctionIr>> instance_irs_;  // instantiated and implicit bodies, by entity
   std::map<u32, std::optional<irgen::FunctionIr>> closure_irs_;  // by closure member
@@ -3115,6 +3125,10 @@ public:
   }
   void use_template_parameter_object(EntityId e) override {
     if (!std::ranges::contains(p_->template_parameter_objects_, e)) p_->template_parameter_objects_.push_back(e);
+  }
+  void use_type_info(EntityId e, QualType type_info) override {
+    if (!std::ranges::contains(p_->type_info_uses_, e)) p_->type_info_uses_.push_back(e);
+    p_->type_info_class_ = type_info;
   }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     if (special_member_exception) {
@@ -4638,6 +4652,7 @@ public:
   void use_allocation_function(EntityId f, bool aligned) override { at_.use_allocation_function(f, aligned); }
   void use_library_function(EntityId f) override { at_.use_library_function(f); }
   void use_template_parameter_object(EntityId e) override { at_.use_template_parameter_object(e); }
+  void use_type_info(EntityId e, QualType type_info) override { at_.use_type_info(e, type_info); }
   interp::Callee function_ir(EntityId f, bool& diagnosed_failure) override {
     return p_->function_ir(f, p_->end(), &diagnosed_failure);
   }

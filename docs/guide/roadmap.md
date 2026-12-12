@@ -19,7 +19,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
-  `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
+  `typeid` of compound types other than pointers to fundamental types, other `dynamic_cast`
+  forms, and virtual destruction for other class shapes.
   [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
   [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)
 - Member class templates, and constraints on class
