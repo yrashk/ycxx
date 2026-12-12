@@ -6,6 +6,7 @@
 // destroys nothing: that member's lifetime never began ([class.base.init]). The first shapes are
 // libycxx's `optional` and `expected` storage unions (#3714).
 // EXIT: 0
+// XFAIL: ycxx@darwin-arm64 ycxx's own Mach-O link does not take handler LSDAs yet (#72).
 struct in_place_t {};
 int made;
 int destroyed;
