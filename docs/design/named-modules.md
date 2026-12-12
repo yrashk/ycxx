@@ -17,6 +17,12 @@ GCC 16.2 and Clang 23.1 object probes, the initializer for `sample.core:one.two`
 `_ZGIW6sampleW4coreWP3oneW3two`. The first partition component starts with `WP`. Later
 components use `W`. Ordinary declarations within the partition use only `W6sampleW4core`.
 
+An import-free primary interface with ordinary default-priority dynamic initialization
+registers its initializer entry for program startup. The same entry serves importers
+and has a translation-unit-local guard. It sets the guard before calling the unit's
+existing initialization helpers in definition order. A configured source import and
+a compiled interface both use the same entry when linking the provider object.
+
 An implementation unit without a partition needs the implicit import of its primary
 interface. Import resolution and the interface value consumed by semantic lookup are
 tracked in [#319](https://github.com/yrashk/ycxx/issues/319). As described in
@@ -47,7 +53,8 @@ to its module initializer. Repeated imports of the same interface share that cal
 The configured importer references the initializer even for an empty interface.
 GCC 16.2 and Clang 23.1.6 omit the reference when the provider has no dynamic work.
 Both peers reference the same initializer entry when the provider has required dynamic
-initialization. The startup work is tracked in #2897.
+initialization. Startup through partitions, re-exports and explicit priorities is
+tracked in #2897.
 The interface projection is a separate query, so provider body edits can rebuild the
 object and reuse the importer's semantics when the exported declarations agree.
 Exported using-declarations, namespace aliases, and reachable default arguments need
