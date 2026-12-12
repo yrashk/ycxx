@@ -348,6 +348,24 @@ public:
     return next == close && groups == 0;
   }
 
+  // `N::C auto` or `::N::C<args> auto`: a placeholder constrained by a qualified concept name.
+  bool qualified_constrained_auto_ahead() {
+    if (!qualified_ahead()) return false;
+    u32 next = is(Tk::coloncolon) ? 1 : 0;
+    while (kind(next) == Tk::identifier && kind(next + 1) == Tk::coloncolon) next += 2;
+    return next > 0 && (constrained_auto_ahead(next) || constrained_auto_with_arguments_ahead(next, /*qualified=*/true));
+  }
+  // Whether a declaration read after `leading_return_constraint_` may keep its constrained
+  // placeholder: only as the declared return type of a function ([dcl.spec.auto.general]/3);
+  // a variable's is diagnosed as before.
+  bool leading_return_constraint_ok(const DeclSpec& spec, QualType declared) {
+    if (!spec.constrained_auto_at) return true;
+    auto& types = s_->types();
+    if (types.is_function(declared) && types.has_placeholder(types.rec(declared).inner)) return true;
+    s_->diag(*spec.constrained_auto_at, Diag::constrained_auto_context);
+    return false;
+  }
+
   bool constrained_auto_ahead(u32 at = 0) const {
     return kind(at) == Tk::identifier && kind(at + 1) == Tk::kw_auto;
   }
@@ -483,6 +501,7 @@ public:
     if (is(Tk::kw_alignas) && kind(1) == Tk::l_paren) return true;
     if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
+    if (qualified_constrained_auto_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
     if (is(Tk::kw_auto) && kind(1) == Tk::l_brace) return false;
@@ -898,6 +917,7 @@ public:
     d.begin = pos();
     // A parameter-declaration's own decl-specifier-seq, not one nested in it.
     const bool parameter = std::exchange(parameter_specifiers_, false);
+    const bool leading_return = std::exchange(leading_return_constraint_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
@@ -1395,7 +1415,7 @@ public:
           continue;
         }
         if (!any_type()) {
-          if (in_type_id && allow_constrained_auto && qualified_ahead()) {
+          if (((in_type_id && allow_constrained_auto) || leading_return) && qualified_ahead()) {
             u32 next = is(Tk::coloncolon) ? 1 : 0;
             while (kind(next) == Tk::identifier && kind(next + 1) == Tk::coloncolon) next += 2;
             const bool simple = constrained_auto_ahead(next);
@@ -1426,7 +1446,8 @@ public:
             const NameId name = name_of(tok());
             bump();
             bump();
-            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
+            if (!leading_return &&
+                (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing()))) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -1450,7 +1471,8 @@ public:
               d.ok = false;
               goto done;
             }
-            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
+            if (!leading_return &&
+                (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing()))) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -3749,6 +3771,10 @@ public:
   }
   // Set by a caller whose declaration can declare a variable with a placeholder for a deduced
   // class type ([dcl.type.class.deduct]/1): a class template's name without arguments.
+  // The next decl_specifiers reads a namespace-scope or member declaration's, whose constrained
+  // placeholder can be a function's return type ([dcl.spec.auto.general]/3). The caller checks
+  // the declarator with `leading_return_constraint_ok` (#3069).
+  bool leading_return_constraint_ = false;
   bool deduced_class_ok = false;
 private:
   bool qualified_deduced_ok_ = false;  // `qualified_type` may name a deduced class type

@@ -5241,9 +5241,15 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   (`Program::substitute_constraint_at`), so a concept-id whose mapping names a member type of the
   element (`(same<typename decay<Args>::type, Args> && ...)`) is satisfied as outside a fold
   ([temp.constr.fold], #2657). Test: `tests/own/concepts/fold-constraint-member-type.run.cpp`.
+- A constrained placeholder (`C auto`, `N::C auto`, `C<A> auto`) as a function's leading or
+  trailing return type, at namespace scope, in a class or class template and in an explicit
+  instantiation. Return deduction checks the constraint on the replacement type
+  ([dcl.type.auto.deduct]); symbols follow `constrained-trailing-return-symbol` in
+  docs/compatibility.toml (#3039, #3069). Tests: `tests/own/templates/constrained-*-return*`,
+  `tests/own/abi/constrained-leading-return-*`.
 - Not yet: class and variable template constraints outside those cases, members, broader
-  constrained packs, and constrained placeholders outside ordinary block declarations
-  (#234). Open follow-ups include re-verification of satisfaction at END
+  constrained packs, and constrained placeholders outside ordinary block declarations and
+  return types, such as a namespace-scope or static member variable's (#234, #286). Open follow-ups include re-verification of satisfaction at END
   (#235), Itanium constraint mangling (#236), recorded discarded extents for `if constexpr` (#237),
   and value-dependent mapping arguments (#209).
 
