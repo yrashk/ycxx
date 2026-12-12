@@ -54,6 +54,41 @@ constexpr bool is_value_floating(Builtin b) {
 }
 constexpr bool is_arithmetic(Builtin b) { return is_integral(b) || is_floating(b); }
 
+// Itanium C++ ABI §5.1.5.2, <builtin-type>: the code of a fundamental type in mangled names, or
+// none for a type without one.
+constexpr std::optional<std::string_view> itanium_builtin_code(Builtin b) {
+  using enum Builtin;
+  switch (b) {
+    case void_: return "v";
+    case nullptr_t: return "Dn";
+    case bool_: return "b";
+    case char_: return "c";
+    case signed_char: return "a";
+    case unsigned_char: return "h";
+    case wchar_t_: return "w";
+    case char8_t_: return "Du";
+    case char16_t_: return "Ds";
+    case char32_t_: return "Di";
+    case short_: return "s";
+    case unsigned_short: return "t";
+    case int_: return "i";
+    case unsigned_int: return "j";
+    case long_: return "l";
+    case unsigned_long: return "m";
+    case long_long: return "x";
+    case unsigned_long_long: return "y";
+    case int128: return "n";
+    case unsigned_int128: return "o";
+    case float_: return "f";
+    case double_: return "d";
+    case long_double: return "e";
+    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
+    case float32: return "DF32_";
+    case float64: return "DF64_";
+    default: return std::nullopt;
+  }
+}
+
 constexpr QualType without_cv(QualType q) { return QualType(std::to_underlying(q) & ~7u); }
 
 enum class RefQual : u8 { none, lvalue, rvalue };
@@ -234,9 +269,20 @@ struct SWrittenTransform {
   u8 trait;
 };
 
+// C23 / Clang `_BitInt(N)` fixed-width integer type (`width` in 1..128).
+struct TBitInt {
+  u16 width;
+  u8 is_signed;
+};
+
+// C99 / GNU `_Complex T` complex floating-point type (`elem` is float, double, or long double).
+struct TComplex {
+  QualType elem;
+};
+
 using TypeKinds = closed_list<TBuiltin, TPointer, TLRef, TRRef, TArray, TFunction, TClass, TEnum, STypedef, TTemplateParam,
                               TDepName, TPackExpansion, TTransform, TDepSpec, TBuiltinSpec, TAuto, TMemberPtr, TPackIndex,
-                              TDeferredAlias, SWrittenTransform, TDecltype>;
+                              TDeferredAlias, SWrittenTransform, TDecltype, TBitInt, TComplex>;
 
 template <class T>
 constexpr bool is_type_kind = TypeKinds::contains<T>;

@@ -9,12 +9,13 @@ import stat
 import sys
 import tempfile
 
-from project_build import action_keys, check_program, env_for, run_client, traced_build, tu_outcomes
+from project_build import action_keys, check_program, check_wire_output_terminal, env_for, run_client, traced_build, tu_outcomes
 from project_build_watch import Watch, replace_source
 from project_inspection import (
     check_dependency_graph, check_dependency_html, check_location, check_target_dependencies_html,
     check_value_bindings_html, dependency_edge, fact, scope_state,
 )
+from project_rule_package import check_expansion_views
 from project_shader_bundle import check_external_actions, check_native_reused, publication
 from project_staged_tool import journal_bytes
 from runtime_dir import runtime_root
@@ -239,6 +240,77 @@ def check_rejected_witness_definition(ycxx, scope, env, journal):
         rule.write_text(original, encoding='utf-8')
 
 
+def check_missing_witness_producer_output(ycxx, scope, env, journal):
+    rule = scope / RULE
+    original = rule.read_text(encoding='utf-8')
+    executable = scope / NATIVE
+    installed = publication(executable)
+    recorded = journal_bytes(journal)
+    copy = '    tool = "/bin/cp"\n    args = ["-p", input("script"), output("runner")]'
+    skip = '    tool = "/bin/sh"\n    args = ["-c", ":", "runner", input("script"), output("runner")]'
+    assert original.count(copy) == 1, original
+    replace_source(scope, RULE, original.replace(copy, skip))
+    try:
+        summary, events = traced_build(ycxx, scope, env, 'generator omits executable required by witness', succeeds=False)
+        [origin] = [event for event in events if event.get('kind') == 'ExternalAction' and event.get('error_here')]
+        [report] = summary['diagnostics']
+        assert origin['key'] == 'runner' and origin['errors'] == report and 'span' not in origin, (summary, origin)
+        assert report.startswith('ycxx: error: generator \'runner\' did not produce required output \'runner\' ("analyzer.sh")'), report
+        assert 'note: tool "/bin/sh" for build target "app"' in report, report
+        assert 'help: make the tool write to "outputs/analyzer.sh" before returning successfully' in report, report
+        assert not any(event.get('kind') in {'RuleWitness', 'RuleClassifier'} for event in events), events
+        check_wire_output_terminal(ycxx, scope, env, report, has_source=False, generator='runner')
+        assert publication(executable) == installed and journal_bytes(journal) == recorded
+    finally:
+        replace_source(scope, RULE, original)
+    _, events = traced_build(ycxx, scope, env, 'repair staged witness producer')
+    assert not action_keys(events, 'ExternalAction') and journal_bytes(journal) == recorded, events
+    check_program(executable, 8)
+
+
+def check_unknown_witness_field(ycxx, scope, env, journal):
+    rule = scope / RULE
+    original = rule.read_text(encoding='utf-8')
+    field = '    schema = "example.score.v1"'
+    assert original.count(field) == 1, original
+    executable = scope / NATIVE
+    previous = publication(executable)
+    recorded = journal_bytes(journal)
+    watch = Watch(ycxx, scope, env)
+    try:
+        watch.build('successful witness before an emitted field typo')
+        replace_source(scope, RULE, original.replace(field, field.replace('schema', 'shcema')))
+        summary, events, watched = watch.build('reject observer with an unknown emitted field', succeeds=False)
+        [event] = [entry for entry in events if entry.get('kind') == 'ProjectPlan']
+        [report] = summary['diagnostics']
+        assert report == event['errors'] and event['outcome'] == 'failed', event
+        assert event['span'] == {'file': 'build.ycxx', 'line': 5, 'column': 1, 'end_line': 5, 'end_column': 25}, event
+        assert "rule package 'rules/package': unknown field 'shcema' for tools.observe" in report, report
+        assert ('<generated rule output>:5:5: note: the rule emitted the unknown field here\n'
+                '  5 |     shcema = "example.score.v1"\n'
+                '    |     ^~~~~~\n') in report, report
+        evidence = "while planning the witness for rule 'observed'"
+        related = ('<generated rule output>:5:5: note: the rule emitted the unknown field here',
+                   '  5 |     shcema = "example.score.v1"',
+                   '    |     ^~~~~~')
+        assert f'note: {evidence}\n' in report, report
+        assert report.endswith("help: change the rule to emit 'schema' instead of 'shcema'\n"), report
+        repair = report.splitlines()[-1].removeprefix('help: ')
+        assert str(rule) in watched and not action_keys(events, 'RuleWitness'), (watched, events)
+        check_expansion_views(ycxx, scope, env, report, "unknown field 'shcema' for tools.observe", evidence, repair,
+                              related=(related,), inspect=False, related_caret='^~~~~~')
+        assert publication(executable) == previous and journal_bytes(journal) == recorded
+        check_program(executable, 8)
+        replace_source(scope, RULE, original)
+        watch.build('repair the field emitted by the observer')
+        check_program(executable, 8)
+        watch.idle('observer field repair has settled')
+    finally:
+        watch.close()
+        if rule.read_text(encoding='utf-8') != original:
+            replace_source(scope, RULE, original)
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -252,6 +324,8 @@ def main():
         try:
             check_builds(ycxx, scope, env, journal)
             check_rejected_witness_definition(ycxx, scope, env, journal)
+            check_missing_witness_producer_output(ycxx, scope, env, journal)
+            check_unknown_witness_field(ycxx, scope, env, journal)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 

@@ -34,7 +34,7 @@ namespace ycxx::ir {
 
 // What `lower` needs from the `layout` query (AST design Part D) until types and constants (#33)
 // provide it. Each answer is a pure function of its key.
-export enum class TypeKind : std::uint8_t { void_, boolean, integer, pointer, array, record, function, other, floating, member_pointer };
+export enum class TypeKind : std::uint8_t { void_, boolean, integer, pointer, array, record, function, other, floating, member_pointer, complex };
 
 export struct TypeLayout {
   TypeKind kind = TypeKind::other;
@@ -69,6 +69,9 @@ export struct TypeLayout {
   bool contains_explicit_alignment = false;  // a class-head requirement raises this object or a subobject's alignment
   bool unusable_class_alignment = false;  // no native object layout under the selected compatibility mode
   ast::FloatFormat format = ast::FloatFormat::none;  // floating: the value's format, not its size
+  // WebAssembly BasicCABI record classification (populated when targeting WebAssembly):
+  bool wasm_empty = false;                   // ignored in calls and returns (0 params / 0 results)
+  l2::Type wasm_singleton = l2::Type::state; // state = indirect; else unwrapped scalar type
 };
 
 export struct SubObject {
@@ -84,9 +87,11 @@ export struct ConstValue {
   std::int64_t bits = 0;            // the value (a 128-bit one's low half), or the offset from `base`
   std::int64_t high = 0;            // a 128-bit integer's high half
   std::optional<EntityId> base{};   // an address constant
+  bool is_function = false;         // true when `base` names a function entity (Wasm table index)
   constexpr ConstValue(std::int64_t v = 0) : bits(v), high(v < 0 ? -1 : 0) {}
   constexpr ConstValue(std::int64_t low, std::int64_t high) : bits(low), high(high) {}
-  constexpr ConstValue(EntityId e, std::int64_t offset) : bits(offset), base(e) {}
+  constexpr ConstValue(EntityId e, std::int64_t offset, bool fn = false)
+      : bits(offset), base(e), is_function(fn) {}
 };
 
 export template <class L>
@@ -99,12 +104,10 @@ concept layout_source = requires(const L& l, QualType t, PathStep s, ConstId c) 
 // The Itanium runtime for certified Linux throws, keyed by normalized exception object type.
 // A record payload is represented by the address of its staged object in L1.
 export struct ThrowRuntime {
-  QualType int_type;
   EntityId allocate;
   EntityId throw_;
-  EntityId int_type_info;
   EntityId free = EntityId::none;  // `__cxa_free_exception`
-  std::map<QualType, EntityId> class_type_info{};
+  std::map<QualType, EntityId> type_info{};
   // The complete-object destructor of each class built in place that has a nontrivial one.
   std::map<QualType, EntityId> class_destructor{};
 };
@@ -116,9 +119,8 @@ export struct CatchAllRuntime {
   // `void __cxa_rethrow()` (Itanium C++ ABI §2.5.4), for `throw;` in a function with landing
   // pads (`LowerConfig::unwind_cleanups`); none for a hosted handler.
   EntityId rethrow = EntityId::none;
-  // The `type_info` of each class a handler names, keyed by the unqualified class type
-  // (Itanium C++ ABI §2.9.5); a class missing here cannot be caught yet.
-  std::map<QualType, EntityId> class_type_info{};
+  // The `type_info` of each supported handler type, keyed by the unqualified object type.
+  std::map<QualType, EntityId> type_info{};
   // `void std::terminate() noexcept` for the frame's terminate pads ([except.terminate]).
   EntityId terminate = EntityId::none;
   EntityId object = EntityId::none;  // `__cxa_get_exception_ptr`, for copy-initialized class parameters
@@ -177,6 +179,18 @@ export struct LowerConfig {
   // For an immediate function whose native body cannot execute, use this L1 origin
   // for a single unreachable terminator after classifying its entry ABI.
   std::optional<NodeId> unreachable_body{};
+  // Width of `l2::Type::ptr` in bytes (4 on wasm32, 8 on 64-bit targets).
+  std::uint8_t pointer_bytes = 8;
+  // Use the WebAssembly Basic C ABI.
+  bool wasm_abi = false;
+  // Whether the function being lowered is variadic (Wasm appends a trailing varargs buffer ptr).
+  bool variadic = false;
+  // Whether the function returns `this` (Wasm C1/C2/D1/D2 constructors and destructors).
+  bool returns_this = false;
+  // Whether the function returns a bare 128-bit scalar (`i128`/`f128`) via prepended sret on Wasm.
+  bool wasm_indirect_scalar_return = false;
+  // Expected direct Wasm return type for non-void functions whose body has no reachable `Op::ret`.
+  std::optional<l2::Type> wasm_direct_result{};
 };
 
 export enum class Amd64ArgumentKind : std::uint8_t { integer, sse, stack };
@@ -255,6 +269,29 @@ std::expected<CoroutinePieces, LowerError> lower_coroutine(const Function& f, En
 }  // namespace ycxx::ir
 
 namespace ycxx::ir {
+
+namespace detail {
+
+struct WasmVarArg {
+  ValueId value{none};
+  l2::Type type = l2::Type::i32;
+  std::uint64_t size = 0;
+  std::uint32_t align = 1;
+};
+
+ValueId wasm_align_ptr(l2::Builder& b, ValueId ptr, std::uint32_t align, std::uint8_t ptr_bytes,
+                       std::span<const Origin> origin);
+std::pair<ValueId, ValueId> wasm_emit_va_arg(l2::Builder& b, ValueId state, ValueId cursor, l2::Type fetch,
+                                             std::uint64_t size, std::uint32_t align, std::uint8_t ptr_bytes,
+                                             std::span<const Origin> origin);
+std::pair<ValueId, ValueId> wasm_emit_va_arg_addr(l2::Builder& b, ValueId state, ValueId cursor,
+                                                  std::uint64_t size, std::uint32_t align, std::uint8_t ptr_bytes,
+                                                  std::span<const Origin> origin);
+ValueId wasm_emit_varargs_buffer(l2::Builder& b, ValueId& state, std::span<const WasmVarArg> args,
+                                 std::uint8_t ptr_bytes, std::uint32_t& frame_objects,
+                                 std::span<const Origin> origin);
+
+}  // namespace detail
 
 // Encode grouped INTEGER arguments in the flat L2 list. Prefix the spills with the
 // register arguments of each class, filling unused GPR slots to keep spills on the stack.
@@ -346,7 +383,9 @@ template <layout_source L>
 class Lowering {
  public:
   Lowering(const Function& f, EntityId name, const L& layout, const LowerConfig& config)
-      : f_(f), name_(name), layout_(layout), config_(config), map_(f.values.size(), ValueId(none)) {}
+      : f_(f), name_(name), layout_(layout), config_(config), map_(f.values.size(), ValueId(none)) {
+    b_.set_pointer_bytes(config_.pointer_bytes);
+  }
 
   void set_piece(Piece piece, const CoroutinePlan& plan) {
     piece_ = piece;
@@ -366,12 +405,41 @@ class Lowering {
       if (block_map_[raw(b)] == none) continue;
       if (auto e = block(b); !e) return std::unexpected(e.error());
     }
+    const std::uint32_t actual_landing_base = std::uint32_t(b_.peek().blocks.size());
+    const std::uint32_t delta = actual_landing_base - landing_base_;
+    if (delta != 0) {
+      landing_base_ = actual_landing_base;
+      if (catch_edges_) {
+        if (catch_edges_->cleanup) {
+          catch_edges_->landing = l1_actual_block_[raw(catch_edges_->handler)];
+        } else {
+          catch_edges_->landing = BlockId(raw(catch_edges_->landing) + delta);
+          catch_edges_->resume = BlockId(raw(catch_edges_->resume) + delta);
+        }
+      }
+      for (auto& landing : landings_) landing.block = BlockId(raw(landing.block) + delta);
+      for (const std::uint32_t si : landing_succ_patches_)
+        b_.set_target(si, BlockId(raw(b_.peek().succs[si].target) + delta));
+      for (const auto& [si, l1_target] : l1_succ_patches_) b_.set_target(si, l1_actual_block_[raw(l1_target)]);
+    }
     if (catch_edges_ && !catch_edges_->cleanup) emit_catch_dispatch();
     emit_landing_pads();
-    l2::Function out = b_.finish(results_.value_or(std::vector<l2::Type>{}));
+    std::vector<l2::Type> final_results = results_.value_or(std::vector<l2::Type>{});
+    if (!results_) {
+      if (config_.wasm_direct_result) final_results = {*config_.wasm_direct_result};
+      else if (config_.returns_this) final_results = {T::ptr};
+    }
+    l2::Function out = b_.finish(std::move(final_results));
     out.indirect_result = indirect_result_;
     out.handler_chains = std::move(handler_chains_);
     out.type_table = std::move(type_table_);
+    out.pointer_bytes = config_.pointer_bytes;
+    if (!function_symbols_.empty()) {
+      std::ranges::sort(function_symbols_);
+      const auto dup = std::ranges::unique(function_symbols_);
+      function_symbols_.erase(dup.begin(), dup.end());
+      out.function_symbols = std::move(function_symbols_);
+    }
     return out;
   }
 
@@ -386,12 +454,13 @@ class Lowering {
     std::uint64_t size = 0;
     std::uint8_t sysv_chunks = 0;
     std::uint8_t sysv_sse = 0;  // of `sysv_chunks`, the SSE eightbytes
+    std::uint8_t pointer_bytes = 8;
 
     // A single INTEGER or SSE eightbyte can follow an initial NO_CLASS eightbyte.
     std::uint32_t chunk(std::uint32_t word) const { return word + (sysv_chunks == 2 ? 1 : 0); }
-    std::uint64_t offset(std::uint32_t word) const { return chunk(word) * l2::bytes(type); }
+    std::uint64_t offset(std::uint32_t word) const { return chunk(word) * l2::bytes(type, pointer_bytes); }
     std::uint64_t width(std::uint32_t word) const {
-      return std::min<std::uint64_t>(l2::bytes(type), size - offset(word));
+      return std::min<std::uint64_t>(l2::bytes(type, pointer_bytes), size - offset(word));
     }
     // The L2 type of piece `word`. An SSE eightbyte is a double, or a float when only 4 of its
     // bytes are the object's; a double carries two floats' bits.
@@ -408,6 +477,9 @@ class Lowering {
   l2::Builder b_;
   std::vector<ValueId> map_;  // L1 value → L2 value
   std::vector<std::uint32_t> block_map_;
+  std::vector<BlockId> l1_actual_block_;
+  std::vector<std::pair<std::uint32_t, BlockId>> l1_succ_patches_;
+  std::vector<std::uint32_t> landing_succ_patches_;
   struct CatchEdges {
     NodeId invoke;
     BlockId normal, handler;  // L1 blocks
@@ -442,6 +514,11 @@ class Lowering {
   std::uint32_t indirect_result_ = 0;
   ClassPieces result_pieces_;
   std::uint32_t frame_objects_ = 0;  // the ABI's own frame objects, numbered apart from L1's allocs
+  // Wasm: prepended sret pointer for bare 128-bit scalar returns, trailing varargs buffer pointer,
+  // and entities referenced as function addresses.
+  std::optional<ValueId> scalar_result_ptr_;
+  std::optional<ValueId> wasm_va_buf_;
+  std::vector<EntityId> function_symbols_;
   // A coroutine's piece: its plan, the frame parameter of resume and destroy, and the L1 state
   // a frame slot's store follows.
   Piece piece_ = Piece::ramp;
@@ -453,8 +530,10 @@ class Lowering {
   // piece takes its own blocks (`CoroutinePlan`), after the blocks that dispatch on the index.
   void reachable() {
     block_map_.assign(f_.blocks.size(), none);
+    l1_actual_block_.assign(f_.blocks.size(), BlockId(none));
     if (config_.unreachable_body) {
       block_map_[0] = 0;
+      landing_base_ = 1;
       return;
     }
     std::vector<std::uint8_t> seen(f_.blocks.size());
@@ -501,6 +580,7 @@ class Lowering {
       case TypeKind::boolean: return T::i1;
       case TypeKind::pointer: return T::ptr;
       case TypeKind::member_pointer: return std::unexpected("pointer-to-member values are not supported yet");
+      case TypeKind::complex: return std::unexpected("complex values are passed indirectly");
       case TypeKind::integer:
         if (auto i = l2::int_of_bits(l.size * 8); i && *i != T::i1) return *i;
         return std::unexpected(std::format("T{}: no integer type of {} bytes", raw(t), l.size));
@@ -531,9 +611,11 @@ class Lowering {
   }
   ValueId constant(T t, std::int64_t v) { return emit1(Op2::const_, t, {}, {std::uint64_t(normalize(t, v))}); }
 
+  T ptr_int() const { return l2::ptr_int(config_.pointer_bytes); }
+
   // Sign-extends `v` from the width of `t`, so equal constants have equal immediates.
-  static std::int64_t normalize(T t, std::int64_t v) {
-    std::uint32_t n = l2::bits(t);
+  std::int64_t normalize(T t, std::int64_t v) const {
+    std::uint32_t n = l2::bits(t, config_.pointer_bytes);
     if (n == 0 || n >= 64) return v;
     if (n == 1) return v & 1;
     std::uint64_t m = (std::uint64_t(1) << n) - 1;
@@ -543,6 +625,8 @@ class Lowering {
   }
 
   bool in_words(T t) const { return t == T::i128 && config_.int128_in_words; }
+  bool param_in_words(T t) const { return in_words(t) || (t == T::f128 && config_.wasm_abi); }
+  bool return_in_words(T t) const { return !config_.wasm_abi && in_words(t); }
   // The words a 128-bit value passes in, and the value they make.
   std::array<ValueId, 2> words(ValueId v) {
     return {emit1(Op2::trunc, T::i64, {v}), emit1(Op2::high, T::i64, {v})};
@@ -558,13 +642,15 @@ class Lowering {
     T from = b_.peek().type(v);
     if (from == to) return v;
     if (to == T::i1) return emit1(Op2::icmp, T::i1, {v, constant(from, 0)}, {std::to_underlying(Pred::ne)});
-    if (l2::bits(from) < l2::bits(to)) return emit1(from == T::i1 || !sign ? Op2::zext : Op2::sext, to, {v});
+    if (l2::bits(from, config_.pointer_bytes) < l2::bits(to, config_.pointer_bytes))
+      return emit1(from == T::i1 || !sign ? Op2::zext : Op2::sext, to, {v});
     return emit1(Op2::trunc, to, {v});
   }
 
   // The ABI form of a result: integers narrower than `min_result_bits` extended to it.
   std::optional<T> abi_type(T t) const {
-    if (l2::is_int(t) && l2::bits(t) < config_.min_result_bits) return l2::int_of_bits(config_.min_result_bits);
+    if (l2::is_int(t) && l2::bits(t, config_.pointer_bytes) < config_.min_result_bits)
+      return l2::int_of_bits(config_.min_result_bits);
     return std::nullopt;
   }
 
@@ -580,7 +666,7 @@ class Lowering {
   }
   ValueId add_offset(ValueId p, std::uint64_t off) {
     if (off == 0) return p;
-    return emit1(Op2::ptradd, T::ptr, {p, constant(T::i64, std::int64_t(off))});
+    return emit1(Op2::ptradd, T::ptr, {p, constant(ptr_int(), std::int64_t(off))});
   }
 
   // Load only the bytes intersecting the field. The enclosing allocation unit can also contain
@@ -653,33 +739,67 @@ class Lowering {
       ClassPieces pieces;
     };
     std::vector<ClassObject> objects;
-    std::vector<std::pair<ValueId, std::uint32_t>> joined;  // 128-bit parameters and their first words
+    struct JoinedParam {
+      ValueId l1;
+      std::uint32_t first;
+      T type;
+    };
+    std::vector<JoinedParam> joined;  // 128-bit parameters and their first words
     Amd64ArgumentOrder amd64_args;
     std::vector<std::int64_t> l2_of;  // per L1 parameter: its L2 parameter, or -1
     std::uint32_t j = 0;              // the value parameter's index
-    // System V AMD64: a class result in memory takes the first INTEGER argument, ahead of
-    // `this` and every declared parameter (psABI §3.2.3; Itanium C++ ABI §3.1.3).
-    std::optional<ValueId> sysv_result;
-    if (entry && config_.sysv_amd64 && f_.result_param) {
+    // System V AMD64 & WebAssembly: a memory result takes the first argument after `!state`,
+    // ahead of `this` and every declared parameter (psABI §3.2.3; Itanium C++ ABI §3.1.3; Wasm BasicCABI).
+    std::optional<ValueId> prepended_result;
+    if (entry && (config_.sysv_amd64 || config_.wasm_abi) && f_.result_param) {
       std::uint32_t k = 0;
       for (ValueId p : f_.params_of(b))
         if (f_.value(p).type.kind == TyKind::cxx && ++k == f_.result_param) {
-          if (sysv_memory_result(layout(cxx(p)).pointee)) sysv_result = p;
+          const QualType pc = layout(cxx(p)).pointee;
+          if ((config_.sysv_amd64 && sysv_memory_result(pc)) || (config_.wasm_abi && wasm_memory_result(pc)))
+            prepended_result = p;
           break;
         }
+    }
+    // WebAssembly: a bare 128-bit scalar (`i128` or `f128`) return also uses a prepended sret `ptr`.
+    bool wasm_scalar_sret = false;
+    if (entry && config_.wasm_abi && !f_.result_param) {
+      wasm_scalar_sret = config_.wasm_indirect_scalar_return;
+      if (!wasm_scalar_sret) {
+        for (BlockId rb : f_.block_ids()) {
+          if (block_map_[raw(rb)] == none) continue;
+          const NodeId term = f_.terminator(rb);
+          if (f_.node(term).op == Op::ret && f_.node(term).nopnd > 1) {
+            if (auto rt = type_of(cxx(f_.operands_of(term)[1])); rt && (*rt == T::i128 || *rt == T::f128))
+              wasm_scalar_sret = true;
+            break;
+          }
+        }
+      }
+    }
+    bool is_wasm_variadic = false;
+    if (entry && config_.wasm_abi) {
+      is_wasm_variadic = config_.variadic;
+      if (!is_wasm_variadic) {
+        for (BlockId rb : f_.block_ids()) {
+          if (block_map_[raw(rb)] == none) continue;
+          for (NodeId rn : f_.nodes_of(rb))
+            if (f_.node(rn).op == Op::va_start) is_wasm_variadic = true;
+        }
+      }
     }
     for (ValueId p : f_.params_of(b)) {
       if (f_.value(p).type.kind == TyKind::state) {
         l2_of.push_back(std::int64_t(params.size()));
         params.push_back(T::state);
-        if (sysv_result && params.size() == 1) {
+        if ((prepended_result || wasm_scalar_sret) && params.size() == 1) {
           indirect_result_ = std::uint32_t(params.size());  // 1 + its index past `!state`
           if (place_amd64) amd64_args.add(std::uint32_t(params.size()), T::ptr);
           params.push_back(T::ptr);
         }
         continue;
       }
-      if (sysv_result && p == *sysv_result) {
+      if (prepended_result && p == *prepended_result) {
         ++j;
         l2_of.push_back(std::int64_t(indirect_result_));
         continue;
@@ -698,14 +818,16 @@ class Lowering {
         const TypeLayout object = layout(pc);
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
-        if (!config_.sysv_amd64 && object.contains_explicit_alignment)
+        if (config_.wasm_abi && object.layout_uncertain)
+          return fail(result ? "unsupported aggregate result layout" : "unsupported aggregate parameter layout");
+        if (!config_.sysv_amd64 && !config_.wasm_abi && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         if (omits_class_transport(object, result)) {  // the parameter or result still has an object in this frame
           objects.push_back({p, 0, result, {}});
           l2_of.push_back(-1);
           continue;
         }
-        ClassPieces pieces = class_pieces(pc, byval ? &amd64_args : nullptr, std::uint32_t(params.size()));
+        ClassPieces pieces = class_pieces(pc, byval ? &amd64_args : nullptr, std::uint32_t(params.size()), byval);
         // A class that is not trivial for calls passes by the address of its object, as on
         // AArch64 (Itanium C++ ABI §3.1.2.3).
         if (config_.sysv_amd64 && !pieces.words && !(byval && !object.trivial_calls))
@@ -716,7 +838,7 @@ class Lowering {
           continue;
         }
         if (byval && pieces.words) {
-          if (!config_.sysv_amd64) {
+          if (!config_.sysv_amd64 && !config_.wasm_abi) {
             const T piece = pieces.type;
             const auto taken = used(params, piece, 1, indirect_result_);
             pad_registers(taken, pieces.words, piece, [&] { params.push_back(piece); });
@@ -733,12 +855,12 @@ class Lowering {
       }
       auto t = type_of(cxx(p));
       if (!t) return fail(t.error());
-      if (entry && in_words(*t)) {
+      if (entry && param_in_words(*t)) {
         if (place_amd64)
           amd64_args.add(std::uint32_t(params.size()), T::i64, 2, 2, 2);
-        else
+        else if (!config_.wasm_abi)
           align_words(params, 1, indirect_result_, 2, 16, [] { return T::i64; });
-        joined.push_back({p, std::uint32_t(params.size())});
+        joined.push_back({p, std::uint32_t(params.size()), *t});
         l2_of.push_back(-1);
         params.insert(params.end(), 2, T::i64);
         continue;
@@ -746,6 +868,11 @@ class Lowering {
       if (place_amd64) amd64_args.add(std::uint32_t(params.size()), *t);
       l2_of.push_back(std::int64_t(params.size()));
       params.push_back(*t);
+    }
+    std::optional<std::uint32_t> wasm_va_param;
+    if (is_wasm_variadic) {
+      wasm_va_param = std::uint32_t(params.size());
+      params.push_back(T::ptr);
     }
     std::vector<std::uint32_t> index;
     if (place_amd64) {
@@ -771,12 +898,15 @@ class Lowering {
     }
     if (catch_edges_ && catch_edges_->cleanup && b == catch_edges_->handler) params.push_back(T::i64);
     BlockId nb = b_.begin_block(params);
+    l1_actual_block_[raw(b)] = nb;
     if (config_.unreachable_body) {
       at_ = *config_.unreachable_body;
       emit_unreachable();
       return {};
     }
     auto param = [&](std::uint32_t i) { return b_.param(nb, index.empty() ? i : index[i]); };
+    if (wasm_scalar_sret) scalar_result_ptr_ = param(1);
+    if (wasm_va_param) wasm_va_buf_ = param(*wasm_va_param);
     if (unwinding_normal != landings_.end()) out(unwinding_normal->invoke, 0, param(0));
     if (normal_invoke) {
       out(catch_edges_->invoke, 0, param(0));
@@ -787,7 +917,7 @@ class Lowering {
       if (l2_of[i] >= 0) map_[raw(p)] = param(std::uint32_t(l2_of[i]));
       ++i;
     }
-    for (auto [p, first] : joined) map_[raw(p)] = pair(param(first), param(first + 1));
+    for (const JoinedParam& jp : joined) map_[raw(jp.l1)] = pair(param(jp.first), param(jp.first + 1), jp.type);
     if (!objects.empty()) {
       // The objects the words fill, or the class result's object, in this frame.
       ValueId state = map_[raw(*f_.params_of(b).begin())];
@@ -799,7 +929,8 @@ class Lowering {
           result_pieces_ = r.pieces;
         } else {
           for (std::uint32_t w = 0; w < r.pieces.words; ++w)
-            state = store_class_piece(state, obj, r.pieces, w, param(r.first + w), config_.sysv_amd64);
+            state = store_class_piece(state, obj, r.pieces, w, param(r.first + w),
+                                      config_.sysv_amd64 || config_.wasm_abi);
         }
         map_[raw(r.l1)] = obj;
       }
@@ -1040,7 +1171,7 @@ class Lowering {
     const auto state = b_.param(landing, 0), header = b_.param(landing, 1), selector = b_.param(landing, 2);
     const auto matches = emit1(Op2::icmp, T::i1, {selector, constant(T::i64, 1)}, {std::to_underlying(Pred::eq)});
     const l2::Builder::SuccArgs paths[] = {
-      {BlockId(block_map_[raw(edges.handler)]), {state, header}},
+      {l1_actual_block_[raw(edges.handler)], {state, header}},
       {edges.resume, {state, header}},
     };
     b_.emit(Op2::cond_br, {}, std::span(&matches, 1), {}, 0, paths, o);
@@ -1071,35 +1202,91 @@ class Lowering {
       if (in_words(b_.peek().type(map_[raw(l1ops[i])]))) place_amd64 |= config_.sysv_amd64;
     // L1's last arguments, which the callee's ellipsis matches.
     const std::size_t named = l1ops.size() - std::size_t(imms[ind ? 0 : 1]);
+    const bool wasm_variadic_call = config_.wasm_abi && (nd.flags & bit(Flag::variadic));
+    std::vector<detail::WasmVarArg> wasm_va_args;
     std::size_t omitted_ellipsis = 0;     // arguments the ellipsis matches that L2 omits
     std::uint32_t indirect = 0;           // L2's: 1 + the index of the indirect result's address
     std::optional<ValueId> result_dst;    // a class result in registers: where it goes
     ClassPieces result_pieces;
     ValueId state = in(n, 0);
-    // System V AMD64: a class result in memory goes first, as in `block`.
-    std::optional<std::size_t> sysv_result;
-    if (config_.sysv_amd64 && result_arg) {
-      const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
-      if (i < l1ops.size() && sysv_memory_result(layout(cxx(l1ops[i])).pointee)) {
-        sysv_result = result_arg - 1;
-        if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
-        ops.push_back(map_[raw(l1ops[i])]);
+    // WebAssembly: a bare 128-bit scalar (`i128` or `f128`) return uses a prepended sret `ptr`.
+    std::optional<T> wasm_scalar_sret_type;
+    std::optional<ValueId> wasm_scalar_sret_slot;
+    if (config_.wasm_abi && nd.nres == 2 && !result_arg) {
+      auto rt = type_of(cxx(l1_result(n, 1)));
+      if (!rt) return fail(rt.error());
+      if (*rt == T::i128 || *rt == T::f128) {
+        wasm_scalar_sret_type = *rt;
+        wasm_scalar_sret_slot = emit1(Op2::alloca, T::ptr, {}, {16, 16, 0x80000000u + frame_objects_++});
+        ops.push_back(*wasm_scalar_sret_slot);
         indirect = 1;
       }
     }
+    // System V AMD64 & WebAssembly: a memory result goes first, as in `block`.
+    std::optional<std::size_t> prepended_result;
+    if ((config_.sysv_amd64 || config_.wasm_abi) && result_arg) {
+      const std::size_t i = (ind ? 2 : 1) + result_arg - 1;
+      if (i < l1ops.size()) {
+        const QualType pc = layout(cxx(l1ops[i])).pointee;
+        if ((config_.sysv_amd64 && sysv_memory_result(pc)) || (config_.wasm_abi && wasm_memory_result(pc))) {
+          prepended_result = result_arg - 1;
+          if (place_amd64) amd64_args.add(std::uint32_t(ops.size()), T::ptr);
+          ops.push_back(map_[raw(l1ops[i])]);
+          indirect = 1;
+        }
+      }
+    }
     for (std::size_t i = ind ? 2 : 1, k = 0; i < l1ops.size(); ++i, ++k) {
-      if (sysv_result && k == *sysv_result) continue;
+      if (prepended_result && k == *prepended_result) continue;
       ValueId v = map_[raw(l1ops[i])];
       if (k >= 32) return fail("more than 32 arguments are not in the α subset");
       std::size_t at = ops.size() - (ind ? 2 : 1);  // the argument's L2 index
       const bool class_arg = (byval >> k) & 1, class_result = k + 1 == result_arg;
+      if (wasm_variadic_call && i >= named) {
+        if (class_arg) {
+          const QualType c = layout(cxx(l1ops[i])).pointee;
+          const TypeLayout object = layout(c);
+          if (object.unusable_class_alignment) return fail(alignment_error);
+          if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+          if (object.layout_uncertain) return fail("unsupported aggregate parameter layout");
+          if (omits_class_transport(object, false, false)) continue;
+          if (object.kind == TypeKind::record && object.wasm_singleton != T::state) {
+            const T st = object.wasm_singleton;
+            ValueId loaded = emit1(Op2::load, st, {state, v}, {0});
+            if (auto abi = abi_type(st)) {
+              // Small-integer singletons (i1/i8/i16) occupy a 4-byte, 4-byte-aligned zero-extended i32 slot.
+              loaded = resize(loaded, *abi, false);
+              wasm_va_args.push_back({loaded, *abi, 4, 4});
+            } else {
+              wasm_va_args.push_back({loaded, st, object.size, object.align});
+            }
+          } else {
+            // Indirect aggregate in Wasm varargs: caller passes pointer `P` inside the varargs buffer.
+            wasm_va_args.push_back({v, T::ptr, config_.pointer_bytes, config_.pointer_bytes});
+          }
+        } else {
+          const TypeLayout al = layout(cxx(l1ops[i]));
+          const T vt = b_.peek().type(v);
+          if (auto abi = abi_type(vt)) {
+            // Narrow scalars (e.g., scoped enums with 1B/2B underlying type) occupy a 4-byte,
+            // 4-byte-aligned i32 slot extended according to signedness (`bool` zero-extended).
+            const ValueId ext = resize(v, *abi, vt != T::i1 && al.is_signed);
+            wasm_va_args.push_back({ext, *abi, 4, 4});
+          } else {
+            wasm_va_args.push_back({v, vt, al.size, al.align});
+          }
+        }
+        continue;
+      }
       QualType c{};
       if (class_arg || class_result) {
         c = layout(cxx(l1ops[i])).pointee;
         const TypeLayout object = layout(c);
         if (object.unusable_class_alignment) return fail(alignment_error);
         if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
-        if (!config_.sysv_amd64 && object.contains_explicit_alignment)
+        if (config_.wasm_abi && object.layout_uncertain)
+          return fail(class_result ? "unsupported aggregate result layout" : "unsupported aggregate parameter layout");
+        if (!config_.sysv_amd64 && !config_.wasm_abi && object.contains_explicit_alignment)
           return fail("AAPCS64: explicitly aligned classes by value are not supported yet");
         // AAPCS64 places an argument the ellipsis matches as a named one, a class that holds no
         // data in general registers, as Clang does (#641). Other classes and Apple's stack
@@ -1114,7 +1301,7 @@ class Lowering {
         }
       }
       if (class_result) {
-        result_pieces = class_pieces(c);
+        result_pieces = class_pieces(c, nullptr, 0, false);
         if (result_pieces.words) {
           result_dst = v;
           continue;
@@ -1123,11 +1310,11 @@ class Lowering {
         indirect = std::uint32_t(at + 1);
       } else if (class_arg) {
         // A class argument represented by pieces of its caller-owned object.
-        ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()));
+        ClassPieces pieces = class_pieces(c, &amd64_args, std::uint32_t(ops.size()), true);
         if (config_.sysv_amd64 && !pieces.words && !layout(c).trivial_calls) {
           // By the address of the caller's object (Itanium C++ ABI §3.1.2.3), below.
         } else if (pieces.words) {
-          if (!config_.sysv_amd64) {
+          if (!config_.sysv_amd64 && !config_.wasm_abi) {
             const T piece = pieces.type;
             std::span<const ValueId> args(ops.begin() + (ind ? 2 : 1), ops.end());
             const auto taken = used(args, piece, 0, indirect);
@@ -1143,11 +1330,11 @@ class Lowering {
         }
         else if (config_.sysv_amd64) return fail("unsupported System V AMD64 aggregate argument");
       }
-      if (in_words(b_.peek().type(v))) {
+      if (param_in_words(b_.peek().type(v))) {
         if (i >= named) return fail("128-bit variable arguments are not supported yet");  // #1172
         if (place_amd64)
           amd64_args.add(std::uint32_t(ops.size()), T::i64, 2, 2, 2);
-        else
+        else if (!config_.wasm_abi)
           align_words(ops, ind ? 2 : 1, indirect, 2, 16, [&] { return constant(T::i64, 0); });
         ops.append_range(words(v));
         continue;
@@ -1157,46 +1344,68 @@ class Lowering {
         auto location = amd64_args.add(std::uint32_t(ops.size()), b_.peek().type(v));
         if (location.kind == Amd64ArgumentKind::integer && signed_arg)
           sext |= std::uint64_t{1} << location.index;
-      } else if (at < 32 && signed_arg) {
+      } else if (at < (config_.wasm_abi ? 64u : 32u) && signed_arg) {
         sext |= std::uint64_t{1} << at;
       }
       ops.push_back(v);
+    }
+    auto o = origin();
+    if (wasm_variadic_call) {
+      const ValueId buf = detail::wasm_emit_varargs_buffer(b_, state, wasm_va_args, config_.pointer_bytes, frame_objects_, o);
+      ops[0] = state;
+      ops.push_back(buf);
     }
     if (place_amd64) {
       std::vector<ValueId> ordered(ops.begin(), ops.begin() + (ind ? 2 : 1));
       for (std::uint32_t i : std::move(amd64_args).order())
         ordered.push_back(i == none ? constant(T::i64, 0) : ops[i]);
       ops = std::move(ordered);
-    } else if (ops.size() - (ind ? 2 : 1) > 32) {
+    } else if (!config_.wasm_abi && ops.size() - (ind ? 2 : 1) > 32) {
       return fail("more than 32 argument registers are not in the α subset");
     }
     std::vector<T> res{T::state};
-    for (std::uint32_t w = 0; w < result_pieces.words; ++w) res.push_back(result_pieces.type_at(w));
-    std::vector<std::optional<T>> narrow;
-    for (std::uint32_t i = 1; i < nd.nres; ++i) {
-      auto t = type_of(cxx(l1_result(n, i)));
-      if (!t) return fail(t.error());
-      if (in_words(*t)) {  // a single result, in two words
-        res.insert(res.end(), 2, T::i64);
-        narrow.push_back(std::nullopt);
-        continue;
-      }
-      auto abi = abi_type(*t);
-      res.push_back(abi.value_or(*t));
-      narrow.push_back(abi ? std::optional(*t) : std::nullopt);
+    for (std::uint32_t w = 0; w < result_pieces.words; ++w) {
+      T rt = result_pieces.type_at(w);
+      if (config_.wasm_abi)
+        if (auto abi = abi_type(rt)) rt = *abi;
+      res.push_back(rt);
     }
-    auto o = origin();
+    std::vector<std::optional<T>> narrow;
+    if (!wasm_scalar_sret_slot) {
+      for (std::uint32_t i = 1; i < nd.nres; ++i) {
+        auto t = type_of(cxx(l1_result(n, i)));
+        if (!t) return fail(t.error());
+        if (return_in_words(*t)) {  // a single result, in two words
+          res.insert(res.end(), 2, T::i64);
+          narrow.push_back(std::nullopt);
+          continue;
+        }
+        auto abi = abi_type(*t);
+        res.push_back(abi.value_or(*t));
+        narrow.push_back(abi ? std::optional(*t) : std::nullopt);
+      }
+    }
     std::vector<std::uint64_t> im;
     if (!ind) im.push_back(imms[0]);
     im.push_back(sext);
-    im.push_back(imms[ind ? 0 : 1] - omitted_ellipsis);  // the L2 arguments the ellipsis matches
+    im.push_back(wasm_variadic_call ? 0 : imms[ind ? 0 : 1] - omitted_ellipsis);  // the L2 arguments the ellipsis matches
     im.push_back(indirect);
     Flags flags = nd.flags & bit(Flag::variadic);
     NodeId c = b_.emit(ind ? Op2::call_ind : Op2::call, res, ops, im, flags, {}, o);
     ValueId after = b_.peek().result(c);
+    if (wasm_scalar_sret_slot) {
+      const ValueId loaded = emit1(Op2::load, *wasm_scalar_sret_type, {after, *wasm_scalar_sret_slot}, {0});
+      out(n, 0, after);
+      out(n, 1, loaded);
+      return {};
+    }
     if (result_dst) {
-      for (std::uint32_t w = 0; w < result_pieces.words; ++w)
-        after = store_class_piece(after, *result_dst, result_pieces, w, b_.peek().result(c, 1 + w), true);
+      for (std::uint32_t w = 0; w < result_pieces.words; ++w) {
+        ValueId piece = b_.peek().result(c, 1 + w);
+        if (config_.wasm_abi && b_.peek().type(piece) != result_pieces.type_at(w))
+          piece = emit1(Op2::trunc, result_pieces.type_at(w), {piece});
+        after = store_class_piece(after, *result_dst, result_pieces, w, piece, true);
+      }
       out(n, 0, after);
       return {};
     }
@@ -1225,7 +1434,10 @@ class Lowering {
     const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {map_[raw(l1_result(n))]}},
                                            {landing, {}}};
     const std::uint64_t imms[] = {*action};
+    const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
     b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
+    l1_succ_patches_.emplace_back(succ0, edges[0].target);
+    landing_succ_patches_.push_back(succ0 + 1);
     return {};
   }
 
@@ -1234,8 +1446,8 @@ class Lowering {
   // ([except.throw]/2), ending at catch (...) or else, when the way does other work (a pad's
   // destructor or catch.end, a noexcept frame's terminate pad), with a cleanup, so that the
   // personality lands for it even when no handler matches. The result is `unwind_br`'s action.
-  // The selector slot holds one landing's selector, so the way to the last dispatch cannot land
-  // again: no call on it may unwind (Fable design check, invariant I1).
+  // The selector slot holds one landing's selector. A call that throws during cleanup can
+  // replace the selector only if that second landing terminates before dispatch can resume.
   std::expected<std::uint32_t, LowerError> handler_chain(BlockId target) {
     if (auto known = chain_of_.find(raw(target)); known != chain_of_.end()) return known->second;
     std::vector<std::int32_t> chain;
@@ -1264,8 +1476,12 @@ class Lowering {
           way.push_back(f_.succs_of(end)[1].target);
           break;
         }
-        if ((nd.op == Op::invoke || nd.op == Op::invoke_ind || nd.op == Op::throw_ || nd.op == Op::rethrow) && nd.nsucc)
-          return fail("an unwinding call between a landing pad and its try block's dispatch");
+        if ((nd.op == Op::invoke || nd.op == Op::invoke_ind || nd.op == Op::throw_ || nd.op == Op::rethrow) && nd.nsucc) {
+          const auto succs = f_.succs_of(n);
+          if ((nd.op != Op::invoke && nd.op != Op::invoke_ind) || !terminates_on_landing(succs[1].target))
+            return fail("an unwinding call between a landing pad and its try block's dispatch");
+          way.push_back(succs[0].target);
+        }
         if (nd.op == Op::br || nd.op == Op::cond_br) {
           const auto succs = f_.succs_of(n);
           for (std::size_t i = succs.size(); i-- > 0;) way.push_back(succs[i].target);
@@ -1284,15 +1500,28 @@ class Lowering {
     chain_of_.emplace(raw(target), action);
     return action;
   }
-  // The type filter of an `eh.match`: its class's `type_info`, or catch (...)'s null entry, as the
+  // A match-all edge to std::terminate never resumes the original cleanup or its handler.
+  bool terminates_on_landing(BlockId target) const {
+    if (!config_.catch_all || config_.catch_all->terminate == EntityId::none) return false;
+    const auto nodes = f_.nodes_of(target);
+    if (nodes.size() != 4) return false;
+    auto it = nodes.begin();
+    const Node& match = f_.node(*it++);
+    if (match.op != Op::eh__match || !(match.flags & bit(Flag::catch_all))) return false;
+    if (f_.node(*it++).op != Op::catch__begin) return false;
+    const NodeId call = *it++;
+    return f_.node(call).op == Op::call && f_.imms_of(call)[0] == std::to_underlying(config_.catch_all->terminate) &&
+           f_.node(*it).op == Op::unreachable;
+  }
+  // The type filter of an `eh.match`: its `type_info`, or catch (...)'s null entry, as the
   // 1-based index of its entry in the function's type table (Itanium C++ ABI §2.5.3).
   std::expected<std::int32_t, LowerError> handler_filter(NodeId n) {
     EntityId type_info = EntityId::none;
     if (!(f_.node(n).flags & bit(Flag::catch_all))) {
       if (!config_.catch_all) return fail("a handler without the handler runtime");
-      const auto& known = config_.catch_all->class_type_info;
+      const auto& known = config_.catch_all->type_info;
       const auto found = known.find(QualType(std::uint32_t(f_.imms_of(n)[0])));
-      if (found == known.end()) return fail("a handler of a class whose type information the unit cannot name");
+      if (found == known.end()) return fail("a handler whose type information the unit cannot name");
       type_info = found->second;
     }
     auto entry = std::ranges::find(type_table_, type_info);
@@ -1321,7 +1550,10 @@ class Lowering {
     landings_.push_back({landing, f_.succs_of(n)[0].target, n, BlockId(none)});
     const l2::Builder::SuccArgs paths[] = {{BlockId(raw(landing) + 1), {state}}, {landing, {}}};
     const std::uint64_t imms[] = {*action};
+    const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
     b_.emit(Op2::unwind_br, {}, {}, imms, 0, paths, origin());
+    landing_succ_patches_.push_back(succ0);
+    landing_succ_patches_.push_back(succ0 + 1);
     return {};
   }
 
@@ -1335,7 +1567,7 @@ class Lowering {
       ValueId state = b_.param(block, 0);
       if (selector_slot_)
         state = emit1(Op2::store, T::state, {state, *selector_slot_, emit1(Op2::trunc, T::i32, {b_.param(block, 2)})}, {0});
-      const l2::Builder::SuccArgs to[] = {{BlockId(block_map_[raw(target)]), {state, b_.param(block, 1)}}};
+      const l2::Builder::SuccArgs to[] = {{l1_actual_block_[raw(target)], {state, b_.param(block, 1)}}};
       b_.emit(Op2::br, {}, {}, {}, 0, to, origin());
       if (normal == BlockId(none)) {
         const T state[] = {T::state};
@@ -1363,8 +1595,9 @@ class Lowering {
         auto t = result_type();
         if (!t) return fail(t.error());
         ConstValue c = layout_.constant(ConstId(std::uint32_t(imms[0])));
-        if (c.base) {  // the address of an object, as a string literal's is
+        if (c.base) {  // the address of an object or function
           if (*t != T::ptr) return fail("an address constant must have a pointer type");
+          if (config_.wasm_abi && c.is_function) function_symbols_.push_back(*c.base);
           out(n, 0, add_offset(emit1(Op2::symbol, T::ptr, {}, {raw(*c.base)}), std::uint64_t(c.bits)));
           return {};
         }
@@ -1378,8 +1611,11 @@ class Lowering {
           out(n, 0, constant(*t, c.bits));
         return {};
       }
-      case Op::global:
-      case Op::func_addr: out(n, 0, emit1(Op2::symbol, T::ptr, {}, {imms[0]})); return {};
+      case Op::global: out(n, 0, emit1(Op2::symbol, T::ptr, {}, {imms[0]})); return {};
+      case Op::func_addr:
+        if (config_.wasm_abi) function_symbols_.push_back(EntityId(std::uint32_t(imms[0])));
+        out(n, 0, emit1(Op2::symbol, T::ptr, {}, {imms[0]}));
+        return {};
       case Op::is_const_eval: out(n, 0, constant(T::i1, 0)); return {};
 
       case Op::add: return arith(Op2::add);
@@ -1536,11 +1772,11 @@ class Lowering {
       case Op::ptr_to_int: {
         auto t = result_type();
         if (!t) return fail(t.error());
-        out(n, 0, resize(emit1(Op2::ptr2int, T::i64, {in(n, 0)}), *t, false));
+        out(n, 0, resize(emit1(Op2::ptr2int, ptr_int(), {in(n, 0)}), *t, false));
         return {};
       }
       case Op::int_to_ptr: {
-        ValueId v = resize(in(n, 0), T::i64, is_signed(f_.operands_of(n)[0]));
+        ValueId v = resize(in(n, 0), ptr_int(), is_signed(f_.operands_of(n)[0]));
         out(n, 0, emit1(Op2::int2ptr, T::ptr, {v}));
         return {};
       }
@@ -1548,8 +1784,9 @@ class Lowering {
         const TypeLayout element = layout(QualType(std::uint32_t(imms[0])));
         if (element.unusable_class_alignment) return fail(alignment_error);
         std::uint64_t size = element.size;
-        ValueId i = resize(in(n, 1), T::i64, is_signed(f_.operands_of(n)[1]));
-        if (size != 1) i = emit1(Op2::mul, T::i64, {i, constant(T::i64, std::int64_t(size))}, {}, bit(Flag::nsw));
+        const T pi = ptr_int();
+        ValueId i = resize(in(n, 1), pi, is_signed(f_.operands_of(n)[1]));
+        if (size != 1) i = emit1(Op2::mul, pi, {i, constant(pi, std::int64_t(size))}, {}, bit(Flag::nsw));
         out(n, 0, emit1(Op2::ptradd, T::ptr, {in(n, 0), i}));
         return {};
       }
@@ -1559,10 +1796,11 @@ class Lowering {
         const TypeLayout element = layout(QualType(std::uint32_t(imms[0])));
         if (element.unusable_class_alignment && element.size == 0) return fail(alignment_error);
         std::uint64_t size = element.size;
-        ValueId a = emit1(Op2::ptr2int, T::i64, {in(n, 0)});
-        ValueId c = emit1(Op2::ptr2int, T::i64, {in(n, 1)});
-        ValueId d = emit1(Op2::sub, T::i64, {a, c}, {}, bit(Flag::nsw));
-        if (size > 1) d = emit1(Op2::sdiv, T::i64, {d, constant(T::i64, std::int64_t(size))}, {}, bit(Flag::exact));
+        const T pi = ptr_int();
+        ValueId a = emit1(Op2::ptr2int, pi, {in(n, 0)});
+        ValueId c = emit1(Op2::ptr2int, pi, {in(n, 1)});
+        ValueId d = emit1(Op2::sub, pi, {a, c}, {}, bit(Flag::nsw));
+        if (size > 1) d = emit1(Op2::sdiv, pi, {d, constant(pi, std::int64_t(size))}, {}, bit(Flag::exact));
         out(n, 0, resize(d, *t, true));
         return {};
       }
@@ -1578,15 +1816,27 @@ class Lowering {
         out(n, 0, add_offset(in(n, 0), -offset(derived, path_at(imms, 1))));
         return {};
       }
-      case Op::rtti__most_derived_addr: {
-        if (!config_.sysv_amd64) return fail("dynamic_cast to a void pointer requires the Linux x86-64 peer ABI");
-        // Itanium C++ ABI §2.5.2: the address point's preceding two words are the signed
-        // ptrdiff_t offset-to-top and the type-info pointer. Read only the offset-to-top.
+      case Op::rtti__typeid: {
+        // Itanium C++ ABI §2.5.2: the word before the address point of the polymorphic object's
+        // virtual table holds the type_info pointer of its most derived object.
         const ValueId state = in(n, 0), object = in(n, 1);
         const ValueId table = emit1(Op2::load, T::ptr, {state, object}, {0});
-        const ValueId header = constant(T::i64, -2 * ast::x86_64_linux.pointer_size);
+        const ValueId header = constant(ptr_int(), -std::int64_t(config_.pointer_bytes));
         const ValueId slot = emit1(Op2::ptradd, T::ptr, {table, header});
-        const ValueId offset_to_top = emit1(Op2::load, T::i64, {state, slot}, {0});
+        out(n, 0, emit1(Op2::load, T::ptr, {state, slot}, {0}));
+        return {};
+      }
+      case Op::rtti__most_derived_addr: {
+        if (!config_.sysv_amd64 && !config_.wasm_abi)
+          return fail("dynamic_cast to a void pointer requires the Linux x86-64 peer ABI");
+        // Itanium C++ ABI §2.5.2: the address point's preceding two words are the signed
+        // ptrdiff_t offset-to-top and the type-info pointer. Read only the offset-to-top.
+        const T pi = ptr_int();
+        const ValueId state = in(n, 0), object = in(n, 1);
+        const ValueId table = emit1(Op2::load, T::ptr, {state, object}, {0});
+        const ValueId header = constant(pi, -2 * std::int64_t(config_.pointer_bytes));
+        const ValueId slot = emit1(Op2::ptradd, T::ptr, {table, header});
+        const ValueId offset_to_top = emit1(Op2::load, pi, {state, slot}, {0});
         out(n, 0, emit1(Op2::ptradd, T::ptr, {object, offset_to_top}));
         return {};
       }
@@ -1597,11 +1847,18 @@ class Lowering {
           return fail(std::format("{} storage is not in the α subset", ir::name_of(storage)));
         TypeLayout l = layout(QualType(std::uint32_t(imms[0])));
         if (l.unusable_class_alignment) return fail(alignment_error);
-        if (Init(imms[2]) != Init::indeterminate && l.contains_member_pointer)
+        const Init init_kind = Init(imms[2] & 0xffu);
+        const std::uint64_t align_enc = (imms[2] >> 8) & 0x3fu;
+        const std::uint64_t eff_align = align_enc ? std::max<std::uint64_t>(l.align, std::uint64_t{1} << (align_enc - 1u)) : l.align;
+        if (init_kind != Init::indeterminate && l.contains_member_pointer && !config_.wasm_abi)
           return fail("zero-initializing a pointer-to-member object is not supported yet");
-        ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, l.align, raw(n)});
+        ValueId p = emit1(Op2::alloca, T::ptr, {}, {l.size, eff_align, raw(n)});
         ValueId s = in(n, 0);
-        if (Init(imms[2]) != Init::indeterminate) s = zero(s, p, l, imms[0]);
+        if (init_kind != Init::indeterminate) {
+          TypeLayout init_layout = l;
+          init_layout.align = std::uint32_t(std::max<std::uint64_t>(l.align, std::min<std::uint64_t>(eff_align, 8)));
+          s = zero(s, p, init_layout, imms[0]);
+        }
         out(n, 0, s);
         out(n, 1, p);
         return {};
@@ -1614,7 +1871,7 @@ class Lowering {
             const ValueId state = zero(in(n, 0), p, *storage, imms[0]);
             // Itanium ABI §2.5.2: offset-to-top and RTTI precede the root's address point.
             const ValueId table = emit1(Op2::symbol, T::ptr, {}, {imms[1]});
-            const ValueId address_point = add_offset(table, 2 * ast::x86_64_linux.pointer_size);
+            const ValueId address_point = add_offset(table, std::uint64_t(2) * config_.pointer_bytes);
             out(n, 0, emit1(Op2::store, T::state, {state, p, address_point}, {0}));
             out(n, 1, p);
             return {};
@@ -1689,38 +1946,100 @@ class Lowering {
           default: break;
         }
         T word = T::i32;
+        bool is_ptr = false;
         if (op == Op2::fence) {
           if (!config_.atomic8 && !config_.atomic16 && !config_.atomic32 && !config_.atomic64)
             return fail("native atomics are not supported on this target");
         } else {
           const QualType access{std::uint32_t(imms[0])};
           auto value_type = type_of(access);
-          const bool native = value_type && ((*value_type == T::i8 && config_.atomic8) ||
-                                             (*value_type == T::i16 && config_.atomic16) ||
-                                             (*value_type == T::i32 && config_.atomic32) ||
-                                             (*value_type == T::i64 && config_.atomic64));
-          if (!native || layout(access).align < l2::bytes(*value_type))
+          is_ptr = value_type && *value_type == T::ptr;
+          const std::optional<T> access_word =
+              !value_type ? std::nullopt : std::optional<T>(is_ptr ? ptr_int() : *value_type);
+          const bool native = access_word && ((*access_word == T::i8 && config_.atomic8) ||
+                                              (*access_word == T::i16 && config_.atomic16) ||
+                                              (*access_word == T::i32 && config_.atomic32) ||
+                                              (*access_word == T::i64 && config_.atomic64));
+          if (!native || layout(access).align < l2::bytes(*access_word))
             return fail("native atomics require a naturally aligned integer access of a width this target supports");
-          word = *value_type;
+          word = *access_word;
         }
         if (op == Op2::atomic_rmw && imms[1] > std::to_underlying(Rmw::xor_))
           return fail("unsupported atomic read-modify-write operation");
+        const T expected_types[]{T::state, is_ptr ? T::ptr : word, T::i1};
         const T result_types[]{T::state, word, T::i1};
         for (std::uint32_t i = 1; i < nd.nres; ++i) {
           auto actual = type_of(cxx(f_.results_of(n)[i]));
-          if (!actual || *actual != result_types[i]) return fail("atomic result has the wrong type");
+          if (!actual || *actual != expected_types[i]) return fail("atomic result has the wrong type");
         }
         std::array<ValueId, 4> args;
-        for (std::uint32_t i = 0; i < nd.nopnd; ++i) args[i] = in(n, i);
+        for (std::uint32_t i = 0; i < nd.nopnd; ++i) {
+          args[i] = in(n, i);
+          if (is_ptr && i >= 2) args[i] = emit1(Op2::ptr2int, word, {args[i]});
+        }
         auto lowered = b_.emit(op, std::span(result_types).first(nd.nres),
                               std::span(args).first(nd.nopnd),
                               op == Op2::fence ? imms : imms.subspan(1), nd.flags, {}, origin());
-        for (std::uint32_t i = 0; i < nd.nres; ++i) out(n, i, b_.peek().result(lowered, i));
+        for (std::uint32_t i = 0; i < nd.nres; ++i) {
+          ValueId res = b_.peek().result(lowered, i);
+          if (is_ptr && i == 1) res = emit1(Op2::int2ptr, T::ptr, {res});
+          out(n, i, res);
+        }
         return {};
       }
       case Op::va_start:
       case Op::va_arg: {
         auto o = origin();
+        if (config_.wasm_abi) {
+          if (nd.op == Op::va_start) {
+            if (!wasm_va_buf_) return fail("va_start outside a variadic WebAssembly function");
+            const T st[] = {T::state};
+            const ValueId store_ops[] = {in(n, 0), in(n, 1), *wasm_va_buf_};
+            const std::uint64_t alias[] = {0};
+            out(n, 0, b_.peek().result(b_.emit(Op2::store, st, store_ops, alias, 0, {}, o)));
+            return {};
+          }
+          if (nd.flags & bit(Flag::in_place)) {
+            const QualType fetch_cxx = layout(cxx(f_.results_of(n)[1])).pointee;
+            const TypeLayout object = layout(fetch_cxx);
+            if (object.unusable_class_alignment) return fail(alignment_error);
+            if (object.copy_abi_unknown) return fail("defaulted copy ABI classification is unavailable");
+            if (object.layout_uncertain) return fail("unsupported aggregate parameter layout");
+            if (omits_class_transport(object, false, false)) {
+              out(n, 0, in(n, 0));
+              out(n, 1, frame_object(object));
+              return {};
+            }
+            if (object.kind == TypeKind::record && object.wasm_singleton != T::state) {
+              const T st = object.wasm_singleton;
+              const std::uint64_t step = abi_type(st) ? 4 : object.size;
+              const std::uint32_t align = abi_type(st) ? 4 : object.align;
+              auto [after, ptr] =
+                  detail::wasm_emit_va_arg_addr(b_, in(n, 0), in(n, 1), step, align, config_.pointer_bytes, o);
+              out(n, 0, after);
+              out(n, 1, ptr);
+              return {};
+            }
+            // Indirect aggregate or _Complex in Wasm varargs: buffer holds a pointer `P` to the caller's copy.
+            auto [after, ptr] = detail::wasm_emit_va_arg(b_, in(n, 0), in(n, 1), T::ptr,
+                                                         config_.pointer_bytes, config_.pointer_bytes,
+                                                         config_.pointer_bytes, o);
+            out(n, 0, after);
+            out(n, 1, ptr);
+            return {};
+          }
+          const QualType fetch_cxx = cxx(f_.results_of(n)[1]);
+          auto fetch = type_of(fetch_cxx);
+          if (!fetch) return fail(fetch.error());
+          const TypeLayout fl = layout(fetch_cxx);
+          const std::uint64_t step = abi_type(*fetch) ? 4 : fl.size;
+          const std::uint32_t align = abi_type(*fetch) ? 4 : fl.align;
+          auto [after, val] =
+              detail::wasm_emit_va_arg(b_, in(n, 0), in(n, 1), *fetch, step, align, config_.pointer_bytes, o);
+          out(n, 0, after);
+          out(n, 1, val);
+          return {};
+        }
         if (nd.op == Op::va_arg) {
           auto fetch = type_of(cxx(f_.results_of(n)[1]));
           if (!fetch) return fail(fetch.error());
@@ -1824,16 +2143,20 @@ class Lowering {
       case Op::cond_br:
       case Op::consteval_br: {
         std::vector<l2::Builder::SuccArgs> succs;
+        std::vector<BlockId> l1_targets;
         auto l1succs = f_.succs_of(n);
         for (std::uint32_t i = 0; i < l1succs.size(); ++i) {
           if (nd.op == Op::consteval_br && i == 0) continue;
           auto& s = succs.emplace_back(BlockId(block_map_[raw(l1succs[i].target)]));
+          l1_targets.push_back(l1succs[i].target);
           for (ValueId a : f_.args_of(l1succs[i])) s.args.push_back(map_[raw(a)]);
         }
         auto o = origin();
         std::vector<ValueId> ops;
         if (nd.op == Op::cond_br) ops.push_back(in(n, 0));
+        const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
         b_.emit(nd.op == Op::cond_br ? Op2::cond_br : Op2::br, {}, ops, {}, 0, succs, o);
+        for (std::uint32_t k = 0; k < l1_targets.size(); ++k) l1_succ_patches_.emplace_back(succ0 + k, l1_targets[k]);
         return {};
       }
       case Op::invoke:
@@ -1849,7 +2172,10 @@ class Lowering {
           const l2::Builder::SuccArgs paths[] = {{BlockId(block_map_[raw(edges[0].target)]), {}}, {landing, {}}};
           const ValueId args[] = {in(n, 0)};
           const std::uint64_t target[] = {imms[0], 0, 0, 0};
+          const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
           b_.emit(Op2::invoke_cleanup, {}, args, target, 0, paths, origin());
+          l1_succ_patches_.emplace_back(succ0, edges[0].target);
+          l1_succ_patches_.emplace_back(succ0 + 1, edges[1].target);
           return {};
         }
         if (!config_.catch_all || catch_edges_ || nd.nopnd != 2 || nd.nres != 2 ||
@@ -1867,7 +2193,10 @@ class Lowering {
         };
         const ValueId args[] = {in(n, 0), in(n, 1)};
         const std::uint64_t target[] = {imms[0], 1, 0, 0};
+        const std::uint32_t succ0 = std::uint32_t(b_.peek().succs.size());
         b_.emit(Op2::invoke, {}, args, target, 0, paths, origin());
+        l1_succ_patches_.emplace_back(succ0, edges[0].target);
+        landing_succ_patches_.push_back(succ0 + 1);
         return {};
       }
       case Op::resume: {
@@ -1909,9 +2238,9 @@ class Lowering {
       case Op::catch__object:
       case Op::catch__begin:
       case Op::catch__end: {
-        // A try block's handler in a function with landing pads (#2184) enters and ends its catch
-        // wherever irgen put them; a hosted handler only in its handler block.
-        const bool handler_ops = config_.unwind_cleanups && config_.catch_all && config_.catch_all->rethrow != EntityId::none;
+        // Landing pads support written handlers and the synthetic catch before std::terminate.
+        // A hosted invoke still enters and ends its catch in its fixed handler block.
+        const bool handler_ops = config_.unwind_cleanups && config_.catch_all;
         if (!handler_ops && (!catch_edges_ || nd.block != raw(catch_edges_->handler)))
           return fail("unsupported hosted catch operation");
         const bool object = nd.op == Op::catch__object;
@@ -1933,24 +2262,41 @@ class Lowering {
         std::vector<ValueId> ops{in(n, 0)};
         std::vector<T> types;
         auto l1ops = f_.operands_of(n);
-        // A class result in registers: its object's words or HFA members.
-        for (std::uint32_t w = 0; w < result_pieces_.words; ++w) {
-          ops.push_back(load_class_piece(in(n, 0), *result_object_, result_pieces_, w));
-          types.push_back(result_pieces_.type_at(w));
-        }
-        for (std::size_t i = 1; i < l1ops.size(); ++i) {
-          ValueId v = map_[raw(l1ops[i])];
-          T t = b_.peek().type(v);
-          if (in_words(t)) {
-            for (ValueId w : words(v)) {
-              ops.push_back(w);
-              types.push_back(T::i64);
+        if (scalar_result_ptr_ && l1ops.size() > 1) {
+          const ValueId v = map_[raw(l1ops[1])];
+          const T st_res[] = {T::state};
+          const ValueId store_ops[] = {in(n, 0), *scalar_result_ptr_, v};
+          const std::uint64_t alias[] = {0};
+          ops[0] = b_.peek().result(b_.emit(Op2::store, st_res, store_ops, alias, 0, {}, origin()));
+        } else {
+          // A class result in registers: its object's words or HFA members.
+          for (std::uint32_t w = 0; w < result_pieces_.words; ++w) {
+            ValueId v = load_class_piece(in(n, 0), *result_object_, result_pieces_, w);
+            T t = result_pieces_.type_at(w);
+            if (config_.wasm_abi) {
+              if (auto abi = abi_type(t)) {
+                // Wasm small-integer singleton structs return zero-extended in i32.
+                v = resize(v, *abi, false);
+                t = *abi;
+              }
             }
-            continue;
+            ops.push_back(v);
+            types.push_back(t);
           }
-          if (auto abi = abi_type(t)) v = resize(v, *abi, t != T::i1 && is_signed(l1ops[i]));
-          ops.push_back(v);
-          types.push_back(b_.peek().type(v));
+          for (std::size_t i = 1; i < l1ops.size(); ++i) {
+            ValueId v = map_[raw(l1ops[i])];
+            T t = b_.peek().type(v);
+            if (return_in_words(t)) {
+              for (ValueId w : words(v)) {
+                ops.push_back(w);
+                types.push_back(T::i64);
+              }
+              continue;
+            }
+            if (auto abi = abi_type(t)) v = resize(v, *abi, t != T::i1 && is_signed(l1ops[i]));
+            ops.push_back(v);
+            types.push_back(b_.peek().type(v));
+          }
         }
         if (results_ && *results_ != types) return fail("returns differ in type");
         results_ = types;
@@ -1963,7 +2309,7 @@ class Lowering {
         const auto record = exception_layout(QualType(std::uint32_t(imms[0])));
         if (!config_.throw_runtime || !record) return fail("`throw` of this class exception object is not supported yet");
         const T results[] = {T::state, T::ptr};
-        const ValueId args[] = {in(n, 0), constant(T::i64, record->size)};
+        const ValueId args[] = {in(n, 0), constant(ptr_int(), record->size)};
         const std::uint64_t call[] = {raw(config_.throw_runtime->allocate), 0, 0, 0};
         const NodeId allocation = b_.emit(Op2::call, results, args, call, 0, {}, origin());
         out(n, 0, b_.peek().result(allocation));
@@ -1985,22 +2331,22 @@ class Lowering {
         const auto& abi = *config_.throw_runtime;
         const auto type = QualType(std::uint32_t(imms[0]));
         const bool in_place = nd.flags & bit(Flag::in_place);
-        const bool scalar = !in_place && type == abi.int_type;
+        const TypeLayout object = layout(type);
+        const bool scalar = object.kind == TypeKind::integer || object.kind == TypeKind::pointer;
+        const auto info = abi.type_info.find(type);
+        if (info == abi.type_info.end())
+          return fail(object.kind == TypeKind::record ? "`throw` of this class exception object is not supported yet"
+                                                      : "`throw` is not in the α subset");
         const ValueId operand = in(n, 1);
-        if (b_.peek().type(operand) != (scalar ? T::i32 : T::ptr))
+        const T operand_type = object.kind == TypeKind::integer ? T::i32 : T::ptr;
+        if (b_.peek().type(operand) != operand_type || (scalar && in_place))
           return fail("`throw` is not in the α subset");
 
-        EntityId rtti = abi.int_type_info;
         TypeLayout record;
         if (!scalar) {
-          // Other scalars, pointers included, have no type information here yet.
-          if (layout(type).kind != TypeKind::record) return fail("`throw` is not in the α subset");
-          const auto found = abi.class_type_info.find(type);
           const auto layout_of = exception_layout(type);
-          if (found == abi.class_type_info.end() || !layout_of)
-            return fail("`throw` of this class exception object is not supported yet");
+          if (!layout_of) return fail("`throw` of this class exception object is not supported yet");
           record = *layout_of;
-          rtti = found->second;
         }
         const auto o = origin();
         const T state_result[] = {T::state};
@@ -2017,8 +2363,8 @@ class Lowering {
           // The L1 operand has already been evaluated. Its call, if any, can unwind without
           // leaving an allocated exception object behind (Itanium EH ABI §2.4).
           const T allocation_results[] = {T::state, T::ptr};
-          const auto size = scalar ? l2::bytes(T::i32) : record.size;
-          const ValueId allocation_args[] = {state, constant(T::i64, size)};
+          const auto size = scalar ? object.size : record.size;
+          const ValueId allocation_args[] = {state, constant(ptr_int(), size)};
           const std::uint64_t allocation_call[] = {raw(abi.allocate), 0, 0, 0};
           const NodeId allocation = b_.emit(Op2::call, allocation_results, allocation_args, allocation_call, 0, {}, o);
           payload = b_.peek().result(allocation, 1);
@@ -2031,7 +2377,7 @@ class Lowering {
             state = copy_bytes(state, payload, operand, record, imms[0]);
           }
         }
-        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(rtti)});
+        const ValueId type_info = emit1(Op2::symbol, T::ptr, {}, {raw(info->second)});
         const ValueId throw_args[] = {state, payload, type_info, destroy};
         const std::uint64_t throw_call[] = {raw(abi.throw_), 0, 0, 0};
         const NodeId thrown = b_.emit(Op2::call, state_result, throw_args, throw_call, 0, {}, o);
@@ -2058,6 +2404,40 @@ class Lowering {
       case Op::compiler_memory_barrier:
         out(n, 0, emit1(Op2::compiler_memory_barrier, T::state, {in(n, 0)}));
         return {};
+      case Op::wasm_memory_size: {
+        const T res[] = {T::state, l2::ptr_int(config_.pointer_bytes)};
+        const ValueId args[] = {in(n, 0)};
+        const NodeId m = b_.emit(Op2::wasm_memory_size, res, args, {}, 0, {}, origin());
+        out(n, 0, b_.peek().result(m, 0));
+        out(n, 1, b_.peek().result(m, 1));
+        return {};
+      }
+      case Op::wasm_memory_grow: {
+        const T res[] = {T::state, l2::ptr_int(config_.pointer_bytes)};
+        const ValueId args[] = {in(n, 0), in(n, 1)};
+        const NodeId m = b_.emit(Op2::wasm_memory_grow, res, args, {}, 0, {}, origin());
+        out(n, 0, b_.peek().result(m, 0));
+        out(n, 1, b_.peek().result(m, 1));
+        return {};
+      }
+      case Op::wasm_memory_copy:
+        out(n, 0, emit1(Op2::wasm_memory_copy, T::state, {in(n, 0), in(n, 1), in(n, 2), in(n, 3)}));
+        return {};
+      case Op::wasm_memory_fill:
+        out(n, 0, emit1(Op2::wasm_memory_fill, T::state, {in(n, 0), in(n, 1), in(n, 2), in(n, 3)}));
+        return {};
+      case Op::wasm_fp_unary: {
+        auto rt = result_type();
+        if (!rt) return fail(rt.error());
+        out(n, 0, emit1(Op2::wasm_fp_unary, *rt, {in(n, 0)}, {imms[0]}));
+        return {};
+      }
+      case Op::wasm_fp_copysign: {
+        auto rt = result_type();
+        if (!rt) return fail(rt.error());
+        out(n, 0, emit1(Op2::wasm_fp_copysign, *rt, {in(n, 0), in(n, 1)}));
+        return {};
+      }
       case Op::frame_address:
         out(n, 0, emit1(Op2::frame_address, T::ptr, {in(n, 0)}, {imms[0]}));
         return {};
@@ -2144,7 +2524,7 @@ class Lowering {
       else t = b_.peek().type(vals[i]);
       if (t == T::state || i - first + 1 == indirect) continue;
       if (l2::is_float(t) ? floats++ < config_.float_arg_registers : ints++ < config_.int_arg_registers) continue;
-      const std::uint32_t size = config_.eight_byte_stack_slots ? 8 : l2::bytes(t);
+      const std::uint32_t size = config_.eight_byte_stack_slots ? 8 : l2::bytes(t, config_.pointer_bytes);
       stack = (stack + size - 1) / size * size + size;
     }
     if (ints >= config_.int_arg_registers && (stack + 7) / 8 * 8 % align != 0) vals.push_back(word());
@@ -2159,8 +2539,22 @@ class Lowering {
   }
   // An AMD64 record's INTEGER eightbytes, or its full stack representation. On AAPCS64
   // a small record uses integer words or, for an HFA, one floating register per member.
-  ClassPieces class_pieces(QualType c, Amd64ArgumentOrder* args = nullptr, std::uint32_t first = 0) const {
+  // On WebAssembly, trivially copyable naturally-aligned singletons unwrap to their scalar.
+  ClassPieces class_pieces(QualType c, Amd64ArgumentOrder* args = nullptr, std::uint32_t first = 0,
+                           bool for_param = false) const {
     TypeLayout l = layout(c);
+    if (config_.wasm_abi) {
+      if (l.kind == TypeKind::member_pointer) {
+        if (l.size == config_.pointer_bytes)
+          return {1, l2::ptr_int(config_.pointer_bytes), l.size, 0, 0, config_.pointer_bytes};
+        return {};
+      }
+      if (l.kind == TypeKind::complex) return {};
+      if (l.kind != TypeKind::record || !l.trivial_calls || l.wasm_empty || l.wasm_singleton == T::state) return {};
+      if (l.wasm_singleton == T::i128 || l.wasm_singleton == T::f128)
+        return for_param ? ClassPieces{2, T::i64, 16, 0, 0, config_.pointer_bytes} : ClassPieces{};
+      return {1, l.wasm_singleton, l.size, 0, 0, config_.pointer_bytes};
+    }
     if (l.kind != TypeKind::record || !l.trivial_calls) return {};
     auto words = std::uint32_t((l.size + 7) / 8);
     if (config_.sysv_amd64) {
@@ -2196,18 +2590,31 @@ class Lowering {
            ((!l.trivial_calls && !l.calls_abi_uncertain) ||
             (!l.empty && !l.sysv_empty_record && (l.sysv_stack_record || l.size > 16)));
   }
+  // WebAssembly BasicCABI: indirect records, 128-bit singletons, and member function pointers
+  // return via a prepended sret pointer parameter and void Wasm result.
+  bool wasm_memory_result(QualType c) const {
+    TypeLayout l = layout(c);
+    if (l.kind == TypeKind::member_pointer) return l.size > config_.pointer_bytes;
+    if (l.kind == TypeKind::complex) return true;
+    return l.kind == TypeKind::record && !l.wasm_empty && !l.copy_abi_unknown && !l.layout_uncertain &&
+           (!l.trivial_calls || l.wasm_singleton == T::state || l.wasm_singleton == T::i128 ||
+            l.wasm_singleton == T::f128);
+  }
   // Apple's Darwin convention omits empty call-trivial arguments (#116). GCC transports the
   // one-byte empty argument. System V omits a NO_CLASS record in every call, through a pointer or
   // an ellipsis too; GCC and Clang agree on a variadic one only up to 16 bytes (#641).
+  // WebAssembly omits Wasm-empty records in all direct and indirect calls.
   bool omits_class_transport(const TypeLayout& l, bool result, bool variadic = false) const {
+    if (config_.wasm_abi) return l.kind == TypeKind::record && l.trivial_calls && l.wasm_empty;
     if (config_.sysv_amd64) return l.sysv_empty_record && (!variadic || l.size <= 16);
     return l.kind == TypeKind::record && l.trivial_calls && l.empty &&
            (result || !config_.passes_empty_argument || (l.size != 1 && !config_.passes_empty_records));
   }
   // An ABI-local class object. AAPCS64 rounds it up to permit full-word accesses.
   ValueId frame_object(const TypeLayout& l) {
-    std::uint64_t size = config_.sysv_amd64 ? l.size : (l.size + 7) / 8 * 8;
-    std::uint32_t align = config_.sysv_amd64 ? l.align : std::max<std::uint32_t>(l.align, 8);
+    const bool exact = config_.sysv_amd64 || config_.wasm_abi;
+    std::uint64_t size = exact ? l.size : (l.size + 7) / 8 * 8;
+    std::uint32_t align = exact ? l.align : std::max<std::uint32_t>(l.align, 8);
     return emit1(Op2::alloca, T::ptr, {}, {size, align, 0x80000000u + frame_objects_++});
   }
   // Pack a possibly partial AMD64 eightbyte, keeping every access within the object.
@@ -2262,9 +2669,61 @@ class Lowering {
     return s;
   }
 
-  // Copies the object at `src` to `dst`, chunk by chunk.
+  static constexpr std::uint64_t bulk_max_unroll_chunks = 16;
+  static constexpr std::uint64_t bulk_max_unroll_bytes = 64;
+
+  static constexpr std::uint64_t bulk_step(std::uint32_t align) {
+    std::uint64_t w = 8;
+    while (w > 1 && w > align) w /= 2;
+    return w;
+  }
+
+  static constexpr bool should_use_bulk(std::uint64_t size, std::uint32_t align) {
+    const std::uint64_t step = bulk_step(align);
+    return size > bulk_max_unroll_bytes || size > bulk_max_unroll_chunks * step;
+  }
+
+  // Copies the object at `src` to `dst`, chunk by chunk, using bulk memory ops on WebAssembly
+  // or a compact counted loop on native targets for large objects.
   ValueId copy_bytes(ValueId s, ValueId dst, ValueId src, const TypeLayout& l, std::uint64_t alias) {
+    if (l.size == 0) return s;
     std::uint64_t off = 0;
+    if (should_use_bulk(l.size, l.align)) {
+      if (config_.wasm_abi) {
+        return emit1(Op2::wasm_memory_copy, T::state, {s, dst, src, constant(ptr_int(), std::int64_t(l.size))});
+      }
+      const std::uint64_t step = bulk_step(l.align);
+      const std::uint64_t bulk_bytes = (l.size / step) * step;
+      const T t = *l2::int_of_bits(step * 8);
+      const T pi = ptr_int();
+      const auto o = origin();
+      const ValueId zero_off = constant(pi, 0);
+      const ValueId step_v = constant(pi, std::int64_t(step));
+      const ValueId limit_v = constant(pi, std::int64_t(bulk_bytes));
+      const BlockId hdr_id{std::uint32_t(b_.peek().blocks.size())};
+      const BlockId cont_id{raw(hdr_id) + 1};
+      const l2::Builder::SuccArgs enter[] = {{hdr_id, {s, zero_off}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, enter, o);
+      const T hdr_params[] = {T::state, pi};
+      const BlockId hdr = b_.begin_block(hdr_params);
+      const ValueId cur_s = b_.param(hdr, 0);
+      const ValueId cur_off = b_.param(hdr, 1);
+      const ValueId src_at = emit1(Op2::ptradd, T::ptr, {src, cur_off});
+      const ValueId dst_at = emit1(Op2::ptradd, T::ptr, {dst, cur_off});
+      const ValueId v = b_.value(Op2::load, t, {cur_s, src_at}, {alias}, 0, o);
+      const T st[] = {T::state};
+      const ValueId store_ops[] = {cur_s, dst_at, v};
+      const std::uint64_t im[] = {alias};
+      const ValueId next_s = b_.peek().result(b_.emit(Op2::store, st, store_ops, im, 0, {}, o));
+      const ValueId next_off = emit1(Op2::add, pi, {cur_off, step_v});
+      const ValueId more = emit1(Op2::icmp, T::i1, {next_off, limit_v}, {std::to_underlying(Pred::ult)});
+      const l2::Builder::SuccArgs loop_edges[] = {{hdr, {next_s, next_off}}, {cont_id, {next_s}}};
+      b_.emit(Op2::cond_br, {}, std::span(&more, 1), {}, 0, loop_edges, o);
+      const T cont_params[] = {T::state};
+      const BlockId after = b_.begin_block(cont_params);
+      s = b_.param(after, 0);
+      off = bulk_bytes;
+    }
     while (off < l.size) {
       std::uint64_t w = 8;
       while (w > 1 && (w > l.size - off || off % w || w > l.align)) w /= 2;
@@ -2281,9 +2740,51 @@ class Lowering {
   }
 
   // Stores zero over the object at `p` (the erroneous value is zero on every target, and `zero`
-  // initialization is zero), in the widest chunks its alignment allows.
+  // initialization is zero), using bulk memory ops on WebAssembly or a compact counted loop on
+  // native targets for large objects.
   ValueId zero(ValueId s, ValueId p, const TypeLayout& l, std::uint64_t alias) {
+    if (l.size == 0) return s;
+    // Large objects use a bounded zero-fill operation. Expanding every word creates
+    // enough temporary values to exhaust frame space before storing into the object itself.
+    if (!config_.wasm_abi && l.size > 64)
+      return emit1(Op2::zero_region, T::state, {s, p}, {l.size, std::min<std::uint64_t>(8, l.align), alias});
     std::uint64_t off = 0;
+    if (should_use_bulk(l.size, l.align)) {
+      if (config_.wasm_abi) {
+        return emit1(Op2::wasm_memory_fill, T::state,
+                     {s, p, constant(T::i32, 0), constant(ptr_int(), std::int64_t(l.size))});
+      }
+      const std::uint64_t step = bulk_step(l.align);
+      const std::uint64_t bulk_bytes = (l.size / step) * step;
+      const T t = *l2::int_of_bits(step * 8);
+      const T pi = ptr_int();
+      const auto o = origin();
+      const ValueId zero_off = constant(pi, 0);
+      const ValueId step_v = constant(pi, std::int64_t(step));
+      const ValueId limit_v = constant(pi, std::int64_t(bulk_bytes));
+      const ValueId zero_val = constant(t, 0);
+      const BlockId hdr_id{std::uint32_t(b_.peek().blocks.size())};
+      const BlockId cont_id{raw(hdr_id) + 1};
+      const l2::Builder::SuccArgs enter[] = {{hdr_id, {s, zero_off}}};
+      b_.emit(Op2::br, {}, {}, {}, 0, enter, o);
+      const T hdr_params[] = {T::state, pi};
+      const BlockId hdr = b_.begin_block(hdr_params);
+      const ValueId cur_s = b_.param(hdr, 0);
+      const ValueId cur_off = b_.param(hdr, 1);
+      const ValueId at = emit1(Op2::ptradd, T::ptr, {p, cur_off});
+      const T st[] = {T::state};
+      const ValueId store_ops[] = {cur_s, at, zero_val};
+      const std::uint64_t im[] = {alias};
+      const ValueId next_s = b_.peek().result(b_.emit(Op2::store, st, store_ops, im, 0, {}, o));
+      const ValueId next_off = emit1(Op2::add, pi, {cur_off, step_v});
+      const ValueId more = emit1(Op2::icmp, T::i1, {next_off, limit_v}, {std::to_underlying(Pred::ult)});
+      const l2::Builder::SuccArgs loop_edges[] = {{hdr, {next_s, next_off}}, {cont_id, {next_s}}};
+      b_.emit(Op2::cond_br, {}, std::span(&more, 1), {}, 0, loop_edges, o);
+      const T cont_params[] = {T::state};
+      const BlockId after = b_.begin_block(cont_params);
+      s = b_.param(after, 0);
+      off = bulk_bytes;
+    }
     while (off < l.size) {
       std::uint64_t w = 8;
       while (w > 1 && (w > l.size - off || off % w || w > l.align)) w /= 2;

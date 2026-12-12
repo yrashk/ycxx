@@ -84,6 +84,7 @@ enum class ItemKind : u8 {
   namespace_def,   // `namespace N { … }`, members nested
   linkage_block,   // `extern "C" { … }`, members nested
   export_block,    // `export { … }`, members nested
+  module_directive, // a phase-4 module or import directive
   access_spec,     // `public:` in a class
   consteval_block, // `consteval { … }` ([dcl.pre]); the compound statement is its body
   stray,           // tokens that start no item (an unmatched `}`)
@@ -114,6 +115,17 @@ struct DeclName {
 
 inline constexpr u32 none = 0xffffffffu;
 
+enum class ModuleDirectiveKind { declaration, import, global_fragment, private_fragment };
+
+struct ModuleDirectiveSyntax {
+  ModuleDirectiveKind kind;
+  bool exported;
+  std::string name;
+  u32 end;
+};
+
+std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, u32 begin);
+
 struct Item {
   ItemKind kind = ItemKind::declaration;
   u32 begin = 0;  // the item's tokens in the region: [begin, end)
@@ -128,6 +140,7 @@ struct Item {
   // from `{` to after `}`. Empty when equal.
   u32 brace_begin = 0;
   u32 brace_end = 0;
+  u32 typedef_linkage_name = none;  // the token naming an unnamed class or enum ([dcl.typedef])
   u32 template_depth = 0;  // the number of template-heads
   bool specialization = false;  // `template<>`: an explicit specialization ([temp.expl.spec])
   // `extern template declaration` or `template declaration`, with no template-head: an explicit
@@ -315,6 +328,44 @@ private:
   u32 item(u32 parent, const std::string& scope, u32& unnamed_types);
   void general(u32 k, u32& unnamed_types);
   void local_types(u32 k, u32 from, u32 to);
+  // Only a declarator of the class or enum type itself can give it a name. A simple
+  // identifier can be parenthesized and attributed, but it has no ptr or noptr modifiers.
+  u32 typedef_linkage_name(u32 begin) const {
+    auto direct_name = [&](this auto&& direct, u32 at, u32 end) -> u32 {
+      u32 name = none;
+      if (kind(at) == Tk::identifier) {
+        name = at++;
+      } else if (kind(at) == Tk::l_paren) {
+        const u32 close = match(at, true);
+        if (close == none || close > end) return none;
+        name = direct(at + 1, close - 1);
+        at = close;
+      }
+      while (at < end) {
+        if (kind(at) == Tk::l_square && kind(at + 1) == Tk::l_square) at = match(at);
+        else if (is_name(at, "__attribute__") && kind(at + 1) == Tk::l_paren) at = match(at + 1);
+        else break;
+      }
+      return at == end ? name : none;
+    };
+    for (u32 at = begin;;) {
+      const Tk token = kind(at);
+      if (token == Tk::semi || token == Tk::comma) {
+        if (const u32 name = direct_name(begin, at); name != none) return name;
+        if (token == Tk::semi) return none;
+        begin = ++at;
+      } else if (token == Tk::eof || token == Tk::r_brace) {
+        return none;
+      } else if (token == Tk::l_paren || token == Tk::l_square || token == Tk::l_brace) {
+        at = match(at);
+      } else if (token == Tk::less && at > begin && kind(at - 1) == Tk::identifier) {
+        const u32 close = match_angle(at, true);
+        at = close == none ? at + 1 : close;
+      } else {
+        ++at;
+      }
+    }
+  }
   // The `{` of a class-specifier whose class-key is at `key`, before `to`, or `none`: attributes,
   // an unqualified name or none, `final`, then the braces or a base-clause ([class.pre]). An
   // elaborated-type-specifier (`struct S s{1};`, `struct S* p;`) is none.
@@ -461,7 +512,13 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
   // GNU `__extension__` before a declaration or member-declaration (docs/EXTENSIONS.md).
   while (kind(j) == Tk::kw___extension__) ++j;
   at(k).gnu_extension_tokens = j - i_;
-  if (kind(j) == Tk::semi) {
+  if (auto directive = module_directive(r_, j)) {
+    at(k).kind = ItemKind::module_directive;
+    at(k).end = i_ = directive->end;
+    return k;
+  }
+  if (kind(j) == Tk::semi || (kind(j) == Tk::omp_directive &&
+      r_.openmp_directives[r_.tokens[j].payload].name() == "requires")) {
     at(k).kind = ItemKind::empty;
     at(k).end = i_ = j + 1;
     return k;
@@ -473,6 +530,11 @@ u32 Splitter::item(u32 parent, const std::string& scope, u32& unnamed_types) {
     else break;
   }
   if (kind(j) == Tk::kw_export) {
+    if (kind(j + 1) == Tk::semi) {
+      at(k).kind = ItemKind::empty;
+      at(k).end = i_ = j + 2;
+      return k;
+    }
     if (kind(j + 1) == Tk::l_brace) {
       at(k).kind = ItemKind::export_block;
       at(k).end = nested(k, j + 1, scope);
@@ -579,10 +641,11 @@ void Splitter::local_types(u32 k, u32 from, u32 to) {
       j = end - 1;
       continue;
     }
+    const u32 after = match(open);
     const bool without_declarator = name == 0 && (kind(j) == Tk::kw_union
-        ? anonymous_union_ends(match(open)) : kind(match(open)) == Tk::semi);
+        ? anonymous_union_ends(after) : kind(after) == Tk::semi);
     if (without_declarator && kind(j) != Tk::kw_union) {
-      j = match(open) - 1;
+      j = after - 1;
       continue;
     }
     const std::string scope = at(k).scope + (at(k).scope.empty() ? "" : "::") + "(local)";
@@ -590,7 +653,10 @@ void Splitter::local_types(u32 k, u32 from, u32 to) {
     at(c).kind = ItemKind::class_def;
     at(c).begin = j;
     at(c).local_owner = k;
-    at(c).anonymous_union_variable = without_declarator;
+    const bool typedef_ = name == 0 && before == j && before > from && kind(before - 1) == Tk::kw_typedef;
+    if (typedef_)
+      at(c).typedef_linkage_name = typedef_linkage_name(past_gnu_attributes(after));
+    at(c).anonymous_union_variable = without_declarator && !typedef_;
     const std::string inner = scope + "::" + (name != 0 ? class_scope(name, open) : std::string("(unnamed)"));
     at(c).end = nested(c, open, inner);
     at(k).members.push_back(c);
@@ -719,8 +785,8 @@ void Splitter::general(u32 k, u32& unnamed_types) {
           prev != Tk::kw_sizeof && prev != Tk::kw_alignof && prev != Tk::kw_explicit && prev != Tk::kw_typeid &&
           prev != Tk::kw_static_assert && prev != Tk::kw_asm && prev != Tk::kw_requires && !decay_copy &&
           !(prev == Tk::kw_operator) &&
-          // a GNU attribute or asm label, or a type-transforming built-in (docs/EXTENSIONS.md)
-          !(j > at(k).begin && (is_name(j - 1, "__attribute__") ||
+          // a GNU attribute or asm label, _BitInt(N), or a type-transforming built-in (docs/EXTENSIONS.md)
+          !(j > at(k).begin && (is_name(j - 1, "__attribute__") || is_name(j - 1, "_BitInt") ||
                                 transform_trait(j - 1)))) {
         params = true;
       }
@@ -853,11 +919,18 @@ void Splitter::general(u32 k, u32& unnamed_types) {
         // A class or enum body; declarators may follow it.
         bool is_enum = kind(class_key) == Tk::kw_enum;
         u32 name = class_name_token(class_key, j);
-        u32 alias = name == 0 && typedef_ ? past_gnu_attributes(match(j)) : 0;
-        bool named_by_typedef = alias != 0 && kind(alias) == Tk::identifier;
+        u32 alias = none;
+        if (name == 0 && typedef_) {
+          const u32 after = past_gnu_attributes(match(j));
+          if (!is_enum) alias = typedef_linkage_name(after);
+          else if (kind(after) == Tk::identifier) alias = after;
+        }
+        bool named_by_typedef = alias != none;
         u32 parent = at(k).parent;
-        if (name == 0 && !named_by_typedef && parent != none && at(parent).kind == ItemKind::class_def)
+        if (name == 0 && !named_by_typedef &&
+            ((!is_enum && typedef_) || (parent != none && at(parent).kind == ItemKind::class_def)))
           at(k).unnamed_type_ordinal = unnamed_types++;
+        at(k).typedef_linkage_name = alias;
         at(k).kind = is_enum ? ItemKind::enum_def : ItemKind::class_def;
         if (is_enum) {
           at(k).brace_begin = j;
@@ -1061,11 +1134,12 @@ private:
         }
       }
     }
-    // `typedef struct { … } T;`: the class has T for its name ([dcl.typedef]/9), as sema names it.
     u32 after_attributes = it.brace_end;
     while (is_name(after_attributes, "__attribute__") && kind(after_attributes + 1) == Tk::l_paren)
       after_attributes = match(after_attributes + 1);
-    if (head == none && typedef_ && kind(after_attributes) == Tk::identifier) head = after_attributes;
+    // The first ordinal represents the unnamed class itself. Its typedef-name is visible
+    // only at its own declarator, even when it supplies the class's linkage name.
+    if (head == none && is_enum && it.typedef_linkage_name != none) head = it.typedef_linkage_name;
     if (head != none) {
       if (qual != none) {
         it.qualifier_begin = qual;
@@ -1073,7 +1147,8 @@ private:
       }
       add(k, std::string(name(head)), head,
           name_flag::type | name_flag::definition | (friend_ ? name_flag::friend_ : 0));
-    } else if (is_enum || it.unnamed_type_ordinal != none || it.anonymous_union_variable) {
+    } else if (is_enum || it.unnamed_type_ordinal != none || it.typedef_linkage_name != none ||
+               it.anonymous_union_variable) {
       // The type has the first declaration ordinal even when it binds no name.
       add(k, {}, key, name_flag::type | name_flag::definition);
     }
@@ -1290,8 +1365,10 @@ private:
       } else if (((t == Tk::kw_decltype || t == Tk::kw___typeof || t == Tk::kw_alignas || t == Tk::kw_noexcept ||
                    t == Tk::kw_explicit || t == Tk::kw_sizeof) &&
                   kind(n + 1) == Tk::l_paren) ||
-                 gnu_extension(n) || (transform_trait(n) && kind(n + 1) == Tk::l_paren)) {
-        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n);
+                 gnu_extension(n) ||
+                 ((transform_trait(n) || is_name(n, "_BitInt")) && kind(n + 1) == Tk::l_paren)) {
+        has_type = has_type || t == Tk::kw_decltype || t == Tk::kw___typeof || transform_trait(n) ||
+                   is_name(n, "_BitInt");
         n = match(n + 1);
       } else if (t == Tk::identifier && kind(n + 1) == Tk::ellipsis && kind(n + 2) == Tk::l_square) {
         // A pack-index-specifier `T...[I]` ([dcl.type.pack.index]) spells a type, not a name.
@@ -1356,14 +1433,21 @@ private:
           spelled.clear();
           has_type = true;
         }
-        if (cand != none && n == cand_end && (!ptr || typed_name)) {
+        const u32 close = match(n);
+        const bool array_after = kind(close) == Tk::l_square && kind(close + 1) != Tk::l_square;
+        const bool grouped_after_type =
+            cand != none && n == cand_end && !typed_name && !ptr &&
+            kind(cand) != Tk::tilde && kind(cand) != Tk::kw_operator &&
+            (f.type || kind(close) == Tk::l_paren || array_after);
+        if (cand != none && n == cand_end && (!ptr || typed_name) && !grouped_after_type) {
           function = true;
           break;
         }
-        // A grouping parenthesis: `(*fp)(int)`.
-        u32 close = match(n);
+        // A grouping parenthesis: `(*fp)(int)`, `T (fn)(int)`, `T (arr)[N]`, or `typedef T (fn)(int)`.
+        Flags inner_f = f;
+        if (!ptr && kind(close) == Tk::l_paren) inner_f.definition = f.definition && out_.items[k].has_body();
         u32 before = static_cast<u32>(out_.items[k].names.size());
-        declarator(k, n + 1, close - 1, f, first);
+        declarator(k, n + 1, close - 1, inner_f, first);
         if (out_.items[k].names.size() > before) return;
         n = close;
       } else if (t == Tk::l_square || t == Tk::equal || t == Tk::l_brace || t == Tk::colon || t == Tk::semi) {
@@ -1463,15 +1547,16 @@ export namespace ycxx::items {
 
 void hash_token(Hasher& h, const pp::Region& r, Tok t) {
   h.uint(static_cast<std::uint8_t>(t.kind));
-  h.uint(static_cast<std::uint8_t>(t.flags & tok_flag::continued));
+  h.uint(static_cast<std::uint8_t>(t.flags & (tok_flag::continued | tok_flag::directive)));
   if (t.kind == Tk::identifier || lex::is_literal(t.kind)) {
     std::string_view s = r.spelling(t);
     h.uint(static_cast<std::uint64_t>(s.size()));
     h.bytes(s);
   } else if (t.kind == Tk::omp_directive) {
-    const auto& line = r.openmp_directives[t.payload];
-    h.uint(line.size());
-    for (const pp::OpenMpToken& token : line)
+    const auto& directive = r.openmp_directives[t.payload];
+    h.uint(std::to_underlying(directive.atomic_default)).uint(std::to_underlying(directive.requirement_issue));
+    h.uint(directive.tokens.size());
+    for (const pp::OpenMpToken& token : directive.tokens)
       h.uint(std::to_underlying(token.kind)).uint(token.spelling.size()).bytes(token.spelling);
   }
 }

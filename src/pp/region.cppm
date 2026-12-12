@@ -246,6 +246,29 @@ struct OpenMpToken {
   bool operator==(const OpenMpToken&) const = default;
 };
 
+enum class OpenMpMemoryOrder : u8 { none, relaxed, acquire, release, acq_rel, seq_cst };
+
+inline OpenMpMemoryOrder openmp_memory_order(std::string_view word) {
+  using enum OpenMpMemoryOrder;
+  if (word == "relaxed") return relaxed;
+  if (word == "acquire") return acquire;
+  if (word == "release") return release;
+  if (word == "acq_rel") return acq_rel;
+  if (word == "seq_cst") return seq_cst;
+  return none;
+}
+
+enum class OpenMpRequirementIssue : u8 { none, clause, order, repeated, conflict, late };
+
+struct OpenMpDirective {
+  std::vector<OpenMpToken> tokens;
+  OpenMpMemoryOrder atomic_default = OpenMpMemoryOrder::none;
+  OpenMpRequirementIssue requirement_issue = OpenMpRequirementIssue::none;
+
+  std::string_view name() const { return tokens.empty() ? std::string_view{} : tokens.front().spelling; }
+  bool operator==(const OpenMpDirective&) const = default;
+};
+
 struct Region {
   // The tokens, then one `Tk::eof`. Kinds are never pp-only. A string literal flagged
   // `tok_flag::continued` belongs to the run that starts at the nearest earlier unflagged one,
@@ -271,7 +294,7 @@ struct Region {
   bool openmp = false;
   // `Tk::omp_directive` indexes the expanded directive (without `#pragma omp`). Source sites
   // are a separate projection so that moving a pragma does not change its semantic input.
-  std::vector<std::vector<OpenMpToken>> openmp_directives;
+  std::vector<OpenMpDirective> openmp_directives;
   std::vector<std::vector<TokLoc>> openmp_locs;
   // The file table `TokLoc::file` indexes: each file's path (as the session found it) and
   // presumed name; [0] is the main file. Paths, not `FileId`s: a value never depends on how a
@@ -319,8 +342,8 @@ struct Region {
   }
   // Where a token was written for a reader: its spelling, or, for a token a macro produced, the
   // outermost expansion's site (ast.md §8.4).
-  TokLoc site(std::size_t tok) const {
-    TokLoc l = locs[tok];
+  TokLoc site(std::size_t tok) const { return site(locs[tok]); }
+  TokLoc site(TokLoc l) const {
     while (l.expansion != 0) {
       const Expansion& e = expansions[l.expansion];
       l = TokLoc{e.site_file, e.parent, e.site_offset};
