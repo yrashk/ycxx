@@ -56,6 +56,9 @@ On macOS:
   `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
   pack `s`, in function bodies, generic lambdas and member aliases of class templates.
   [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
+- A generic lambda can expand, fold or index its enclosing function's parameter pack, as in
+  `[&](auto k) { return (k + ... + a); }` or `[=]<int... I>(seq<I...>) { return (a...[I] + ...); }`.
+  [#1127](https://github.com/yrashk/ycxx/issues/1127)
 - In function bodies, a non-type template argument's expansion can have any expression as its
   pattern, as in `extents<I, Js * 2 ...>` or `ext<sizes[Js]...>`.
   [#2648](https://github.com/yrashk/ycxx/issues/2648)

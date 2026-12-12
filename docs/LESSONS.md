@@ -172,6 +172,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   slots for the enclosing function's parameter pack. Its `sizeof...` needs the bound count and
   the pack's lexical depth. Keep the extent through nested replay so a nearer ordinary parameter
   can still hide it. Learned on #1127.
+  - For element uses, declare the elements again as locals of the enclosing context and map
+    them to the closure's fields in the frame's `captures`. A first version bound the pack to
+    the fields, as an init-capture pack is, and lost unevaluated uses (`decltype(a)...`) of a
+    pack the lambda does not capture. Rebuilding the definition's state keeps both.
 
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's

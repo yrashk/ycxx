@@ -12753,6 +12753,8 @@ sema::FunctionTypeDeduction Program::generic_instance(EntityId spec, const sema:
       x.consts = w_->ins.seqs.elements(c.consts);
       x.captures = w_->ins.seqs.elements(c.captures);
       x.pack_extents = w_->ins.seqs.elements(c.pack_extents);
+      x.pack_types = w_->ins.seqs.elements(c.pack_types);
+      x.pack_fields = w_->ins.seqs.elements(c.pack_fields);
       const std::vector<u32> const_fields = w_->ins.seqs.elements(c.const_fields);
       const std::vector<ConstId> const_field_values = w_->ins.seqs.elements(c.const_field_values);
       for (std::size_t i = 0; i < const_fields.size() && i < const_field_values.size(); ++i)
