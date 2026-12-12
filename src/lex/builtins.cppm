@@ -174,8 +174,9 @@ enum class BuiltinFunction : std::uint8_t {
   fp_isnan, fp_issignaling, fp_signbit, clzg, popcountg, parityg, ffsg, clrsbg,
   fp_isinf, fp_isfinite, fp_isnormal, fp_classify,
   fp_isgreater, fp_isgreaterequal, fp_isless, fp_islessequal, fp_islessgreater, fp_isunordered, clear_padding,
+  popcount, popcountl, popcountll, clzl, ctzl, bswap16, bswap32, bswap64, wasm_memory_size, wasm_memory_grow, complex,
   return_address, frame_address,
-  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow,
+  coro_done, coro_resume, coro_destroy, coro_promise, sub_overflow, launder,
 };
 
 enum class AtomicBuiltin : std::uint8_t {
@@ -194,6 +195,7 @@ struct BuiltinFunctionInfo {
 };
 inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_addressof", BuiltinFunction::addressof},
+    BuiltinFunctionInfo{"__builtin_launder", BuiltinFunction::launder},
     BuiltinFunctionInfo{"__builtin_fabsf", BuiltinFunction::fabs, 'f'},
     BuiltinFunctionInfo{"__builtin_fabs", BuiltinFunction::fabs, 'd'},
     BuiltinFunctionInfo{"__builtin_fabsl", BuiltinFunction::fabs, 'l'},
@@ -221,8 +223,19 @@ inline constexpr std::array builtin_functions{
     BuiltinFunctionInfo{"__builtin_ffsg", BuiltinFunction::ffsg},
     BuiltinFunctionInfo{"__builtin_clrsbg", BuiltinFunction::clrsbg},
     BuiltinFunctionInfo{"__builtin_clzll", BuiltinFunction::clzll},
+    BuiltinFunctionInfo{"__builtin_clzl", BuiltinFunction::clzl},
     BuiltinFunctionInfo{"__builtin_clz", BuiltinFunction::clz},
     BuiltinFunctionInfo{"__builtin_ctzll", BuiltinFunction::ctzll},
+    BuiltinFunctionInfo{"__builtin_ctzl", BuiltinFunction::ctzl},
+    BuiltinFunctionInfo{"__builtin_popcount", BuiltinFunction::popcount},
+    BuiltinFunctionInfo{"__builtin_popcountl", BuiltinFunction::popcountl},
+    BuiltinFunctionInfo{"__builtin_popcountll", BuiltinFunction::popcountll},
+    BuiltinFunctionInfo{"__builtin_bswap16", BuiltinFunction::bswap16},
+    BuiltinFunctionInfo{"__builtin_bswap32", BuiltinFunction::bswap32},
+    BuiltinFunctionInfo{"__builtin_bswap64", BuiltinFunction::bswap64},
+    BuiltinFunctionInfo{"__builtin_wasm_memory_size", BuiltinFunction::wasm_memory_size},
+    BuiltinFunctionInfo{"__builtin_wasm_memory_grow", BuiltinFunction::wasm_memory_grow},
+    BuiltinFunctionInfo{"__builtin_complex", BuiltinFunction::complex},
     BuiltinFunctionInfo{"__builtin_isnan", BuiltinFunction::fp_isnan},
     BuiltinFunctionInfo{"__builtin_issignaling", BuiltinFunction::fp_issignaling},
     BuiltinFunctionInfo{"__builtin_signbit", BuiltinFunction::fp_signbit},

@@ -269,7 +269,7 @@ auto Sema::co_return_stmt(std::optional<Ex> operand, u32 begin, u32 end) -> Ex {
     if (operand) first = at(discarded(*operand), begin);
     call_ = promise_call("return_void", {}, begin, end);
   } else {
-    call_ = promise_call("return_value", {*operand}, begin, end);
+    call_ = promise_call("return_value", {apply_implicit_move(*operand)}, begin, end);
   }
   if (!call_.ok()) return invalid;
   return node(ast::CoReturn{first, at(discarded(call_), begin)}, begin, end);

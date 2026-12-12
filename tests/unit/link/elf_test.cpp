@@ -227,7 +227,14 @@ void diagnostics(const std::array<obj::object, 2>& good) {
   rejects(bad, "compute.o: expected an x86-64 Linux object");
   bad = good;
   bad[0].symbols[1].weak = false;
-  rejects(bad, "compute.o: duplicate symbol 'compute'");
+  rejects(bad, "duplicate symbol 'compute' in startup.o and compute.o");
+  bad[0].name.clear();
+  bad[1].name.clear();
+  rejects(bad, "duplicate symbol 'compute' in ELF input #1 and ELF input #2");
+  bad = good;
+  const auto repeated = *std::ranges::find(bad[1].symbols, std::string_view("compute"), &obj::symbol::name_view);
+  bad[1].symbols.push_back(repeated);
+  rejects(bad, "compute.o: duplicate symbol 'compute' is defined twice in this input");
   bad = good;
   bad[1].reference("undefined");
   rejects(bad, "compute.o: undefined symbol 'undefined'");

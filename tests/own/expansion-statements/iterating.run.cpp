@@ -1,6 +1,5 @@
 // [stmt.expand]/6. A constexpr member range supplies integral template arguments.
 // XFAIL: clang Clang 23 does not support iterating expansion statements.
-// XFAIL: ycxx Constant-evaluated iterator ranges need iterating expansion support (#325).
 struct Range {
   const int* first;
   const int* last;
