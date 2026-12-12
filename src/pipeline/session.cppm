@@ -27,6 +27,7 @@ import :policies;
 import :policy_objects;
 import :executable;
 import :lines;
+import :module_interface;
 import :module_providers;
 
 namespace ycxx::pipeline {
@@ -54,7 +55,7 @@ export namespace ycxx::pipeline {
 // One request's work as one root (#139): its units' front ends, then their objects (or none, with
 // `-fsyntax-only`), then the program's link. A batch that stops it restarts the whole root, whose
 // finished cells survive, so the answer is of one revision (daemon design §4.3).
-enum class Until : std::uint8_t { syntax, object, link };
+enum class Until : std::uint8_t { syntax, object, link, interface };
 using sema::query::CheckLevel;
 using sema::query::SourceCheck;
 struct BuildKey {
@@ -89,6 +90,7 @@ struct UnitBuilt {
   std::vector<Message> errors;  // the back end's
   std::vector<std::string> dependencies;  // with `want_dependencies`, when the back end succeeded
   std::vector<Message> advisories = {};
+  std::optional<std::vector<std::uint8_t>> interface_bytes = std::nullopt;
 };
 struct Built {
   std::vector<UnitBuilt> units;
@@ -311,6 +313,7 @@ class Session {
       }
       if (k.until == Until::syntax) name += " -fsyntax-only";
       else if (k.until == Until::object) name += " -c";
+      else if (k.until == Until::interface) name += " --precompile";
       else if (k.program.n >= registry_base && k.program.n - registry_base < programs_.size())
         name += " → " + programs_[k.program.n - registry_base].identifier;
       if (k.check_policies) name += " -fcheck-policies";
@@ -631,7 +634,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     if (k.check_policies && k.until == Until::object) effects = EffectVerification::deferred_objects;
     if (k.check_policies && k.until == Until::link) effects = effect_link_verification(cx.fetch<ProgramIn>(k.program));
     const auto policy_units = checked | std::views::transform(
-        [sources, defer = k.check_policies && k.until != Until::syntax, effects](ast::u32 unit) {
+        [sources, defer = k.check_policies && (k.until == Until::object || k.until == Until::link), effects](ast::u32 unit) {
       return PolicyCheckUnit{sources, TuId{unit}, defer, effects};
     });
     policies = co_await cx.par_map<CheckPolicies>(policy_units);
@@ -662,6 +665,17 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
   for (const auto i : rejected_by_checks) out.units[i].front_failed = true;
   if ((k.check_policies && !all) || !rejected_by_checks.empty()) co_return out;
   if (k.until == Until::syntax) co_return out;
+  if (k.until == Until::interface) {
+    for (std::size_t i = 0; i < out.units.size(); ++i) {
+      auto& unit = out.units[i];
+      if (!unit.readable || unit.front_failed) continue;
+      unit.interface_bytes = co_await cx.fetch<CompiledModuleInterface>(units[i]);
+      if (!unit.interface_bytes)
+        unit.errors.push_back({std::nullopt, true,
+            "precompiling requires an import-free primary module interface with supported exports", {}});
+    }
+    co_return out;
+  }
   std::vector<Tu::Key> compiled;
   for (std::size_t i = 0; i < k.units.size(); ++i)
     if (out.units[i].readable && !out.units[i].front_failed)
