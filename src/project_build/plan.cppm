@@ -17,6 +17,7 @@ import ycxx.hash;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.proposals;
+import ycxx.sema.check_catalog;
 
 export namespace ycxx::build {
 
@@ -51,6 +52,7 @@ struct SourcePlan {
   proposals::Set proposals = {};
   // Its compatibility mode (`-fcompat=`, DECISIONS §1.8).
   ast::Compatibility compatibility = ast::Compatibility::spec;
+  std::vector<sema::query::SourceCheck> checks = {};
 };
 
 struct ArtifactOutputPlan {
@@ -64,6 +66,7 @@ struct HostExecutablePlan {
   std::vector<ArtifactOutputPlan> generated_inputs = {};
   std::size_t first_own_source = 0;
   std::vector<ArtifactOutputPlan> link_inputs = {};
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 using LinkInputPlan = ArtifactOutputPlan;
@@ -74,6 +77,7 @@ struct ProjectPlan {
   std::vector<ArtifactOutputPlan> runtime_assets = {};
   std::vector<LinkInputPlan> link_inputs = {};
   std::vector<HostExecutablePlan> host_executables = {};
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 struct UnknownManifestField {
@@ -140,7 +144,8 @@ ProjectWatchState watch_project(const std::filesystem::path& cwd, std::string_vi
                                 std::span<const RuleExpansion> expansions, std::string_view native_triple = {});
 std::expected<PlanInspection, std::string> inspect_project(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<UnknownManifestField>& field,
+    std::optional<ManifestParseEvidence>& syntax,
     std::optional<diagnostics::Message>& planning_error);
 std::expected<std::variant<ProjectPlan, RuleDemand>, std::string> plan_with_rules(
     const std::filesystem::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
@@ -241,12 +246,39 @@ struct LibraryDependencyCycle {
   std::optional<std::string> host;
 };
 
+struct InvalidSourcePath {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string cause;
+  std::string help;
+};
+
+struct InvalidRuleFieldName {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string spelling;
+};
+
+struct InvalidCheckConfiguration {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string_view code;
+  std::string cause;
+  std::string help;
+  std::optional<diagnostics::DiagnosticNote> catalog_note;
+};
+
 struct PlanningError {
   std::string message;
   std::optional<UnknownManifestField> field{};
   std::optional<ExpansionFailure> expansion{};
   std::optional<MissingTarget> missing_target{};
   std::optional<LibraryDependencyCycle> library_cycle{};
+  std::optional<InvalidSourcePath> source_path{};
+  std::optional<InvalidCheckConfiguration> check_configuration{};
+  std::optional<InvalidRuleFieldName> rule_field_encoding{};
+  std::optional<diagnostics::Message> diagnostic{};
+  std::optional<SourceRange> diagnostic_range{};
 };
 
 struct WatchObservations {
@@ -272,6 +304,20 @@ std::string tool_digest(Fp128 fp) { return std::format("{:016x}{:016x}", fp.lo, 
 
 [[noreturn]] void fail(SourceLocation at, std::string why) {
   throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, why)};
+}
+
+[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error);
+diagnostics::DiagnosticNote unavailable_catalog_note(std::string_view path, std::string_view contents,
+                                                      const sema::query::UnavailableCheck& unavailable);
+
+[[noreturn]] void reject_check_configuration(const Value& value, std::optional<SourceRange> written,
+                                             std::string_view code, std::string cause, std::string help,
+                                             std::optional<diagnostics::DiagnosticNote> catalog_note = std::nullopt) {
+  const auto at = written ? written->location : value.location;
+  auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
+  throw PlanningError{.message = std::move(message),
+                      .check_configuration = InvalidCheckConfiguration{at, written, code, std::move(cause),
+                                                                       std::move(help), std::move(catalog_note)}};
 }
 
 [[noreturn]] void reject_expansion(const TargetDecl& original, const RuleExpansion& expansion,
@@ -320,11 +366,18 @@ bool one_name_edit(std::string_view a, std::string_view b) {
   return a.size() >= 2 && a[0] == b[1] && a[1] == b[0] && a.substr(2) == b.substr(2);
 }
 
-void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed) {
+struct GeneratedFields {
+  const TargetDecl& invocation;
+  const RuleExpansion& expansion;
+  std::map<std::string, SourceRange> ranges;
+};
+
+void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed,
+                  const GeneratedFields* generated) {
   for (const auto& [key, val] : decl.fields) {
     if (std::ranges::contains(allowed, key)) continue;
     auto text = std::format("unknown field '{}' for {}", key, decl.kind);
-    if (!val.field_name) {
+    if (!val.field_name && !generated) {
       const auto at = val.location;
       throw PlanningError{std::format("build.ycxx:{}:{}: {}", at.line, at.column, text),
                           UnknownManifestField{at, std::nullopt, std::move(text), {}}};
@@ -337,6 +390,15 @@ void check_fields(const TargetDecl& decl, std::initializer_list<std::string_view
         break;
       }
       suggestion = candidate;
+    }
+    if (!val.field_name) {
+      const auto spelling = diagnostics::display_diagnostic_text(key);
+      auto help = suggestion.empty() ? "remove the unknown field from the definition emitted by the rule"
+          : std::format("change the rule to emit '{}' instead of '{}'", suggestion, spelling);
+      std::optional<ManifestNote> evidence;
+      if (const auto written = generated->ranges.find(key); written != generated->ranges.end())
+        evidence = ManifestNote{written->second, "the rule emitted the unknown field here"};
+      reject_expansion(generated->invocation, generated->expansion, std::move(text), std::move(help), std::move(evidence));
     }
     const auto at = val.field_name->location;
     auto help = suggestion.empty() ? std::string{} : std::format("did you mean '{}'?", suggestion);
@@ -359,15 +421,56 @@ void add_input_path(std::set<std::string>& paths, const std::string& path, Sourc
   paths.insert(path);
 }
 
-fs::path relative_path(std::string_view text, SourceLocation at, bool allow_root = false) {
+enum class WorkspacePathProblem { empty, null_byte, absolute, parent, no_filename, reserved };
+
+std::expected<fs::path, WorkspacePathProblem> check_relative_path(std::string_view text, bool allow_root) {
+  using enum WorkspacePathProblem;
   const fs::path path(text);
-  if (text.empty() || text.contains('\0') || !path.is_relative() ||
-      std::ranges::any_of(path, [](const auto& part) { return part == ".."; }))
-    fail(at, std::format("expected a workspace-relative path, got '{}'", text));
-  const auto normal = path.lexically_normal();
-  if ((!allow_root && (normal == "." || normal.filename().empty())) || *normal.begin() == ".ycxx")
-    fail(at, std::format("invalid workspace path '{}'", text));
+  if (text.empty()) return std::unexpected(empty);
+  if (text.contains('\0')) return std::unexpected(null_byte);
+  if (!path.is_relative()) return std::unexpected(absolute);
+  if (std::ranges::any_of(path, [](const auto& part) { return part == ".."; })) return std::unexpected(parent);
+  auto normal = path.lexically_normal();
+  if (!allow_root && (normal == "." || normal.filename().empty())) return std::unexpected(no_filename);
+  if (*normal.begin() == ".ycxx") return std::unexpected(reserved);
   return normal;
+}
+
+fs::path relative_path(std::string_view text, SourceLocation at, bool allow_root = false) {
+  auto path = check_relative_path(text, allow_root);
+  if (path) return std::move(*path);
+  if (path.error() != WorkspacePathProblem::no_filename && path.error() != WorkspacePathProblem::reserved)
+    fail(at, std::format("expected a workspace-relative path, got '{}'", text));
+  fail(at, std::format("invalid workspace path '{}'", text));
+}
+
+std::string source_path_cause(std::string_view path, WorkspacePathProblem problem) {
+  using enum WorkspacePathProblem;
+  switch (problem) {
+    case empty: return "a C++ source path is empty";
+    case null_byte: return "a C++ source path contains a null byte";
+    case absolute: return std::format("C++ source path '{}' is absolute", path);
+    case parent: return std::format("C++ source path '{}' contains a '..' component", path);
+    case no_filename: return std::format("C++ source path '{}' does not name a file", path);
+    case reserved: return std::format("C++ source path '{}' uses '.ycxx', which is reserved for build state", path);
+  }
+  std::unreachable();
+}
+
+std::string_view source_path_help(WorkspacePathProblem problem) {
+  using enum WorkspacePathProblem;
+  switch (problem) {
+    case absolute:
+      return "write the path from the workspace root. If the file is outside the workspace, move it inside first";
+    case parent:
+      return "write the path from the workspace root without '..' components. "
+             "If the file is outside the workspace, move it inside first";
+    case reserved: return "move the source out of '.ycxx' or use artifact(...) for a declared generator output";
+    case empty:
+    case null_byte:
+    case no_filename: return "write a path from the workspace root that names a C++ source file";
+  }
+  std::unreachable();
 }
 
 RulePackageRef workspace_package(std::string_view text, SourceLocation at) {
@@ -458,6 +561,7 @@ struct CxxTargetPlan {
   ast::Compatibility compatibility = ast::Compatibility::spec;
   bool compatibility_declared = false;
   std::string compatibility_from = {};  // the library it was inherited from, or empty
+  sema::query::CheckLevel policies = sema::query::CheckLevel::off;
 };
 
 struct CxxTraversal {
@@ -618,6 +722,26 @@ bool has_capability_bindings(const Value& value) {
   });
 }
 
+void check_rule_field_names(const Value& value);
+
+void check_rule_field_names(const Record& fields) {
+  for (const auto& [name, field] : fields) {
+    if (!lex::unicode::valid_utf8(name)) {
+      const auto at = field.field_name ? field.field_name->location : field.location;
+      auto message = std::format("build.ycxx:{}:{}: rule field name contains invalid UTF-8", at.line, at.column);
+      throw PlanningError{.message = std::move(message),
+                          .rule_field_encoding = InvalidRuleFieldName{at, field.field_name, name}};
+    }
+    check_rule_field_names(field);
+  }
+}
+
+void check_rule_field_names(const Value& value) {
+  if (const auto* fields = std::get_if<Record>(&value.data)) check_rule_field_names(*fields);
+  else if (const auto* entries = std::get_if<List>(&value.data))
+    for (const auto& entry : *entries) check_rule_field_names(entry);
+}
+
 std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<const std::string> reads) {
   std::vector<RulePlanInput> result;
   if (const auto* value = field(decl, "plan_inputs")) {
@@ -634,6 +758,8 @@ std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<co
 }
 
 RuleDemand rule_demand(const TargetDecl& decl, std::string_view rule, const RulePackageRef& package) {
+  // Rule field names cross the worker's UTF-8 JSON protocol; keep their authored ranges at validation.
+  check_rule_field_names(decl.fields);
   RuleDemand demand{decl.name, std::string(rule), package, {}, {}, {}};
   const bool capability_header = package.kind == RulePackageRef::Kind::capabilities && rule == "header";
   if (capability_header) {
@@ -690,9 +816,17 @@ RuleDemand rule_demand(const TargetDecl& decl, std::string_view rule, const Rule
 enum class Primitive { unknown, executable, library, generator, observer, host_action, host_executable };
 constexpr std::string_view host_executable_output = "executable";
 
+struct GeneratedSourceList {
+  // An authored source list already carries its own locations.
+  const RuleExpansion* expansion = nullptr;
+  std::vector<std::optional<SourceRange>> entries;
+};
+
 struct LoweredTarget {
   TargetDecl declaration;
   Primitive kind;
+  GeneratedSourceList generated_sources{};
+  GeneratedFields generated_fields;
 };
 
 struct ResolvedTarget {
@@ -729,7 +863,7 @@ std::optional<std::string_view> observation_schema(const TargetDecl& decl) {
 void set_location(Value& value, SourceLocation at) {
   value.location = at;
   value.field_name.reset();
-  value.written_string.reset();
+  value.written_value.reset();
   if (auto* list = std::get_if<List>(&value.data)) {
     for (auto& entry : *list) set_location(entry, at);
   } else if (auto* record = std::get_if<Record>(&value.data)) {
@@ -784,6 +918,8 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
                          ManifestNote{decl.header, "the invalid private declaration is here"});
       decl.name = original.name + '/' + decl.name;
     }
+    GeneratedSourceList generated_sources;
+    GeneratedFields generated_fields{original, expansion, {}};
     for (auto& [key, value] : decl.fields) {
       if (const auto* authored = is_public ? field(original, key) : nullptr) {
         std::string declared, emitted;
@@ -794,9 +930,18 @@ std::vector<LoweredTarget> primitives(const TargetDecl& original, const RuleExpa
           continue;
         }
       }
+      if (is_public && key == "sources") {
+        if (const auto* entries = std::get_if<List>(&value.data)) {
+          generated_sources.expansion = &expansion;
+          auto& written = generated_sources.entries;
+          written.reserve(entries->size());
+          for (const auto& entry : *entries) written.push_back(entry.written_string());
+        }
+      }
+      if (value.field_name) generated_fields.ranges.emplace(key, *value.field_name);
       set_location(value, original.location);
     }
-    lowered.push_back({std::move(decl), kind});
+    lowered.push_back({std::move(decl), kind, std::move(generated_sources), std::move(generated_fields)});
   }
   return lowered;
 }
@@ -824,11 +969,12 @@ class Planner {
       return std::move(plan_);
     }
     if (kind != Primitive::executable && !(inspection_ && kind == Primitive::library))
-      fail(root.location, "build requires a cpp.executable target");
+      reject_root_kind(*declarations_.find(target)->second, kind);
     CxxTraversal traversal{plan_.sources, true};
     const auto& native = cxx_target(root, kind, traversal);
     if (kind == Primitive::executable && plan_.sources.empty()) fail(root.location, "build has no C++ source files");
     append_link_inputs(native, traversal);
+    plan_.policies = native.policies;
     return std::move(plan_);
   }
 
@@ -926,12 +1072,13 @@ class Planner {
     const auto original = declarations_.find(demand.target);
     if (original == declarations_.end()) fail({}, std::format("unknown target '{}'", demand.target));
     const auto lowered = primitives(*original->second, expansion);
-    const auto& [decl, kind] = lowered.front();
+    const auto& decl = lowered.front().declaration;
+    const auto kind = lowered.front().kind;
     require_value_export(decl, kind, *demand.value_export, decl.location);
     const auto schema = observation_schema(decl);
     // A producer may reach this observer through another rule's value bindings.
     resolving_rules_.emplace(decl.name, planning_edges_);
-    auto witness = generator(decl, std::nullopt, {}, true);
+    auto witness = generator(decl, std::nullopt, {}, true, &lowered.front().generated_fields);
     return {std::move(witness), std::move(plan_), schema ? std::optional<std::string>(*schema) : std::nullopt};
   }
 
@@ -1095,6 +1242,38 @@ class Planner {
       if (declaration.kind == "cpp.host_executable") return Primitive::host_executable;
     }
     return Primitive::unknown;
+  }
+
+  [[noreturn]] void reject_root_kind(const TargetDecl& declaration, Primitive kind) const {
+    auto rule = std::format("uses rule '{}'", declaration.kind);
+    auto help = inspection_ ? "run 'ycxx show --targets' to choose an inspectable target"
+                            : "run 'ycxx show --targets' to choose an executable target";
+    auto guide = "https://ycxx.org/guides/projects/#build-a-workspace";
+    if (kind == Primitive::host_executable) {
+      rule = "is a host executable";
+      help = "use this host executable as a generator input, or select an application target to build";
+      guide = "https://ycxx.org/guides/projects/#generators-and-host-tools";
+    } else if (kind == Primitive::library) {
+      rule = "is a library";
+      help = "build an executable target that lists this library in 'deps'";
+    } else if (kind == Primitive::unknown) {
+      rule = std::format("uses unrecognized rule '{}'", declaration.kind);
+      help = "check the rule name and import its package in 'build.ycxx'";
+    }
+
+    const auto at = declaration.location;
+    const auto operation = inspection_ ? "inspected" : "built";
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = diagnostics::display_diagnostic_text(
+            std::format("target '{}' {} and cannot be {} directly", declaration.name, rule, operation)),
+        .where = std::format("build.ycxx:{}:{}", at.line, at.column),
+        .code = "build.target_kind",
+        .help = help,
+        .documentation_url = guide};
+    throw PlanningError{.message = std::format("{}: {}", message.where, message.text),
+                        .diagnostic = std::move(message),
+                        .diagnostic_range = SourceRange{at, at.offset, at.offset + declaration.kind.size()}};
   }
 
   [[noreturn]] void missing_target(std::string_view name, SourceLocation at, std::optional<SourceRange> reference) {
@@ -1270,12 +1449,25 @@ class Planner {
     return use_host ? host->triple : native_triple_;
   }
 
+  void check_target_fields(const TargetDecl& decl, std::initializer_list<std::string_view> allowed,
+                           const GeneratedFields* generated = nullptr) const {
+    if (!generated) {
+      const auto lowered = primitives_.find(decl.name);
+      if (lowered != primitives_.end() && &lowered->second.declaration == &decl)
+        generated = &lowered->second.generated_fields;
+    }
+    check_fields(decl, allowed, generated);
+  }
+
   GeneratorPlan generator(const TargetDecl& decl, std::optional<std::string_view> sdk_header = std::nullopt,
-                          std::span<const EmbeddedInput> embedded = {}, bool observer = false) {
+                          std::span<const EmbeddedInput> embedded = {}, bool observer = false,
+                          const GeneratedFields* generated = nullptr) {
     if (sdk_header)
-      check_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "native_args", "probe_flags", "probe_inputs"});
-    else if (observer) check_fields(decl, {"export", "schema", "tool", "args", "inputs", "environment", "tool_inputs"});
-    else check_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "tool_inputs"});
+      check_target_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "native_args", "probe_flags", "probe_inputs"},
+                          generated);
+    else if (observer)
+      check_target_fields(decl, {"export", "schema", "tool", "args", "inputs", "environment", "tool_inputs"}, generated);
+    else check_target_fields(decl, {"tool", "args", "inputs", "outputs", "environment", "tool_inputs"}, generated);
     if (inspection_) fact("rule", decl, decl.name, decl.kind, "declared rule", decl.location);
     if (inspection_ && observer)
       if (const auto schema = observation_schema(decl))
@@ -1546,17 +1738,125 @@ class Planner {
     }
   }
 
+  [[noreturn]] void invalid_source_path(const TargetDecl& decl, const Value& value, std::size_t index,
+                                       std::string_view path, WorkspacePathProblem problem) const {
+    auto cause = source_path_cause(path, problem);
+    const auto written = value.written_string();
+    if (!written) {
+      const auto lowered = primitives_.find(decl.name);
+      if (lowered != primitives_.end() && lowered->second.generated_sources.expansion) {
+        const auto& source = lowered->second.generated_sources;
+        std::optional<ManifestNote> generated;
+        if (const auto& range = source.entries[index])
+          generated = ManifestNote{*range, "the rule emitted the invalid source path here"};
+        reject_expansion(*declarations_.at(decl.name), *source.expansion, std::move(cause),
+                         "change the rule to emit a path from the workspace root to a C++ source file",
+                         std::move(generated));
+      }
+    }
+    const auto at = value.location;
+    auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
+    throw PlanningError{.message = std::move(message),
+                        .source_path = InvalidSourcePath{at, written, std::move(cause),
+                                                        std::string(source_path_help(problem))}};
+  }
+
+  static sema::query::CheckLevel check_level(const Value& value, std::string_view setting) {
+    const auto* text = std::get_if<std::string>(&value.data);
+    if (text) {
+      if (*text == "off") return sema::query::CheckLevel::off;
+      if (*text == "warning") return sema::query::CheckLevel::warning;
+      if (*text == "error") return sema::query::CheckLevel::error;
+    }
+    auto cause = text ? std::format("unknown {} level '{}'", setting, *text)
+                      : std::format("the {} level must be a string", setting);
+    reject_check_configuration(value, value.written_value, "build.check_level", std::move(cause),
+                               "choose 'off' to disable checks, 'warning' to report findings, or 'error' to block publication");
+  }
+
+  std::vector<sema::query::SourceCheck> source_checks(const TargetDecl& decl) {
+    struct CatalogSource {
+      std::string path;
+      std::string contents;
+    };
+    struct Rule {
+      sema::query::CatalogEntry entry;
+      std::size_t catalog;
+    };
+    std::vector<CatalogSource> snapshots;
+    std::map<std::string, Rule, std::less<>> entries;
+    const auto* overrides = field(decl, "checks");
+    if (const auto* catalogs = field(decl, "check_catalogs"))
+      for (const auto& value : as<List>(*catalogs, "a list of JSON check catalogs")) {
+        const auto relative = relative_path(as<std::string>(value, "a JSON catalog path"), value.location);
+        const auto path = cwd_ / relative;
+        observe(path);
+        auto contents = read_file(path, value.location);
+        if (watch_) watch_->values.push_back(fingerprint128(contents));
+        auto catalog = sema::query::parse_catalog(contents);
+        if (!catalog) invalid_catalog(path_text(relative), contents, catalog.error());
+        const auto snapshot = snapshots.size();
+        snapshots.push_back({path_text(relative), std::move(contents)});
+        for (auto& entry : *catalog) {
+          const auto id = entry.check.id;
+          entry.check.message = diagnostics::display_diagnostic_text(entry.check.message);
+          if (!entries.emplace(id, Rule{std::move(entry), snapshot}).second)
+            fail(value.location, std::format("duplicate check rule '{}' in '{}'", id, path_text(relative)));
+        }
+      }
+    std::vector<sema::query::SourceCheck> selected;
+    if (overrides) {
+      const auto& rules = as<Record>(*overrides, "a record of check levels by rule ID");
+      for (const auto& [id, value] : rules) {
+        const auto it = entries.find(id);
+        if (it == entries.end()) {
+          std::string_view suggestion;
+          for (const auto& [candidate, rule] : entries) {
+            if (rule.entry.unavailable || !one_name_edit(id, candidate) || field(rules, candidate)) continue;
+            if (!suggestion.empty()) {
+              suggestion = {};
+              break;
+            }
+            suggestion = candidate;
+          }
+          std::string help = "use a catalog-qualified rule ID declared in one of this target's check catalogs";
+          if (entries.empty()) help = "load a catalog that declares this rule through 'check_catalogs'";
+          if (!suggestion.empty()) help = std::format("did you mean '{}'?", suggestion);
+          reject_check_configuration(value, value.field_name, "build.unknown_check_rule",
+                                     std::format("unknown check rule '{}'", id), std::move(help));
+        }
+        const auto level = check_level(value, "check");
+        if (level == sema::query::CheckLevel::off) continue;
+        if (const auto& unavailable = it->second.entry.unavailable) {
+          const bool manual = unavailable->reason == sema::query::UnavailableCheckReason::manual_review;
+          auto cause = std::format("check rule '{}' {}", id,
+                                   manual ? "requires manual review" : "has no supported query");
+          auto help = manual ? "review this rule manually and set its level to 'off'"
+                             : "set this rule to 'off' or choose a supported check";
+          const auto& catalog = snapshots[it->second.catalog];
+          reject_check_configuration(value, value.field_name, "build.unavailable_check_rule",
+                                     std::move(cause), help,
+                                     unavailable_catalog_note(catalog.path, catalog.contents, *unavailable));
+        }
+        it->second.entry.check.level = level;
+        selected.push_back(std::move(it->second.entry.check));
+      }
+    }
+    return selected;
+  }
+
   void append_sources(const TargetDecl& decl, const std::vector<std::string>& includes, proposals::Set proposal_set,
                       ast::Compatibility compatibility, std::vector<SourcePlan>& sources, HostExecutablePlan* host, bool emit_facts,
                       bool emit_generated_facts, bool allow_role_bindings) {
     std::set<std::string> source_paths;
+    const auto checks = source_checks(decl);
     const auto add = [&](std::string path, SourceLocation at, std::string_view origin, bool generated = false) {
       if (!source_paths.insert(path).second) fail(at, std::format("duplicate source '{}'", path));
       if (generated ? emit_generated_facts : emit_facts) {
         const auto display = display_path(path);
         fact("source", decl, display, display, origin, at);
       }
-      sources.push_back({std::move(path), includes, proposal_set, compatibility});
+      sources.push_back({std::move(path), includes, proposal_set, compatibility, checks});
     };
     const auto add_glob = [&](const Glob& glob, SourceLocation at) {
       const auto matches = expand_glob(glob, [&](std::string_view dir) {
@@ -1576,9 +1876,11 @@ class Planner {
       if (const auto* glob = std::get_if<Glob>(&files->data)) {
         add_glob(*glob, files->location);
       } else {
-        for (const auto& value : as<List>(*files, "a list of C++ sources or a glob")) {
+        for (const auto& [index, value] : as<List>(*files, "a list of C++ sources or a glob") | std::views::enumerate) {
           if (const auto* path = std::get_if<std::string>(&value.data)) {
-            const auto absolute = cwd_ / relative_path(*path, value.location);
+            const auto checked = check_relative_path(*path, false);
+            if (!checked) invalid_source_path(decl, value, static_cast<std::size_t>(index), *path, checked.error());
+            const auto absolute = cwd_ / *checked;
             observe(absolute);
             add(path_text(absolute), value.location, "declared in sources");
           } else if (const auto* glob = std::get_if<Glob>(&value.data)) {
@@ -1603,7 +1905,8 @@ class Planner {
     const auto existing = std::ranges::find(plan_.host_executables, decl.name, &HostExecutablePlan::name);
     if (existing != plan_.host_executables.end())
       return static_cast<std::size_t>(existing - plan_.host_executables.begin());
-    check_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat"});
+    check_target_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat",
+                               "check_catalogs", "checks", "policies"});
     const auto* host = pp::native_target;
     if (!host) fail(decl.location, "no default native target for this host");
     if (inspection_) {
@@ -1616,6 +1919,7 @@ class Planner {
     const auto& native = cxx_target(decl, Primitive::host_executable, traversal);
     if (tool.sources.empty()) fail(decl.location, "host executable has no C++ source files");
     append_link_inputs(native, traversal);
+    tool.policies = native.policies;
     const auto index = plan_.host_executables.size();
     plan_.host_executables.push_back(std::move(tool));
     return index;
@@ -1674,8 +1978,9 @@ class Planner {
     const auto [active, inserted] = traversal.active.emplace(decl.name, traversal.dependencies.size());
     if (!inserted) reject_library_cycle(traversal, active->second);
     if (kind != Primitive::host_executable)
-      check_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
-                          "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat"});
+      check_target_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
+                                 "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat",
+                                 "check_catalogs", "checks", "policies"});
     const auto* assets = field(decl, "runtime_assets");
     if (assets && kind != Primitive::executable) fail(assets->location, "runtime_assets requires an executable target");
     const auto* private_inputs = field(decl, "link_inputs");
@@ -1695,6 +2000,7 @@ class Planner {
       fact("rule", decl, decl.name, decl.kind, "declared rule", decl.location);
 
     CxxTargetPlan target{&decl, traversal.next_order++, {}, {}, {}, {}};
+    if (const auto* policies = field(decl, "policies")) target.policies = check_level(*policies, "policy");
     if (const auto* inputs = public_inputs ? public_inputs : private_inputs) {
       const auto field_name = public_inputs ? "public_link_inputs" : "link_inputs";
       for (const auto& value : as<List>(*inputs, "a list of linker archive inputs")) {
@@ -1767,15 +2073,16 @@ class Planner {
         std::size_t position = 0;
         for (const auto& value : as<List>(*deps, "a list of dependencies")) {
           const auto [dep, dep_kind] = find(as<std::string>(value, "a library target name"), value.location,
-                                          std::nullopt, value.written_string);
+                                          std::nullopt, value.written_string());
           if (dep_kind != Primitive::library) fail(value.location, std::format("'{}' is not a cpp.library", dep.name));
           if (emit_facts) {
             fact("dependency", decl, std::to_string(position), dep.name, "declared in deps", value.location);
             dependency(decl, dep.name, "deps", value.location);
           }
           ++position;
-          traversal.dependencies.push_back({decl.name, dep.name, value.location, value.written_string});
+          traversal.dependencies.push_back({decl.name, dep.name, value.location, value.written_string()});
           const auto& inherited = cxx_target(dep, dep_kind, traversal);
+          target.policies = std::max(target.policies, inherited.policies);
           traversal.dependencies.pop_back();
           target.dependencies.push_back(&inherited);
           // One compatibility mode for a target and its libraries.
@@ -1905,9 +2212,104 @@ struct ManifestDiagnosticSource {
   }
 };
 
+diagnostics::DiagnosticNote unavailable_catalog_note(std::string_view path, std::string_view contents,
+                                                      const sema::query::UnavailableCheck& unavailable) {
+  const bool manual = unavailable.reason == sema::query::UnavailableCheckReason::manual_review;
+  diagnostics::DiagnosticNote note{manual ? "the catalog marks this rule 'manual-review'"
+                                         : "the catalog marks this rule 'unsupported'"};
+  if (std::in_range<std::uint32_t>(contents.size())) {
+    const ManifestDiagnosticSource source{contents, path};
+    note.source = source.range({{}, unavailable.begin, unavailable.end});
+  }
+  return note;
+}
+
+[[noreturn]] void invalid_catalog(std::string_view path, std::string_view contents, const sema::query::CatalogError& error) {
+  auto text = error.pointer.empty() ? error.message : std::format("{} at {}", error.message, error.pointer);
+  diagnostics::Message message{
+      .offset = std::nullopt,
+      .text = diagnostics::display_diagnostic_text(text),
+      .where = diagnostics::display_diagnostic_text(path),
+      .code = "build.check_catalog"};
+  if (std::in_range<std::uint32_t>(contents.size())) {
+    const ManifestDiagnosticSource source{contents, path};
+    const auto at = source.lines.line_column(static_cast<std::uint32_t>(error.begin));
+    message.offset = static_cast<std::uint32_t>(error.begin);
+    message.source = source.range({{at.line, at.column, error.begin}, error.begin, error.end});
+    message.where += std::format(":{}:{}", at.line, at.column);
+  }
+  throw PlanningError{.message = std::format("{}: {}", message.where, message.text), .diagnostic = std::move(message)};
+}
+
 void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, const PlanningError& error,
                             std::string_view snapshot) {
   if (!diagnostic) return;
+  if (error.diagnostic) {
+    auto message = *error.diagnostic;
+    if (error.diagnostic_range && error.diagnostic_range->end <= snapshot.size() &&
+        std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(error.diagnostic_range->first);
+      message.source = source.range(*error.diagnostic_range);
+      const auto first = message.source->first;
+      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+    }
+    *diagnostic = std::move(message);
+    return;
+  }
+  const auto place_in_manifest = [&](diagnostics::Message& message, SourceLocation at,
+                                     const std::optional<SourceRange>& written) {
+    if (written && std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(written->first);
+      message.source = source.range(*written);
+      at.line = message.source->first.line;
+      at.column = message.source->first.column;
+    }
+    message.where = std::format("build.ycxx:{}:{}", at.line, at.column);
+  };
+  if (const auto& field = error.rule_field_encoding) {
+    auto written = field->written;
+    if (written && std::in_range<std::uint32_t>(snapshot.size())) {
+      auto remaining = snapshot.substr(written->first, written->end - written->first);
+      while (!remaining.empty()) {
+        const auto character = lex::unicode::decode_utf8(remaining);
+        if (!character) {
+          written->first = written->end - remaining.size();
+          written->end = written->first + 1;
+          break;
+        }
+        remaining.remove_prefix(character->length);
+      }
+    }
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = std::format("rule field name '{}' contains invalid UTF-8", diagnostics::display_diagnostic_text(field->spelling)),
+        .where = {}, .code = "build.invalid_rule_field_encoding",
+        .help = "save the manifest as UTF-8 or replace the invalid byte in this field name"};
+    place_in_manifest(message, field->location, written);
+    *diagnostic = std::move(message);
+    return;
+  }
+  if (const auto& check = error.check_configuration) {
+    diagnostics::Message message{
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause), .where = {},
+        .code = std::string(check->code), .help = diagnostics::display_diagnostic_text(check->help),
+        .documentation_url = "https://ycxx.org/guides/projects/#run-source-checks-and-policies"};
+    place_in_manifest(message, check->location, check->written);
+    if (check->catalog_note) message.notes.push_back(*check->catalog_note);
+    *diagnostic = std::move(message);
+    return;
+  }
+  if (const auto& path = error.source_path) {
+    diagnostics::Message message{
+        .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(path->cause), .where = {},
+        .code = "build.invalid_source_path",
+        .help = path->help, .documentation_url = "https://ycxx.org/guides/projects/#source-paths"};
+    place_in_manifest(message, path->location, path->written);
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& cycle = error.library_cycle) {
     const auto& closing = cycle->edges.back();
     diagnostics::Message message{
@@ -2082,14 +2484,15 @@ ProjectWatchState watch_project(const fs::path& cwd, std::string_view target,
 
 std::expected<PlanInspection, std::string> inspect_project(
     const fs::path& cwd, std::string_view target, std::span<const RuleExpansion> expansions,
-    std::string_view native_triple, ProjectPlan& resolved, std::optional<ManifestParseEvidence>& syntax,
+    std::string_view native_triple, ProjectPlan& resolved, std::optional<UnknownManifestField>& field,
+    std::optional<ManifestParseEvidence>& syntax,
     std::optional<diagnostics::Message>& planning_error) {
   PlanInspection inspection{.target = std::string(target), .definition = {}, .facts = {},
                             .dependency_graph = DependencyGraphInspection{
                                 .value_edges = std::vector<PlanValueDependencyEdge>{}}};
   auto& graph = *inspection.dependency_graph;
   try {
-    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, nullptr,
+    auto plan = read_project(cwd, target, nullptr, &inspection, expansions, nullptr, native_triple, &field,
                              &syntax, &planning_error);
     if (!plan) return std::unexpected(std::move(plan.error()));
     resolved = std::move(*plan);
@@ -2258,9 +2661,12 @@ std::expected<std::variant<RuleWitnessPlan, RuleDemand>, std::string> plan_rule_
     result = PlanResult(Planner(root, manifest, watch, nullptr, expansions, native_triple).witness(expansion));
   } catch (PlanningError& error) {
     capture_planning_error(planning_error, error, snapshot);
+    auto context = std::format("while planning the witness for rule '{}'",
+                               diagnostics::display_diagnostic_text(expansion.demand.target));
+    if (error.expansion && planning_error && *planning_error)
+      (*planning_error)->notes.push_back({context});
     if (diagnostic && error.field)
-      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx",
-                    std::format("while planning the witness for rule '{}'", expansion.demand.target));
+      capture_field(diagnostic, error, std::move(snapshot), "build.ycxx", std::move(context));
     result = std::unexpected(std::move(error.message));
   } catch (RuleDemand& demand) {
     result = PlanResult(std::move(demand));

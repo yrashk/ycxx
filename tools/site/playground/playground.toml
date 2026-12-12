@@ -3,19 +3,19 @@
 [unkernel]
 # The SDK's browser build: unkernel.wasm and its loader, served from /try/unkernel/<version>/. The build
 # downloads the npm tarball and checks it against `integrity` (npm's dist.integrity).
-version = "0.3.0-261202-b033dc7"
-integrity = "sha512-j09cYr6iNkv9sNRKbfXKmZx1JFe2E8VY4rOPB8pMw1zOg/vAIl6Mm51CRRfqr+xyhFYkZ8x6CuEvJQmzO9kfaw=="
+version = "0.3.0-261208-e33fa0c"
+integrity = "sha512-6+to7Y3fOcTYrIeR5dzPgK3lRAcPTcl1NeNhL39yTIuWvCXGcv9DSfIYG0dAMlgvGYcsYO5afTVQcGSrYNs0CQ=="
 # The playground image is built with the guest scripts of the same unkernel commit: an image's
 # ABI follows the kernel bundle's (distros.json `abi`, `base`).
 repository = "https://github.com/pithings/unkernel"
-commit = "b033dc7b5026b31c3eb8491ccb36559e5f2fc306"
+commit = "e33fa0cd7c874eda0f3d586eb58832b14ccea7b1"
 
 [preview]
 # Until CI publishes the playground image, the page boots unkernel's own Alpine image, which has
 # no ycxx and no GCC: the terminals, the layouts and the keys can be tried, the steps cannot.
 name = "alpine"
-url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261202-b033dc7/alpine.erofs"
-sha256 = "2826402c876e22d1ac0fa07d9324eb66273234aaaf8e81b8b8521db517e3c395"
+url = "https://github.com/pithings/unkernel/releases/download/v0.3.0-261208-e33fa0c/alpine.erofs"
+sha256 = "dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a"
 size = 4046848
 
 # The guide beside the terminals: [[sample]] rows describe what is in ~/samples (every sample in
@@ -65,6 +65,10 @@ shows = "A workspace: three libraries, a program and its tests."
 path = "policies/"
 shows = "YCXX Policies: `payment.cpp`, `quota.cpp` and `pure.cpp`, each with a violation."
 
+[[sample]]
+path = "wasm/"
+shows = "Freestanding WebAssembly (`wasm32` and `wasm64`): `life_canvas.cpp` (live browser canvas) and `transform.cpp` (VM ↔ browser data round-trip)."
+
 [[group]]
 id = "basics"
 title = "Basics"
@@ -110,6 +114,52 @@ commands = [
   { cmd = "emacs -nw ~/samples/concepts.cpp", needs = "image" },
   { cmd = "tmux", needs = "image" },
   { cmd = "mc ~/samples", needs = "image" },
+]
+
+[[group]]
+id = "wasm"
+title = "WebAssembly in the browser"
+text = "Cross-compile C++26 to `.wasm` inside the Linux VM with ycxx's native WebAssembly backend and linker, then run it directly in your browser's WebAssembly engine, transfer results back into `~/browser/`, or download the binary."
+
+[[group.step]]
+title = "Compile and animate on a browser canvas"
+text = "Compile `wasm/life_canvas.cpp` to `~/browser/life.wasm` and launch it straight from the VM with `wasm-run`. It saves an initial PPM frame and state summary back into `~/browser/`; click cells on the canvas to drop gliders and click **Save snapshot to VM** to capture the updated state."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --target=wasm32-unknown-unknown -nostdlib -Wl,--no-entry -Wl,--export-dynamic wasm/life_canvas.cpp -o ~/browser/life.wasm", needs = "image" },
+  { cmd = "wasm-run ~/browser/life.wasm", needs = "image" },
+  { cmd = "ls -lh ~/browser/ && cat ~/browser/life-state.txt", needs = "image" },
+]
+
+[[group.step]]
+title = "Call exported functions and round-trip files"
+text = "Compile `wasm/transform.cpp` for `wasm32` (or `wasm64`), call an exported function from the VM, then send a VM file through the browser's WebAssembly engine and read the computed report back in the VM."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --target=wasm32-unknown-unknown -nostdlib -Wl,--no-entry -Wl,--export-dynamic wasm/transform.cpp -o ~/browser/transform.wasm", needs = "image" },
+  { cmd = "wasm-run --list ~/browser/transform.wasm && wasm-run ~/browser/transform.wasm fib 20", needs = "image" },
+  { cmd = "wasm-run --in ~/samples/hello.cpp --out ~/browser/report.txt ~/browser/transform.wasm && cat ~/browser/report.txt", needs = "image" },
+]
+
+[[group.step]]
+title = "Download .wasm or load your own files"
+text = "Use `browser-download` to save any `.wasm` (or `wasm64`) binary to your computer, and `browser-upload` (or drag-and-drop into the panel above) to bring files from your computer into `~/browser/`."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --target=wasm64-unknown-unknown -nostdlib -Wl,--no-entry -Wl,--export-dynamic wasm/transform.cpp -o ~/browser/transform64.wasm && ls -lh ~/browser/transform64.wasm", needs = "image" },
+  { cmd = "browser-download ~/browser/transform.wasm", needs = "image" },
+  { cmd = "browser-upload && ls -la ~/browser/", needs = "image" },
+]
+
+[[group]]
+id = "cross"
+title = "Zero-sysroot cross-compilation"
+text = "Compile C++26 for x86-64 Linux (ELF) and arm64 macOS (Mach-O) directly inside the AArch64 Linux VM with no external sysroot or SDK, inspect assembly in the Compiler Explorer above, or download the produced ELF binary."
+
+[[group.step]]
+title = "Cross-compile to x86-64 ELF and arm64 Mach-O"
+text = "Hosted samples compile against ycxx's bundled clean-room C23/POSIX headers, and freestanding programs link straight into zero-libc static ELF executables (`x86_64-linux-ycxx`)."
+commands = [
+  { cmd = "cd ~/samples && ycxx cxx --target=x86_64-pc-linux-gnu -c hello.cpp -o /tmp/hello-x86_64.o && readelf -h /tmp/hello-x86_64.o | head -12", needs = "image" },
+  { cmd = "cd ~/samples && ycxx cxx --target=x86_64-linux-ycxx shapes.cpp -o ~/browser/shapes-x86_64.elf && readelf -l ~/browser/shapes-x86_64.elf", needs = "image" },
+  { cmd = "cd ~/samples && ycxx cxx --target=arm64-apple-darwin -c hello.cpp -o /tmp/hello-darwin.o && ls -lh /tmp/hello-darwin.o", needs = "image" },
 ]
 
 [[group]]

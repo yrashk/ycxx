@@ -47,7 +47,10 @@ On macOS, ranges can be arrays or classes with member `begin` and `end` or free 
 found by argument-dependent lookup.
 
 `template for` supports enumerating lists and packs and destructuring arrays and records with
-public data members. Each element has its own scope. [#325](https://github.com/yrashk/ycxx/issues/325)
+public data members. In `spec` and `gcc` modes, it also accepts supported class ranges whose
+iterator distance can be evaluated at compile time. Member `begin` and `end` or argument-dependent
+lookup supply the endpoints. Each element has its own scope.
+[#325](https://github.com/yrashk/ycxx/issues/325)
 
 On hosted x86-64 Linux, compile and link with `ycxx cxx -fopenmp=experimental` to use standalone
 `#pragma omp parallel` with an optional positive decimal `num_threads` literal. Its body can be
@@ -55,12 +58,28 @@ a block, an expression statement, or a selection or iteration statement. A paral
 call ordinary free functions, including definitions in separately compiled objects. Include
 `<omp.h>` for team and parallel level inquiries and to adjust the current task's thread request
 or active-level limit. The runtime reads numeric `OMP_NUM_THREADS` lists and `OMP_MAX_ACTIVE_LEVELS`.
+Use `omp_get_wtime()` on the same thread to measure elapsed seconds and `omp_get_wtick()`
+to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
+An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
+Use `schedule(dynamic)` to let workers claim chunks as they finish, optionally with a positive
+decimal chunk size. An increasing combined loop can advance by an invariant signed `int`, such
+as `i += stride`. Add `ordered` to the loop directive and place `#pragma omp ordered` before the
+block that needs to run in iteration order.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+Use `single copyprivate` to broadcast private scalar or pointer values and `scope reduction`
+to combine contributions from the current team. A standalone `parallel` region can contain
+another standalone `parallel` region. The active-level limit and `OMP_THREAD_LIMIT` still apply.
+On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
+variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
-`int` variable at the implicit barrier.
+`int` object or referent at the implicit barrier. In spec mode, `original(private)` explicitly
+selects the case where each implicit task has its own original object.
+Use `#pragma omp atomic compare` with an `if` or conditional assignment for signed `int`
+extrema or an equality update with a literal replacement. `fail(acquire)` selects the memory
+order when the comparison fails.
 Use `#pragma omp masked` to select the current team's primary thread, or `filter(1)` to select
 rank 1 when it exists. The supported filters are signed decimal `int` values.
 [Experimental host coverage](../design/openmp-host-coverage.md)
@@ -135,6 +154,10 @@ smart-pointer-like classes, and a chain of classes that each return the next. Da
 member function calls, `x->operator T()` and `x->~T()` all go through it, as does constant
 evaluation with a `constexpr operator->`.
 [#2150](https://github.com/yrashk/ycxx/issues/2150)
+
+Postfix `x++` and `x--` on a class or enumeration call its `operator++(int)` or `operator--(int)`,
+member or free, so standard iterators such as `std::vector<T>::iterator` model the iterator
+concepts. [#3215](https://github.com/yrashk/ycxx/issues/3215)
 
 ### Braced arguments and overload selection
 
@@ -304,10 +327,17 @@ placement argument and a visible written reserved allocation function.
 
 - `new (std::nothrow) T` and `new (std::nothrow) T[n]` call the nothrow allocation functions and
   yield null, without initializing anything, when they fail.
+- On targets with landing pads, a throwing initializer's cleanup reuses the evaluated by-value
+  class placement arguments. Nontrivial argument objects stay alive through the cleanup call
+  and are destroyed afterward during unwinding ([#2558](https://github.com/yrashk/ycxx/issues/2558)).
 - A new-placement can pass several arguments to a user-declared global placement allocation
   function, for a single object or a scalar array. When the initializer throws, its matching
   placement deallocation function receives the storage and the same arguments
   ([#1135](https://github.com/yrashk/ycxx/issues/1135)).
+- For a single object, the global cleanup can be a function template. Its template arguments
+  can be deduced or defaulted. Spec mode calls the cleanup when exactly one function matches the
+  placement parameter types and satisfies its constraints
+  ([#2987](https://github.com/yrashk/ycxx/issues/2987)).
 
 ### Class-specific allocation functions
 
@@ -318,16 +348,18 @@ them.
 - A new-placement's arguments follow the size.
 - A throwing constructor releases the storage through the class's matching deallocation function.
 - With both `operator delete(void*)` and `operator delete(void*, std::size_t)`, `delete` calls
-  the one without the size.
+  the one without the size. Selecting a deleted deallocation function is ill-formed.
 - In a member function, an unqualified `operator new(n)` or `operator delete(p)` calls the
   class's own, as other names are found in the class first.
+- Explicit calls such as `Base::operator new(n)` and `Base::operator delete(p)` use qualified
+  lookup. A placement allocation must select a placement deallocator when it has a match.
+  [#2719](https://github.com/yrashk/ycxx/issues/2719)
 - A virtual destructor's deleting entry, which a `delete` compiled by GCC or Clang calls,
   releases the storage through the class's own `operator delete`.
 
-Not yet: a destroying `operator delete`, `delete` through a virtual destructor in code ycxx
-compiles ([#931](https://github.com/yrashk/ycxx/issues/931)), a qualified call such as
-`Base::operator new(n)` ([#2719](https://github.com/yrashk/ycxx/issues/2719)), class arrays and
-over-aligned classes.
+The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
+destructor in ycxx code, class arrays and over-aligned classes.
+[#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
 
@@ -352,6 +384,17 @@ On macOS, parenthesized direct initialization works from functional conversions 
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
 operand as in `Holder h(Tag(n), Tag(n + 1));`.
 [#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+
+## Named module interfaces
+
+- Compile an import-free `export module example;` interface to an object with
+  `ycxx cxx -c example.cppm -o example.o`. Ordinary namespace functions and statically initialized
+  namespace objects can use `export`, including inside an export block.
+- A partition can use the same forms supported for its interface or implementation unit.
+  Its declarations use the containing module's symbol names.
+
+Native imports and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ## Attributes and GNU extensions
 
@@ -383,6 +426,10 @@ Programs can use:
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
   works.
+
+An attribute list with a namespace prefix uses unqualified names, as in
+`[[using vendor: opt(1), debug]]`. Parenthesize a lambda call used as a subscript index, as in
+`values[([] { return 0; }())]`, to keep its opening bracket separate from the subscript's.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -422,8 +469,11 @@ Both targets support UTF-16, UTF-32 and wide string literals (`u`, `U` and `L`),
 
 ### User-defined literals
 
-Both targets support cooked integer user-defined literals through namespace-scope literal
-operators with an `unsigned long long` parameter, including constant evaluation.
+Both targets support cooked integer and floating-point user-defined literals through
+namespace-scope operators with `unsigned long long` and `long double` parameters, including
+constant evaluation. A matching cooked operator takes precedence over a raw operator. A raw
+numeric operator receives the numeric spelling up to the suffix through a `const char*`.
+Digit separators and exponent signs are preserved. [#3227](https://github.com/yrashk/ycxx/issues/3227)
 Cooked string operators take a pointer to a const code unit of the matching encoding and a
 `size_t` length that excludes the terminating null. Raw strings and adjacent concatenation
 use the same call form. String literal operator template selection remains tracked in
@@ -541,6 +591,9 @@ member functions, function templates, lambdas and generic lambdas, with:
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+A move-eligible local or parameter named in `co_return` is passed to `promise.return_value`
+as an xvalue. [#2691](https://github.com/yrashk/ycxx/issues/2691)
 
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
 `operator new` that takes the coroutine's arguments after the size when there is one. When the
@@ -722,6 +775,10 @@ The facts in this section apply on macOS unless they name another platform.
 
 `__builtin_addressof`, used by libycxx's `std::addressof`, bypasses overloaded `operator&`. It
 supports runtime addresses and constant expressions such as a scalar global's address.
+
+`__builtin_launder`, used by libycxx's `std::launder`, returns its object-pointer operand with
+the same type and address, at run time and in constant expressions. In `-fcompat=clang` the
+pointee must be complete. [#2951](https://github.com/yrashk/ycxx/issues/2951)
 
 `__builtin_unreachable`, used by libycxx's `std::unreachable`, ends a path in a `[[noreturn]]` or
 value-returning function; reaching it in a constant expression is an error.

@@ -171,6 +171,53 @@ int main(int argc, char** argv) {
         compile(target, '-c', temporary, '-o', 'reference-temporary.o', status=1,
                 error='a materialized temporary in a namespace-scope reference initializer')
         assert not (scope / 'reference-temporary.o').exists()
+        source('cond-ext-subobj.cpp', """struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } };
+int f(bool c) { const int& r = c ? T(1).v : T(2).v; return r; }""")
+        compile(target, '-c', 'cond-ext-subobj.cpp', '-o', 'cond-ext-subobj.o', status=1,
+                error='requiring lifetime extension in a conditional operand')
+        assert not (scope / 'cond-ext-subobj.o').exists()
+        source('cond-ext-xval.cpp', """struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } };
+int f(bool c) { const T& r = c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2)); return r.v; }""")
+        compile(target, '-c', 'cond-ext-xval.cpp', '-o', 'cond-ext-xval.o', status=1,
+                error='requiring lifetime extension in a conditional operand')
+        assert not (scope / 'cond-ext-xval.o').exists()
+        for stem, snippet in [
+            ('agg-cond-direct', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-copylist', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb = { c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-desig', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ .r = c ? T(1).v : T(2).v }; return rb.r; }'),
+            ('agg-cond-sub', 'struct Arr { int a[2]; Arr(int x, int y) { a[0] = x; a[1] = y; } ~Arr() { a[0] = a[1] = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb{ c ? Arr(1, 2).a[0] : Arr(3, 4).a[1] }; return rb.r; }'),
+            ('agg-cond-xval', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefTBox { const T& r; }; int f(bool c) { RefTBox rb{ c ? static_cast<T&&>(T(1)) : static_cast<T&&>(T(2)) }; return rb.r.v; }'),
+            ('agg-cond-nested', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct Outer { RefBox b; }; int f(bool c) { Outer o{ { c ? T(1).v : T(2).v } }; return o.b.r; }'),
+            ('agg-cond-elided', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct Outer { RefBox b; }; int f(bool c) { Outer o{ c ? T(1).v : T(2).v }; return o.b.r; }'),
+            ('agg-cond-array', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox arr[2] = { { T(1).v }, { c ? T(2).v : T(3).v } }; return arr[0].r + arr[1].r; }'),
+            ('agg-cond-ref', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { const RefBox& rr = RefBox{ c ? T(1).v : T(2).v }; return rr.r; }'),
+            ('agg-cond-direct-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f(bool c) { RefBox rb(RefBox{ c ? T(1).v : T(2).v }); return rb.r; }'),
+            ('agg-cond-ctad-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; template <class U> struct RefBoxT { const U& r; }; int f(bool c) { RefBoxT rb(RefBoxT<int>{ c ? T(1).v : T(2).v }); return rb.r; }'),
+        ]:
+            source(f'{stem}.cpp', snippet)
+            compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,
+                    error='requiring lifetime extension in a conditional operand')
+            assert not (scope / f'{stem}.o').exists()
+        for stem, snippet in [
+            ('agg-static-global', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; RefBox g{ T(42).v };'),
+            ('agg-static-local', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f() { static RefBox s{ T(42).v }; return s.r; }'),
+            ('agg-static-global-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; RefBox g(RefBox{ T(42).v });'),
+            ('agg-static-local-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; int f() { static RefBox s(RefBox{ T(42).v }); return s.r; }'),
+            ('agg-static-inline-copy', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static inline RefBox g = RefBox{ T(42).v }; }; int f() { return S::g.r; }'),
+            ('agg-static-inline-auto', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static inline auto g = RefBox{ T(42).v }; }; int f() { return S::g.r; }'),
+            ('agg-static-ool-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; struct S { static RefBox g; }; RefBox S::g(RefBox{ T(42).v });'),
+            ('agg-static-vartmpl-paren', 'struct T { int v; T(int x) : v(x) {} ~T() { v = -999; } }; struct RefBox { const int& r; }; template <class U> RefBox g_var(RefBox{ U(42).v }); int f() { return g_var<T>.r; }'),
+        ]:
+            source(f'{stem}.cpp', snippet)
+            compile(target, '-c', f'{stem}.cpp', '-o', f'{stem}.o', status=1,
+                    error='requiring lifetime extension in a static or namespace-scope initializer')
+            assert not (scope / f'{stem}.o').exists()
+        source('vardecl-unchecked-copy.cpp', """struct NC { int v; NC(int x) : v(x) {} NC(const NC& o) : v(o.v + 10) {} NC(NC&& o) : v(o.v + 100) {} ~NC() {} };
+NC make_nc(int x) { return NC(x); }
+int f(bool c) { NC a(1); NC r = c ? static_cast<NC&&>(a) : make_nc(2); return r.v; }""")
+        compile(target, '-c', 'vardecl-unchecked-copy.cpp', '-o', 'vardecl-unchecked-copy.o', status=1,
+                error='with an unresolved class copy in a return selection')
+        assert not (scope / 'vardecl-unchecked-copy.o').exists()
         source('reference-declaration-compat.cpp', """static constexpr int storage = 3;
 struct C { static const int& member; };
 const int& C::member = storage;

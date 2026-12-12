@@ -9,6 +9,7 @@
 export module ycxx.engine:serial;
 
 import std;
+import ycxx.annotations;
 import ycxx.hash;
 
 export namespace ycxx::engine {
@@ -73,6 +74,9 @@ private:
   std::size_t at_ = 0;
   bool failed_ = false;
 };
+
+void serialize_into(Sink& out, const annotations::AnnotationPayload& v);
+annotations::AnnotationPayload deserialize_from(Source& in, std::type_identity<annotations::AnnotationPayload>);
 
 template <class T>
 concept custom_serialized = requires(Sink& out, Source& in, const T& v) {
@@ -208,6 +212,27 @@ T deserialize(Source& in) {
     return out;
   } else {
     static_assert(false, "ycxx::engine::deserialize: no serialization for this type; provide deserialize_from");
+  }
+}
+
+void serialize_into(Sink& out, const annotations::AnnotationPayload& v) {
+  out.uint(static_cast<std::uint8_t>(v.index()));
+  std::visit([&](const auto& alt) { serialize(out, alt); }, v);
+}
+
+annotations::AnnotationPayload deserialize_from(Source& in, std::type_identity<annotations::AnnotationPayload>) {
+  const auto tag = in.uint<std::uint8_t>();
+  switch (tag) {
+    case 0: return deserialize<annotations::SourceSpanAnnotation>(in);
+    case 1: return deserialize<annotations::NodeRefAnnotation>(in);
+    case 2: return deserialize<annotations::OriginAnnotation>(in);
+    case 3: return deserialize<annotations::TuningAnnotation>(in);
+    case 4: return deserialize<annotations::CodegenAnnotation>(in);
+    case 5: return deserialize<annotations::MetricAnnotation>(in);
+    case 6: return deserialize<annotations::NoteAnnotation>(in);
+    default:
+      in.fail();
+      return annotations::SourceSpanAnnotation{};
   }
 }
 

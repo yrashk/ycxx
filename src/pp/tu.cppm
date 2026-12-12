@@ -55,6 +55,53 @@ struct Preprocessed {
 
 namespace detail {
 
+class OpenMpRequirements {
+public:
+  explicit OpenMpRequirements(ast::Compatibility compatibility) : compatibility_(compatibility) {}
+
+  void observe(OpenMpDirective& directive) {
+    if (directive.name() == "atomic") {
+      const bool explicit_order = has_explicit_order(directive);
+      if (!explicit_order) directive.atomic_default = atomic_default_;
+      atomic_precedes_requirement_ |= !explicit_order || compatibility_ == ast::Compatibility::clang;
+    } else if (directive.name() == "requires") {
+      directive.requirement_issue = requirement_issue(directive);
+    }
+  }
+
+private:
+  static bool has_explicit_order(const OpenMpDirective& directive) {
+    unsigned parentheses = 0;
+    for (const auto& token : std::span(directive.tokens).subspan(1)) {
+      if (token.kind == Tk::l_paren) ++parentheses;
+      else if (token.kind == Tk::r_paren && parentheses != 0) --parentheses;
+      else if (parentheses == 0 && openmp_memory_order(token.spelling) != OpenMpMemoryOrder::none) return true;
+    }
+    return false;
+  }
+
+  OpenMpRequirementIssue requirement_issue(const OpenMpDirective& directive) {
+    using enum OpenMpRequirementIssue;
+    const auto& tokens = directive.tokens;
+    if (tokens.size() != 5 || tokens[1].spelling != "atomic_default_mem_order" ||
+        tokens[2].kind != Tk::l_paren || tokens[4].kind != Tk::r_paren) return clause;
+    const auto order_value = openmp_memory_order(tokens[3].spelling);
+    if (order_value == OpenMpMemoryOrder::none || (compatibility_ == ast::Compatibility::clang &&
+        (order_value == OpenMpMemoryOrder::acquire || order_value == OpenMpMemoryOrder::release))) return order;
+    if (atomic_default_ != OpenMpMemoryOrder::none) {
+      if (compatibility_ != ast::Compatibility::spec) return repeated;
+      if (atomic_default_ != order_value) return conflict;
+    }
+    if (atomic_precedes_requirement_) return late;
+    atomic_default_ = order_value;
+    return none;
+  }
+
+  ast::Compatibility compatibility_;
+  OpenMpMemoryOrder atomic_default_ = OpenMpMemoryOrder::none;
+  bool atomic_precedes_requirement_ = false;
+};
+
 // The source builtins observe the opening site in GCC mode and the closing site otherwise.
 // The closing offsets belong to this occurrence's physical file. A replacement can supply
 // the name of another macro whose written argument list closes later in that same file.
@@ -394,9 +441,11 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       r.presumed_sites.push_back({file->second, at.offset - entry->second[line - 1] + 1});
     }
   };
+  detail::OpenMpRequirements openmp_requirements(s.config.compatibility);
   auto emit_openmp = [&](std::size_t i, TokLoc site, std::span<const PTok> line) {
     const u32 index = static_cast<u32>(r.openmp_directives.size());
-    auto& tokens = r.openmp_directives.emplace_back();
+    auto& directive = r.openmp_directives.emplace_back();
+    auto& tokens = directive.tokens;
     auto& locations = r.openmp_locs.emplace_back();
     tokens.reserve(line.size());
     locations.reserve(line.size());
@@ -404,6 +453,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       tokens.push_back({token.tok.kind, std::string(spelling(token.tok, s.spellings))});
       locations.push_back(token.loc);
     }
+    openmp_requirements.observe(directive);
     emit(Tok{Tk::omp_directive, tok_flag::line_start, index}, i, site);
   };
   detail::Pragmas pragmas(s, flat, r);

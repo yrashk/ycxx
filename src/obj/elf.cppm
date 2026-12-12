@@ -143,7 +143,9 @@ const machine* machine_of(target t) {
   switch (t) {
     case target::x86_64_linux: return &x86_64_machine;
     case target::aarch64_linux: return &aarch64_machine;
-    case target::aarch64_macos: return nullptr;
+    case target::aarch64_macos:
+    case target::wasm32:
+    case target::wasm64: return nullptr;
   }
   return nullptr;
 }

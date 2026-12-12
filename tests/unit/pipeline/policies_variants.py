@@ -150,12 +150,16 @@ using Choice = own::variant<Receipt, Permit>;
         """ + activation, "a tracked variant requires two unqualified registered owners")
     assert "note: alternative 'const Receipt' is cv-qualified" in qualified_owner, qualified_owner
     assert "help: use unqualified alternatives with active affine or linear declarations" in qualified_owner, qualified_owner
-    check("wrong_side", source.replace("choice.first()", "choice.second()").replace(
+    wrong_side = check("wrong_side", source.replace("choice.first()", "choice.second()").replace(
         "    read(view);", "    read_permit(view);"),
-          "owner variant 'choice' may not hold its second alternative")
-    check("taken", source.replace("    close(static_cast<Receipt&&>(receipt));",
+        "'second()' requires the second alternative 'Permit' to be active in owner variant 'choice'")
+    assert "the first alternative 'Receipt' may be active on this path" in wrong_side, wrong_side
+    assert "help: guard this use with 'holds_second()'" in wrong_side, wrong_side
+    taken = check("taken", source.replace("    close(static_cast<Receipt&&>(receipt));",
           "    close(static_cast<Receipt&&>(receipt));\n    auto again = choice.take_first();"),
-          "owner variant 'choice' may not hold its first alternative")
+        "'take_first()' requires the first alternative 'Receipt' to be active in owner variant 'choice'")
+    assert "note: the active alternative may already have been taken here" in taken, taken
+    assert "help: take the active value at most once" in taken, taken
     check("borrowed", source.replace("    read(view);\n", "").replace(
         "    auto receipt = choice.take_first();", "    auto receipt = choice.take_first();\n    read(view);"),
           "owner variant 'choice' may still have a live shared borrow 'view'")
@@ -167,7 +171,7 @@ using Choice = own::variant<Receipt, Permit>;
           "owner variant 'choice' may leave its scope")
     check("throwing", "void potentially_throwing();\n" + source.replace("    read(view);",
           "    read(view);\n    potentially_throwing();"),
-          "operation may unwind while owner variant 'choice' is live")
+          "this operation can throw while a linear alternative of owner variant 'choice' is still live")
     check("escaped", source.replace("  if (choice.holds_first())", "  auto* escaped = &choice;\n"
           "  if (choice.holds_first())"),
           "resource aliases are outside the checked protocol")

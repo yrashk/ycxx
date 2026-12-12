@@ -55,7 +55,9 @@ def check_terminal_and_trace(ycxx, scope, env, report, colored_lines, *args):
     terminal_env = dict(env, TERM='xterm-256color', NO_COLOR='')
     status, stdout, ansi = terminal_build(ycxx, scope, terminal_env, *args)
     assert status == 1 and not stdout, (status, stdout, ansi)
-    assert all(style in ansi for style in (b'\x1b[1;31merror', b'\x1b[1;36mnote', b'\x1b[1;32mhelp')), ansi
+    assert b'\x1b[1;31merror' in ansi and b'\x1b[1;32mhelp' in ansi, ansi
+    if any(style == '36' for style, _ in colored_lines):
+        assert b'\x1b[1;36mnote' in ansi, ansi
     for style, line in colored_lines:
         if '|' in line:
             caret = line.partition('|')[2].strip()
