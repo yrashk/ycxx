@@ -2931,7 +2931,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   outside both classes after both heads, a member template after three; a declarator-id's
   qualifier names the current instantiation's member template (`Sema::declarator_qualifier`).
   Its hidden friends and friend function templates are those of a member class template.
-- Not yet: partial and explicit specializations of member class templates, and a member class
+- A member class template's partial specialization defined in its class, in a class or a class
+  template, including in a member class template of a class template (#3045). It must name a
+  template of that class, not an inherited one. `Program::choose_partial` matches it with the
+  enclosing specialization's arguments bound in the levels the partial does not deduce.
+  Tests: `tests/own/templates/in-class-member-partial*`.
+- Not yet: partial specializations of member class templates defined outside the class, explicit
+  specializations of member class templates, and a member class
   template of a member class template defined outside both (three heads) (#340); a class head qualified
   by a namespace (`class N::X { … }`, #1188). Found on the way: #1201 (members declared after a body), #1202
   (hiding in the class's own scope), #124 (`static inline` members are strong).

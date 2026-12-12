@@ -5239,8 +5239,10 @@ private:
   // `X<args>` after `template<…> class-key X`: the specialization of the partial specialization's
   // parameters it is the pattern of; none, diagnosed, if X is no class template.
   std::optional<EntityId> partial_class(NameId name, u32 name_at) {
-    auto tmpl = s_.class_template(name);
-    if (!tmpl) {
+    const EntityId owner = p_->in_class(k_) ? s_.current_class : EntityId::none;
+    auto tmpl = owner == EntityId::none ? s_.class_template(name) : s_.type_template(name);
+    if (!tmpl || tmpl->kind != ast::DeclKind::class_ ||
+        (owner != EntityId::none && s_.world().entities.rec(tmpl->entity).scope != owner)) {
       s_.diag(name_at, Diag::not_a_template, name);
       return std::nullopt;
     }
