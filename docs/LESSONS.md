@@ -4891,3 +4891,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
   Branch to the new node after the checks every path owes, and probe the reject cases against
   GCC and Clang, not only the run case. (#3141)
+
+- **Read the expanded `#line` number as a decimal digit sequence.**
+  Validate each apostrophe against its neighboring decimal digits, then parse
+  the entire sequence in base ten and check the directive's range. Keep the
+  expanded token for diagnostics and preserve leading-zero decimal values.
+  [#3848](https://github.com/yrashk/ycxx/issues/3848)
