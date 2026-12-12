@@ -2370,6 +2370,13 @@ int main() { int (*p)(long) = f; return (f(1) == 1 && f(1L) == 2 && f("") == 3 &
 status = 'partial'
 issues = [219, 238, 335, 406]
 note = 'function qualifiers, member pointers and template argument targets'
+coverage_tests = [
+  'own/pointer-conversion-ranking/pointer-to-bool.run.cpp',
+  'own/pointer-conversion-ranking/qualification-only.run.cpp',
+  'own/pointer-conversion-ranking/derived-pointers.run.cpp',
+  'own/pointer-conversion-ranking/ambiguous.reject.cpp',
+  'own/pointer-conversion-ranking/reference-qualification.accept.cpp',
+]
 
 [[feature]]
 id = 'over-operators'

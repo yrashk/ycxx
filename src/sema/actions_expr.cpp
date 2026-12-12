@@ -2307,7 +2307,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
           return left.rank.ref && right.rank.ref && left.rank.to_rvalue && right.rank.to_rvalue &&
                  left.rank.rvalue_ref && !right.rank.rvalue_ref;
         }
-        return left.rank < right.rank;
+        return better_ics(left.rank, right.rank);
       };
       // [over.match.best.general]/2: then a non-template before a template specialization.
       auto better = [&](const UnaryCandidate& left, const UnaryCandidate& right) {
@@ -2463,10 +2463,10 @@ auto Sema::builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at) -> std::optio
   };
   // [over.ics.rank]/2, /3.3: a standard conversion sequence before a user-defined one; two
   // user-defined ones by their second standard conversion when they use the same function.
-  const auto compare = [](const Arg& a, const Arg& b) {
+  const auto compare = [this](const Arg& a, const Arg& b) {
     if (a.through.has_value() != b.through.has_value()) return a.through ? 1 : -1;
     if (a.through && a.through->member != b.through->member) return 0;
-    return a.ics < b.ics ? -1 : b.ics < a.ics ? 1 : 0;
+    return better_ics(a.ics, b.ics) ? -1 : better_ics(b.ics, a.ics) ? 1 : 0;
   };
   struct Candidate {
     std::array<Arg, 2> args;
@@ -3912,7 +3912,7 @@ auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::v
         worst.reset();
         break;
       }
-      if (*worst < conversion) worst = conversion;
+      if (better_ics(*worst, conversion)) worst = conversion;
     }
     if (worst && std::ranges::none_of(viable, [&](const InitializerListCandidate& v) { return v.list_type == list_type; }))
       viable.push_back({list_type, *worst});
@@ -3929,9 +3929,9 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
   // lists by their elements' worst conversions.
   const InitializerListCandidate* best = &viable.front();
   for (const InitializerListCandidate& v : viable)
-    if (v.worst < best->worst) best = &v;
+    if (better_ics(v.worst, best->worst)) best = &v;
   for (const InitializerListCandidate& v : viable)
-    if (&v != best && !(best->worst < v.worst)) {
+    if (&v != best && !better_ics(best->worst, v.worst)) {
       diag(list.begin, Diag::ambiguous_constructor, Types::unqualified(t));
       return Ex{NodeId::none, list.begin, list.end};
     }
