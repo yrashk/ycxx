@@ -79,11 +79,11 @@ generate "{GENERATOR}" {{
 }}
 '''
         inputs.append(f'artifact("{GENERATOR}", "source")')
-    return producer + f'''\
-cpp.executable "app" {{
+    return producer + ''.join(f'''\
+cpp.executable "{target}" {{
     sources = [{", ".join(inputs)}]
 }}
-'''
+''' for target in ('app', 'mirror'))
 
 
 def prepare(scope, journal):
@@ -255,6 +255,12 @@ def check_builds(ycxx, scope, env, journal):
     check_plan(scope, before, LINUX)
     daemon = daemon_identity(ycxx, scope, env)
     assert daemon is not None
+
+    _, events = traced_build(ycxx, scope, env, 'same module sources in another output',
+                             *target_args(LINUX), succeeds=False, target='mirror')
+    semantic, physical = reports(events)
+    assert {event['outcome'] for event in semantic} <= {'verified', 'reused', 'durable'}, semantic
+    assert physical['value'] == linux['value'], physical
 
     _, events = build(ycxx, scope, env, DARWIN, 'Darwin provider resolution')
     _, darwin = reports(events)
