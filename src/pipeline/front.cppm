@@ -363,8 +363,8 @@ struct UnitPart {
   std::set<EntityId> coalesce_if_inline, weak_if_inline;
   std::set<EntityId> attributed_members;  // a written attribute can require native emission
   std::set<EntityId> classes_with_unapplied_rtti_abi;
-  // Classes thrown in place whose `type_info` the unit can name: a dynamic class's, with its
-  // table, or a nonpolymorphic one's, from `plain_rtti` (Itanium C++ ABI §2.9.5).
+  // Classes thrown in place, or named by `typeid`, whose `type_info` the unit can name: a dynamic
+  // class's, with its table, or a nonpolymorphic one's, from `plain_rtti` (Itanium C++ ABI §2.9.5).
   std::set<EntityId> described_exception_classes;
   // A candidate C2/D2 alias and the layouts its eligibility depends on.
   std::vector<std::pair<EntityId, std::vector<EntityId>>> base_object_variant_layouts;
@@ -3417,7 +3417,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // A class `typeid` names has its descriptor where its table is, or a weak one here
   // ([expr.typeid], Itanium C++ ABI §2.9.5), on every target.
   for (EntityId e : program.type_info_uses())
-      if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
+    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
   if (describes_classes)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;
