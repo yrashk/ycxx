@@ -13,6 +13,7 @@ from . import pp_tokens
 KINDS = {  # file suffix -> kind
     '.accept.cpp': 'accept', '.reject.cpp': 'reject', '.pp.cpp': 'preprocess',
     '.run.cpp': 'run', '.diff.cpp': 'diff', '.incr': 'incremental',
+    '.accept.c': 'accept', '.reject.c': 'reject', '.pp.c': 'preprocess', '.run.c': 'run',
 }
 # The suites (top-level directories of tests/) and the stage of the fail-fast pyramid each
 # belongs to (DECISIONS §9.2): the core oracles, then the wider suites. Others: "rest".
@@ -37,6 +38,10 @@ class Test:
     suite: str
     kind: str
     directives: dict = field(default_factory=dict)  # key -> [values]
+
+    @property
+    def standard(self):
+        return 'c23' if self.path.suffix == '.c' else 'c++26'
 
     @property
     def stage(self):
@@ -101,11 +106,11 @@ def directives_of(text, incremental=False):
     return out
 
 
-def markers_in(text, severity='error', *, compiler=None, pp_literals=False):
+def markers_in(text, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """[(line, col or None)] of the diagnostic locations expected for the compiler under test."""
     out = []
     if pp_literals:
-        text = pp_tokens.without_literals(text)
+        text = pp_tokens.without_literals(text, standard=standard)
     for n, line in enumerate(text.splitlines(), 1):
         if pp_literals and PP_EXPECT.match(line):
             continue
@@ -128,6 +133,12 @@ def discover(tests_dir):
         kind = kind_of(p)
         if not kind:
             continue
+        if p.suffix == '.c':
+            # The initial C lane uses the protected own corpus, including in scratch trees.
+            c23_root = Path('own', 'c23')
+            if (not rel.is_relative_to(c23_root) or p.is_symlink() or
+                    not p.resolve().is_relative_to(tests_dir.resolve() / c23_root)):
+                continue
         text = p.read_text(encoding='utf-8', errors='replace')
         out.append(Test(rel.as_posix(), p, rel.parts[0], kind, directives_of(text, kind == 'incremental')))
     return out
