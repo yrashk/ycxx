@@ -99,6 +99,7 @@ enum class Diag : std::uint32_t {
   module_fragment_position [[=message{Severity::error, "a global module fragment must start a module unit"}]],
   module_global_text_gcc [[=message{Severity::warning, "global module fragment declarations should come from an included file", lex::Warning::global_module}]],
   module_import_unsupported [[=message{Severity::error, "loading named module '{0:n}' is not supported yet"}]],
+  module_import_cycle [[=message{Severity::error, "import of '{0:n}' forms a cyclic interface dependency"}]],
   module_import_position [[=message{Severity::error, "a module import must appear at global namespace scope and precede other module declarations"}]],
   module_partition_import_position [[=message{Severity::error, "a partition import must follow a named module declaration"}]],
   module_self_import [[=message{Severity::error, "a module unit cannot import its own primary interface by name"}]],
@@ -882,6 +883,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::module_fragment_position: return {"module.fragment_position", "module.global.frag"};
     case Diag::module_global_text_gcc: return {"pp.global_module_text", "cpp.pre"};
     case Diag::module_import_unsupported: return {"module.import_unsupported", "module.import"};
+    case Diag::module_import_cycle: return {"module.import_cycle", "module.import"};
     case Diag::module_import_position: return {"module.import_position", "module.import"};
     case Diag::module_partition_import_position: return {"module.partition_import_position", "module.import"};
     case Diag::module_self_import: return {"module.self_import", "module.import"};
