@@ -7628,6 +7628,14 @@ values, end to end; results match Clang's bit for bit.
   element, deduce each field's type, and bind the introduced pack to those fields. An empty
   expansion still binds a pack of length zero. See `temp.variadic-3`,
   `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- **Enclosing packs (#1127):** a generic lambda's body can expand, fold or index the enclosing
+  function's parameter pack (`(a + ...)`, `g(a...)`, `static_cast<A&&>(a)...`, `a...[I]`), as
+  `std::bind` and `std::bind_front` do. A capture-default captures every element of a pack the
+  body names whole, as GCC and Clang do for a pack index. `ClosureDef::pack_types` and
+  `pack_fields` keep the elements' types and capturing fields. Each specialization declares the
+  elements again where the pack was (`Sema::replay_pack_elements`) and maps them to those
+  fields (`open_generic`). It expands the definition's recorded expansions again. A by-reference
+  capture of an outer closure's copy is #2504.
 - A lambda with a capture-default captures `this` where it is defined for a dependent call of a
   non-static member function template, `construct<i>(x)` ([expr.prim.lambda.capture]/8,
   [class.mfct.non.static]/2): a specialization cannot add captures (#3742,

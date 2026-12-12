@@ -121,6 +121,19 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   set_return_type(types().rec(spec_type).inner);
   f.scope_base = scopes_.size();
   f.pack_base = param_pack_count();
+  // The enclosing packs' elements `generic_body` declared again: those its definition captured
+  // are those fields, which its body names through the pack, not by name.
+  std::set<u32> element_fields;
+  for (std::size_t i = 0, next = 0; i < g.pack_extents.size(); next += g.pack_extents[i++].count) {
+    const ast::PackExtentRec& extent = g.pack_extents[i];
+    const auto pack = find_param_pack(extent.name);
+    if (pack == param_packs_.end() || pack->ctx != lambdas_.size() || pack->locals.size() != extent.count) continue;
+    for (u32 e = 0; e < extent.count && next + e < g.pack_fields.size(); ++e)
+      if (const u32 field = g.pack_fields[next + e]; field != uncaptured_element && field < f.fields.size()) {
+        f.captures.push_back({pack->ctx, pack->locals[e], field});
+        element_fields.insert(field);
+      }
+  }
   lambdas_.push_back(std::move(f));
   push_scope();
   guard_scope();
@@ -144,7 +157,8 @@ auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_ty
   coroutine_function = lambda_coroutine_function(std::move(param_locals), r.params, r.variadic, packs);
   const LambdaFrame& fr = lambdas_.back();
   for (u32 i = 0; i < fr.fields.size(); ++i)
-    if (fr.fields[i].name != no_name() && (!fr.this_field || *fr.this_field != i)) scopes_.back().push_back({fr.fields[i].name, capture_bit | i});
+    if (fr.fields[i].name != no_name() && (!fr.this_field || *fr.this_field != i) && !element_fields.contains(i))
+      scopes_.back().push_back({fr.fields[i].name, capture_bit | i});
   for (const auto& [name, keys] : g.init_capture_packs) declare_init_capture_pack(name, keys);
 }
 
@@ -2838,6 +2852,11 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       return node(ast::LocalRef{info, *key}, begin, end, info);
     }
     if (!is_pack) return std::nullopt;
+    // An enclosing function's pack in an expansion that also expands a generic lambda's own pack:
+    // the lambda's specializations expand it, over its captures of the elements.
+    if (!pattern_packs_.empty() && std::ranges::any_of(std::span(lambdas_).subspan(std::min<std::size_t>(ctx, lambdas_.size())),
+                                                       [](const LambdaFrame& f) { return !f.head.empty(); }))
+      return dependent_node({}, begin, end);
     diag(begin, Diag::unexpanded_pack, name);
     return Ex{NodeId::none, begin, end};
   };

@@ -88,6 +88,10 @@ struct GenericClosure {
   std::optional<Part> part{};
   std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs{};  // field keys, by pack name
   std::vector<ast::PackExtentRec> pack_extents{};
+  // The enclosing packs' elements, as `ClosureDef::pack_types` and `pack_fields`: its
+  // specializations declare them again and name the captured ones by their fields.
+  std::vector<QualType> pack_types{};
+  std::vector<u32> pack_fields{};
   // The closure's fields that capture constants, with the constants' values
   // (`LambdaFrame::const_fields`): its specializations read them as those values.
   std::vector<std::pair<u32, ConstId>> const_fields{};
@@ -3824,6 +3828,12 @@ public:
   void replay_pack_extent(NameId name, u32 count) {
     replayed_pack_extents_.push_back({name, count, u32(scopes_.size() - 1)});
   }
+  // An enclosing function parameter pack, for a generic lambda's specialization: its elements
+  // as locals of the enclosing context, which the lambda captures as its definition did.
+  void replay_pack_elements(NameId name, std::span<const QualType> types) {
+    declare_param_pack(name);
+    for (QualType t : types) declare_pack_element(name, t);
+  }
   std::optional<std::size_t> init_capture_pack_scope(NameId name) {
     const auto pack = find_param_pack(name);
     return pack == param_packs_.end() ? std::nullopt : pack->init_capture_scope;
@@ -3842,8 +3852,18 @@ public:
     for (auto f = frames_.rbegin(); f != frames_.rend(); ++f)
       if (std::ranges::contains(f->packs, PackRef{0, 0, name}))
         return f->index < it->locals.size() ? std::optional(it->locals[f->index]) : std::nullopt;
+    note_enclosing_pack(*it);
     return std::nullopt;
   }
+  // In `ClosureDef::pack_fields`, an element its lambda does not capture.
+  static constexpr u32 uncaptured_element = ~0u;
+  // `pack` is named whole in the lambdas between its context and here: each generic one captures
+  // all its elements (`capture_named_packs`), as its specializations may expand it.
+  void note_enclosing_pack(const auto& pack) {
+    if (unevaluated > 0) return;
+    for (std::size_t j = pack.ctx; j < lambdas_.size(); ++j) lambdas_[j].named_packs.insert(pack.name);
+  }
+
   // `sizeof...(name)` ([expr.sizeof]/5): a template parameter pack's or a function parameter
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
@@ -4212,6 +4232,9 @@ public:
     std::vector<std::pair<NameId, std::vector<u32>>> init_capture_packs;  // their names and field keys
     std::map<u32, ConstId> const_fields;  // the fields of captured constants, with their values
     std::set<u32> dependent_fields;       // the fields of captured value-dependent constants
+    // The enclosing function parameter packs its body names whole, not one element: a generic
+    // lambda captures each of their elements, which its specializations expand.
+    std::set<NameId> named_packs;
     std::optional<u32> this_field;
     bool star_this = false;
     std::vector<ast::TemplateParamSema> head;  // a generic lambda's
@@ -4329,6 +4352,13 @@ public:
     Ex src = j == ctx ? source_expr(ctx, key, f.begin, f.begin) : field_expr(j - 1, *inner, f.begin, f.begin);
     return add_capture(f, ctx, key, name, f.default_capture == 2, src);
   }
+  // Before a generic lambda closes: its captures of each element of the packs its body names
+  // whole ([expr.prim.lambda.capture]/8, [temp.variadic]/5).
+  void capture_named_packs();
+  // The elements of each pack of `extents` after a lambda closes, as `ClosureDef::pack_types`, and
+  // the fields of its `captures` that capture them, as `ClosureDef::pack_fields`.
+  void captured_pack_elements(const std::vector<ast::PackExtentRec>& extents, const std::vector<Capture>& captures,
+                              std::vector<QualType>& types, std::vector<u32>& fields);
   // A field of lambda `f`'s closure for an entity captured by copy or by reference, initialized
   // from `src` in the enclosing context ([expr.prim.lambda.capture]/10, /12, /15).
   std::optional<u32> add_capture(LambdaFrame& f, u32 ctx, u32 key, NameId name, bool by_ref, Ex src);
