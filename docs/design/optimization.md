@@ -708,6 +708,130 @@ The corpus suggests this order for the next models.
    multiply/shift recipe grew the body from 252 to 305 bytes and lost 17 of 18
    comparisons. Reconsider it only if a register-level recipe reverses that result.
 
+### 9.4 Persisted compiler tuning
+
+A project can opt into a JSON tuning profile with `-fycxx-tuning=path`. Each rule names a
+compiler decision and has its own phase, versioned input encoding, compatibility requirements, matcher, action and optional
+evidence reference. The first decision selects the existing unsigned quotient/remainder
+fusion strategy for an x86-64 Linux optimization unit from the heuristic baseline.
+An exact graph matches a captured unit, while an L2 block pattern matches an ordered
+subsequence of typed instructions. Named operand bindings compare actual SSA values
+within a block. The solver still checks eligibility and validates code generation.
+
+The driver reads one immutable profile snapshot per request. The complete active rules
+are interned by content, with rule IDs sorted for deterministic diagnostics. The resulting
+session handle enters the build, link, translation-unit and codegen keys. Lowering and
+machine-code queries for unaffected units remain reusable. Exact matches take priority over
+block patterns. If several rules match at the highest applicable specificity, their IDs
+are reported and that decision uses the baseline. An instruction-visit budget bounds
+pattern matching across the active rules for a unit. If the budget prevents resolving
+potentially competing patterns, the decision uses the baseline unless an exact rule wins.
+
+#### Profile file format
+
+The [JSON Schema](tuning-profile.schema.json) defines the version 1 envelope and the
+supported decision, matcher and action. The driver accepts up to 4 MiB of UTF-8 JSON.
+Object member order is immaterial. The parser rejects duplicate member names and the
+driver rejects duplicate rule IDs. The `$schema` member can point editor tooling at the
+schema. The compiler checks profile contents locally. The optional `evidence` string is
+an opaque reference to a validation or comparison report.
+
+The schema ships in the SDK's `share/ycxx/schemas/` directory under the usual data prefix.
+Use `tools/gen-tuning-profile-schema --check` to verify the checked-in opcode signatures
+and `tools/gen-tuning-profile-schema` to regenerate them when the capture schema changes.
+
+An exact rule stores the full graph supplied by `Codegen`. The `ycxx.l2.graph.v1`
+encoding records ordered blocks, arguments, operations, results and successor arguments.
+Value types and the `!state` dependencies are explicit. Operation flags are normalized
+as a set. The operation definition specifies the order and kind of `attrs.immediates`.
+Each ordinary immediate is a 16-digit lowercase hexadecimal string holding the exact
+64-bit value. An alias tag uses the 32-digit stable type fingerprint, with all zeros for
+the byte-access tag. The encoding includes the indirect result and unwind information.
+Captures currently require a unit free of symbol operands, so all type-table entries are
+catch-all sentinels represented by JSON null.
+
+The compiler normalizes graph-local block and value names by definition order and keeps
+block, node, operand, result and successor order. It sorts JSON object fields and compares
+the resulting full graph contents after a fingerprint lookup. Undefined graph references,
+duplicate local names and unknown operations are invalid. Debug origins and source positions
+stay in the engine trace. A complete L2 capture changes when its instructions, types,
+immediate values or wiring change.
+
+The loader applies the checked-in schema through the shared `ycxx.json.schema` module.
+It reports the profile's byte range, field pointer and failed validation condition through
+the same diagnostics renderer as the compiler. The graph reader checks relationships
+that JSON Schema cannot express, including value and block references. It reconstructs the typed
+capture for L2 verification before admitting an exact match. This catches an operand with a
+defined name and an invalid type, or an edge with arguments that conflict with its destination.
+
+The shared validator implements a local subset of Draft 2020-12 for configuration files.
+It supports boolean schemas, primitive and union types, `const`, `enum`, object property
+constraints and dependencies, array tuples and containment, uniqueness, inclusive and exclusive
+numeric bounds, `multipleOf`, string constraints, and logical and conditional composition.
+It resolves JSON Pointer references in the supplied schema, including percent-encoded fragments.
+Numbers use finite binary64 values. `multipleOf` checks the shortest decimal representations of
+those values using integer remainders. The regular expression support is the standard library's
+ECMAScript dialect, and the module reports schema errors for unsupported assertions it encounters.
+[Upstream test vector coverage](../../tests/unit/json/vectors/README.md)
+
+A block pattern is limited to eight instruction steps. Its optional result type describes
+the first result. An optional operand list constrains operand count and binds named
+references to the same SSA values. Null operands act as wildcards. Instructions between
+matched steps are permitted, and each candidate starts with fresh bindings. The matcher
+selects the strategy for the unit. It does not assert that the selected instructions
+themselves form a legal fusion pair.
+
+A malformed profile is a driver error. A valid rule for a different compiler image uses
+the baseline. The request's canonical target triple must appear in the rule's
+`requires.targets` and the contract must support it. The baseline must also match.
+The driver records eligibility for each rule, so coverage distinguishes an inactive rule
+from an eligible matcher with zero hits. An explicitly selected action can still be rejected
+by its verifier or emission validator.
+
+Triple names in the profile have an open vocabulary. Backend availability is a property
+of each registered contract rather than the file format. A single profile can therefore carry
+rules for different platforms. Each new input representation adds its own versioned decoder,
+matcher schema, and capture in the compiler phase that consumes it. Each new action has a
+decision-specific payload and a validation path. Adding a target such as Wasm can involve
+both a new implementation of an existing decision and new contracts for its own IR or
+machine representation. Both use the same profile envelope.
+
+#### Multiple compiler decisions
+
+The profile keeps one envelope and a compiler-owned catalog of versioned decision contracts.
+Each catalog entry states the phase, target, baseline, matcher vocabulary and supported action.
+The schema generator and profile loader share the catalog. Resolve exact matches, ambiguity
+and match budgets independently at each decision. A tie in one decision leaves its baseline
+in place and lets the other decisions proceed. Keep the full canonical graph comparison and
+the existing shape stability check for exact L2 matches.
+
+Following the Astra design review, use x86-64 integer constant materialization to exercise
+composition with division fusion. Both decisions see the original L2 graph. For an `i64`
+constant whose full value fits in 32 unsigned bits, a write to EAX zero-extends into RAX and
+preserves flags. The emitter can choose that encoding when the selected strategy enables it.
+The fusion validator measures its baseline and candidate with the same constant encoding.
+Machine-code cache keys include effective strategy options. Earlier lowering queries stay
+independent of the profile.
+
+#### Portable L2 rewrite
+
+The `ycxx.l2.optimize.unsigned-division.v1` contract consumes a L2 capture in phase
+`l2-optimize`. It uses the `none` baseline and the `apply-rewrite` action with the
+`unsigned-power-of-two` recipe. The x86-64 Linux, AArch64 Linux, and arm64 Darwin
+backends share this contract.
+
+The recipe establishes the unsigned operand width, absence of operation flags, and sole use
+of the constant divisor before replacing division with a logical shift or remainder with a
+bitmask. The L2 verifier and target emitter check the candidate. If verification fails,
+emission fails, or the replacement grows the machine body, code generation uses the
+baseline. The rewrite query keys include the target. The graph snapshot in the trace is
+the match input, and the decision records the rewritten instruction count and emitted byte
+delta.
+
+A contract for user-authored rewrites needs a bounded representation and verification of
+types, effects, control flow, and target legality. The current rewrite action uses a
+compiler-implemented recipe with those checks in the L2 optimization phase.
+
 ## 10. What the first back end must build
 
 Everything below exists so that the optimizer can be added without the front end, the IR or the

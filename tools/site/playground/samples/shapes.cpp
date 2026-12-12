@@ -2,6 +2,8 @@
 //   ycxx cxx --watch --trace-engine=interactive shapes.cpp -o shapes
 // Change `3 * square(c.r)` and save: only what the edit reaches is compiled again.
 // expect-status: 0
+// try-targets: all
+// try-actions: compile run syntax
 struct Circle { int r; };
 struct Square { int side; };
 
