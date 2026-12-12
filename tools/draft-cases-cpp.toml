@@ -320,4 +320,67 @@ output = "export module M; int n;\n"
 
 ["cpp.import-1"]
 fingerprint = "1a4c87164ae5339e"
-skip = "Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78)."
+kind = "pp"
+modules = true
+reason = "Prepare A, C, D and f in order. Check the rejected redefinition in b, conflicting expansion in e, and macro visibility in f and its importer. Clang expands Z to a with only A and D's PCMs in e (#2882)."
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [1]
+header_unit = "a.h"
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [2]
+imports = [1]
+replace = [{from = 'import "a.h";', to = 'import "./cpp.import-1.a.h";'}]
+output = 'import "./cpp.import-1.a.h";'
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [3]
+header_unit = "c.h"
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [4]
+header_unit = "d.h"
+imports = [3]
+replace = [{from = 'import "c.h";', to = 'import "./cpp.import-1.c.h";'}]
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [5]
+imports = [1, 4]
+replace = [
+    {from = 'import "a.h";', to = 'import "./cpp.import-1.a.h";'},
+    {from = 'import "d.h";', to = 'import "./cpp.import-1.d.h";'},
+    {from = '//! error:', to = '//! error[gcc] //! error[ycxx]:'},
+]
+output = '''
+import "./cpp.import-1.a.h";
+import "./cpp.import-1.d.h";
+int a = 45;
+int c = Z;
+'''
+oracle_output = { clang = '''
+import "./cpp.import-1.a.h";
+import "./cpp.import-1.d.h";
+int a = 45;
+int c = a;
+''' }
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [6]
+module = "f"
+imports = [1]
+replace = [{from = 'import "a.h";', to = 'import "./cpp.import-1.a.h";'}]
+output = '''
+export module f;
+export import "./cpp.import-1.a.h";
+int a = 45;
+'''
+
+[[ "cpp.import-1".translation_units ]]
+blocks = [7]
+imports = [6]
+replace = [{from = '//! error:', to = '// error after preprocessing:'}]
+output = '''
+import f;
+int x = Y;
+'''

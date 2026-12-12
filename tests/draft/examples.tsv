@@ -881,7 +881,7 @@ cpp.module-2	cpp.module	3	source/preprocessor.tex:1353	pp	Check the required pre
 cpp.module-3	cpp.module	3	source/preprocessor.tex:1360	pp	Check a module directive whose attribute list starts on its first line and continues on the next.
 cpp.module-4	cpp.module	3	source/preprocessor.tex:1368	pp	Check a module directive whose attribute list starts on the line after the module name.
 cpp.module-5	cpp.module	3	source/preprocessor.tex:1376	pp	Check that preprocessing preserves a declaration split across lines after the module semicolon.
-cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	skip	Needs ordered builds of the header units and named module f. GCC diagnoses the conflicting imported definitions of Z in e.h, while Clang accepts the transitive import and expands Z to a (#320, #78).
+cpp.import-1	cpp.import	7	source/preprocessor.tex:1504	pp	Prepare A, C, D and f in order. Check the rejected redefinition in b, conflicting expansion in e, and macro visibility in f and its importer. Clang expands Z to a with only A and D's PCMs in e (#2882).
 cpp.replace.general-1	cpp.replace.general	3	source/preprocessor.tex:1581	reject	reviewed draft example harness
 cpp.replace.general-2	cpp.replace.general	12	source/preprocessor.tex:1687	accept	
 cpp.replace.general-3	cpp.replace.general	15	source/preprocessor.tex:1741	accept	

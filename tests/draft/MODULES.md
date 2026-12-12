@@ -138,7 +138,7 @@ The remaining native import coverage is tracked in #2852 and #2892.
 | 4 | header isolation peer witness, #320 | Check definition identity, first definition and undefinition, reimport, and the exclusion of keyword, module and import macro names. |
 | 5 | header isolation peer witness, #320 | Check definition and undefinition order around import, including a distinct same-spelling local macro. |
 | 6 | `cpp.import-1`, #320 | Check compatible and conflicting active definitions at replacement or redefinition. Check both import orders. |
-| 7 | Ordered `cpp.import-1` on #2882 | Both required macro diagnostics and both positive output steps passed in cold and resident runs. The peer evidence records the difference on Z. The later non-inline definition restriction is covered under [module.import]/6. |
+| 7 | [Ordered `cpp.import-1`](cpp/cpp.import-1.pp.cpp), #2882 | Spec and GCC 16.2 diagnose the redefinition in b and conflicting Z in e. Clang 23.1.6 diagnoses the redefinition and expands Z to a with the listed A and D PCMs. Native Clang mode follows introduction order and expands Z to c with a warning. Every measured lane expands Y in f and leaves Y unexpanded in its importer. The later non-inline definition restriction is covered under [module.import]/6. |
 
 ## Cross-clause coverage
 

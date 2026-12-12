@@ -335,6 +335,14 @@ or reject test with any warning marker must get warnings exactly at its warning 
   file lists the units and reports their one shared result. List a sibling `.h` with
   `@include` for a textual header or `@header` for a user header unit built before its importer.
   Textual headers are checked through their including source file.
+- An ordered `.pp.cpp` test uses `DRAFT-UNIT` with `PP-MODULES`. Each source with
+  `PP-EXPECT` is preprocessed before the driver builds any artifact it provides. Native tests
+  load the header source during preprocessing. GCC and Clang prepare the listed module
+  interfaces and header units in the test directory.
+  `DRAFT-PP-IMPORTS: source.cpp provider.h` names earlier providers in the order Clang receives
+  their PCM mappings. A generated unit lists those earlier indices in `imports` and puts its
+  token snapshot in `output`. Use `oracle_output = { clang = "..." }` for a measured token
+  difference. The generator emits those lines as `PP-EXPECT[clang]`.
 - `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers
   to the importer's compile step in an ordered reject test. Both files must be listed as
   `DRAFT-UNIT`s, with the provider first. The diagnostics must name the provider's original

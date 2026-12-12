@@ -395,9 +395,9 @@ def normalize_pp(text, exact=False):
     return out
 
 
-def preprocess_run(c, test, tr, flags, timeout, work):
+def preprocess_run(c, test, tr, flags, timeout, work, *, source=None):
     out = work / f'{c.name}-{test.path.name}.i'
-    return run(tr, f'{c.name} -E {test.path.name}', c.preprocess(test.path, flags), timeout,
+    return run(tr, f'{c.name} -E {test.path.name}', c.preprocess(source or test.path, flags), timeout,
                cwd=test.path.parent, stdout_to=out)
 
 
@@ -414,11 +414,21 @@ def diff_lines(a, b, an, bn, limit=60):
 def run_preprocess(test, ctx, tr, flags, timeout, work):
     need(ctx.cut, 'preprocess')
     modules = 'PP-MODULES' in test.directives
+    ordered = 'DRAFT-UNIT' in test.directives
+    grouped = 'DRAFT-PART' in test.directives
+    observes = has_pp_expectations(test.directives)
+    if observes and (ordered or grouped):
+        raise Unresolved('each preprocessing companion needs its own PP-EXPECT')
+    if observes and 'PP-EXPECT' not in test.directives:
+        raise Unresolved('an oracle PP-EXPECT needs a default PP-EXPECT')
     if modules and ctx.cut.name == 'gcc':
         flags = [*flags, '-fmodules']
-    if 'DRAFT-PART' in test.directives:
-        if 'PP-EXPECT' in test.directives:
-            raise Unresolved('each preprocessing part needs its own PP-EXPECT')
+    if ordered:
+        if not modules:
+            raise Unresolved('ordered preprocessing needs PP-MODULES and per-unit PP-EXPECT')
+        run_ordered_preprocess(test, ctx, tr, flags, timeout, work.resolve())
+        return
+    if grouped:
         for path in draft_parts(test):
             directives = directives_of(path.read_text(encoding='utf-8'))
             if 'PP-EXPECT' not in directives:
@@ -449,13 +459,93 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
         raise Failed(f'-E output differs from {oracle.name}')
 
 
-def run_pp_expected(test, ctx, tr, flags, timeout, work, modules):
-    r = preprocess_run(ctx.cut, test, tr, flags, timeout, work)
+def has_pp_expectations(directives):
+    return any(key.startswith('PP-EXPECT') for key in directives)
+
+
+def ordered_pp_imports(test, units):
+    order = {path.name: n for n, (path, module) in enumerate(units) if module != '@include'}
+    providers = {path.name for path, module in units if module and module != '@include'}
+    imports = {}
+    for spec in test.directives.get('DRAFT-PP-IMPORTS', []):
+        fields = spec.split()
+        if len(fields) < 2:
+            raise Unresolved(f'DRAFT-PP-IMPORTS needs a source and at least one provider: {spec!r}')
+        source, *dependencies = fields
+        if (source not in order or source in imports or len(set(dependencies)) != len(dependencies)
+                or any(dep not in providers or order[dep] >= order[source] for dep in dependencies)):
+            raise Unresolved(f'DRAFT-PP-IMPORTS needs a unique source and earlier providers: {spec!r}')
+        imports[source] = dependencies
+    return imports
+
+
+def build_pp_provider(cut, tr, path, module, flags, timeout, work):
+    header = module == '@header'
+    if header:
+        options = ['-fmodule-header=user', '-x', 'c++-header']
+    elif cut.name == 'clang':
+        options = ['-x', 'c++-module', '--precompile']
+    else:
+        options = ['-c']
+    filename = path.name + '.pcm' if header else module.replace(':', '-') + '.pcm'
+    artifact = work / filename if cut.name == 'clang' else work / (path.name + '.o')
+    r = run(tr, f'prepare {path.name}', cut.build(path.name, artifact, [*flags, *options]), timeout, cwd=work)
+    if r.status != 0:
+        raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: provider preparation failed (exit {r.status})')
+    if cut.name == 'clang':
+        if not artifact.is_file():
+            raise Unresolved(f'{path.name} did not produce its module artifact')
+        mapping = artifact if header else f'{module}={artifact}'
+        return f'-fmodule-file={mapping}'
+    name = f',/{path.name}.gcm' if header else module.replace(':', '-') + '.gcm'
+    if not (work / 'gcm.cache' / name).is_file():
+        raise Unresolved(f'{path.name} did not produce its module artifact')
+
+
+def run_ordered_preprocess(test, ctx, tr, flags, timeout, work):
+    units = draft_units(test)
+    imports = ordered_pp_imports(test, units)
+    steps = []
+    for original, module in units:
+        path = work / original.name
+        shutil.copyfile(original, path)
+        directives = directives_of(path.read_text(encoding='utf-8'))
+        observes = 'PP-EXPECT' in directives
+        if not observes and has_pp_expectations(directives):
+            raise Unresolved(f'{original.name}: an oracle PP-EXPECT needs a default PP-EXPECT')
+        if observes and path.suffix != '.cpp':
+            raise Unresolved(f'{original.name}: use a C++ source companion for a preprocessing observation')
+        if module is None and not observes:
+            raise Unresolved(f'{original.name}: an ordered preprocessing source needs PP-EXPECT')
+        steps.append((replace(test, path=path, directives=directives), module, observes))
+    if not any(observes for _, _, observes in steps):
+        raise Unresolved('ordered preprocessing needs at least one source with PP-EXPECT')
+
+    cut = ctx.cut
+    if cut.name in toolchain.ORACLES:
+        flags = [*flags, '-pedantic-errors']
+    if cut.name == 'clang':
+        flags = [*flags, '-Wno-experimental-header-units']
+    artifacts = {}
+    for step, module, observes in steps:
+        path = step.path
+        step_flags = flags
+        if cut.name == 'clang':
+            step_flags = [*flags, *(artifacts[dep] for dep in imports.get(path.name, ()))]
+        if observes:
+            run_pp_expected(step, ctx, tr, step_flags, timeout, work, True, source=path.name)
+        if module and module != '@include' and cut.name in toolchain.ORACLES:
+            artifacts[path.name] = build_pp_provider(cut, tr, path, module, step_flags, timeout, work)
+
+
+def run_pp_expected(test, ctx, tr, flags, timeout, work, modules, *, source=None):
+    r = preprocess_run(ctx.cut, test, tr, flags, timeout, work, source=source)
     files = with_headers(test.path, flags)
     expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True)
     warnings = expected_errors(files, 'warning', pp_literals=True)
     problems = verify_diagnostics(ctx, tr, expected, warnings, replace(r, stdout=''), test.path.parent)
-    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']))
+    output = test.directives.get(f'PP-EXPECT[{ctx.cut.name}]', test.directives['PP-EXPECT'])
+    want = pp_tokens.spellings('\n'.join(output))
     got = pp_tokens.spellings(r.stdout, preprocessed=True)
     if modules and ctx.cut.name == 'clang':
         # Clang spells its processed directive keywords with internal names in -E output.
@@ -732,14 +822,19 @@ def execute(test, ctx, *, named_results=None, report_details=None):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
             raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
-        if test.kind != 'preprocess' and any(key in test.directives for key in ('PP-EXPECT', 'PP-MODULES')):
+        if 'DRAFT-PP-IMPORTS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'preprocess'):
+            raise Unresolved('DRAFT-PP-IMPORTS needs an ordered preprocessing test')
+        if test.kind != 'preprocess' and (has_pp_expectations(test.directives) or 'PP-MODULES' in test.directives):
             raise Unresolved('PP-EXPECT and PP-MODULES need a .pp.cpp test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
         if 'DRAFT-UNIT' in test.directives:
-            if test.kind not in ('accept', 'reject', 'run') or any(
+            if test.kind not in ('accept', 'reject', 'run', 'preprocess') or any(
                     key in test.directives for key in ('DRAFT-PART', 'PEER', 'PEER-WITH')):
-                raise Unresolved('DRAFT-UNIT needs an accept, reject or run test without DRAFT-PART or PEER')
-            run_draft_units(test, ctx, tr, flags, timeout, work)
+                raise Unresolved('DRAFT-UNIT needs an accept, reject, run or preprocessing test without DRAFT-PART or PEER')
+            if test.kind == 'preprocess':
+                run_preprocess(test, ctx, tr, flags, timeout, work)
+            else:
+                run_draft_units(test, ctx, tr, flags, timeout, work)
         elif test.kind in ('accept', 'reject'):
             run_verify(test, ctx, tr, flags, timeout, work)
         elif test.kind == 'preprocess':

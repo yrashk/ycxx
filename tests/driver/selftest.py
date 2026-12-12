@@ -456,6 +456,37 @@ class Fixtures(unittest.TestCase):
                     self.assertEqual(state.affected(['tests/draft/textual.h'], [test])[0], [test])
                     reject.rename(primary)
 
+    def test_ordered_preprocessing_validates_provider_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chapter = root / 'draft'
+            chapter.mkdir()
+            primary = chapter / 'example.pp.cpp'
+            (chapter / 'imported.h').write_text('#define VALUE 7\n')
+            (chapter / 'consumer.cpp').write_text('import "./imported.h";\nint x = VALUE;\n'
+                                                  '// PP-EXPECT: import "./imported.h"; int x = 7;\n')
+            header = '// DRAFT-UNIT: imported.h @header\n'
+            source = '// DRAFT-UNIT: consumer.cpp\n'
+            steps = '// PP-MODULES:\n// DRAFT-PP-IMPORTS: consumer.cpp imported.h\n'
+            for manifest, error in (
+                    (header + source + steps, ''),
+                    (source + header + steps, 'needs a unique source and earlier providers'),
+                    (header + source + steps + '// PP-EXPECT[clang]: ignored\n', 'companion needs its own'),
+                    ('// PP-EXPECT[clang]: ignored\n', 'needs a default PP-EXPECT')):
+                primary.write_text(manifest)
+                test, = discover.discover(root)
+                code, output, _ = kinds.execute(test, self.ctx)
+                self.assertEqual(code, 'UNRESOLVED' if error else 'PASS', output)
+                if error:
+                    self.assertIn(error, output)
+
+            primary.write_text(header + source + steps)
+            (chapter / 'imported.h').write_text('// PP-EXPECT[clang]: ignored\n')
+            test, = discover.discover(root)
+            code, output, _ = kinds.execute(test, self.ctx)
+            self.assertEqual(code, 'UNRESOLVED', output)
+            self.assertIn('an oracle PP-EXPECT needs a default PP-EXPECT', output)
+
     def test_draft_units_locate_deferred_errors_in_the_provider(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()  # the driver names resolved paths: macOS's /var is /private/var
