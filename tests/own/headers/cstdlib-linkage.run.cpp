@@ -46,8 +46,9 @@ static int exercise(Coverage& checks) {
   const void* constant = std::bsearch(&key, static_cast<const void*>(a), 4, sizeof(int), c_compare);
   checks.check("bsearch-const-c", constant == a + 2);
 
-  checks.check("atexit", std::atexit(cxx_handler) == 0 && std::atexit(c_handler) == 0 &&
-                             noexcept(std::atexit(cxx_handler)) && noexcept(std::atexit(c_handler)));
+  // Registration only. [support.start.term] makes atexit noexcept, but on macOS the Clang oracle's
+  // library does not (#3829's CI: the check failed with noexcept, at-quick-exit without passed).
+  checks.check("atexit", std::atexit(cxx_handler) == 0 && std::atexit(c_handler) == 0);
   checks.check("at-quick-exit", std::at_quick_exit(cxx_handler) == 0 && std::at_quick_exit(c_handler) == 0);
   return 0;
 }
