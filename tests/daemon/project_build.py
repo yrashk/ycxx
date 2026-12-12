@@ -115,8 +115,8 @@ cpp.executable "app" {{
     (scope / 'schema.txt').write_text('7\n')
 
 
-def traced_build(ycxx, scope, env, label, *args, succeeds=True, output='.ycxx/out/app'):
-    p = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=json', *args)
+def traced_build(ycxx, scope, env, label, *args, succeeds=True, output='.ycxx/out/app', target='app'):
+    p = run_client(ycxx, scope, env, 'build', target, '--trace-engine=json', *args)
     assert (p.returncode == 0) == succeeds, (label, p.returncode, p.stderr[-5000:])
     try:
         records = [json.loads(line) for line in p.stderr.splitlines() if line.strip()]

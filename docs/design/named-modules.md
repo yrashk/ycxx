@@ -25,8 +25,9 @@ interface has its own preprocessing configuration and declarations. An importer 
 on the configured provider and its interface value. Header units and their macro deltas
 are covered by [#320](https://github.com/yrashk/ycxx/issues/320).
 
-For project builds, `ModuleProviders` supplies the configured translation-unit IDs and
-resolved edges. `ModuleProviderReport` adds physical source sites for diagnostics and
-inspection. The IDs in `ycxx show --format=json` are local to the report. The configured
+The compiler pipeline's `ModuleProviders` resolves edges for the ordered configured
+translation-unit IDs. Builds with the same inputs share the graph across output names.
+`ModuleProviderReport` adds physical source sites for diagnostics and inspection. The
+IDs in `ycxx show --format=json` are local to the report. The configured
 provider fixture under `examples/project-build/module-providers` exercises conditional
 providers and a diamond.
