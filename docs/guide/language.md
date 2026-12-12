@@ -408,7 +408,8 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   namespace objects can use `export`, including inside an export block.
 - An import-free primary interface can run ordinary dynamic initialization at the default
   priority. Link its provider object to run its initializers once and before an ordinary
-  importer's initializers. This works with a configured source import or a compiled interface.
+  importer's default-priority initializers. This works with a configured source import or a
+  compiled interface.
   [#2897](https://github.com/yrashk/ycxx/issues/2897)
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
