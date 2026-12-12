@@ -20,7 +20,7 @@ The C23 issue list has no resolution that changes an initial fixture expectation
 
 ## Machine-readable clause inventory
 
-The [TOML inventory](c23-clauses.toml) lists all 145 N3220 chapter 6 leaf
+The [TOML inventory](c23-clauses.toml) lists all 146 N3220 chapter 6 leaf
 sections, the 21 chapter 5 leaves, and clause 4. It also records six parent
 sections with their own text, including lexical tokenization and the main macro
 replacement rules. A parent entry covers its own text only. The published

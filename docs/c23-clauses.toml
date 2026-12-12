@@ -429,6 +429,12 @@ tests = [
 ]
 
 [[clauses]]
+id = "6.3.2.2"
+title = "void"
+scope = "leaf"
+owner = 3421
+
+[[clauses]]
 id = "6.3.2.3"
 title = "Pointers"
 scope = "leaf"

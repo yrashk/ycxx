@@ -19,7 +19,7 @@ N3220_PDF_SHA256 = "bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acf
 # listed here to distinguish headings from numbered clause citations in prose.
 HEADING = re.compile(
     r"^ {4,6}([456]\.|[56](?:\.[0-9]+)+) +"
-    r"([A-Z#].*|nullptr_t|(?:limit|suffix|prefix|if_empty) parameter)$"
+    r"([A-Z#].*|void|nullptr_t|(?:limit|suffix|prefix|if_empty) parameter)$"
 )
 DIRECT_TEXT = re.compile(r"^(?:[0-9]+ {2,}| {4,6}(?:Syntax|Constraints|Semantics)$)")
 
