@@ -858,6 +858,23 @@ limits = "None known."
 evidence = ["tests/own/pp/predefined-rtti-linux.pp.cpp", "tests/own/pp/predefined-rtti-aarch64-linux.pp.cpp", "tests/own/pp/predefined-rtti-darwin.pp.cpp", "tests/own/pp/predefined-rtti-disabled.pp.cpp", "tests/own/pp/predefined-rtti-native.pp.cpp", "tests/daemon/no_rtti.py"]
 
 [[divergence]]
+id = "rtti-incomplete-and-member-function-pointees"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[expr.typeid], [type.info], Itanium C++ ABI §2.9.5, #3747, #3846"
+spec = "`typeid` of a pointer whose pointee chain reaches an incomplete class or an array of unknown bound, and of a pointer to member function, designates a `__pointer_type_info` or `__pointer_to_member_type_info` whose `__flags` and `__pointee` the ABI describes."
+gcc = "A pointer to an array of unknown bound sets `__incomplete_mask` and binds locally. `__incomplete_mask` for a class completed later in the unit is decided at the end of the unit. A pointer to a cv-qualified member function names the unqualified function type's descriptor, and a pointer to a noexcept member function leaves `__noexcept_mask` clear."
+clang = "A pointer to an array of unknown bound has no `__incomplete_mask` and is weak. `__incomplete_mask` is decided at the first use. A pointer to a cv-qualified member function names the qualified function type's descriptor (`_ZTIKFiiE`), and a pointer to a noexcept member function sets `__noexcept_mask`."
+limits = "ycxx diagnoses these operands as not supported yet in every mode; the other compound types follow both oracles (tests/own/rtti/typeid-compound.run.cpp). Tracked in #3846."
+evidence = ["tests/own/rtti/typeid-compound.run.cpp", "tests/own/rtti/typeid-compound-interop.run.cpp", "https://github.com/yrashk/ycxx/issues/3846"]
+example = '''
+#include <typeinfo>
+struct B {};
+const std::type_info& unknown_bound() { return typeid(int(*)[]); }
+const std::type_info& member_function() { return typeid(int (B::*)(int) const); }
+'''
+
+[[divergence]]
 id = "noexcept-try-terminate"
 status = "shared"
 mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
