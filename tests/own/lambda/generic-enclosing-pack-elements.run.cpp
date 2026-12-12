@@ -1,4 +1,4 @@
-// CHECKS: by-reference by-copy simple-capture init-capture call forward nested member explicit-object mixed returned
+// CHECKS: by-reference by-copy simple-capture init-capture call forward nested member explicit-object mixed returned passed
 #include "../coverage-checks.h"
 // #1127 [expr.prim.lambda.capture], [temp.variadic]: a generic lambda's body expands the
 // enclosing function's parameter pack, which its capture captures element by element. Each
@@ -31,8 +31,14 @@ struct Base {
 // An expansion of both the enclosing pack and the lambda's own.
 template <class... A> int mixed(A... a) { return [&](auto... xs) { return (0 + ... + (a * xs)); }(a...); }
 template <class... A> auto returned(A... a) { return [=](auto k) { return k + (0 + ... + a); }; }
+// Called by another function template's specialization: the enclosing template parameters too.
+template <class F, class... A> int apply(F f, A... a) { return f(a...); }
+template <class... T> int passed(T... ts) {
+  return apply([&](auto... xs) { return (0 + ... + xs) * (0 + ... + ts) * int(sizeof...(T)); }, ts...);
+}
+template <class T> int passed_type(T t) { return apply([&](auto x) { return x * int(sizeof(T)) + t; }, 3); }
 
-using Coverage = ycxx_test::Checks<11>;
+using Coverage = ycxx_test::Checks<12>;
 
 static int exercise(Coverage& checks) {
   int failures = 0;
@@ -49,6 +55,7 @@ static int exercise(Coverage& checks) {
   failures += checks.fail_if("explicit-object", b() != 10 || b(1, 2) != 13);
   failures += checks.fail_if("mixed", mixed() != 0 || mixed(1, 2) != 5);
   failures += checks.fail_if("returned", returned()(1) != 1 || returned(1, 2)(3) != 6);
+  failures += checks.fail_if("passed", passed() != 0 || passed(1, 2) != 18 || passed_type(1) != 13);
   return failures;
 }
 

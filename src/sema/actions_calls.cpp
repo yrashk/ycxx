@@ -76,9 +76,15 @@ auto Sema::generic_call(const MemberDeclRec& m, std::span<const TemplateArg> arg
 
 auto Sema::open_generic(const GenericClosure& g, EntityId spec, QualType spec_type, std::span<const TemplateArg> args) -> void {
   LambdaFrame f;
-  // The template-heads around its definition, with their arguments, then its own.
-  f.outer_scopes = std::exchange(template_scopes, g.scopes);
-  f.outer_args = std::exchange(template_args, g.args);
+  // The template-heads around its definition, with their arguments, then its own. Rebuilt from
+  // a `ClosureDef`, it has none: they are the enclosing specialization's, which this analysis of
+  // its body already has.
+  f.outer_scopes = template_scopes;
+  f.outer_args = template_args;
+  if (!g.scopes.empty() || !g.args.levels.empty()) {
+    template_scopes = g.scopes;
+    template_args = g.args;
+  }
   template_scopes.push_back(g.head);
   u16 depth = g.head.empty() ? 0 : g.head[0].depth;
   if (template_args.levels.size() <= depth) template_args.levels.resize(depth + 1);

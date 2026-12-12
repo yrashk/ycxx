@@ -4169,7 +4169,9 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
                : s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
   std::vector<ast::LocalRec> locals = r ? r->locals : std::vector<ast::LocalRec>{};
   std::vector<sema::Expansion> none;
-  out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)), expansion_list(b_, none),
+  // Its own generic lambdas' specializations named elsewhere expand what they recorded.
+  out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)),
+                                       expansion_list(b_, s_.has_generic_lambdas() ? s_.expansions : none),
                                        b_.seq(std::span<const u32>{}), r ? r->type : s_.builtin(sema::Builtin::void_), u8(r.has_value()),
                                        b_.seq(std::span<const ast::ClosureDef>(s_.closures))});
   s_.check_immediate_addresses(out_.value.tree, root.begin);

@@ -7652,8 +7652,11 @@ values, end to end; results match Clang's bit for bit.
   body names whole, as GCC and Clang do for a pack index. `ClosureDef::pack_types` and
   `pack_fields` keep the elements' types and capturing fields. Each specialization declares the
   elements again where the pack was (`Sema::replay_pack_elements`) and maps them to those
-  fields (`open_generic`). It expands the definition's recorded expansions again. A by-reference
-  capture of an outer closure's copy is #2504.
+  fields (`open_generic`). It expands the definition's recorded expansions again, which the
+  enclosing body keeps for a specialization named elsewhere. Rebuilt from a `ClosureDef` (called
+  by another function template), it keeps the enclosing specialization's template-heads and
+  arguments. A by-reference capture of an outer closure's copy is #2504; a generic lambda nested
+  in another and called elsewhere is #3793.
 - A lambda with a capture-default captures `this` where it is defined for a dependent call of a
   non-static member function template, `construct<i>(x)` ([expr.prim.lambda.capture]/8,
   [class.mfct.non.static]/2): a specialization cannot add captures (#3742,

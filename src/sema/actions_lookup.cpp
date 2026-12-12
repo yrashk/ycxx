@@ -4809,14 +4809,15 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<Expansion> exps;
     // In an instantiation, they are those its definition recorded.
     const std::vector<Expansion>* recorded = declaration_part ? pattern_expansions() : nullptr;
-    for (const Expansion& x : recorded ? *recorded : expansions)
-      if (x.begin >= body_begin && x.begin < end) exps.push_back(x);
     // In an instantiation, also those of the definition that expanded the enclosing function's
     // packs here: its specializations expand them again, over the captures ([temp.variadic]/5).
+    // The body keeps them for a specialization named elsewhere (`BodySema::expansions`).
     if (const std::vector<Expansion>* pattern = recorded ? nullptr : pattern_expansions())
       for (const Expansion& x : *pattern)
-        if (x.begin >= body_begin && x.begin < end && !std::ranges::contains(exps, x.begin, &Expansion::begin))
-          exps.push_back(x);
+        if (x.begin >= body_begin && x.begin < end && !std::ranges::contains(expansions, x.begin, &Expansion::begin))
+          expansions.push_back(x);
+    for (const Expansion& x : recorded ? *recorded : expansions)
+      if (x.begin >= body_begin && x.begin < end) exps.push_back(x);
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
     generic_closures_[std::to_underlying(fr.call)] = {fr.closure, fr.call, call_type, fr.head, names, captures, body_begin, flags, consts,
                                                        values, const_depths, exps, outer, template_args, aliases, alias_depths, alias_is_tag, usings,
