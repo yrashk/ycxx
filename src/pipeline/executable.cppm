@@ -31,6 +31,7 @@ import :tuning;
 import :front;
 import :policies;
 import :policy_objects;
+import :module_interface;
 import :module_providers;
 
 export namespace ycxx::pipeline {
@@ -807,7 +808,10 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   }
   if (!out.errors.empty()) co_return out;
 
-  std::vector<obj::object> checked_sources;
+  std::vector<std::optional<obj::object>> prepared_sources(tus.size());
+  const auto source_object = [&](std::size_t i) -> const obj::object& {
+    return prepared_sources[i] ? *prepared_sources[i] : *tus[i].get().object;
+  };
   if (in.check_policies) {
     const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
     const auto sources = universe().in->intern_seq<ast::u32>(ids);
@@ -815,7 +819,6 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       return PolicyCheckUnit{sources, unit, true, effects};
     });
     const auto policies = co_await cx.par_map<CheckPolicies>(keys);
-    checked_sources.reserve(tus.size());
     for (std::size_t i = 0; i < policies.size(); ++i) {
       const auto& policy = policies[i].get();
       if (!policy.messages.empty()) {
@@ -823,13 +826,22 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
         continue;
       }
       // Tag each source object before the archive operands put it in command-line order.
-      auto& object = checked_sources.emplace_back(*tus[i].get().object);
+      auto& object = prepared_sources[i].emplace(*tus[i].get().object);
       if (auto error = embed_policy_contracts(object, tus[i].get(), policy.contracts))
         out.diagnostics.push_back({.offset = std::nullopt, .text = std::format("{}: {}", object.name, *error),
                                    .where = "ycxx", .code = "policy.link.object_contract"});
     }
     if (!out.diagnostics.empty()) co_return out;
   }
+  const auto declarations = co_await cx.par_map<ModuleObjectDeclarations>(units);
+  for (std::size_t i = 0; i < declarations.size(); ++i) {
+    const auto& entries = declarations[i].get();
+    if (entries.empty() || obj::is_wasm(source_object(i).arch)) continue;
+    if (!prepared_sources[i]) prepared_sources[i] = *tus[i].get().object;
+    if (auto error = obj::stamp_module_declarations(*prepared_sources[i], entries))
+      out.errors.push_back(std::format("{}: {}", prepared_sources[i]->name, *error));
+  }
+  if (!out.errors.empty()) co_return out;
   if (const auto& hosted = in.hosted_linux) {
     // ycxx's own objects enter the hosted linker as relocatable ELF, like every other operand.
     std::vector<link::elf::hosted::input> inputs;
@@ -839,7 +851,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
         inputs.push_back(hosted->files[index]);
         continue;
       }
-      const obj::object& object = *tus[index].get().object;
+      const obj::object& object = source_object(index);
       auto file = obj::elf::write_object(object);
       if (!file) {
         out.errors.push_back(std::format("{}: {}", object.name, file.error()));
@@ -864,7 +876,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     for (const auto [kind, index] : archive_link->operands) {
       switch (kind) {
         case LinkOperand::Kind::source:
-          operands.emplace_back(std::cref(in.check_policies ? checked_sources[index] : *tus[index].get().object));
+          operands.emplace_back(std::cref(source_object(index)));
           break;
         case LinkOperand::Kind::object: operands.emplace_back(std::cref(in.objects[index])); break;
         case LinkOperand::Kind::archive:
@@ -891,11 +903,16 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       co_return out;
     }
   } else {
-    objects = std::move(checked_sources);
     objects.reserve(in.tus.size() + in.objects.size());
-    if (!in.check_policies)
-      for (const TuValue& t : tus) objects.push_back(*t.object);
+    for (std::size_t i = 0; i < tus.size(); ++i) {
+      if (prepared_sources[i]) objects.push_back(std::move(*prepared_sources[i]));
+      else objects.push_back(*tus[i].get().object);
+    }
     objects.append_range(in.objects);
+  }
+  if (auto error = obj::check_module_pairings(objects)) {
+    out.errors.push_back(std::move(*error));
+    co_return out;
   }
   if (in.check_policies) {
     // The Darwin selector retains the ordinary inputs as a prefix before runtime members.

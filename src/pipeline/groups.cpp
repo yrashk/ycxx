@@ -358,6 +358,7 @@ struct ResolvedSourceImport {
   const std::vector<parse::Program::ModuleExport>* exports;
   std::string artifact_path{};
   std::string error{};
+  std::optional<Fp128> fingerprint{};
 };
 
 engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
@@ -386,7 +387,8 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
       const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
       const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifacts[artifact], pp::path_id(path),
           target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled});
-      resolved.push_back({name, value.exports ? &*value.exports : nullptr, std::string(path), value.error});
+      resolved.push_back({name, value.exports ? &*value.exports : nullptr, std::string(path), value.error,
+                          value.fingerprint});
       continue;
     }
     const auto& provider_graph = graph[provider];
@@ -400,7 +402,12 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
     if (provider_config.target->triple != config.target->triple || provider_config.compatibility != config.compatibility)
       continue;
     const auto& exports = co_await cx.fetch<PrimaryModuleExports>(id);
-    if (exports) resolved.push_back({name, &*exports});
+    if (exports) {
+      const auto& interface = co_await cx.fetch<CompiledModuleInterface>(id);
+      std::optional<Fp128> fingerprint;
+      if (interface) fingerprint = module_declaration_fingerprint(*interface);
+      resolved.push_back({name, &*exports, {}, {}, fingerprint});
+    }
   }
   co_return resolved;
 }
@@ -440,6 +447,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         imports.push_back({k, *found->exports});
         initializers.push_back({directive->name, index->ids[k]});
         if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
+        if (found->fingerprint) out.module_requirements.push_back({directive->name, *found->fingerprint, false});
       } else {
         imports.push_back({k, {}});
         if (first)

@@ -4,7 +4,9 @@ module ycxx.pipeline:module_interface;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.hash;
 import ycxx.lex;
+import ycxx.obj;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
@@ -37,6 +39,7 @@ constexpr std::string_view interface_compatibility(ast::Compatibility mode) {
 struct InterfaceType {
   std::string fundamental;
   ast::Cv cv;
+  auto operator<=>(const InterfaceType&) const = default;
 };
 
 struct InterfaceFunction {
@@ -65,6 +68,21 @@ std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interfa
   engine::serialize(sink, interface);
   return sink.bytes() | std::views::transform([](std::byte byte) { return std::to_integer<std::uint8_t>(byte); }) |
          std::ranges::to<std::vector>();
+}
+
+Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
+  auto namespaces = interface.namespaces;
+  auto functions = interface.functions;
+  std::ranges::sort(namespaces);
+  std::ranges::sort(functions, [](const InterfaceFunction& lhs, const InterfaceFunction& rhs) {
+    return std::tie(lhs.scope, lhs.name, lhs.parameters, lhs.variadic) <
+           std::tie(rhs.scope, rhs.name, rhs.parameters, rhs.variadic);
+  });
+  engine::Sink sink;
+  sink.raw(std::as_bytes(std::span(module_interface_signature)));
+  engine::serialize(sink, namespaces);
+  engine::serialize(sink, functions);
+  return fingerprint128(sink.bytes());
 }
 
 bool valid_interface_type(const InterfaceType& type, bool parameter) {
@@ -223,6 +241,7 @@ struct ModuleArtifactExports {
   struct Value {
     std::optional<std::vector<parse::Program::ModuleExport>> exports;
     std::string error;
+    std::optional<Fp128> fingerprint{};
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
@@ -241,13 +260,14 @@ struct ModuleArtifactExports {
       co_return Value{std::nullopt, "compiled module interface has a different exceptions setting"};
     if (interface.rtti != key.rtti)
       co_return Value{std::nullopt, "compiled module interface has a different RTTI setting"};
-    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {}};
+    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {},
+                    module_declaration_fingerprint(interface)};
   }
 };
 
 struct CompiledModuleInterface {
   using Key = TuId;
-  using Value = std::optional<std::vector<std::uint8_t>>;
+  using Value = std::optional<ModuleInterface>;
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
     const auto file = tu_file(cx, tu);
@@ -280,7 +300,24 @@ struct CompiledModuleInterface {
             function.variadic, function.fn_noexcept, entry.declaration.has_written_noexcept});
       }
     }
-    co_return encode_module_interface(interface);
+    co_return interface;
+  }
+};
+
+struct ModuleObjectDeclarations {
+  using Key = TuId;
+  using Value = std::vector<obj::module_declaration>;
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
+    const auto& source = cx.fetch<TuSourceIn>(tu);
+    if (!source.file) co_return Value{};
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    auto records = sema.module_requirements;
+    if (sema.primary_module_exports) {
+      const auto& interface = co_await cx.fetch<CompiledModuleInterface>(tu);
+      if (interface) records.push_back({interface->name, module_declaration_fingerprint(*interface), true});
+    }
+    co_return records;
   }
 };
 

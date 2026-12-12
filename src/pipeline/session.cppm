@@ -670,8 +670,9 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
     for (std::size_t i = 0; i < out.units.size(); ++i) {
       auto& unit = out.units[i];
       if (!unit.readable || unit.front_failed) continue;
-      unit.interface_bytes = co_await cx.fetch<CompiledModuleInterface>(units[i]);
-      if (!unit.interface_bytes)
+      const auto& interface = co_await cx.fetch<CompiledModuleInterface>(units[i]);
+      if (interface) unit.interface_bytes = encode_module_interface(*interface);
+      else
         unit.errors.push_back({std::nullopt, true,
             "precompiling requires an import-free primary module interface with supported exports", {}});
     }
@@ -689,6 +690,13 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       const TuValue& v = tus[j++];
       UnitBuilt& u = out.units[i];
       u.object = v.object;
+      if (u.object && k.until == Until::object && !obj::is_wasm(u.object->arch)) {
+        const auto& declarations = co_await cx.fetch<ModuleObjectDeclarations>(units[i]);
+        if (auto error = obj::stamp_module_declarations(*u.object, declarations)) {
+          u.errors.push_back({std::nullopt, true, std::move(*error), {}});
+          u.object.reset();
+        }
+      }
       if (k.want_dependencies && u.object) {
         const pp::Region& region = co_await cx.fetch<pp::Pp>(tu_file(cx, units[i]));
         u.dependencies = region.dependencies;
@@ -697,7 +705,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
           u.dependencies.append_range(sema.module_dependencies);
         }
       }
-      all = all && v.object.has_value();
+      all = all && u.object.has_value();
       if (u.object && k.check_policies && k.until == Until::object) {
         if (auto error = embed_policy_contracts(*u.object, v, policies[i].get().contracts)) {
           u.errors.push_back({std::nullopt, true, std::move(*error), {}});

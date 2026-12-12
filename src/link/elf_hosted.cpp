@@ -6,6 +6,7 @@ module ycxx.link.elf.hosted;
 
 import std;
 import ycxx.diagnostics;
+import ycxx.obj;
 import ycxx.obj.archive;
 import ycxx.link.elf.shared;
 
@@ -46,7 +47,8 @@ constexpr std::uint32_t shn_undef = 0, shn_loreserve = 0xff00, shn_abs = 0xfff1,
 // SHN_XINDEX-extended index of 0xff00 or more is not mistaken for one.
 constexpr std::uint32_t reserved = 0x80000000, sym_abs = reserved | shn_abs, sym_common = reserved | shn_common;
 constexpr std::uint8_t stb_local = 0, stb_global = 1, stb_weak = 2, stb_gnu_unique = 10;
-constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_tls = 6, stt_gnu_ifunc = 10;
+constexpr std::uint8_t stt_notype = 0, stt_object = 1, stt_func = 2, stt_section = 3, stt_file = 4,
+                       stt_tls = 6, stt_gnu_ifunc = 10;
 constexpr std::uint8_t stv_default = 0, stv_protected = 3;
 constexpr std::uint32_t grp_comdat = 1;
 
@@ -1522,6 +1524,16 @@ std::expected<bytes, std::string> linker::run() {
     return std::unexpected("hosted ELF linking requires an absolute interpreter path");
   }
   if (auto r = resolve(); !r) return std::unexpected(r.error());
+  obj::module_pairings pairings;
+  for (const auto& object : objects_)
+    for (const auto& symbol : object.symbols) {
+      if (symbol.type == stt_file || symbol.type == stt_section) continue;
+      if (auto error = pairings.add(object.name, symbol.name,
+                                    symbol.bind == stb_local && symbol.shndx != shn_undef &&
+                                    symbol.shndx < object.sections.size()))
+        return std::unexpected(std::move(*error));
+    }
+  if (auto error = pairings.check()) return std::unexpected(std::move(*error));
   if (!m_) return std::unexpected("hosted ELF linking requires an object");
   if (shared_ && m_ != &aarch64_machine)
     return std::unexpected("this linker writes AArch64 shared objects; x86-64 ones are leaf shared objects (#391)");

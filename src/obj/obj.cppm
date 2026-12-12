@@ -25,6 +25,7 @@ export module ycxx.obj;
 
 export import :wasm;
 import std;
+import ycxx.hash;
 
 export namespace ycxx::obj {
 
@@ -247,6 +248,33 @@ struct object {
 
   bool operator==(const object&) const = default;
 };
+
+// Native module declaration identities carried by local relocatable-object symbols.
+struct module_declaration {
+  std::string module_name;
+  Fp128 fingerprint;
+  bool provides;
+};
+
+std::optional<std::string> stamp_module_declarations(object& object,
+                                                    std::span<const module_declaration> declarations);
+
+class module_pairings {
+ public:
+  std::optional<std::string> add(std::string_view origin, std::string_view symbol, bool local_definition);
+  std::optional<std::string> check() const;
+
+ private:
+  struct record {
+    std::string origin;
+    std::string module_name;
+    std::string fingerprint;
+  };
+  std::multimap<std::string, record, std::less<>> providers_;
+  std::vector<record> importers_;
+};
+
+std::optional<std::string> check_module_pairings(std::span<const object> objects);
 
 section section::standard(standard_section kind) {
   using namespace section_flags;
