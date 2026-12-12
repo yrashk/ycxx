@@ -3402,6 +3402,10 @@ auto Sema::assign_list(Ex l, const Braced& b, u32 op_at) -> Ex {
       return {NodeId::none, begin, end};
   }
   Ex c = list_init(Types::unqualified(l.type()), b, Construction::copy_list);
+  // The temporary the list initializes is destroyed at the end of the full-expression
+  // ([class.temporary]/4): one with a destructor to run is materialized here.
+  if (class_copy && c.ok() && !c.glvalue() && destructor_of(Types::unqualified(l.type())) != EntityId::none)
+    c = materialize(c, Types::unqualified(l.type()), false);
   if (!c.ok()) return {NodeId::none, begin, end};
   ExprInfo info{l.type(), ValueCategory::lvalue, 0, l.info.bit_width};
   auto op = class_copy ? ast::AssignOp::trivial_class_copy : ast::AssignOp::assign;
