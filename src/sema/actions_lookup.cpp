@@ -2850,7 +2850,7 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
 
 auto Sema::qualified_destructor_type(QualType object, bool global,
                                      std::span<const DestructorQualifier> qualifiers,
-                                     NameId name, u32 name_at) -> std::optional<QualType> {
+                                     NameId name, u32 name_at, std::optional<QualType> computed_type) -> std::optional<QualType> {
   const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
                                                                    : std::nullopt;
   const auto member_scope = [&](const Scope& context, NameId member, u32 at,
@@ -2901,6 +2901,11 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
   }
   const QualType type = *scope->type;
   if (types().is_dependent(type)) return type;
+  if (computed_type) {
+    if (same_unqualified(*computed_type, type)) return type;
+    diag(name_at, Diag::destructor_type_mismatch, name, type);
+    return std::nullopt;
+  }
   // [basic.lookup.qual]: look up the name after '~' in the scope preceding
   // the nominated type. A lone qualifier allows member and unqualified lookup.
   const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
@@ -2926,12 +2931,14 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
 }
 
 auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
-                            bool global, std::span<const DestructorQualifier> qualifiers) -> Ex {
+                            bool global, std::span<const DestructorQualifier> qualifiers,
+                            std::optional<QualType> computed_type) -> Ex {
   const u32 begin = object.begin;
   const Ex fail{NodeId::none, begin, end};
   if (!object.ok()) return fail;
   const QualType void_type = builtin(Builtin::void_);
-  if (dependent(object)) return dependent_node({object}, begin, end, void_type);
+  if (dependent(object) || (computed_type && types().is_dependent(*computed_type)))
+    return dependent_node({object}, begin, end, void_type);
   QualType type = object.type();
   if (arrow) {
     object = rvalue(object);
@@ -2945,10 +2952,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   const bool qualified = global || !qualifiers.empty();
   std::optional<QualType> nominated;
   if (qualified) {
-    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at);
+    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at, computed_type);
     if (!nominated) return fail;
     if (types().is_dependent(*nominated)) return dependent_node({object}, begin, end, void_type);
   }
+  const auto unqualified_type = [&] {
+    return computed_type ? computed_type : class_name(name, false, true, name_at);
+  };
   if (!types().is_class(type)) {
     // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
     // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
@@ -2957,7 +2967,7 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
       diag(op_at, Diag::member_of_non_class, type);
       return fail;
     }
-    const auto named = qualified ? nominated : class_name(name, false, true, name_at);
+    const auto named = qualified ? nominated : unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       diag(name_at, Diag::destructor_type_mismatch, name, type);
@@ -2986,8 +2996,8 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     object = to_base(object, owner, name_at);
     if (!object.ok()) return fail;
     type = arrow ? types().pointee(object.type()) : object.type();
-  } else if (!qualified && w_->entities.rec(owner).name != name) {
-    const auto named = class_name(name, false, true, name_at);
+  } else if (!qualified && (computed_type || w_->entities.rec(owner).name != name)) {
+    const auto named = unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       int paths = 0;
