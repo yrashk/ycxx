@@ -3104,7 +3104,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<std::size_t> on_use;
   const auto emit_synthesized = [&](std::size_t i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     declare(s.decl, std::nullopt);
     tu.functions.push_back({s.decl.entity, s.decl, program.synthesized_body(i), program.id(s.item), 0, program.this_type(s.decl)});
     tu.functions.back().vague = true;
@@ -3121,7 +3121,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   };
   for (std::size_t i = 0; i < program.synthesized().size(); ++i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     // A class template's current instantiation is not code ([temp.dep.type]).
     if (world.types.is_dependent(world.types.class_type(cls))) continue;
     // A deleted implicit constructor of a dynamic class has no body (`validate_dynamic_constructors`).

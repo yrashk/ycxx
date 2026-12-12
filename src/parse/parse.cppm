@@ -1671,6 +1671,8 @@ public:
     }
     if (auto copy = copy_assignments_.find(f); copy != copy_assignments_.end())
       return copy->second.definition.item <= item;
+    if (auto equality = implicit_equalities_.find(f); equality != implicit_equalities_.end())
+      return equality->second.definition.decl.flags & (sema::decl_flag::constexpr_ | sema::decl_flag::consteval_);
     // [dcl.fct.def.default]: a defaulted constructor is constexpr when it is constexpr-suitable.
     if (auto constructor = defaulted_constructors_.find(f); constructor != defaulted_constructors_.end())
       return constructor->second.definition.item <= item;
@@ -1731,13 +1733,19 @@ public:
 
   // The implicitly defined special members needed by the unit ([special]).
   enum class SpecialMember { destructor, copy_constructor, copy_assignment, move_constructor, default_constructor, move_assignment,
-                             inheriting_constructor };
+                             inheriting_constructor, equality };
   struct Synthesized {
     u32 item;  // the class's
     ast::DeclSema decl;
     SpecialMember kind;
   };
   const std::deque<Synthesized>& synthesized() const { return synth_; }
+  // The class a synthesized function belongs to: its scope, or a friend `operator==`'s operand class.
+  EntityId synthesized_class(const Synthesized& s) const {
+    const EntityId scope = w_->entities.rec(s.decl.entity).scope;
+    if (s.kind != SpecialMember::equality || (s.decl.flags & sema::decl_flag::member)) return scope;
+    return w_->types.class_of(w_->types.referee(w_->types.rec(s.decl.type).params[0]));
+  }
   // An implicit constructor of a dynamic class or a class containing one: emitted only where called.
   // A synthesized member of a dynamic class emitted only where something uses it: an implicit
   // constructor, or its destructor ([class.dtor]).
@@ -2854,6 +2862,18 @@ private:
   };
   std::map<EntityId, DefaultedComparison> defaulted_comparisons_;
   void complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point = std::nullopt);
+  void declare_implicit_equalities(
+      sema::ClassRec& rec, std::span<const std::pair<DeclId, ast::DeclSema>> spaceships,
+      std::function_ref<void(EntityId, DeclId, sema::MemberDeclRec*, std::optional<ast::DeclSema>)> complete);
+  // [class.compare.default]/5: an implicitly declared `operator==`, defined where something uses
+  // it. `definition.item` is its `<=>`'s item; no body when it is deleted.
+  struct ImplicitEquality {
+    Synthesized definition;
+    std::optional<ast::BodySema> body;
+    std::vector<sema::Demand> demands;
+    bool emitted = false;
+  };
+  std::map<EntityId, ImplicitEquality> implicit_equalities_;
   bool comparison_subobjects(sema::Sema& sm, EntityId cls, Ex x, Ex y, std::function_ref<bool(Ex, Ex)> each);
   std::optional<Ex> defaulted_equality(sema::Sema& sm, EntityId cls, Ex x, Ex y);
   // [class.spaceship]: a defaulted three-way comparison's return type R and its subobject
@@ -6505,6 +6525,9 @@ std::optional<Parser::LocalType> Program::define_local_class(u32 owner, u32 inde
 // The declaration of friend `f` of a class: the one its class template's specialization made
 // ([temp.friend]), else its own.
 std::optional<ast::DeclSema> Program::friend_decl(const ast::MemberRec& f) {
+  // An implicit `operator==` shares its `<=>`'s declaration item ([class.compare.default]/5).
+  if (const auto equality = implicit_equalities_.find(f.entity); equality != implicit_equalities_.end())
+    return equality->second.definition.decl;
   if (member_patterns_.contains(std::to_underlying(f.entity))) return class_friend(f.entity);
   if (befriended_templates_.contains(std::to_underlying(f.entity))) return befriended_template_decl(f.entity);
   return decl_sema(f.decl);
@@ -10862,7 +10885,11 @@ std::optional<Ex> Program::defaulted_comparison_result(sema::Sema& sm, const ast
 // specification ([except.spec]): non-throwing unless an expression of the implicit definition
 // is potentially-throwing.
 void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, std::optional<u32> point) {
-  auto complete = [&](EntityId f, DeclId decl, sema::MemberDeclRec* member) {
+  // The three-way comparison operator functions defined as defaulted, members and friends, each
+  // with its declaration: the sources of the implicit `operator==` ([class.compare.default]/5).
+  std::vector<std::pair<DeclId, ast::DeclSema>> spaceships;
+  // `implicit` is the declaration of an implicit `operator==` whose `decl` is its `<=>`'s.
+  auto complete = [&](EntityId f, DeclId decl, sema::MemberDeclRec* member, std::optional<ast::DeclSema> implicit) {
     const u32 item = index(decl.item);
     const std::string_view name = w_->ins.names.spelling(w_->entities.rec(f).name);
     if (!defaulted_body(item) || (name != "operator==" && name != "operator<=>")) return;
@@ -10870,9 +10897,10 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, 
     // A class template specialization's members are its own analysis of the pattern's items.
     const auto cell = class_member_cells_.find(std::pair(item, std::to_underlying(cls)));
     const ast::ItemSema& is = cell != class_member_cells_.end() ? cell->second.value : item_sema(item).value;
-    if (ast::number_of(decl.ord) >= w_->ins.seqs.size(is.decls)) return;
-    const ast::DeclSema d = w_->ins.seqs.at(is.decls, ast::number_of(decl.ord));
+    if (!implicit && ast::number_of(decl.ord) >= w_->ins.seqs.size(is.decls)) return;
+    const ast::DeclSema d = implicit ? *implicit : w_->ins.seqs.at(is.decls, ast::number_of(decl.ord));
     if (d.kind != ast::DeclKind::function || d.entity != f) return;
+    if (three_way) spaceships.emplace_back(decl, d);
     ast::Builder b(w_->ins, &arena_);
     std::vector<engine::Diagnostic> diags;
     AtItem q(*this, item, true);
@@ -10916,6 +10944,16 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, 
       results.push_back(*equal);
     }
     const bool usable = !results.empty() && std::ranges::all_of(results, [](const Ex& e) { return e.ok(); });
+    // An implicit `operator==` has no item to analyse: its definition, `return x == y;` as
+    // [class.eq] expands it, is formed here.
+    std::optional<ast::BodySema> implicit_body;
+    if (implicit && usable && diags.empty()) {
+      const Ex ret = sm.node(ast::Return{sema::Sema::at(results.front(), 0)}, 0, 0);
+      const Ex root = sm.node(ast::Compound{b.list(std::vector<ast::Child>{sema::Sema::at(ret, 0)})}, 0, 0);
+      implicit_body = b.commit(ast::BodySema{root.id, b.seq(sm.locals()), b.seq(std::span<const ast::ExpansionRec>{}),
+                                             b.seq(std::span<const u32>{}), QualType{}, 0,
+                                             b.seq(std::span<const ast::ClosureDef>{})});
+    }
     // Deleted: a reference or variant member (no result and nothing diagnosed), or a subobject
     // comparison that finds no viable, an ambiguous, a deleted or an inaccessible function. Any
     // other diagnostic is ycxx's own limitation: the operator stays declared, and analysing its
@@ -10945,16 +10983,85 @@ void Program::complete_defaulted_comparisons(EntityId cls, sema::ClassRec& rec, 
     }
     sm.pop_scope();
     defaulted_comparisons_.insert_or_assign(
-        f, DefaultedComparison{deleted, type, decl, cell != class_member_cells_.end() ? std::optional(d) : std::nullopt});
+        f, DefaultedComparison{deleted, type, decl,
+                               implicit || cell != class_member_cells_.end() ? std::optional(d) : std::nullopt});
     if (member) {
       member->is_deleted = deleted;
       member->type = type;  // the deduced return type and implicit noexcept, for calls
     }
+    if (implicit) {
+      ast::DeclSema definition = completed_declaration(d);
+      // A definition this class cannot form is ycxx's own limitation, reported as a written
+      // defaulted comparison's body would report it.
+      if (!deleted)
+        for (const engine::Diagnostic& g : diags)
+          if (!std::ranges::contains(end_diags_, g)) end_diags_.push_back(g);
+      implicit_equalities_.insert_or_assign(
+          f, ImplicitEquality{{item, definition, SpecialMember::equality}, std::move(implicit_body), std::move(sm.demands)});
+    }
   };
   for (sema::MemberDeclRec& m : rec.members)
     if (m.is_function && !m.is_static && !m.is_template)
-      if (const auto decl = member_decl(m.entity)) complete(m.entity, *decl, &m);
-  for (const ast::MemberRec& f : rec.adl_friends) complete(f.entity, f.decl, nullptr);
+      if (const auto decl = member_decl(m.entity)) complete(m.entity, *decl, &m, std::nullopt);
+  for (const ast::MemberRec& f : rec.adl_friends) complete(f.entity, f.decl, nullptr, std::nullopt);
+  declare_implicit_equalities(rec, spaceships, complete);
+}
+
+// [class.compare.default]/5: a member-specification that declares no member or friend named
+// `operator==` declares one implicitly for each three-way comparison operator function defined
+// as defaulted in it: the same function-definition, with the return type `bool` and the name
+// `operator==`, in the same class scope and with the same access, a friend if the `<=>` is one.
+// It is defined as defaulted even when the `<=>` is deleted.
+void Program::declare_implicit_equalities(
+    sema::ClassRec& rec, std::span<const std::pair<DeclId, ast::DeclSema>> spaceships,
+    std::function_ref<void(EntityId, DeclId, sema::MemberDeclRec*, std::optional<ast::DeclSema>)> complete) {
+  if (spaceships.empty()) return;
+  const NameId name = w_->ins.names.intern("operator==");
+  const auto named = [&](EntityId e) { return w_->entities.rec(e).name == name; };
+  if (std::ranges::contains(rec.members, name, &sema::MemberDeclRec::name) ||
+      std::ranges::contains(rec.introduced, name, &sema::MemberDeclRec::name) ||
+      std::ranges::any_of(rec.friends, named) ||
+      std::ranges::any_of(rec.adl_friends, [&](const ast::MemberRec& f) { return named(f.entity); }))
+    return;
+  auto& types = w_->types;
+  for (const auto& [decl, spaceship] : spaceships) {
+    const bool member = spaceship.flags & sema::decl_flag::member;
+    const auto source = std::ranges::find(rec.members, spaceship.entity, &sema::MemberDeclRec::entity);
+    const auto befriended = std::ranges::find(rec.adl_friends, spaceship.entity, &ast::MemberRec::entity);
+    if (member ? source == rec.members.end() : befriended == rec.adl_friends.end()) continue;
+    const sema::TypeRec fn = types.rec(spaceship.type);
+    // The written exception specification is the `<=>`'s; without one it is implicit ([except.spec]).
+    const bool written_noexcept = spaceship.has_written_noexcept && fn.fn_noexcept;
+    const QualType type = types.function(types.builtin(sema::Builtin::bool_), fn.params, fn.variadic, fn.linkage,
+                                         fn.fn_cv, fn.fn_ref, written_noexcept);
+    const sema::EntityRec& origin = w_->entities.rec(spaceship.entity);
+    sema::EntityRec e{sema::EntityKind::function, name, type, origin.lang, origin.linkage, origin.first, origin.scope};
+    e.constraints = origin.constraints;
+    ast::DeclSema d = spaceship;
+    d.entity = w_->entities.entity(e);
+    d.type = type;
+    d.has_trailing_return = false;
+    d.flags |= sema::decl_flag::implicit | sema::decl_flag::definition;
+    d.flags = u16(d.flags & ~sema::decl_flag::deleted);
+    if (!member) {
+      // A friend, found by argument-dependent lookup ([basic.lookup.argdep]/4).
+      const ast::MemberRec befriend{befriended->decl, d.entity, befriended->access};
+      rec.friends.push_back(d.entity);
+      rec.adl_friends.push_back(befriend);
+      complete(d.entity, decl, nullptr, d);
+      continue;
+    }
+    sema::MemberDeclRec equality = *source;
+    equality.name = name;
+    equality.entity = d.entity;
+    equality.type = type;
+    equality.is_deleted = false;
+    equality.overridden_virtual = EntityId::none;
+    const ast::Access access = rec.access_of(spaceship.entity);
+    rec.members.push_back(std::move(equality));
+    rec.access.emplace_back(d.entity, access);
+    complete(d.entity, decl, &rec.members.back(), d);
+  }
 }
 
 // The initialization of a subobject of type `t` from the corresponding glvalue `src` of the source
@@ -12014,6 +12121,13 @@ void Program::instantiate_all(u32 first) {
         synth_.push_back(constructor->second.definition);
         work.insert(work.end(), body.demands.begin(), body.demands.end());
       }
+      if (auto equality = implicit_equalities_.find(e); equality != implicit_equalities_.end() &&
+          equality->second.body && !equality->second.emitted) {
+        equality->second.emitted = true;
+        synth_bodies_.emplace(synth_.size(), *equality->second.body);
+        synth_.push_back(equality->second.definition);
+        work.insert(work.end(), equality->second.demands.begin(), equality->second.demands.end());
+      }
       if (auto move = move_constructors_.extract(e); !move.empty()) {
         auto& pending = move.mapped();
         synth_bodies_.emplace(synth_.size(), pending.body);
@@ -12176,7 +12290,7 @@ void Program::instantiate_all(u32 first) {
   std::size_t walked = 0;
   auto walk_synthesized = [&] {
     for (; walked < synth_.size(); ++walked) {
-      EntityId cls = w_->entities.rec(synth_[walked].decl.entity).scope;
+      EntityId cls = synthesized_class(synth_[walked]);
       if (w_->types.is_dependent(w_->types.class_type(cls))) continue;
       const EntityId member = synth_[walked].decl.entity;
       if (emitted_on_use(member) && !used_special_members.contains(member)) unused_synthesized.emplace(member, walked);
@@ -12519,11 +12633,17 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
     return c;
   }
   const auto constructor = defaulted_constructors_.find(f);
-  if (auto copy = copy_assignments_.find(f); copy != copy_assignments_.end() || constructor != defaulted_constructors_.end()) {
+  const auto equality = implicit_equalities_.find(f);
+  if (auto copy = copy_assignments_.find(f); copy != copy_assignments_.end() || constructor != defaulted_constructors_.end() ||
+      equality != implicit_equalities_.end()) {
     if (!c.is_constexpr) return c;
-    const auto& s = copy != copy_assignments_.end() ? copy->second.definition : constructor->second.definition;
+    const auto& s = copy != copy_assignments_.end()          ? copy->second.definition
+                    : equality != implicit_equalities_.end() ? equality->second.definition
+                                                             : constructor->second.definition;
     const auto* body = copy != copy_assignments_.end() ? (copy->second.body ? &*copy->second.body : nullptr)
-                                                       : &defaulted_constructor_body(constructor->second).value;
+                       : equality != implicit_equalities_.end()
+                           ? (equality->second.body ? &*equality->second.body : nullptr)
+                           : &defaulted_constructor_body(constructor->second).value;
     if (!body) return c;
     const u32 key = std::to_underlying(f);
     if (!instance_irs_.contains(key)) {

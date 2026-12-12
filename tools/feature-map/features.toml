@@ -2316,8 +2316,13 @@ probe = '''
 struct P { int x, y; bool operator==(const P&) const = default; };
 int main() { P a{1, 2}, b{1, 2}; return (a == b && !(a != b)) ? 0 : 1; }
 '''
+coverage_tests = [
+  'own/three-way-comparison/implicit-equality.run.cpp',
+  'own/three-way-comparison/implicit-equality-forms.run.cpp',
+  'own/three-way-comparison/implicit-equality-deleted.reject.cpp',
+]
 issues = [295, 1196, 1197, 339]
-note = 'Defaulted `operator==` and `operator<=>` as a member or friend of a non-template class, with deletion, the implicit exception specification and a deduced comparison category. The `==` a defaulted `<=>` declares (#1196), the synthesized three-way comparison from `==` and `<` (#1197), conversions between comparison categories (#339), secondary operators and class templates remain'
+note = 'Defaulted `operator==` and `operator<=>` as a member or friend of a non-template class, with deletion, the implicit exception specification and a deduced comparison category, and the `==` a defaulted `<=>` declares (#1196). The synthesized three-way comparison from `==` and `<` (#1197), conversions between comparison categories (#339), secondary operators and class templates remain'
 
 [[feature]]
 id = 'class-cond-trivial'
