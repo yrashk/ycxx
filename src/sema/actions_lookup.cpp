@@ -37,6 +37,50 @@ auto Sema::visible_pack_extents() -> std::vector<ast::PackExtentRec> {
   return extents;
 }
 
+void Sema::capture_named_packs() {
+  if (lambdas_.empty() || unevaluated > 0) return;
+  const u32 at_ = lambdas_.back().begin;
+  const std::set<NameId> names = lambdas_.back().named_packs;
+  for (NameId name : names) {
+    const auto pack = find_param_pack(name);
+    if (pack == param_packs_.end() || pack->ctx >= lambdas_.size()) continue;
+    const u32 ctx = pack->ctx;
+    const std::vector<u32> elements = pack->locals;
+    // Only through lambdas that can capture them: otherwise the use says why not.
+    const bool capturable = std::ranges::all_of(std::span(lambdas_).subspan(ctx), [&](const LambdaFrame& frame) {
+      return frame.default_capture != 0 || std::ranges::all_of(elements, [&](u32 key) {
+               return std::ranges::any_of(frame.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
+             });
+    });
+    if (!capturable) continue;
+    for (u32 key : elements) captured(ctx, key, name, at_, at_);
+  }
+}
+
+void Sema::captured_pack_elements(const std::vector<ast::PackExtentRec>& extents, const std::vector<Capture>& captures,
+                                  std::vector<QualType>& types, std::vector<u32>& fields) {
+  for (const ast::PackExtentRec& extent : extents) {
+    const auto pack = find_param_pack(extent.name);
+    const bool elements = pack != param_packs_.end() && pack->depth == extent.depth &&
+                          pack->locals.size() == extent.count && pack->ctx <= lambdas_.size();
+    for (u32 i = 0; i < extent.count; ++i) {
+      QualType type = builtin(Builtin::dependent);
+      u32 field = uncaptured_element;
+      if (elements) {
+        const u32 key = pack->locals[i];
+        if (!(key & capture_bit))
+          type = (pack->ctx == lambdas_.size() ? locals_ : lambdas_[pack->ctx].outer_locals)[key].type;
+        else if (pack->ctx > 0 && (key & ~capture_bit) < lambdas_[pack->ctx - 1].fields.size())
+          type = lambdas_[pack->ctx - 1].fields[key & ~capture_bit].type;
+        for (const Capture& c : captures)
+          if (c.ctx == pack->ctx && c.key == key) field = c.field;
+      }
+      types.push_back(type);
+      fields.push_back(field);
+    }
+  }
+}
+
 bool Sema::is_function_pack_pattern(NameId name) {
   auto src = capture_source(name);
   if (!src) return false;
@@ -1326,6 +1370,9 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
     declared_types_[std::to_underlying(r.id)] = declared;
     return r;
   };
+  // The id-expression names the whole pack: a lambda captures each element, whichever the index
+  // selects (as GCC and Clang do; [expr.prim.lambda.capture]/8).
+  if (!found_local && !value_pack && instance_pack != param_packs_.end()) note_enclosing_pack(*instance_pack);
   if (ins().values.is_dependent(index)) return dependent_element();
   const auto b = types().builtin_of(ins().values.get<ast::VInt>(index).type);
   const ast::Bits128 v = ast::int_bits(ins(), index);
@@ -4593,6 +4640,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
   const bool generic = !f.head.empty();
+  capture_named_packs();
   bool pending_enclosing_read = false;
   if (!check_enclosing_locals(body, &pending_enclosing_read)) body = {};
   if (body.ok() && deduces_return() && !return_deduced_ && !return_seen_ && !in_pattern())
@@ -4679,9 +4727,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<GenericClosure::CapturedUsing> usings;
   std::vector<ast::UsingEnumRec> using_enums;
   std::vector<ast::PackExtentRec> pack_extents;
+  std::vector<QualType> pack_types;
+  std::vector<u32> pack_fields;
   if (generic) {
     for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
     pack_extents = visible_pack_extents();
+    captured_pack_elements(pack_extents, fr.captures, pack_types, pack_fields);
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4758,6 +4809,13 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<Expansion> exps;
     // In an instantiation, they are those its definition recorded.
     const std::vector<Expansion>* recorded = declaration_part ? pattern_expansions() : nullptr;
+    // In an instantiation, also those of the definition that expanded the enclosing function's
+    // packs here: its specializations expand them again, over the captures ([temp.variadic]/5).
+    // The body keeps them for a specialization named elsewhere (`BodySema::expansions`).
+    if (const std::vector<Expansion>* pattern = recorded ? nullptr : pattern_expansions())
+      for (const Expansion& x : *pattern)
+        if (x.begin >= body_begin && x.begin < end && !std::ranges::contains(expansions, x.begin, &Expansion::begin))
+          expansions.push_back(x);
     for (const Expansion& x : recorded ? *recorded : expansions)
       if (x.begin >= body_begin && x.begin < end) exps.push_back(x);
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
@@ -4766,6 +4824,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].pack_types = pack_types;
+    generic_closures_[std::to_underlying(fr.call)].pack_fields = pack_fields;
     generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
@@ -4787,7 +4847,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
                       b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
                       b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
-                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values)),
+                      b_->seq(std::span<const QualType>(pack_types)), b_->seq(std::span<const u32>(pack_fields))});
   std::vector<Child> inits;
   std::vector<Ex> init_nodes;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {

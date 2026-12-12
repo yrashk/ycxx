@@ -4121,8 +4121,17 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
   const std::size_t const_count = std::min(gi.g.consts.size(), gi.g.const_values.size());
   for (std::size_t d : depths) {
     s_.push_scope();
-    for (const auto& pack : gi.g.pack_extents)
-      if (pack.depth == d) s_.replay_pack_extent(pack.name, pack.count);
+    for (std::size_t i = 0, next = 0; i < gi.g.pack_extents.size(); next += gi.g.pack_extents[i++].count) {
+      const ast::PackExtentRec& pack = gi.g.pack_extents[i];
+      if (pack.depth != d) continue;
+      s_.replay_pack_extent(pack.name, pack.count);
+      // Its elements, when their types are known: the lambda's captures of them, or their types
+      // in unevaluated operands.
+      if (next + pack.count > gi.g.pack_types.size()) continue;
+      const std::span<const QualType> types(gi.g.pack_types.data() + next, pack.count);
+      if (std::ranges::none_of(types, [&](QualType t) { return t == s_.builtin(sema::Builtin::dependent); }))
+        s_.replay_pack_elements(pack.name, types);
+    }
     for (std::size_t i = 0; i < gi.g.aliases.size(); ++i)
       if ((i < gi.g.alias_depths.size() ? gi.g.alias_depths[i] : 0) == d) {
         if (i < gi.g.alias_is_tag.size() && gi.g.alias_is_tag[i])
@@ -4160,7 +4169,9 @@ auto BodyAnalysis::generic_body() -> Result<ast::BodySema> {
                : s_.node(ast::Compound{b_.list(std::vector<ast::Child>{sema::Sema::at(body, 0)})}, 0, body.end);
   std::vector<ast::LocalRec> locals = r ? r->locals : std::vector<ast::LocalRec>{};
   std::vector<sema::Expansion> none;
-  out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)), expansion_list(b_, none),
+  // Its own generic lambdas' specializations named elsewhere expand what they recorded.
+  out_.value = b_.commit(ast::BodySema{root.id, b_.seq(std::span<const ast::LocalRec>(locals)),
+                                       expansion_list(b_, s_.has_generic_lambdas() ? s_.expansions : none),
                                        b_.seq(std::span<const u32>{}), r ? r->type : s_.builtin(sema::Builtin::void_), u8(r.has_value()),
                                        b_.seq(std::span<const ast::ClosureDef>(s_.closures))});
   s_.check_immediate_addresses(out_.value.tree, root.begin);
