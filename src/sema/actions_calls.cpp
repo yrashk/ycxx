@@ -3276,9 +3276,14 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     // aligned. A pointer's address arithmetic counts bytes, as `uintptr_t` would, and its
     // bitwise operations are refused as Clang refuses them (docs/compatibility.toml).
     const bool pointer = types().is_pointer(element);
-    const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element)) || pointer;
-    const auto size = scalar ? layout_of(element, false) : std::nullopt;
+    const bool enumeration = types().is_enum(element) && !deferred_enum_layout(element);
+    const auto underlying = enumeration ? enum_underlying(types().enum_of(element)) : std::nullopt;
+    const bool bool_enum = underlying && types().is(*underlying, Builtin::bool_);
+    const bool boolean = bool_enum || types().is(element, Builtin::bool_);
+    const bool unsupported_boolean = boolean && ((operation == ast::AtomicOp::rmw && update != Rmw::xchg) ||
+                                                 (bool_enum && compatibility() == ast::Compatibility::clang));
+    const bool scalar = types().is_integral(element) || enumeration || pointer;
+    const auto size = scalar && !unsupported_boolean ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
       return invalid;
