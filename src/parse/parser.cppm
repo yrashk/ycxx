@@ -11343,7 +11343,7 @@ public:
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id
   bool member_alias_type = false;  // the class instantiation reparses this type-id
-  bool replayed_member_alias_type = false;  // an ordinary member alias in a class template
+  bool replayed_member_alias_type = false;  // a member alias replayed with its template arguments
   bool replayed_member_array_bound_ = false;  // a member array's bound, evaluated again in each specialization
 private:
   EntityId constructor_handler_ = EntityId::none;

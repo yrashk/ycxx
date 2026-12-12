@@ -4093,13 +4093,21 @@ auto ItemAnalysis::member_declaration() -> void {
         return bad();
       }
       ps_.bump();
+      const u32 begin = ps_.pos();
       ps_.member_alias_type = true;
+      ps_.replayed_member_alias_type = true;
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.replayed_member_alias_type = false;
       ps_.member_alias_type = false;
       if (!t || !member_alias(c, n, at, *t, /*alias_template=*/true)) return bad();
+      if (!s_.templates().structural_operand(*t)) {
+        sema::AliasCallPattern pattern;
+        pattern.kind = sema::AliasCallPattern::Kind::unrepresented;
+        p_->alias_call_patterns_.emplace(decls_.back().entity, Program::AliasCallPattern{k_, begin, ps_.pos(), pattern});
+      }
       if (!ps_.expect(Tk::semi)) bad();
       return;
     }
