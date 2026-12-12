@@ -542,11 +542,13 @@ def peer_objects(test, ctx, tr, timeout, work):
     """The test's PEER files, each compiled by the peer compiler to an object linked with the
     test: a mixed-object ABI test (DECISIONS §5.4)."""
     objs = []
-    for name in (v.strip() for v in test.directives.get('PEER', [])):
+    for index, entry in enumerate(test.directives.get('PEER', [])):
+        name = entry.strip()
         who, exe = peer_compiler(test, ctx)
-        obj = Path(work) / (Path(name).stem + '.o')
+        obj = Path(work) / f'peer-{index}.o'
+        language = ['-x', 'c', '-std=c23'] if Path(name).suffix == '.c' else ['-std=c++26']
         flags = ctx.compilers['clang'].target_flags if who == 'clang' else []
-        r = run(tr, f'{who} -c {name}', [exe, '-std=c++26', *flags, '-fno-exceptions', '-c', name, '-o', str(obj)], timeout,
+        r = run(tr, f'{who} -c {name}', [exe, *language, *flags, '-fno-exceptions', '-c', name, '-o', str(obj)], timeout,
                 cwd=test.path.parent)
         if r.status != 0:
             raise Unresolved(f'{who} could not compile the peer {name} (exit {r.status})')

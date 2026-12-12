@@ -409,10 +409,12 @@ or reject test with any warning marker must get warnings exactly at its warning 
   clean run from the same revision, repeating the option for each shard.
   Run `tools/feature-map/feature-map groups` to survey the suite's named checks, stdout
   snapshots, numbered return values and feature-map attribution.
-  `PEER: name.cpp` (repeatable): the oracle Clang compiles `name.cpp`, next to the test and not a
-  test itself, to an object linked with the test: a mixed-object ABI test (DECISIONS §5.4). The
-  peer can call back into the test's functions. `PEER-WITH: apple-clang` compiles the peers with
-  Apple Clang (`xcrun clang++`) instead, for tests of `-fclass-call-abi=apple` (§1.6).
+  Repeated `PEER: name.c` or `PEER: name.cpp` directives add companion objects to the link in
+  declaration order for mixed-object ABI tests (DECISIONS §5.4). The peer compiler uses C23
+  for a lowercase `.c` suffix and C++26 for C++ sources, including uppercase `.C`. Companions
+  go next to the test and can call back into its functions. The oracle Clang is the default
+  peer. `PEER-WITH: apple-clang` selects Apple Clang (`xcrun clang++`) for tests of
+  `-fclass-call-abi=apple` (§1.6).
 - Preprocess tests: `ORACLE: gcc` (default Clang); `PP-COMPARE: exact` keeps whitespace
   (default: line markers and blank lines dropped, whitespace runs collapsed).
   Repeated `PP-EXPECT: text` lines specify the expected preprocessing tokens directly.
