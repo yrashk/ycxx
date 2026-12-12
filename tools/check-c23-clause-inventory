@@ -4,7 +4,7 @@
 import argparse
 from collections import Counter
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -14,6 +14,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/c23-clauses.toml"
 CORPUS = ROOT / "tests/own/c23"
+SCHEMA_VERSION = 1
+TARGETS = ("x86_64-linux", "aarch64-linux", "arm64-macos")
+FCOMPAT_MODES = ("spec", "gcc", "clang")
 N3220_PDF_SHA256 = "bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113"
 # The pinned PDF's interior headings are indented. Its lowercase titles are
 # listed here to distinguish headings from numbered clause citations in prose.
@@ -45,6 +48,13 @@ def clause_headings(text):
     return clauses
 
 
+def canonical_fixture_id(test_id):
+    if "\\" in test_id or "\0" in test_id or PureWindowsPath(test_id).drive:
+        return False
+    path = PurePosixPath(test_id)
+    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts and path.as_posix() == test_id
+
+
 def fixture_exists(test_id):
     path = (CORPUS / test_id).resolve()
     if not path.is_relative_to(CORPUS):
@@ -54,6 +64,25 @@ def fixture_exists(test_id):
     return path.is_dir() and any(source.is_file() for source in path.glob("*.c"))
 
 
+def check_coverage(inventory):
+    errors = []
+    version = inventory.get("schema_version")
+    if type(version) is not int or version != SCHEMA_VERSION:
+        errors.append(f"schema_version must be {SCHEMA_VERSION}")
+    coverage = inventory.get("coverage")
+    if not isinstance(coverage, dict):
+        return errors + ["coverage must be a table"]
+    if coverage.get("default_ycxx_status") != "pending":
+        errors.append("default YCXX coverage status must be pending")
+    for axis, allowed in (("targets", TARGETS), ("fcompat_modes", FCOMPAT_MODES)):
+        listed = coverage.get(axis)
+        if not isinstance(listed, list) or len(listed) != len(allowed) or any(value not in listed for value in allowed):
+            errors.append(f"coverage.{axis} must list {', '.join(allowed)} exactly once")
+    if coverage.get("observations") != []:
+        errors.append("coverage.observations must be an empty array in schema version 1")
+    return errors
+
+
 def check(inventory, expected):
     entries = inventory["clauses"]
     ids = Counter(entry["id"] for entry in entries)
@@ -61,8 +90,7 @@ def check(inventory, expected):
     errors = [f"duplicate clause: {number}" for number, count in ids.items() if count > 1]
     errors.extend(f"missing clause: {number}" for number in expected.keys() - ids.keys())
     errors.extend(f"unexpected clause: {number}" for number in ids.keys() - expected.keys())
-    if inventory["coverage"]["default_ycxx_status"] != "pending":
-        errors.append("default YCXX coverage status must be pending")
+    errors.extend(check_coverage(inventory))
 
     for entry in entries:
         number = entry["id"]
@@ -73,20 +101,82 @@ def check(inventory, expected):
             if str(issue) not in issues:
                 errors.append(f"{number}: unknown issue #{issue}")
         tests = entry.get("tests", [])
+        if not isinstance(tests, list) or not all(isinstance(test, str) for test in tests):
+            errors.append(f"{number}: tests must be an array of fixture IDs")
+            continue
         if len(tests) != len(set(tests)):
             errors.append(f"{number}: duplicate test reference")
-        errors.extend(
-            f"{number}: missing fixture {test}" for test in tests if not fixture_exists(test)
-        )
+        for test in tests:
+            if not canonical_fixture_id(test):
+                errors.append(f"{number}: noncanonical fixture ID {test!r}")
+            elif not fixture_exists(test):
+                errors.append(f"{number}: missing fixture {test}")
     return sorted(errors)
+
+
+def selftest():
+    number = "5.1.1.1"
+    clause = {"id": number, "title": "Program structure", "scope": "leaf", "owner": 3419}
+    expected = {number: ("Program structure", "leaf")}
+    fixture = "first-native/link/c-to-c"
+    source = "first-native/control-flow.run.c"
+    coverage = {
+        "default_ycxx_status": "pending",
+        "targets": ["arm64-macos", "x86_64-linux", "aarch64-linux"],
+        "fcompat_modes": ["spec", "clang", "gcc"],
+        "observations": [],
+    }
+    inventory = {"schema_version": 1, "owners": {"3419": "Program structure"}, "coverage": coverage}
+
+    def expect(candidate, tests, errors):
+        actual = check(candidate | {"clauses": [clause | {"tests": tests}]}, expected)
+        if actual != sorted(errors):
+            raise AssertionError(f"expected {errors!r}, got {actual!r}")
+
+    expect(inventory, [fixture, source], [])
+    expect(inventory, [fixture, fixture], [f"{number}: duplicate test reference"])
+    expect(inventory, [fixture, [source]], [f"{number}: tests must be an array of fixture IDs"])
+    for alias in (
+        "", ".", "./" + fixture, fixture + "/", "first-native//link/c-to-c",
+        "first-native/link/./c-to-c", "first-native/link/../link/c-to-c",
+        str(CORPUS / fixture), fixture.replace("/", "\\"), "C:" + fixture,
+    ):
+        expect(inventory, [fixture, alias], [f"{number}: noncanonical fixture ID {alias!r}"])
+
+    expect(inventory | {"coverage": []}, [fixture], ["coverage must be a table"])
+    for version in (9999, True, "1", None):
+        expect(inventory | {"schema_version": version}, [fixture], ["schema_version must be 1"])
+    for axis, value, allowed in (
+        ("targets", ["arm64-macos", "x86_64-linux"], TARGETS),
+        ("targets", ["arm64-macos", "x86_64-linux", "x86_64-linux"], TARGETS),
+        ("targets", ["arm64-macos", "x86_64-linux", "amd64-other"], TARGETS),
+        ("fcompat_modes", ["spec", "clang", "invalid"], FCOMPAT_MODES),
+        ("fcompat_modes", "spec,gcc,clang", FCOMPAT_MODES),
+    ):
+        expect(inventory | {"coverage": coverage | {axis: value}}, [fixture],
+               [f"coverage.{axis} must list {', '.join(allowed)} exactly once"])
+
+    forged = [{"target": "forged", "fcompat": "invalid", "status": "pass", "numerator": 1001, "denominator": 1}]
+    observations_error = "coverage.observations must be an empty array in schema version 1"
+    expect(inventory | {"coverage": coverage | {"observations": forged}}, [fixture], [observations_error])
+    expect(inventory | {"coverage": coverage | {"observations": {}}}, [fixture], [observations_error])
+    expect(inventory | {"coverage": {k: v for k, v in coverage.items() if k != "observations"}}, [fixture],
+           [observations_error])
+    print("check-c23-clause-inventory selftest: ok")
+    return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pdf", type=Path, help="local copy of the pinned N3220 PDF")
+    parser.add_argument("pdf", nargs="?", type=Path, help="local copy of the pinned N3220 PDF")
+    parser.add_argument("--selftest", action="store_true", help="check schema and fixture ID validation without a PDF")
     parser.add_argument("--inventory", type=Path, default=INVENTORY,
                         help="alternate clause mappings to check against the pinned PDF")
     args = parser.parse_args()
+    if args.selftest:
+        return selftest()
+    if args.pdf is None:
+        parser.error("pdf is required unless --selftest is used")
 
     try:
         with args.inventory.open("rb") as source:

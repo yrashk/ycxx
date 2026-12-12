@@ -37,12 +37,14 @@ edition reconciliation and the broader defect-resolution audit remain pending.
   or future language direction. Tags may apply to only part of a clause. For
   instance, the automatic-storage VLA provision is conditional and adjusted
   array parameters are required. An omitted tag leaves the classification open.
-- `tests` lists independent fixture IDs relative to `tests/own/c23/`. A test
-  reference records a specific exercised requirement. Multiple references to
+- `tests` lists canonical fixture IDs relative to `tests/own/c23/` using
+  forward slashes and no dot or parent components. A test reference records
+  a specific exercised requirement. Multiple references to
   one fixture still count as one fixture. With no reference, the clause has
   zero mapped fixtures in this inventory.
-- Coverage defaults to `pending` for each listed target and `-fcompat` mode.
-  The `observations` array is initially empty.
+- Schema version 1 lists the three native targets and the `spec`, `gcc`, and
+  `clang` compatibility profiles exactly once. Coverage defaults to
+  `pending` across that matrix and `observations` is an empty array.
   Oracle evidence and driver eligibility results do not establish YCXX clause
   support. A rejection result also needs a positive control that reaches the
   prerequisite language feature before it establishes clause coverage.
@@ -56,7 +58,9 @@ tools/check-c23-clause-inventory /path/to/n3220.pdf
 
 The check reads the headings directly from the pinned PDF and reports missing,
 duplicate, or unexpected IDs. It verifies inventory completeness against that
-draft. Native fixture outcomes are recorded separately.
+draft. Native fixture outcomes are recorded separately. Run
+`tools/check-c23-clause-inventory --selftest` to check schema and fixture ID
+validation without a PDF.
 
 ## Standalone corpus
 
