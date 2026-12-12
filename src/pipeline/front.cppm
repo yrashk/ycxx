@@ -4079,7 +4079,9 @@ engine::query_task<TranslationUnit> TuUnit::run(engine::Ctx& cx, TuId tu) {
 }
 
 engine::query_task<std::optional<FileOffset>> DefinitionAt::run(engine::Ctx& cx, DefinitionKey k) {
-  const pp::FileId file{k.tu.n};
+  const auto& input = cx.fetch<TuSourceIn>(k.tu);
+  if (!input.file) co_return std::nullopt;
+  const pp::FileId file{*input.file};
   const pp::Source& source = cx.fetch<pp::SourceOf>(file);
   const pp::Region& region = co_await cx.fetch<pp::Pp>(file);
   const items::Items& items = co_await cx.fetch<items::RegionItems>(file);
