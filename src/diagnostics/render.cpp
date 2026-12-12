@@ -141,6 +141,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::global_module_text) {
     m.code = "pp.global_module_text";
     m.clause = "cpp.pre";
+  } else if (kind == lex::LexDiag::module_import_inclusion) {
+    m.code = "pp.module_import_inclusion";
+    m.clause = "cpp.import";
   } else if (kind == lex::LexDiag::include_not_found) {
     m.code = "pp.include_not_found";
     m.clause = "cpp.include";

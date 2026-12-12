@@ -2873,7 +2873,8 @@ clauses = ['module.import', 'cpp.import']
 std = 'C++20'
 detect = '(?m)^\s*(?:export\s+)?import\s*(?:<|"")'
 status = 'missing'
-issues = [320]
+issues = [320, 3130]
+note = 'Explicit header-unit imports preprocess independently and import macro state. The named module group diagnoses imports from file inclusion in spec mode. Native header-unit declarations and artifact loading remain in #320.'
 
 [[feature]]
 id = 'module-import-std'

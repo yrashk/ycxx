@@ -2500,6 +2500,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **An included region's diagnostics can depend on the enclosing module group.** Moving
+  the same include across a module declaration changes whether its import is permitted.
+  Include the enclosing group in the included region's cache identity, even for nested
+  headers with identical file contents and macro inputs. Learned on #3130.
+
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
