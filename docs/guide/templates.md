@@ -91,6 +91,11 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+A braced list first tries the guides whose first parameter is a `std::initializer_list`, with the
+whole list as their argument, so `std::vector v{1, 2, 3}` is a `std::vector<int>`. A default
+template argument written on an earlier declaration of the class template counts too.
+[#1708](https://github.com/yrashk/ycxx/issues/1708) [#3849](https://github.com/yrashk/ycxx/issues/3849)
+
 An aggregate class template without deduction-guides deduces from the elements its initializers
 meet: `Agg a{4}` for `template <class T> struct Agg { T v; }`, with brace elision, designators,
 string literals for array members, and a trailing pack of bases, as in

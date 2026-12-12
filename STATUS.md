@@ -1089,7 +1089,9 @@ one result per draft example from the macOS shards for the per-example dashboard
     (other pragmas pass through to `-E`), and the null directive. Compiler diagnostics report the
     text of `#error` and `#warning` in the main file and included headers (#172);
   - module and import lines go on to phase 7, their keywords flagged `tok_flag::directive`.
-    Header-unit imports are diagnosed as unsupported.
+    Explicit header-unit imports run an independent phase 4 and relay macro definitions and
+    undefinitions by identity (#2877). The include search and file observations are dependencies
+    of the importing unit. Semantic loading of header-unit declarations remains in #320.
   - `#embed` and `__has_embed` with `limit`, `prefix`, `suffix` and `if_empty` (#125).
     The offset spelling follows the mode, using `offset` in spec, `gnu::offset` in GCC, and
     `clang::offset` in Clang. GCC mode also accepts double underscores around either identifier.
@@ -4372,7 +4374,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
   type-dependent the type is dependent. A nested braced-init-list is a list argument
-  (`Sema::braced_argument`).
+  (`Sema::braced_argument`). A non-empty braced list is first the one argument of the
+  initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
+  none of them is viable. The template parameters carry the default arguments of every
+  declaration of the template (`with_template_defaults`, [temp.param]/12, #3849).
 - **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
   or parenthesized initializer, a class template without deduction-guides whose pattern is an
   aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
@@ -4392,12 +4397,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (21), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
   class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
   through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
-  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
-  guides (#1708); deduced class types for static data members, non-type template parameters
+  a forwarding reference (#3762); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
 

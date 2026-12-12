@@ -332,8 +332,10 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
     auto back = substitute_partial_args(p.item, point, params, pattern, args);
     if (!back || !std::ranges::equal(*back, rec.args)) continue;
     // [temp.spec.partial.match]/2: the deduced arguments satisfy its associated constraints.
+    // Their mappings are substituted where the specialization is named, so a mapping that names
+    // a member (`C<typename rr<T>::type>`) finds it ([temp.constr.normal], [temp.res.general]).
     if (decl.constraints != ConstId::none) {
-      auto nf = t.substitute_constraint(decl.constraints, args);
+      auto nf = substitute_constraint_at(decl.constraints, args, point);
       if (!nf || satisfied(*nf, point) != true) continue;
     }
     matches.push_back({&p, std::move(params), std::move(pattern), std::move(args), decl.constraints});
