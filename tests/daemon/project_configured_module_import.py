@@ -113,12 +113,60 @@ def check(ycxx, root, resident, mode):
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
 
 
+def check_implicit(ycxx, root, resident, mode):
+    resident_scope, cold_scope = root / f'{mode}-impl', root / f'{mode}-impl-cold'
+    cold = {key: value for key, value in resident.items() if key != 'YCXX_DAEMON'}
+    cold['YCXX_NO_DAEMON'] = '1'
+    scopes = ((resident_scope, resident), (cold_scope, cold))
+
+    def primary(value, parameters=''):
+        return ('export module example;\nexport int answer();\n'
+                f'namespace detail {{ int get({parameters}) {{ return {value}; }} }}\n')
+
+    for scope, _ in scopes:
+        scope.mkdir()
+        (scope / 'build.ycxx').write_text(f'''\
+cpp.executable "app" {{
+    sources = ["main.cc", "implementation.cc", "primary.cppm"]
+    compat = "{mode}"
+}}
+''', encoding='utf-8')
+        (scope / 'main.cc').write_text('import example;\nint main() { return answer(); }\n', encoding='utf-8')
+        (scope / 'implementation.cc').write_text(
+            'module example;\nint answer() { return detail::get(); }\n', encoding='utf-8',
+        )
+        (scope / 'primary.cppm').write_text(primary(41), encoding='utf-8')
+
+    def compare(value=None, diagnostic=None):
+        for scope, env in scopes:
+            build(ycxx, scope, env, 'app', value, diagnostic)
+
+    try:
+        compare(41)
+        daemon = daemon_identity(ycxx, resident_scope, resident)
+        assert daemon is not None
+        for value in (42, 41):
+            for scope, _ in scopes:
+                replace_source(scope, 'primary.cppm', primary(value))
+            compare(value)
+        for scope, _ in scopes:
+            replace_source(scope, 'primary.cppm', primary(42, 'int'))
+        compare(diagnostic=('no matching function', 'too few arguments'))
+        for scope, _ in scopes:
+            replace_source(scope, 'primary.cppm', primary(41))
+        compare(41)
+        assert daemon_identity(ycxx, resident_scope, resident) == daemon
+    finally:
+        run_client(ycxx, resident_scope, resident, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-module-import-') as temporary, \
          tempfile.TemporaryDirectory(prefix='ym', dir=runtime_root('ym')) as runtime:
         for mode in ('spec', 'gcc', 'clang'):
             check(ycxx, Path(temporary).resolve(), env_for(runtime), mode)
+            check_implicit(ycxx, Path(temporary).resolve(), env_for(runtime), mode)
 
 
 if __name__ == '__main__':

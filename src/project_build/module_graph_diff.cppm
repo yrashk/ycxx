@@ -135,8 +135,18 @@ std::expected<GraphIndex, std::string> index_graph(const ModuleGraphInspection& 
     const auto unit = ids.find(import.unit_id);
     if (unit == ids.end()) return std::unexpected(std::format("unknown importing unit {}", import.unit_id));
     const Site site{import.unit_id, import.directive_index};
-    if (declarations.contains(site) || !sites.insert(site).second)
+    if (!sites.insert(site).second || (import.kind != "implicit_import" && declarations.contains(site)))
       return std::unexpected(std::format("duplicate directive in module unit {}", import.unit_id));
+    if (import.kind == "implicit_import") {
+      const auto& declared = index.units.at(unit->second).first->declarations;
+      const auto prior = std::ranges::find(declared, import.directive_index, &ModuleDeclarationInspection::directive_index);
+      const auto location = [](const ModuleSourceLocation& value) {
+        return std::tie(value.path, value.line, value.column);
+      };
+      if (prior == declared.end() || prior->kind != "implementation_unit" || import.name.contains(':') ||
+          prior->name != import.name || location(prior->location) != location(import.location))
+        return std::unexpected(std::format("invalid implicit import in module unit {}", import.unit_id));
+    }
     const auto name = std::tuple{unit->second, std::string_view(import.kind), std::string_view(import.name)};
     const DirectiveKey key{unit->second, import.kind, import.name, occurrences[name]++};
     auto providers = candidate_keys(import.name, import.candidates, declarations);

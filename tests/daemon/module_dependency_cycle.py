@@ -49,6 +49,11 @@ def check(ycxx, scope, resident, mode):
         compare(all_sites)
         daemon = daemon_identity(ycxx, scope, resident)
         assert daemon is not None
+        (scope / 'primary.cppm').write_text('export module sample;\nexport int needed();\n', encoding='utf-8')
+        (scope / 'implementation.cpp').write_text(
+            'module sample;\nint use() { return needed(); }\n', encoding='utf-8',
+        )
+        compare(all_sites, sources=(*CYCLE, 'primary.cppm', 'implementation.cpp'))
         replace_source(scope, 'm3.cppm', 'export module M3;\n\nexport import M1;\n')
         compare([*all_sites[:2], ('m3.cppm', '3', 'M1')])
 

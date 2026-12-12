@@ -88,6 +88,7 @@ struct SemaResult {
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
+  std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
   std::vector<std::string> module_dependencies;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
@@ -127,6 +128,18 @@ struct PrimaryModuleExports {
     const auto& sema = co_await cx.fetch<TuSema>(tu);
     if (sema.has_errors()) co_return std::nullopt;
     co_return sema.primary_module_exports;
+  }
+};
+
+// A same-module implementation sees the primary's supported module-linkage
+// functions in addition to the declarations visible to outside importers.
+struct PrimaryModuleBindings {
+  using Key = TuId;
+  using Value = PrimaryModuleExports::Value;
+  static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    if (sema.has_errors()) co_return std::nullopt;
+    co_return sema.primary_module_bindings;
   }
 };
 
@@ -3207,8 +3220,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& source_import : program.source_imports())
     if (first <= source_import.item && source_import.item < end)
       for (const auto& entry : source_import.exports)
-        if (entry.declaration.kind == ast::DeclKind::function)
-          declare(entry.declaration, ast::Loc{program.id(source_import.item), 0});
+        if (entry.declaration.kind == ast::DeclKind::function) {
+          auto declaration = entry.declaration;
+          declaration.flags &= ~sema::decl_flag::definition;
+          declare(declaration, ast::Loc{program.id(source_import.item), 0});
+        }
   // The tables of the dynamic classes this unit defines: strong where the key function is
   // defined here and not inline; weak where it has none (or an inline one) and a constructor or
   // destructor emitted here installs it (Itanium C++ ABI §5.2.3). A derived descriptor names
@@ -3966,7 +3982,10 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     imported_module_initializers(world, tu, imports, declare);
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
   } else if (dynamic.empty()) {
-    empty_module_initializer(world, tu, index, declare);
+    if (index.interface_unit || !index.module_partition.empty())
+      empty_module_initializer(world, tu, index, declare);
+    else
+      imported_module_initializers(world, tu, imports, declare);
   } else {
     tu.module_dynamic_initialization = ast::Loc{dynamic.front().item, 0};
   }

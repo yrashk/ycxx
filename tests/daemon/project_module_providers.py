@@ -126,9 +126,10 @@ def displayed_paths(value):
     return [path.strip('"') for path in value.split(', ')]
 
 
-def check_edge(scope, imports, edges, importer, name, candidates=(), *, partial=False, spelling=None):
+def check_edge(scope, imports, edges, importer, name, candidates=(), *, partial=False, spelling=None, implicit=False):
     spelling = spelling or name
-    imports_at = sites(scope, importer, {f'import {spelling};', f'export import {spelling};'})
+    imports_at = sites(scope, importer, {f'module {spelling};'} if implicit else
+                       {f'import {spelling};', f'export import {spelling};'})
     rows = [item for item in imports if item['value'] == name and item['origin'].startswith(importer + ':')]
     assert {item['origin'] for item in rows} == set(imports_at) and len(rows) == len(imports_at), rows
     assert imports_at, (importer, name)
@@ -186,6 +187,8 @@ def check_plan(scope, plan, triple, *, partial=False):
     ):
         expected_imports += check_edge(scope, imports, edges, source, module, candidates,
                                        partial=partial, spelling=spelling)
+    expected_imports += check_edge(scope, imports, edges, 'implementation.cc', 'beam.bottom', ('bottom.cc',),
+                                   partial=partial, implicit=True)
     assert len(imports) == expected_imports, imports
 
     conflicts = facts(plan, 'module-provider-conflict')

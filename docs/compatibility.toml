@@ -68,6 +68,27 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-implementation-redefinition"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[basic.def.odr], [module.unit]/8, #2892, #2896"
+spec = "Diagnose a second ordinary function definition when the primary definition is reachable through the implicit import."
+gcc = "Use the draft diagnostic until GCC's treatment of the duplicate definition is implemented in #2896."
+gcc_observed = "GCC 16.2 accepts the second definition in syntax and object compilation, emits no second definition and links the primary definition."
+clang = "Diagnose the second definition during syntax and object compilation."
+limits = "Measured on an exported ordinary function and a namespace function with module linkage, both in a configured import-free primary interface."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "https://github.com/yrashk/ycxx/issues/2892"]
+example = '''
+// Primary interface
+export module sample;
+export int value();
+int value() { return 42; }
+// Implementation unit
+module sample;
+int value() { return 43; }
+'''
+
+[[divergence]]
 id = "module-import-after-global-declaration"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "unavailable" }

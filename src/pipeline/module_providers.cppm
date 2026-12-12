@@ -28,6 +28,7 @@ struct ModuleProviderSite {
 struct ModuleImportResolution {
   ModuleProviderSite importer;
   std::vector<ModuleProviderSite> providers;
+  bool implicit = false;  // an ordinary implementation unit's declaration names its primary
 };
 
 struct ModuleProviderConflict {
@@ -228,6 +229,8 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
       const ModuleProviderSite site{unit, i};
       if (kind == Kind::import || kind == Kind::exported_import)
         result.imports.push_back({site, {}});
+      else if (kind == Kind::implementation_unit && !name.contains(':'))
+        result.imports.push_back({site, {}, true});
       else if (!scan.same_unit_as && (kind == Kind::interface_unit ||
                                      (kind == Kind::implementation_unit && name.contains(':')))) {
         auto& sites = declarations[name];
@@ -302,13 +305,15 @@ engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engi
   for (const TuId unit : result)
     if (const auto& input = cx.fetch<TuSourceIn>(unit); input.file) files.push_back(pp::FileId{*input.file});
   const auto regions = co_await cx.par_map<PpTokens>(files);
-  const bool has_import = std::ranges::any_of(regions, [](const pp::Region& region) {
-    if (!std::ranges::any_of(region.names, [](std::string_view name) { return name == "import"; })) return false;
+  const auto is_module_keyword = [](std::string_view name) { return name == "import" || name == "module"; };
+  const bool has_directive = std::ranges::any_of(regions, [&](const pp::Region& region) {
+    if (!std::ranges::any_of(region.names, is_module_keyword)) return false;
     return std::ranges::any_of(region.tokens, [&](const lex::Tok& token) {
-      return token.kind == lex::Tk::identifier && token.has(lex::tok_flag::directive) && region.name(token) == "import";
+      return token.kind == lex::Tk::identifier && token.has(lex::tok_flag::directive) &&
+             is_module_keyword(region.name(token));
     });
   });
-  if (!has_import) co_return result;
+  if (!has_directive) co_return result;
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   for (const auto& entry : providers.imports) {
     const auto index = entry.importer.unit;

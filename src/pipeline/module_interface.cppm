@@ -155,6 +155,24 @@ struct ArtifactExportKey {
   bool operator==(const ArtifactExportKey&) const = default;
 };
 
+ast::DeclSema module_binding_declaration(sema::World& world, EntityId entity, ast::QualType type, ast::DeclKind kind) {
+  auto& in = world.ins;
+  ast::DeclSema result{};
+  result.entity = entity;
+  result.type = type;
+  result.kind = kind;
+  result.linkage = ast::Linkage::external;
+  result.access = ast::Access::public_;
+  result.attributes = in.intern_seq(std::span<const ast::NodeId>{});
+  result.constraint = ast::NodeId::none;
+  result.constraints = ast::ConstId::none;
+  result.contracts = ast::NodeId::none;
+  result.params = in.intern_seq(std::span<const ast::ParamSema>{});
+  result.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
+  result.annotations = in.intern_seq(std::span<const ast::AnnotationSema>{});
+  return result;
+}
+
 std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface,
                                                                 sema::World& world) {
   auto& in = world.ins;
@@ -166,23 +184,6 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     return ast::with_cv(world.types.builtin(static_cast<ast::Builtin>(builtin - interface_builtin_names.begin())),
                         record.cv);
   };
-  const auto declaration = [&](EntityId entity, ast::QualType type, ast::DeclKind kind) {
-    ast::DeclSema result{};
-    result.entity = entity;
-    result.type = type;
-    result.kind = kind;
-    result.linkage = ast::Linkage::external;
-    result.access = ast::Access::public_;
-    result.attributes = in.intern_seq(std::span<const ast::NodeId>{});
-    result.constraint = ast::NodeId::none;
-    result.constraints = ast::ConstId::none;
-    result.contracts = ast::NodeId::none;
-    result.params = in.intern_seq(std::span<const ast::ParamSema>{});
-    result.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
-    result.annotations = in.intern_seq(std::span<const ast::AnnotationSema>{});
-    return result;
-  };
-
   std::vector<parse::Program::ModuleExport> exports;
   const auto namespaces = interface.namespaces | std::views::transform([](const std::string& path) {
     return std::string_view(path);
@@ -195,8 +196,9 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     const auto entity = world.entities.entity({sema::EntityKind::namespace_, name, {}, ast::LangLinkage::cxx,
                                                 ast::Linkage::external, {}, scopes.at(parent)});
     scopes.emplace(path, entity);
-    exports.push_back({std::string(parent), name,
-                       declaration(entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_)});
+    const auto declaration =
+        module_binding_declaration(world, entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
+    exports.push_back({std::string(parent), name, declaration});
   }
   for (const auto& function : interface.functions) {
     const auto params = function.parameters | std::views::transform(type) | std::ranges::to<std::vector>();
@@ -206,7 +208,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     const auto entity = world.entities.entity({.kind = sema::EntityKind::function, .name = name,
         .type = function_type, .linkage = ast::Linkage::external, .scope = scopes.at(function.scope),
         .named_module = module});
-    auto imported = declaration(entity, function_type, ast::DeclKind::function);
+    auto imported = module_binding_declaration(world, entity, function_type, ast::DeclKind::function);
     if (function.variadic) imported.flags |= sema::decl_flag::variadic;
     imported.has_written_noexcept = function.written_exception_specifier;
     const auto parameters = params | std::views::transform([&](ast::QualType parameter) {

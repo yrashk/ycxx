@@ -412,6 +412,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- Put a `module example;` implementation unit in the same configuration as its import-free
+  primary interface. It can define the primary's public functions and call supported ordinary
+  functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
   for a supported import-free primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
