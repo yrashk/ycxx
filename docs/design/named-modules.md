@@ -31,3 +31,9 @@ translation-unit IDs. Builds with the same inputs share the graph across output 
 IDs in `ycxx show --format=json` are local to the report. The configured
 provider fixture under `examples/project-build/module-providers` exercises conditional
 providers and a diamond.
+
+Build and link select the same semantic translation-unit identity for an importer.
+A configured importer has an identity for each ordered provider set while its
+preprocessing file stays the same. Units without named imports keep their ordinary
+identity. The declaration-group cache uses a source-only key, so configured importers
+currently bypass that cache until the key can account for imported declarations.

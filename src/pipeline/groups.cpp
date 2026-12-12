@@ -600,7 +600,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // A group's analysis is reused when what it read gives the same answers (`GroupTrace`). Token
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
-  const bool traceable = cache && region.possibly_packed.empty() && !region.first_visibility_pragma &&
+  const bool traceable = cache && !src.module_sources && region.possibly_packed.empty() && !region.first_visibility_pragma &&
                          !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
                          index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())

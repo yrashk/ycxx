@@ -319,6 +319,44 @@ def check_provider_path_diff(ycxx, scope, env, journal):
                    for change in changes), (kind, changes)
 
 
+def check_configured_importer_identity(ycxx, scope, env):
+    scope.mkdir()
+    (scope / 'build.ycxx').write_text('''\
+cpp.executable "first" {
+    sources = ["consumer.cc", "ordinary.cc", "first.cc"]
+}
+cpp.executable "second" {
+    sources = ["consumer.cc", "ordinary.cc", "second.cc"]
+}
+''', encoding='utf-8')
+    (scope / 'consumer.cc').write_text('import answer;\nint main() { return missing(); }\n', encoding='utf-8')
+    (scope / 'ordinary.cc').write_text('int ordinary() { return 0; }\n', encoding='utf-8')
+    (scope / 'first.cc').write_text('export module answer;\nexport int value() { return 41; }\n', encoding='utf-8')
+    (scope / 'second.cc').write_text('export module answer;\nexport int value() { return 42; }\n', encoding='utf-8')
+
+    def build_target(target):
+        _, events = traced_build(ycxx, scope, env, 'configured importer identity',
+                                 *target_args(LINUX), succeeds=False, target=target)
+        return events
+
+    def executed(events, query, source):
+        return any(event['outcome'] == 'executed' for event in trace_events(events, query, source))
+
+    first = build_target('first')
+    assert executed(first, 'TuSema', 'consumer.cc'), first
+    assert executed(first, 'Pp', 'consumer.cc'), first
+    assert executed(first, 'TuSema', 'ordinary.cc'), first
+
+    second = build_target('second')
+    assert executed(second, 'TuSema', 'consumer.cc'), second
+    assert not executed(second, 'Pp', 'consumer.cc'), second
+    assert not executed(second, 'TuSema', 'ordinary.cc'), second
+
+    again = build_target('first')
+    assert not executed(again, 'TuSema', 'consumer.cc'), again
+    assert not executed(again, 'Pp', 'consumer.cc'), again
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -338,6 +376,12 @@ def main():
         scope = root / 'provider-paths'
         try:
             check_provider_path_diff(ycxx, scope, env, journal)
+        finally:
+            run_client(ycxx, scope, env, 'ctl', 'shutdown')
+
+        scope = root / 'configured-importer'
+        try:
+            check_configured_importer_identity(ycxx, scope, env)
         finally:
             run_client(ycxx, scope, env, 'ctl', 'shutdown')
 

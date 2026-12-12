@@ -31,6 +31,7 @@ import :tuning;
 import :front;
 import :policies;
 import :policy_objects;
+import :module_providers;
 
 export namespace ycxx::pipeline {
 
@@ -795,7 +796,8 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     out.diagnostics.push_back(unsupported_policy_link_diagnostic(in));
     co_return out;
   }
-  const auto compile_keys = in.tus | std::views::transform([&](TuId tu) {
+  const auto& units = co_await cx.fetch<ConfiguredModuleUnits>(module_sources(in.tus));
+  const auto compile_keys = units | std::views::transform([&](TuId tu) {
     return Tu::Key{tu, in.check_policies, in.optimization, in.tuning};
   });
   const auto tus = co_await cx.par_map<Tu>(compile_keys);
@@ -806,9 +808,9 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
 
   std::vector<obj::object> checked_sources;
   if (in.check_policies) {
-    const auto units = in.tus | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
-    const auto sources = universe().in->intern_seq<ast::u32>(units);
-    const auto keys = in.tus | std::views::transform([sources, effects](TuId unit) {
+    const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
+    const auto sources = universe().in->intern_seq<ast::u32>(ids);
+    const auto keys = units | std::views::transform([sources, effects](TuId unit) {
       return PolicyCheckUnit{sources, unit, true, effects};
     });
     const auto policies = co_await cx.par_map<CheckPolicies>(keys);
@@ -935,7 +937,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
       !std::ranges::any_of(objects, [](const obj::object& o) { return defines_symbol(o, "_start"); })) {
     for (std::size_t i = 0; i < in.tus.size(); ++i) {
       if (!defines_symbol(*tus[i].get().object, "main")) continue;
-      const auto& tu = co_await cx.fetch<TuUnit>(in.tus[i]);
+      const auto& tu = co_await cx.fetch<TuUnit>(units[i]);
       if (!has_valid_linux_main(tu, *universe().in))
         out.errors.push_back(std::format("{}: Linux startup requires 'int main()' or 'int main(int, char**)'", tu.name));
     }

@@ -43,8 +43,6 @@ struct ModuleResolution {
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph);
 
 // Provider resolution depends on the ordered inputs, independent of the build output and stage.
-using ModuleSources = ast::SeqId<ast::u32>;
-
 ModuleSources module_sources(std::span<const TuId> units) {
   const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
   return universe().in->intern_seq<ast::u32>(ids);
@@ -65,13 +63,24 @@ struct ModuleGraph {
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key sources) {
     const auto units = universe().in->seqs.elements(sources);
-    const auto files = units | std::views::transform([](ast::u32 unit) { return pp::FileId{unit}; });
+    const auto inputs = units | std::views::transform([&](ast::u32 unit) {
+      return std::cref(cx.fetch<TuSourceIn>(TuId{unit}));
+    }) | std::ranges::to<std::vector>();
+    const auto files = inputs | std::views::filter([](const TuSource& source) { return source.file.has_value(); })
+                              | std::views::transform([](const TuSource& source) { return pp::FileId{*source.file}; })
+                              | std::ranges::to<std::vector>();
     const auto scans = co_await cx.par_map<ModuleDirectives>(files);
     Value result;
     std::map<pp::FileId, std::size_t> seen;
-    for (std::size_t i = 0; i < scans.size(); ++i) {
-      const auto& source = cx.fetch<pp::SourceOf>(files[i]);
-      append_module_unit(result, seen, files[i], source.path, scans[i].get());
+    std::size_t scanned = 0;
+    for (const TuSource& input : inputs) {
+      if (!input.file) {
+        result.emplace_back(ModuleUnitDependencies{input.name, true, {}});
+        continue;
+      }
+      const pp::FileId file{*input.file};
+      const auto& source = cx.fetch<pp::SourceOf>(file);
+      append_module_unit(result, seen, file, source.path, scans[scanned++].get());
     }
     co_return result;
   }
@@ -101,6 +110,27 @@ struct ModuleProviders {
     return std::format("{} imports, {} conflicts, {} cyclic components ({})", resolution.imports.size(),
                        resolution.conflicts.size(), resolution.cycles.size(), resolution.complete ? "complete" : "partial");
   }
+};
+
+// Registered source IDs occupy a separate range. Configured IDs are semantic
+// identities and their sources still point at the original preprocessing files.
+class ModuleUnitRegistry {
+ public:
+  static constexpr ast::u32 first = ast::u32{1} << 31;
+
+  TuId add(TuId unit, ModuleSources sources, const TuSource& input, std::string_view path);
+  std::optional<TuSource> find(TuId unit);
+
+ private:
+  std::mutex mutex_;
+  std::vector<TuSource> sources_;
+  std::map<std::pair<ast::u32, ast::u32>, TuId> ids_;
+};
+
+struct ConfiguredModuleUnits {
+  using Key = ModuleSources;
+  using Value = std::vector<TuId>;
+  static engine::query_task<Value> run(engine::Ctx& cx, Key sources);
 };
 
 }  // namespace ycxx::pipeline
@@ -206,6 +236,42 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
   }
   result.cycles = cyclic_components(providers, importers);
   return result;
+}
+
+TuId ModuleUnitRegistry::add(TuId unit, ModuleSources sources, const TuSource& input, std::string_view path) {
+  const std::pair key{unit.n, sources.index};
+  std::lock_guard lock(mutex_);
+  if (const auto found = ids_.find(key); found != ids_.end()) return found->second;
+  contract_assert(sources_.size() < first);
+  const TuId id{first + static_cast<ast::u32>(sources_.size())};
+  auto& configured = sources_.emplace_back(input);
+  configured.module_sources = sources;
+  pp::name_file(pp::FileId{id.n}, std::filesystem::path(path).filename().generic_string<char>());
+  ids_.emplace(key, id);
+  return id;
+}
+
+std::optional<TuSource> ModuleUnitRegistry::find(TuId unit) {
+  if (unit.n < first) return std::nullopt;
+  std::lock_guard lock(mutex_);
+  return sources_.at(unit.n - first);
+}
+
+engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engine::Ctx& cx, Key sources) {
+  const auto units = universe().in->seqs.elements(sources);
+  auto result = units | std::views::transform([](ast::u32 unit) { return TuId{unit}; }) | std::ranges::to<Value>();
+  auto* registry = universe().module_units;
+  if (!registry || result.empty()) co_return result;
+  const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
+  for (const auto& entry : providers.imports) {
+    const auto index = entry.importer.unit;
+    const TuId base{units[index]};
+    if (result[index] != base) continue;
+    const auto& input = cx.fetch<TuSourceIn>(base);
+    const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{*input.file});
+    result[index] = registry->add(base, sources, input, source.path);
+  }
+  co_return result;
 }
 
 }  // namespace ycxx::pipeline
