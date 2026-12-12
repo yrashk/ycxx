@@ -2085,8 +2085,9 @@ public:
   // it: what they demand and say, by `synth_` index.
   std::map<std::size_t, std::pair<std::vector<sema::Demand>, std::vector<engine::Diagnostic>>> synth_results_;
   std::map<EntityId, std::size_t> dynamic_synthesized_;  // synthesized constructors by entity: their `synth_` index
-  // A complete class's size, as sema lays it out (`sizeof`).
-  std::optional<u64> class_size(EntityId cls);
+  // A complete class's size, or with `alignment` its alignment, as sema lays it out (`sizeof`,
+  // `alignof`).
+  std::optional<u64> class_size(EntityId cls, bool alignment = false);
   // Its direct bases' offsets, in declaration order (`ast::record_layout`).
   std::optional<std::vector<u64>> base_offsets(EntityId cls);
   // Its virtual bases' offsets, in `VirtualBaseLayout::virtual_bases` order (Itanium C++ ABI §2.4).
@@ -7501,7 +7502,7 @@ std::optional<ast::DeclSema> Program::member_declaration(EntityId member) {
   return std::nullopt;
 }
 
-std::optional<u64> Program::class_size(EntityId cls) {
+std::optional<u64> Program::class_size(EntityId cls, bool alignment) {
   const u32 key = std::to_underlying(cls);
   const auto written = class_items_.find(key);
   const auto pattern = class_patterns_.find(key);  // a specialization's
@@ -7513,7 +7514,7 @@ std::optional<u64> Program::class_size(EntityId cls) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  return s.layout_of(w_->types.class_type(cls), false);
+  return s.layout_of(w_->types.class_type(cls), alignment);
 }
 
 std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {

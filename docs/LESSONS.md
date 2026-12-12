@@ -1524,6 +1524,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
     child, and keep `bool` fields together.
   - Learned on #293.
+  - On #2149 both nodes were full at 32 bytes, and two rebuilds hit the assertion again. A
+    `ChildList` (8 bytes, like a `Child`) replaced `DeleteObject`'s size child and holds the size
+    and the alignment. A `u8` enum of the release's form (`ast::UsualRelease`) replaced
+    `NewObject`'s `deallocation_sized`. Before editing a file, grep this file for its name.
+
+- **Print a program's exit status before anything else in the line.** On #2149 a hand loop over
+  the oracles printed `echo "$(basename $f) exit=$?"`. The command substitutions run first, so
+  `$?` was `basename`'s 0. A test that both oracles fail looked as if it passed, and CI's oracle
+  job found it.
+  - Do: check new tests with `tools/test --cxx gcc <paths>` and `--cxx clang <paths>`, which run
+    them exactly as CI's oracle job does. In a hand loop, save the status first (`./t; s=$?`).
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
