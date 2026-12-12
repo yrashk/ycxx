@@ -400,6 +400,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`.
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
+  for a supported import-free primary source. Compile the provider to an object
+  for linking. [#2878](https://github.com/yrashk/ycxx/issues/2878)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
