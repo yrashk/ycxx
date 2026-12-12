@@ -6482,11 +6482,13 @@ public:
     }
     if (!unevaluated && !check_destructor_access(t, begin)) return {NodeId::none, begin, end};
     if (args.empty()) return value_init(t, begin, end);
+    if (can_parenthesize_aggregate(t, args, !immediate_context))
+      return construct(t, std::move(args), begin, end, Construction::direct_paren_aggregate);
     // [expr.type.conv]/2: one argument is the cast-expression `(T)e`, as static_cast does it.
     if (!has_user_ctors(t) && args.size() == 1)
       return types().is_class(t) ? convert(args[0], t, begin) : static_cast_to(args[0], t, begin);
     if (!has_user_ctors(t)) {
-      diag(begin, Diag::no_viable_constructor, Types::unqualified(t));  // parenthesized aggregate init is not supported
+      diag(begin, Diag::no_viable_constructor, Types::unqualified(t));
       return {NodeId::none, begin, end};
     }
     return construct(t, std::move(args), begin, end);
