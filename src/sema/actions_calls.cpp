@@ -348,6 +348,12 @@ auto Sema::current_instantiation_static_call(Ex call) -> bool {
 // member `void f(T)` is resolved by each instantiation, whose parameter types are known.
 auto Sema::dependent_member_set(const Ex& callee) -> bool {
   if (!in_pattern()) return false;
+  // A member template-id can depend on a generic lambda's explicit parameters even
+  // when the enclosing class has already been instantiated ([temp.dep.expr]).
+  const auto args = explicit_args_.find(std::to_underlying(callee.id));
+  if (args != explicit_args_.end() &&
+      std::ranges::any_of(args->second, [&](const TemplateArg& arg) { return dependent(arg); }))
+    return true;
   const Bound& bound = bound_.at(std::to_underlying(callee.id));
   if (bound.cls == EntityId::none || !types().is_dependent(types().class_type(bound.cls))) return false;
   return std::ranges::any_of(bound.cands, [&](const MemberDeclRec* c) { return types().is_dependent(c->type); });
@@ -2633,6 +2639,16 @@ auto Sema::extended_aggregate(Ex e) -> Ex {
     return r;
   }
   return e;
+}
+
+auto Sema::capture_this_for_dependent_name(NameId name, u32 begin, u32 end) -> void {
+  if (lambdas_.empty() || !this_type || lambdas_.back().static_ || unevaluated != 0) return;
+  // Only when every enclosing lambda captures `this` already or may capture it implicitly.
+  if (!std::ranges::all_of(lambdas_, [](const LambdaFrame& f) { return f.this_field || f.default_capture != 0; }))
+    return;
+  const auto before = diag_count();
+  (void)name_expr(name, begin, end, /*callee=*/true);
+  truncate_diags(before);
 }
 
 auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediate_default_call) -> Ex {

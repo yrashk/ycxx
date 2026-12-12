@@ -1038,6 +1038,7 @@ auto ItemAnalysis::declaration() -> void {
   s_.defer_type_access = true;
   Parser::TypeAliasChecks return_alias_checks;
   ps_.deduced_class_ok = !template_ && !explicit_;
+  ps_.leading_return_constraint_ = true;
   DeclSpec spec = template_ ? ps_.function_template_decl_specifiers(return_alias_checks) : ps_.decl_specifiers();
   ps_.deduced_class_ok = false;
   leading_attributes.merge(spec.attributes);
@@ -1105,6 +1106,12 @@ auto ItemAnalysis::declaration() -> void {
       template_ = true;
     }
     ps_.consteval_parameter_defaults = saved_defaults;
+    if (d.ok && !ps_.leading_return_constraint_ok(spec, d.type)) {
+      s_.settle_type_access(EntityId::none);
+      bad();
+      ps_.skip_to_semi();
+      return;
+    }
     // [dcl.spec.auto.general]: a function with a placeholder type is the only declarator.
     if (d.ok && s_.types().has_placeholder(spec.type) && s_.types().is_function(d.type) && (declarators > 0 || ps_.is(Tk::comma))) {
       s_.diag(d.name_at, Diag::auto_not_allowed);
@@ -1852,6 +1859,7 @@ auto ItemAnalysis::explicit_instantiation() -> void {
   }
   s_.defer_type_access = true;
   ps_.template_ids_in_declarators = true;
+  ps_.leading_return_constraint_ = !class_key;
   const DeclSpec spec = ps_.decl_specifiers();
   if (class_key && spec.ok && ps_.is(Tk::semi)) {
     s_.settle_type_access(EntityId::none);
@@ -1859,7 +1867,7 @@ auto ItemAnalysis::explicit_instantiation() -> void {
   }
   const parse::Declarator d = spec.ok ? ps_.declarator(spec.type, false, false) : parse::Declarator{};
   s_.settle_type_access(EntityId::none);
-  if (!spec.ok || !d.ok || !d.named) {
+  if (!spec.ok || !d.ok || !d.named || !ps_.leading_return_constraint_ok(spec, d.type)) {
     bad();
     ps_.skip_to_semi();
     return;
@@ -4200,6 +4208,7 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   DeclSpec spec = [&] {
     const Parser::GccSignatureScope spelling{ps_, member_template_};
+    ps_.leading_return_constraint_ = true;
     return ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
   }();
   leading_attributes.merge(spec.attributes);
@@ -4340,7 +4349,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     }
     if (d.ok && d.function && member_template_ && s_.compatibility() == ast::Compatibility::gcc)
       d.type = ps_.retain_gcc_signature_transforms(d.type);
-    if (!d.ok || !d.named) return bad();
+    if (!d.ok || !d.named || !ps_.leading_return_constraint_ok(spec, d.type)) return bad();
     if (conversion && !d.function) {
       s_.diag(d.name_at, Diag::conversion_parameters);
       return bad();
