@@ -1379,6 +1379,12 @@ auto Sema::trivial_copyability_expr(QualType operand, u32 begin, u32 end) -> Ex 
         return literal(builtin(Builtin::bool_), *value, ValueCategory::prvalue, begin, end);
       }
     if (auto at_satisfaction = trait_at_satisfaction(loc, begin, end)) return *at_satisfaction;
+    // A templated function's body is read again for each specialization ([temp.inst]), as for
+    // the destructibility traits.
+    if (current_function != EntityId::none && templated()) {
+      q_->record_dependent_type_trait_operand(loc);
+      return dependent_node({}, begin, end, builtin(Builtin::bool_));
+    }
     return fail(Diag::trivial_copyability_dependent);
   }
   const QualType element = ts.innermost_array_element(canonical);
@@ -1757,15 +1763,16 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       known = false;
       continue;
     }
-    if (record->polymorphic) return false;
+    // No virtual member functions and no virtual base classes ([meta.unary.prop]).
+    if (record->polymorphic || std::ranges::any_of(record->bases, &BaseRec::virtual_)) return false;
     // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
     if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
       return false;
     for (const FieldRec& field : record->fields) {
+      // Only a potentially-overlapping member of empty class type has zero size
+      // ([intro.object]/9; Itanium §1.1's empty data member), even where two of them, or one and
+      // a base, of one type take distinct addresses and so make the class larger than one byte.
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
-      // [intro.object]: a nonzero subobject proves this overlapping member has
-      // nonzero size. An otherwise empty member needs a layout fact.
-      known = false;
       pending.push_back(types().class_of(field.type));
     }
     for (const BaseRec& base : record->bases) pending.push_back(base.cls);

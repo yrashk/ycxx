@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 from trace_tui import Tui, plain_lines
 
 
@@ -376,7 +376,7 @@ def check_edit_sequence(ycxx, scope, env):
 def env_for(runtime):
     drop = {'YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_NO_WATCH', 'YCXX_ROOT', 'YCXX_TRACE_ENGINE'}
     env = {key: value for key, value in os.environ.items() if key not in drop}
-    env.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT='120',
+    env.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT=idle_exit(120),
                YCXX_DAEMON='require', YCXX_THREADS='2')
     return env
 

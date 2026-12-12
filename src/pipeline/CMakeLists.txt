@@ -1,5 +1,8 @@
 # The pipeline (#43, #63): front end, function_ir, lower, codegen, tu and link, as engine queries.
 
+# The libycxx the programs ycxx links take, uninstrumented in a sanitizer build (#3743).
+include(${PROJECT_SOURCE_DIR}/cmake/ycxx-program-runtime.cmake)
+
 # The runtime arm64 macOS executables link by default (#842, DECISIONS §1.3): libycxx's static
 # archives, the GCC runtime members they call, and the names libycxx's link options force undefined.
 # Nothing when libycxx has no static archives or the host is not arm64 Darwin.
@@ -8,10 +11,8 @@ set(YCXXC_DARWIN_RUNTIME_UNDEFINED "")
 set(_runtime_undefined)
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$" AND NOT CMAKE_CROSSCOMPILING
    AND TARGET ycxx AND TARGET ycxx_abi)
-  get_target_property(_libycxx_dir ycxx BINARY_DIR)
-  set(_runtime
-    "${_libycxx_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx${CMAKE_STATIC_LIBRARY_SUFFIX}"
-    "${_libycxx_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx-abi${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  ycxxc_program_runtime(_libycxx_dir _libycxx_targets _libycxx_archives)
+  set(_runtime ${_libycxx_archives})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # GCC on Darwin lowers `thread_local` to libgcc's emulated TLS (`___emutls_get_address`).
     execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libemutls_w.a
@@ -94,10 +95,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   if(_linux_ok)
     set(YCXXC_LINUX_INTERPRETER "${YCXXC_LINUX_LOADER}")
     if(TARGET ycxx AND TARGET ycxx_abi)
-      get_target_property(_libycxx_dir ycxx BINARY_DIR)
-      set(_linux_runtime_archives
-        "${_libycxx_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx${CMAKE_STATIC_LIBRARY_SUFFIX}"
-        "${_libycxx_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}ycxx-abi${CMAKE_STATIC_LIBRARY_SUFFIX}")
+      ycxxc_program_runtime(_libycxx_dir _libycxx_targets _libycxx_archives)
+      set(_linux_runtime_archives ${_libycxx_archives})
       foreach(_archive IN LISTS _linux_runtime_archives)
         string(APPEND YCXXC_LINUX_CXX "\"${_archive}\", ")
       endforeach()
@@ -133,11 +132,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarc
     endif()
     configure_file("${_path}" "${_aarch64_linux_runtime_dir}/${_file}" COPYONLY)
   endforeach()
-  get_target_property(_libycxx_dir ycxx BINARY_DIR)
+  ycxxc_program_runtime(_libycxx_dir _libycxx_targets _libycxx_archives)
   configure_file("${_libycxx_dir}/ycxx-link-options" "${_aarch64_linux_runtime_dir}/link-options" COPYONLY)
   add_custom_target(ycxxc_aarch64_linux_runtime
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ycxx> $<TARGET_FILE:ycxx_abi> "${_aarch64_linux_runtime_dir}"
-    DEPENDS ycxx ycxx_abi
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_libycxx_archives} "${_aarch64_linux_runtime_dir}"
+    DEPENDS ${_libycxx_targets}
     COMMENT "libycxx's runtime for hosted AArch64 Linux executables")
 endif()
 
@@ -157,13 +156,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
       configure_file("${_path}" "${_x86_64_linux_runtime_dir}/${_file}" COPYONLY)
     endif()
   endforeach()
-  get_target_property(_libycxx_dir ycxx BINARY_DIR)
+  ycxxc_program_runtime(_libycxx_dir _libycxx_targets _libycxx_archives)
   if(EXISTS "${_libycxx_dir}/ycxx-link-options")
     configure_file("${_libycxx_dir}/ycxx-link-options" "${_x86_64_linux_runtime_dir}/link-options" COPYONLY)
   endif()
   add_custom_target(ycxxc_x86_64_linux_runtime
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ycxx> $<TARGET_FILE:ycxx_abi> "${_x86_64_linux_runtime_dir}"
-    DEPENDS ycxx ycxx_abi
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_libycxx_archives} "${_x86_64_linux_runtime_dir}"
+    DEPENDS ${_libycxx_targets}
     COMMENT "libycxx's runtime for hosted x86-64 Linux executables")
 endif()
 
@@ -242,7 +241,7 @@ target_sources(ycxxc_pipeline PRIVATE diagnostics.cpp groups.cpp tuning.cpp)
 target_link_libraries(ycxxc_pipeline PUBLIC ycxxc_parse ycxxc_irgen ycxxc_aarch64 ycxxc_x86_64 ycxxc_wasm ycxxc_link ycxxc_cm ycxxc_json)
 # The programs ycxx links on x86-64 Linux need the runtime archives built (see above).
 if(_linux_runtime_archives)
-  add_dependencies(ycxxc_pipeline ycxx ycxx_abi)
+  add_dependencies(ycxxc_pipeline ${_libycxx_targets})
 endif()
 # The programs ycxx links on arm64 Linux need the runtime directory filled (see above).
 if(_aarch64_linux_runtime)
@@ -253,7 +252,7 @@ if(_x86_64_linux_runtime)
 endif()
 # The programs ycxx links on arm64 macOS need the runtime archives built (see above).
 if(YCXXC_DARWIN_RUNTIME_ARCHIVES)
-  add_dependencies(ycxxc_pipeline ycxx ycxx_abi)
+  add_dependencies(ycxxc_pipeline ${_libycxx_targets})
   set_target_properties(ycxxc_pipeline PROPERTIES
     YCXXC_DARWIN_RUNTIME_ARCHIVES "${_runtime}"
     YCXXC_DARWIN_RUNTIME_UNDEFINED "${_runtime_undefined}")
