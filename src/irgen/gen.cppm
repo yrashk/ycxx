@@ -7490,8 +7490,9 @@ class Gen {
   }
 
   // Assignment of a class object by its trivial copy assignment operator ([class.copy.assign]):
-  // from a glvalue, a copy of its object; from a braced list or a call's result, a copy of the
-  // temporary it initializes ([expr.assign]/9), which ends with the full-expression
+  // from a glvalue, a copy of its object; from a braced list (a constructor call, for a class
+  // with constructors) or a call's result, a copy of the temporary it initializes
+  // ([expr.assign]/9), which ends with the full-expression
   // ([class.temporary]).
   Place assign_class(At a) {
     auto s = get<ast::Assign>(a);
@@ -7503,7 +7504,8 @@ class Gen {
     // A call's result is an object of its own, the temporary it initializes ([stmt.return]).
     if (is_lvalue(rhs)) {
       src = lvalue(rhs);
-    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || selects_class_initializer(rhs)) {
+    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || is<ast::CtorCall>(rhs) ||
+               selects_class_initializer(rhs)) {
       bool zeroed = value_initializes(rhs);
       temp = begin_object(t, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
       {
