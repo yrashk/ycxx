@@ -325,7 +325,7 @@ class WarningTracer final : public engine::Tracer {
 
 // What the c++-compatible command line asks for.
 struct Options {
-  enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
+  enum class Stop { link, object, syntax, preprocess, interface } stop = Stop::link;
   enum class Query { none, include, machine, targets } query = Query::none;
   pp::Config pp;  // include paths, macros and target
   std::string deprecated_target_triple;
@@ -354,6 +354,7 @@ struct Options {
     bool from_l_flag = false;
   };
   std::vector<std::string> sources;  // translation units
+  std::vector<pipeline::ModuleArtifactInput> module_artifacts;
   std::vector<std::string> objects;  // objects named on the command line
   std::vector<ArchiveInput> archives;
   std::vector<pipeline::LinkOperand> operands;
@@ -611,7 +612,16 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       else if (query == Options::Query::targets) o.query = query;
     } else if (a == "-c") o.stop = Options::Stop::object;
     else if (a == "-fsyntax-only") o.stop = Options::Stop::syntax;
-    else if (a == "-fcheck-policies") o.check_policies = true;
+    else if (a == "--precompile") o.stop = Options::Stop::interface;
+    else if (a.starts_with("-fmodule-file=")) {
+      const auto specification = a.substr(std::string_view("-fmodule-file=").size());
+      const auto separator = specification.find('=');
+      if (separator == 0 || separator == std::string_view::npos || separator + 1 == specification.size())
+        return bad("'-fmodule-file' requires a module name and path", "use '-fmodule-file=NAME=PATH'",
+                   "driver.module_file");
+      o.module_artifacts.push_back({std::string(specification.substr(0, separator)),
+                                    std::string(specification.substr(separator + 1))});
+    } else if (a == "-fcheck-policies") o.check_policies = true;
     else if (a == "-O0") o.optimization = pipeline::OptimizationMode::none;
     else if (a == "-fycxx-optimize=heuristic") o.optimization = pipeline::OptimizationMode::heuristic;
     else if (a == "-fycxx-optimize=solver") o.optimization = pipeline::OptimizationMode::solver;
@@ -912,6 +922,8 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return bad("cannot specify '-o' with '-c' and several input files");
+  if (o.stop == Options::Stop::interface && (o.sources.size() != 1 || !o.objects.empty() || !o.archives.empty()))
+    return bad("'--precompile' requires one module interface source file");
   if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty())) {
     const auto text = o.dependency_path && !o.dependency_targets.empty() ? "'-MF' and '-MT' require '-MD'"
         : o.dependency_path ? "'-MF' requires '-MD'" : "'-MT' requires '-MD'";
@@ -1903,14 +1915,18 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   key.optimization = opts->optimization;
   key.until = opts->stop == Options::Stop::syntax ? pipeline::Until::syntax
               : opts->stop == Options::Stop::object ? pipeline::Until::object
+              : opts->stop == Options::Stop::interface ? pipeline::Until::interface
                                                     : pipeline::Until::link;
   key.want_dependencies = opts->dependencies;
+  for (const auto& artifact : opts->module_artifacts)
+    key.module_artifacts.push_back({artifact.module,
+        std::filesystem::path(in_cwd(r, artifact.path)).lexically_normal().generic_string<char>()});
   const auto target_triple = config.target->triple;
   const auto supports_tuning = [&](const pipeline::TuningContract& contract) {
     return contract.supports(target_triple) && contract.baseline == key.optimization;
   };
   std::optional<engine::TraceEvent> tuning_trace;
-  if (key.until != pipeline::Until::syntax && !opts->sources.empty() &&
+  if ((key.until == pipeline::Until::object || key.until == pipeline::Until::link) && !opts->sources.empty() &&
       (opts->tuning_profile || (tracer && tracer->values() && std::ranges::any_of(pipeline::tuning_contracts, supports_tuning)))) {
     const auto build = tuning_compiler_fingerprint();
     std::string_view status = "none";
@@ -2426,7 +2442,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
          std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
-         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options), key.tuning});
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options), key.tuning,
+         key.module_artifacts});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
@@ -2455,6 +2472,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     }
     if (until == pipeline::Until::syntax) continue;
     for (const pipeline::Message& m : u.errors) render.diagnostic(m);
+    if (until == pipeline::Until::interface) {
+      if (!u.interface_bytes) {
+        failed = true;
+        continue;
+      }
+      auto name = std::filesystem::path(path).filename().replace_extension(".ycmi");
+      d.outputs.push_back({opts->output.value_or(name.native()), *u.interface_bytes});
+      continue;
+    }
     if (!u.object) {
       failed = true;
       continue;

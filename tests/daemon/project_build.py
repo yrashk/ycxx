@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 from trace_tui import Tui, plain_lines
 
 
@@ -115,8 +115,8 @@ cpp.executable "app" {{
     (scope / 'schema.txt').write_text('7\n')
 
 
-def traced_build(ycxx, scope, env, label, *args, succeeds=True, output='.ycxx/out/app'):
-    p = run_client(ycxx, scope, env, 'build', 'app', '--trace-engine=json', *args)
+def traced_build(ycxx, scope, env, label, *args, succeeds=True, output='.ycxx/out/app', target='app'):
+    p = run_client(ycxx, scope, env, 'build', target, '--trace-engine=json', *args)
     assert (p.returncode == 0) == succeeds, (label, p.returncode, p.stderr[-5000:])
     try:
         records = [json.loads(line) for line in p.stderr.splitlines() if line.strip()]
@@ -376,7 +376,7 @@ def check_edit_sequence(ycxx, scope, env):
 def env_for(runtime):
     drop = {'YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_NO_WATCH', 'YCXX_ROOT', 'YCXX_TRACE_ENGINE'}
     env = {key: value for key, value in os.environ.items() if key not in drop}
-    env.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT='120',
+    env.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT=idle_exit(120),
                YCXX_DAEMON='require', YCXX_THREADS='2')
     return env
 

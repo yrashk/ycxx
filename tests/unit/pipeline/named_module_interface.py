@@ -93,6 +93,8 @@ def main():
         )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
+        (work / "provider.cppm").write_text('export module sample.source;\nexport int measure(int n) { return n + 1; }\n')
+        (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -121,6 +123,16 @@ def main():
                     definitions = {name for name, defined in read_symbols(object_path.read_bytes()) if defined}
                     expected = {prefix + name for name in names}
                     assert expected <= definitions, (source, target, mode, sorted(expected - definitions))
+
+                imported = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                           "-c", "provider.cppm", "importer.cpp"], env=env, cwd=work,
+                                          capture_output=True, text=True, timeout=60)
+                assert imported.returncode == 0, (target, mode, imported.stderr)
+                consumer = dict(read_symbols((work / "importer.o").read_bytes()))
+                provider = dict(read_symbols((work / "provider.o").read_bytes()))
+                for name in ("_ZGIW6sampleW6source", "_ZW6sampleW6source7measurei"):
+                    assert consumer.get(prefix + name) is False, (target, mode, consumer)
+                    assert provider.get(prefix + name) is True, (target, mode, provider)
 
         for mode in ("spec", "gcc", "clang"):
             for code, diagnostic in INVALID:
