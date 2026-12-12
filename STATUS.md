@@ -4609,6 +4609,9 @@ session's.*
   An operand that begins with a named cast, `sizeof`, `alignof`, `typeid`, `new`, `noexcept`,
   `this` or `!` selects the initializer too, since no declarator begins with one, as in
   `md v(month(static_cast<unsigned>(m)), day(static_cast<unsigned>(d)));` (#2598).
+  A comma after a name that is no type ends no grouped declarator either, so
+  `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
+  a function declaration (#3820).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).

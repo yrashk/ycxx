@@ -396,8 +396,10 @@ A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
 
 On macOS, parenthesized direct initialization works from functional conversions such as
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
-operand as in `Holder h(Tag(n), Tag(n + 1));`.
-[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several operands as in
+`T t(S(input, n));`.
+[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813) ·
+[#3820](https://github.com/yrashk/ycxx/issues/3820)
 
 ## Named module interfaces
 
