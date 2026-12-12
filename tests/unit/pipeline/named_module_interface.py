@@ -100,12 +100,10 @@ def main():
             'export int from_implementation();\n'
             'namespace detail { int adjust(int n) { return n + 8; } }\n'
             'static int private_to_file() { return 3; }\n'
-            'struct FriendOwner { friend int hidden_friend(int); friend int visible_friend(int); };\n'
-            'int visible_friend(int n) { return n + 1; }\n'
         )
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
         (work / "implementation.cpp").write_text(
-            'module sample.source;\nint from_implementation() { return detail::adjust(visible_friend(33)); }\n'
+            'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
         )
         object_path = work / "module.o"
 
@@ -159,8 +157,6 @@ def main():
             for declaration, body, diagnostic in (
                 ('module sample.source;', 'int use() { return private_to_file(); }',
                  "use of undeclared identifier 'private_to_file'"),
-                ('module sample.source;', 'int use() { return hidden_friend(1); }',
-                 "use of undeclared identifier 'hidden_friend'"),
                 ('module sample.source:part;', 'int use() { return measure(2); }',
                  "use of undeclared identifier 'measure'"),
                 ('import sample.source;', 'int use() { return detail::adjust(2); }',

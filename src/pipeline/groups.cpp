@@ -90,10 +90,8 @@ bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::De
     if (enclosing.kind != sema::EntityKind::namespace_ ||
         program.is_inline_namespace(program.namespace_path(scope), item + 1))
       return false;
-    ast::DeclSema ns{};
-    ns.entity = scope;
-    ns.kind = ast::DeclKind::namespace_;
-    ns.linkage = ast::Linkage::external;
+    const auto ns =
+        module_binding_declaration(world, scope, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
     bindings.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns});
     scope = enclosing.scope;
   }
@@ -931,6 +929,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         if (out.unit.virtual_emission_blocked) break;
       }
     }
+  }
+  if (out.has_errors()) {
+    out.primary_module_exports.reset();
+    out.primary_module_bindings.reset();
   }
   co_return out;
 }

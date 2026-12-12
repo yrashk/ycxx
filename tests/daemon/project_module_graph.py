@@ -464,18 +464,27 @@ def renumber_graph(plan):
     return renumbered
 
 
-def check_invalid_graph(ycxx, scope, env, journal, plan):
-    invalid = renumber_graph(plan)
-    provider = next(entry['candidates'][0] for entry in invalid['module_graph']['imports'] if entry['candidates'])
+def check_invalid_graph(ycxx, scope, env, journal, plan, *, check_implicit=False):
+    missing_provider = renumber_graph(plan)
+    provider = next(entry['candidates'][0] for entry in missing_provider['module_graph']['imports']
+                    if entry['candidates'])
     provider['unit_id'] += 1000
+    cases = [(missing_provider, 'invalid provider')]
+    if check_implicit:
+        misplaced_import = renumber_graph(plan)
+        implicit, = (entry for entry in misplaced_import['module_graph']['imports'] if entry['kind'] == 'implicit_import')
+        implicit['location']['line'] += 1
+        cases.append((misplaced_import, 'invalid implicit import'))
     snapshot = scope.parent / 'invalid-module-graph.json'
-    snapshot.write_text(json.dumps(invalid), encoding='utf-8')
     before = state(scope), journal_contents(journal)
-    for format_ in ('json', 'html'):
-        result = run_client(ycxx, scope, env, 'show', 'app', f'--target={LINUX}', f'--format={format_}',
-                            '--against', str(snapshot))
-        assert result.returncode != 0 and 'saved module graph' in result.stderr.lower(), result
-        assert (state(scope), journal_contents(journal)) == before, 'comparison wrote state or ran a tool'
+    for invalid, message in cases:
+        snapshot.write_text(json.dumps(invalid), encoding='utf-8')
+        for format_ in ('json', 'html'):
+            result = run_client(ycxx, scope, env, 'show', 'app', f'--target={LINUX}', f'--format={format_}',
+                                '--against', str(snapshot))
+            assert result.returncode != 0 and 'saved module graph' in result.stderr.lower(), result
+            assert message in result.stderr.lower(), result
+            assert (state(scope), journal_contents(journal)) == before, 'comparison wrote state or ran a tool'
 
 
 def unit_for_source(graph, source):
@@ -620,7 +629,7 @@ def check_edits(ycxx, scope, env, journal, before):
     assert diff == {'schema': 1, 'target': 'app', 'changes': []}, diff
     check_module_changes(show(ycxx, scope, env, journal, LINUX, '--against', str(current_snapshot)))
     check_module_changes(compare(ycxx, scope, env, journal, LINUX, renumber_graph(before)))
-    check_invalid_graph(ycxx, scope, env, journal, before)
+    check_invalid_graph(ycxx, scope, env, journal, before, check_implicit=True)
     html = show_html(ycxx, scope, env, journal, LINUX, before, '--against', str(saved))
     assert 'No changes.' in html.section('changes', 'Plan changes').visible()
 
