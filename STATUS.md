@@ -4382,8 +4382,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
   type-dependent the type is dependent. A nested braced-init-list is a list argument
-  (`Sema::braced_argument`). A non-empty braced list is first the one argument of the
-  initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
+  (`Sema::braced_argument`). A type template template parameter is a deducible template
+  ([dcl.type.simple]/3): `TT(args)`, `TT{…}` and `TT x(args);` deduce the class template it is
+  bound to, and give a dependent type while it is not (`Sema::deducible_template`,
+  `Sema::dependent_deducible_param`, #3718,
+  `tests/own/deduction-guides/template-template-parameter*`); one bound to an alias template is
+  not deduced yet (alias template deduction, #1707). A non-empty braced list is first the one
+  argument of the initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
   none of them is viable. The template parameters carry the default arguments of every
   declaration of the template (`with_template_defaults`, [temp.param]/12, #3849).
 - **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
@@ -4401,7 +4406,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
   template, checked) and a requires-clause, into `Program::deduction_guides_`.
-  `Program::deduction_guides` analyses the guide items before the point on demand.
+  `Program::deduction_guides` analyses the guide items before the point on demand. An atom of the
+  requires-clause or `explicit(cond)` is replayed with the guide's own template head, which no
+  entity of the item carries (`AtomAnalysis::run`, #3718,
+  `tests/own/deduction-guides/guide-constraints-name-parameters*`).
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.

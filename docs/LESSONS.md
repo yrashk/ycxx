@@ -1472,6 +1472,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: for a deferred step ([temp.inst]/17), store what it needs and resolve it in the consumers;
     do not make the eager step more careful.
   - Learned on #2178.
+- **Test a new kind of constrained declaration with an atom, not only a concept-id.** A
+  deduction-guide declares no entity, and replaying an atomic constraint took the template head
+  from the item's first declared entity, so `requires (sizeof(W) == 4)` on a guide never found W,
+  while `requires C<W>` passed: a concept-id's atoms live in the concept's own item. Every
+  constrained guide in `<ranges>` (`iota_view(W, B)`) failed through this one gap. Probe each
+  constrained form with a plain expression, a trait and a concept-id (#3718).
 
 - **A data object the back end defines with a local symbol also needs a direct-access entry.** The
   first #3747 build emitted the descriptor of `typeid(Hidden*)` (an enumeration in an unnamed
@@ -2516,6 +2522,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `entities.rec(decl.entity).scope`, which crashed `unit_of` on `Entities::rec(none)`.
   - Do: ask `Program::synthesized_class` for a `Synthesized`'s class.
   - Learned on #1196.
+
+- **Read the error's own words before reducing the library around it.** `views::split(s, ',')`
+  reported "called object of type 'unsigned int' is not a function": the template template
+  parameter `_View` in `_View(e, f)` was read as an expression, not as a deduced class type, which
+  pointed straight at `deducible_template` refusing template parameters. The same gap failed
+  `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
+  callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
 ## Evidence and tests
 
