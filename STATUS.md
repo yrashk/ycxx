@@ -1089,7 +1089,11 @@ one result per draft example from the macOS shards for the per-example dashboard
     (other pragmas pass through to `-E`), and the null directive. Compiler diagnostics report the
     text of `#error` and `#warning` in the main file and included headers (#172);
   - module and import lines go on to phase 7, their keywords flagged `tok_flag::directive`.
-    Header-unit imports are diagnosed as unsupported.
+    Explicit header-unit imports run an independent phase 4 and relay macro definitions and
+    undefinitions by identity (#2877). The include search and file observations are dependencies
+    of the importing unit. Spec mode diagnoses imports from textual inclusion in the named
+    module group. GCC mode diagnoses them during compilation and Clang mode permits them (#3130).
+    Semantic loading of header-unit declarations remains in #320.
   - `#embed` and `__has_embed` with `limit`, `prefix`, `suffix` and `if_empty` (#125).
     The offset spelling follows the mode, using `offset` in spec, `gnu::offset` in GCC, and
     `clang::offset` in Clang. GCC mode also accepts double underscores around either identifier.
@@ -4372,7 +4376,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
   type-dependent the type is dependent. A nested braced-init-list is a list argument
-  (`Sema::braced_argument`).
+  (`Sema::braced_argument`). A non-empty braced list is first the one argument of the
+  initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
+  none of them is viable. The template parameters carry the default arguments of every
+  declaration of the template (`with_template_defaults`, [temp.param]/12, #3849).
 - **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
   or parenthesized initializer, a class template without deduction-guides whose pattern is an
   aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
@@ -4392,12 +4399,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (21), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
   class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
   through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
-  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
-  guides (#1708); deduced class types for static data members, non-type template parameters
+  a forwarding reference (#3762); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
 
@@ -5240,7 +5246,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   unsatisfied conjunct, so a later conjunct's mapping is not instantiated with the class; a clause
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
-  (#2178).
+  (#2178). The clause itself is read in the class template's pattern
+  (`ItemAnalysis::member_requires_clause`), so an expression that names a member through `this`
+  (`requires { get(derived()); }` in a CRTP base) stays dependent and is analysed when the
+  member's constraint is checked, not while the derived class is still incomplete.
 
   A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
   `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
@@ -5322,10 +5331,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   the earlier clause, docs/compatibility.toml). An explicit specialization names the member its
   specialization satisfies. The clause is mangled after the parameters (`Q`), as Clang and GCC
   do; a concept-id clause matches them exactly, other expressions use the vendor form templates use
-  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and substitutes its arguments into
-  the atoms' mappings ([temp.constr.normal]); nothing in it is checked before the member is a
-  candidate ([temp.inst]), and a mapping that cannot be formed is unsatisfied
-  ([temp.constr.atomic]/3). `MemberDeclRec::constraints` keeps the specialization's normal form.
+  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and keeps it with its arguments unsubstituted
+  (`ast::VBoundConstraint`, #2178): nothing in it is substituted or checked before the member is a
+  candidate ([temp.inst]/17), so a CRTP base's members are not checked while the derived class is
+  incomplete. A use substitutes its mappings in order for satisfaction ([temp.constr.op]) and as
+  #2170 does for subsumption (`Program::bound_form`), and a mapping that cannot be formed is
+  unsatisfied ([temp.constr.atomic]/3). Tests: `tests/own/member-requires/*-at-use.*`.
 - Member calls, constructor selection, qualified calls and addresses of static members skip a
   candidate whose constraints are not satisfied ([over.match.viable]/3, [over.over]/5) and prefer
   the more constrained of non-template functions with the same parameters
@@ -6032,6 +6043,13 @@ implementation unit implicitly imports a configured source primary interface and
 supported namespace functions with module linkage (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+Native project targets configure disk and generated interfaces with `module_files` (#2904).
+The selected target and its reachable libraries share those bindings in `ModuleProviders`.
+Project inspection reports the manifest location, and graph comparisons distinguish configured
+module names even when they share a path. Provider objects travel through the normal archive
+link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
+and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
 `ModuleProviders` resolves written and implicit primary imports within the reachable module
 graph before native compilation (#1353, #2892). It reports missing, unique and
@@ -6847,8 +6865,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   receives the same diagnostic after the definition, including after a later bare declaration.
   `final` remains an identifier in class names and object declarators. Class templates, explicit
   specializations and partial specializations take `final` too, and their specializations are
-  final ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified names in
-  specialization heads remain there).
+  final. An explicit specialization of a class template can name it with a nested-name-specifier
+  (`template <> struct std::formatter<Point>`), declared or defined from a namespace that encloses
+  the template's ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified
+  names in partial specialization heads remain there).
   [[class.pre]](https://eel.is/c++draft/class.pre) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - A derived constructor can name that base in an unqualified parenthesized or flat braced
   initializer. Syntax checking uses ordinary constructor overload resolution, defaults, access,
@@ -7066,9 +7086,19 @@ they are the ones GCC and Clang objects name, on every target.
   `std::bad_typeid`.
 - `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
   object outside the evaluation, whose address is constant and whose value is not read.
-- Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
-  functions and pointers to members, #3747).
-- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
+- Enumerations, arrays, functions, pointers and pointers to data members (#3747) have descriptors
+  of vague linkage in each unit that names them, as GCC and Clang emit them (§2.9.5): weak COMDAT
+  on ELF and Wasm, weak hidden with a non-unique name on Mach-O, and local when the type names a
+  class or enumeration local to the unit. A pointer's and a member pointer's `__flags` hold the
+  pointee's qualifiers and `__noexcept_mask`, and their `__pointee` and `__context` name the
+  descriptors this unit also emits. Sema makes one `type_info` entity per type
+  (`compound_type_info_entity`); the back end derives the layout from the type
+  (`compound_type_info_of`, `emit_compound_type_info`).
+- Not yet: pointers whose pointee chain reaches an incomplete class or an array of unknown bound,
+  pointers to member functions, and cv- or ref-qualified function types, where GCC and Clang
+  disagree (#3846, `docs/compatibility.toml`).
+- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` and `typeid-compound-interop.run.cpp`
+  link a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
 

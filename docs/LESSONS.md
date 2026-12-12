@@ -692,6 +692,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Keep shared lexical checks at the lexer boundary.** Importing the full pipeline into the
+  project planner for module-name validation made bootstrap GCC fail while instantiating
+  `basic_ifstream`. Share the spelling check through the existing lexer import and use the
+  same check for the manifest and compiled-interface reader. Learned on #2904.
+
 - **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
   header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
   `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older
@@ -1453,6 +1458,30 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #3742.
 
 ## Data the front end needs
+
+- **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
+  substituted a class template member's requires-clause when the class was instantiated, in
+  conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
+  base (`view_interface<ref_view<R>>`) still had its atoms checked while the derived class was
+  incomplete, which cached `range<ref_view<R>>` as false, and mappings such as `iterator_t<D>`
+  still called into the incomplete class. Skipping the check for an incomplete argument then
+  failed in the substitution itself (#2178). Keeping the pattern's normal form and the
+  specialization's arguments as one value (`ast::VBoundConstraint`, as `VConceptParameter` defers
+  a concept-id) needed changes only where a form is consumed: substitution, dependence,
+  satisfaction, failure notes and subsumption.
+  - Do: for a deferred step ([temp.inst]/17), store what it needs and resolve it in the consumers;
+    do not make the eager step more careful.
+  - Learned on #2178.
+
+- **A data object the back end defines with a local symbol also needs a direct-access entry.** The
+  first #3747 build emitted the descriptor of `typeid(Hidden*)` (an enumeration in an unnamed
+  namespace) as a local symbol, and codegen failed with "symbol address needs a direct or
+  GOT-relative reference": the per-unit access query (`SymbolAccess`, back.cppm) lists local
+  definitions from `functions`, `variables` and `dynamic_tables` only, and gives everything else
+  external a GOT entry.
+  - Do: when a new kind of definition can bind locally, add it to that query's `direct` list, and
+    test it with a type from an unnamed namespace as well as a global one.
+  - Learned on #3747.
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
   used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
@@ -2489,6 +2518,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #1196.
 
 ## Evidence and tests
+
+- **An included region's diagnostics can depend on the enclosing module group.** Moving
+  the same include across a module declaration changes whether its import is permitted.
+  Include the enclosing group in the included region's cache identity, even for nested
+  headers with identical file contents and macro inputs. Learned on #3130.
 
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
@@ -4902,3 +4936,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
   Branch to the new node after the checks every path owes, and probe the reject cases against
   GCC and Clang, not only the run case. (#3141)
+- **A header-sweep program can hide several bugs behind its first error.** `format` (#3714) needed
+  five fixes, each found only once the one before it was fixed: CTAD's initializer-list phase,
+  defaults from an earlier declaration, a partial specialization's constraint mapping, an
+  enumeration variable template argument and a qualified explicit specialization. Keep one
+  fix per branch and PR, and build a throwaway tree with all the branches merged to find the
+  next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
+  compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
+  slow to reduce. (#3853, #3861, #3862, #3865, #3869)

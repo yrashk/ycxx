@@ -562,8 +562,9 @@ and run. On those targets:
   RTTI in each unit, local to it.
 - `typeid` gives the type_info object of a type, or of a polymorphic object's dynamic type, and
   `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
-  Pointers to classes, enumerations, arrays, functions and pointers to members are not supported
-  yet ([#3747](https://github.com/yrashk/ycxx/issues/3747)).
+  This covers enumerations, arrays, functions, pointers and pointers to data members too. Pointers
+  to incomplete classes, to arrays of unknown bound and to member functions are not supported yet
+  ([#3846](https://github.com/yrashk/ycxx/issues/3846)).
 - On Linux x86-64, `dynamic_cast` from a polymorphic class to a pointer or reference to another
   class checks the object at run time: downcasts, cross-casts and casts from a secondary base. A
   failed pointer cast gives null, and a failed reference cast throws `std::bad_cast`. The other
