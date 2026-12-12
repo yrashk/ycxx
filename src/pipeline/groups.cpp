@@ -55,27 +55,31 @@ struct GroupResult {
   std::map<EntityId, DynamicLayout> dynamic_layouts;
   std::vector<PeerLayout> peer_layouts;
   std::vector<parse::Program::ModuleExport> module_exports;
+  std::set<EntityId> unprojectable_module_functions;
   bool unsupported_export = false;
   bool depth_at_end = false;  // its depth-limit message, if any, came from its END worklist
   std::optional<UnitPart> part;
 };
+
+bool projectable_module_function(sema::World& world, const ast::DeclSema& declaration) {
+  const auto type = world.types.rec(declaration.type);
+  auto builtin = [&](ast::QualType t) { return world.types.builtin_of(t).has_value(); };
+  constexpr auto unavailable = sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_ |
+                               sema::decl_flag::template_ | sema::decl_flag::specialization | sema::decl_flag::member |
+                               sema::decl_flag::deleted | sema::decl_flag::lang_c;
+  return !(declaration.flags & unavailable) && type.kind == sema::TypeKind::function && builtin(type.inner) &&
+         std::ranges::all_of(type.params, builtin) && !world.ins.seqs.size(declaration.attributes) &&
+         std::ranges::none_of(world.ins.seqs.elements(declaration.params), [](const ast::ParamSema& parameter) {
+           return parameter.default_arg != ast::NodeId::none;
+         });
+}
 
 void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
   auto& world = program.world();
   const auto& entity = world.entities.rec(declaration.entity);
   const auto kind = declaration.kind;
   if (kind == ast::DeclKind::function) {
-    const auto type = world.types.rec(declaration.type);
-    auto builtin = [&](ast::QualType t) { return world.types.builtin_of(t).has_value(); };
-    constexpr auto unavailable = sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_ |
-                                 sema::decl_flag::template_ | sema::decl_flag::specialization | sema::decl_flag::member |
-                                 sema::decl_flag::deleted | sema::decl_flag::lang_c;
-    if (declaration.linkage != ast::Linkage::external || !entity.named_module ||
-        (declaration.flags & unavailable) || type.kind != sema::TypeKind::function || !builtin(type.inner) ||
-        !std::ranges::all_of(type.params, builtin) || world.ins.seqs.size(declaration.attributes) ||
-        std::ranges::any_of(world.ins.seqs.elements(declaration.params), [](const ast::ParamSema& parameter) {
-          return parameter.default_arg != ast::NodeId::none;
-        })) {
+    if (declaration.linkage != ast::Linkage::external || !entity.named_module) {
       out.unsupported_export = true;
       return;
     }
@@ -430,7 +434,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const items::Item& it = items.items[k];
       const ast::ItemSema* analysed = program.analysed_item(k);
       if (!analysed) continue;
-      const bool module_export = index->module_partition.empty() && program.is_module_interface(k) && program.exported(k);
+      const bool primary_purview = index->module_partition.empty() && program.is_module_interface(k);
+      const bool module_export = primary_purview && program.exported(k);
       if (module_export && it.kind == items::ItemKind::declaration) {
         const auto start = it.declaration_begin();
         const auto keyword = start + (region.tokens[start].kind == lex::Tk::kw_export ? 1 : 0);
@@ -451,6 +456,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
         if (decls[i].entity == EntityId::none) continue;
+        if (primary_purview && decls[i].kind == ast::DeclKind::function && !projectable_module_function(world, decls[i]))
+          r.unprojectable_module_functions.insert(decls[i].entity);
         if (module_export) collect_module_export(program, k, decls[i], r);
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
@@ -639,6 +646,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
   std::set<EntityId> exported_entities;
+  std::set<EntityId> unprojectable_module_functions;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
@@ -663,6 +671,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     out.bodies.insert(out.bodies.end(), r.bodies.begin(), r.bodies.end());
     out.policy_aliases.append_range(r.policy_aliases);
     out.policy_annotations.append_range(r.policy_annotations);
+    unprojectable_module_functions.insert(r.unprojectable_module_functions.begin(), r.unprojectable_module_functions.end());
     if (r.unsupported_export) out.primary_module_exports.reset();
     if (out.primary_module_exports)
       for (const auto& entry : r.module_exports)
@@ -811,6 +820,13 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     std::vector<UnitPart> parts;
     for (GroupResult& r : results) parts.push_back(std::move(*r.part));
     out.unit = finish_unit(parts, world, src.name, region.files.at(0), uncertain_layouts, *index, initializers);
+    if (out.primary_module_exports &&
+        (std::ranges::any_of(unprojectable_module_functions, [&](EntityId entity) { return exported_entities.contains(entity); }) ||
+         std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
+           return exported_entities.contains(symbol.id) && (!symbol.asm_label.empty() || !symbol.export_name.empty() ||
+                                                           !symbol.import_name.empty() || !symbol.import_module.empty());
+         })))
+      out.primary_module_exports.reset();
     if (!out.unit.virtual_emission_blocked && blocked_peer) {
       out.unit.virtual_emission_blocked = true;
       out.unit.virtual_declaration = blocked_peer->layout.virtual_declaration;

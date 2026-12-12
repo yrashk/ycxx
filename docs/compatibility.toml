@@ -68,6 +68,23 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-import-after-global-declaration"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "unavailable" }
+reference = "[basic.lookup.general], [basic.scope.scope], [basic.link], #2896"
+spec = "The preceding global declaration and the imported declaration denote distinct functions. A call with two equally viable candidates is ambiguous."
+gcc = "GCC 16.2 diagnoses ambiguity at the call."
+clang = "Clang 23.1.6 calls the imported function and links successfully."
+limits = "The native compiler diagnoses ambiguity in all three modes. Both peers and all three native modes diagnose a conflicting global declaration written after the import. Clang compatibility for the earlier declaration continues in #2896."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2896"]
+example = '''
+// Provider: export module sample; export int value() { return 42; }
+int value();
+import sample;
+int main() { return value() != 42; }
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

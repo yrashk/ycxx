@@ -74,13 +74,33 @@ def check(ycxx, root, resident, mode):
             replace_source(path, 'first.cppm', provider(42, 'int'))
         compare('first', diagnostic=('no matching function', 'too few arguments'))
         compare('second', 42)
-        for source, name in (
-            ('import test.answer;\nint main() { return hidden(); }\n', 'hidden'),
-            ('int main() { return value(); }\nimport test.answer;\n', 'value'),
+        for source, diagnostic in (
+            ('import test.answer;\nint main() { return hidden(); }\n', "use of undeclared identifier 'hidden'"),
+            ('int main() { return value(); }\nimport test.answer;\n', "use of undeclared identifier 'value'"),
+            ('int main() { return answer::offset(); }\nimport test.answer;\n', "'answer' is not a namespace or class"),
+            ('import test.answer;\nint value();\nint main() { return value(); }\n', 'different module attachment'),
         ):
             for path in (scope, independent):
                 replace_source(path, 'main.cc', source)
-            compare('second', diagnostic=f"use of undeclared identifier '{name}'")
+            compare('second', diagnostic=diagnostic)
+        if mode in ('spec', 'gcc'):
+            for path in (scope, independent):
+                replace_source(path, 'main.cc', 'int value();\nimport test.answer;\nint main() { return value(); }\n')
+            compare('second', diagnostic="call to 'value' is ambiguous")
+        for path in (scope, independent):
+            replace_source(path, 'main.cc', 'import test.answer;\nint (*selected)() = &value;\n'
+                                           'int main() { return selected(); }\n')
+        compare('second', 41)
+
+        # A later declaration can add ABI or default-argument information that the
+        # builtin-function projection cannot carry yet.
+        for declaration in (
+            'export int value();\nint value() __asm__("renamed_value");\nint value() { return 41; }\n',
+            'export int value(int);\nint value(int n = 41) { return n; }\n',
+        ):
+            for path in (scope, independent):
+                replace_source(path, 'second.cppm', 'export module test.answer;\n' + declaration)
+            compare('second', diagnostic="loading named module 'test.answer' is not supported")
         assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
