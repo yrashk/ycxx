@@ -2405,6 +2405,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
+  header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
+  fix, and only main's binary could tell whether they were new: that took checking `src` out of
+  main again and a second incremental build in the one build directory. The errors were old, and
+  the fixed forms showed only in the full error list and in reduced programs.
+  - Do: after the first `tools/build`, `cp build/bin/ycxx` to the scratchpad, and run the sweep
+    with `--ycxx <copy>` next to your build's. Compare the whole error list, not the first error.
+
 - **Give each PEER template a distinct dependent expression.** Clang 23 writes a dependent
   expression equivalent to an earlier one in the translation unit as the earlier one:
   `-> decltype(::S::call(a...))` after `-> decltype(S::call(a...))` lost its `gs` in the peer's
@@ -3972,6 +3980,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   head, type and constraints before granting access. The friend remains the namespace's entity.
   - Do: test private access through the selected template and use overload and namespace controls.
     Check qualified friend ADL separately because the reference compilers differ on that lookup.
+  - Learned on #1765.
+
+- **A friend template's head in a class template specialization is one level deep.** Its
+  constraints name their parameters at depth 1, the namespace declaration's at depth 0, so the
+  identity, the satisfaction check and the symbol all need them moved to depth 0. Moving them
+  with a parameter per position made a constrained pack a second template (an ambiguous call),
+  and `substitute_value` on a type-constraint evaluated the concept with its first argument
+  missing.
+  - Do: bind the parameters with `Templates::own_args` (a pack's argument is its expansion),
+    substitute a normal form with `substitute_constraint`, and a type-constraint's
+    `VDepConcept` by its arguments only.
+  - Do: compare the friend-only translation unit's undefined symbols with the definitions'
+    (`nm`), not with the oracles' friend-only objects: for requires-clauses GCC and Clang
+    reference names their own definitions do not provide (docs/compatibility.toml,
+    `constrained-friend-template-symbol`).
   - Learned on #1765.
 
 - **Resolve added member defaults at the caller’s source point.** The class record serves every

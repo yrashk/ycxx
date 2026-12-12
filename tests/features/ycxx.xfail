@@ -170,7 +170,6 @@ draft/stmt/stmt.expand-2.accept.cpp the local constexpr std::array cannot be imp
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.general-6.accept.cpp 'template' not supported yet
-draft/temp/temp.arg.nontype-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-4.reject.cpp errors elsewhere: 'template' not supported yet

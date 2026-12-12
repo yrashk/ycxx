@@ -2708,6 +2708,14 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
       return Ex{NodeId::none, begin, end};
     }
     if (auto a = bound_arg(*p)) {
+      if (types().is_reference(a->type) && ins().values.is<ast::VLvalue>(a->value)) {
+        const auto target = ins().values.get<ast::VLvalue>(a->value);
+        const auto entity = ins().values.get<ast::VEntity>(target.base).entity;
+        ExprInfo info{types().referee(a->type), ValueCategory::lvalue, 0};
+        Ex result = node(ast::DeclRef{info, entity}, begin, end, info);
+        declared_types_[std::to_underlying(result.id)] = a->type;
+        return result;
+      }
       if (constraint_binding_notes && constraint_binding_notes->size() < 3 && !p->pack &&
           a->kind == ast::TemplateArgKind::value && ins().values.is<ast::VInt>(a->value) &&
           types().builtin_of(ins().values.get<ast::VInt>(a->value).type)) {
@@ -2732,11 +2740,13 @@ auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediat
     }
     ConstId v = ins().intern_value(ast::VDepParam{p->depth, p->index});
     QualType declared = Types::unqualified(p->type);
+    const bool reference_parameter = types().is_reference(declared) || ast::lvalue_placeholder(p->placeholder);
     const bool class_parameter = types().is_class(declared) && !types().is_dependent(declared);
-    ExprInfo info{class_parameter ? types().add_cv(declared, Cv::const_) : declared,
-                  class_parameter ? ValueCategory::lvalue : ValueCategory::prvalue, expr_flag::dependent};
+    QualType type = class_parameter ? types().add_cv(declared, Cv::const_) : types().referee(declared);
+    ExprInfo info{type, class_parameter || reference_parameter ? ValueCategory::lvalue : ValueCategory::prvalue,
+                  expr_flag::dependent};
     Ex result = node(ast::Literal{info, v}, begin, end, info);
-    if (class_parameter) declared_types_[std::to_underlying(result.id)] = declared;
+    if (class_parameter || reference_parameter) declared_types_[std::to_underlying(result.id)] = declared;
     return result;
   };
   if (!outer())
@@ -3372,6 +3382,27 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
     return builtin_addressof(args.front(), begin, end);
   }
+  if (b.function == launder) {
+    const Ex invalid{NodeId::none, begin, end};
+    if (!builtin_arity(1, args.size(), begin) || !args.front().ok()) return invalid;
+    const Ex operand = rvalue(args.front());
+    if (!operand.ok()) return invalid;
+    const auto type = Types::unqualified(types().canonical(operand.type()));
+    if (dependent(operand))
+      return dependent_node(args, begin, end, types().is_pointer(type) ? type : builtin(Builtin::dependent));
+    if (!types().is_pointer(type)) {
+      diag(operand.begin, Diag::builtin_launder_operand, operand.type());
+      return invalid;
+    }
+    const auto pointee = types().rec(type).inner;
+    if (types().is_void(pointee) || types().is_function(pointee)) {
+      diag(operand.begin, Diag::builtin_launder_operand, operand.type());
+      return invalid;
+    }
+    if (compatibility() == ast::Compatibility::clang && !require_complete(pointee, operand.begin)) return invalid;
+    // Native pointer values carry their address and type without assumptions about the old object.
+    return paren(operand, begin, end);
+  }
   if (b.function == return_address || b.function == frame_address) return builtin_frame_query(b, args, begin, end);
   if (b.function == strlen) {
     if (!builtin_arity(1, args.size(), begin)) return {NodeId::none, begin, end};
@@ -3690,6 +3721,7 @@ auto Sema::builtin_call(const lex::BuiltinFunctionInfo& b, std::vector<Ex> args,
   }
   switch (b.function) {
     case addressof:
+    case launder:
     case atomic:
     case source_line:
     case source_location:

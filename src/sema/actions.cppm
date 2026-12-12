@@ -220,6 +220,7 @@ public:
   // current point ([expr.const]), and a namespace-scope variable as the interpreter sees it.
   virtual interp::Callee function_ir(EntityId f, bool& diagnosed_failure) = 0;
   virtual std::optional<interp::GlobalVar> global(EntityId v) = 0;
+  virtual bool static_reference_target(EntityId) { return false; }
   // A variable template's required definition has already reported an error.
   virtual bool variable_instantiation_failed(EntityId) { return false; }
   virtual bool is_immediate_function(EntityId) { return false; }
@@ -3831,7 +3832,7 @@ public:
   // `sizeof...(name)` ([expr.sizeof]/5): a template parameter pack's or a function parameter
   // pack's length, value-dependent until it is bound.
   Ex sizeof_pack(NameId name, u32 begin, u32 end) {
-    QualType size_t_ = builtin(Builtin::unsigned_long);
+    QualType size_t_ = builtin(w_->target.size_type);
     if (auto extent = bound_pack_extent(name))
       return literal(size_t_, w_->values.integer(size_t_, extent->count), ValueCategory::prvalue, begin, end);
     const ast::TemplateParamSema* p = template_param(name);
@@ -3841,9 +3842,10 @@ public:
       return {NodeId::none, begin, end};
     }
     auto a = template_args.at(p->depth, p->index);
-    if (a && a->kind == ast::TemplateArgKind::pack)
-      return literal(size_t_, w_->values.integer(size_t_, ins().seqs.size(a->elems)), ValueCategory::prvalue, begin, end);
-    ConstId v = ins().intern_value(ast::VDepSizeofPack{p->depth, p->index});
+    ConstId v = a && a->kind == TemplateArgKind::pack
+                    ? templates().pack_size(a->elems)
+                    : ins().intern_value(ast::VDepSizeofPack{p->depth, p->index});
+    if (!ins().values.is_dependent(v)) return literal(size_t_, v, ValueCategory::prvalue, begin, end);
     ExprInfo info{size_t_, ValueCategory::prvalue, expr_flag::dependent};
     return node(ast::Literal{info, v}, begin, end, info);
   }
@@ -9017,6 +9019,11 @@ public:
     if (!e.ok()) return nullptr;
     auto it = braced_args_.find(std::to_underlying(e.id));
     return it == braced_args_.end() ? nullptr : it->second.get();
+  }
+  std::unique_ptr<Braced> take_braced_list(const Ex& e) {
+    auto entry = braced_args_.extract(std::to_underlying(e.id));
+    if (entry.empty()) return {};
+    return std::move(entry.mapped());
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
   // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`

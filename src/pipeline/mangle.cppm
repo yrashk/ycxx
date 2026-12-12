@@ -1052,11 +1052,6 @@ class Mangler {
         auto i = in_.values.get<ast::VDepParam>(pat).index;
         return i == 0 ? std::string("XspT_E") : std::format("XspT{}_E", i - 1);
       }
-      // `sizeof...(P)` of a template parameter pack: `sZ <template-param>` (§5.1.6).
-      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == own_depth) {
-        auto i = in_.values.get<ast::VDepSizeofPack>(a.value).index;
-        return i == 0 ? std::string("XsZT_E") : std::format("XsZT{}_E", i - 1);
-      }
       // A template parameter as an argument: an <expression>, `X T_ E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepParam>(a.value).index;
@@ -1066,7 +1061,7 @@ class Mangler {
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
           in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
-          in_.values.is<ast::VDepConditional>(a.value)) {
+          in_.values.is<ast::VDepConditional>(a.value) || in_.values.is<ast::VDepSizeofPack>(a.value)) {
         const auto fold = std::exchange(gcc_fold_, a.value);
         auto e = expression(a.value);
         gcc_fold_ = fold;
@@ -1110,6 +1105,12 @@ class Mangler {
       }
       if (ast::is_pointer(in_, a.type) && in_.values.is<ast::VLvalue>(a.value))
         return object_pointer_argument(a, class_parameter_type && in_.same_type(a.type, *class_parameter_type));
+      if (ast::is_reference(in_, a.type) && in_.values.is<ast::VLvalue>(a.value)) {
+        const auto address = in_.values.get<ast::VLvalue>(a.value);
+        if (address.offset || in_.seqs.size(address.path) || !in_.values.is<ast::VEntity>(address.base))
+          return std::unexpected("a reference argument without a whole named object");
+        return expression(address.base);
+      }
       // A value of an enumeration type: `L <type> <value> E`, the type as any <type> is, the value
       // its integer, `n` before a negative one (§5.1.5.7).
       if (in_.types.is<ast::TEnum>(in_.types.canon(ast::without_cv(in_.canonical(a.type)))) && in_.values.is<ast::VInt>(a.value)) {
@@ -1127,6 +1128,22 @@ class Mangler {
       out += std::format("L{}{}{}E", *code, neg ? "n" : "", ast::wide::decimal(neg ? ast::wide::neg(v) : v));
     }
     return out;
+  }
+
+  std::optional<ast::u16> forwarded_pack_index(const ast::TemplateArg& a) {
+    if (a.kind == ast::TemplateArgKind::value) {
+      if (!in_.values.is<ast::VDepExpansion>(a.value)) return std::nullopt;
+      const auto pattern = in_.values.get<ast::VDepExpansion>(a.value).pattern;
+      if (!in_.values.is<ast::VDepParam>(pattern)) return std::nullopt;
+      const auto p = in_.values.get<ast::VDepParam>(pattern);
+      return p.depth == own_depth ? std::optional(p.index) : std::nullopt;
+    }
+    const auto type = in_.types.canon(a.type);
+    if (!in_.types.is<ast::TPackExpansion>(type)) return std::nullopt;
+    const auto pattern = in_.types.get<ast::TPackExpansion>(type).pattern;
+    if (!in_.types.is<ast::TTemplateParam>(pattern)) return std::nullopt;
+    const auto p = in_.types.get<ast::TTemplateParam>(pattern);
+    return p.pack && p.depth == own_depth ? std::optional(p.index) : std::nullopt;
   }
 
   // The <expression> of a template argument or a written dependent type (§5.1.6), #773.
@@ -1400,8 +1417,22 @@ class Mangler {
     }
     if (in_.values.is<ast::VDepSizeofPack>(v)) {
       const auto pack = in_.values.get<ast::VDepSizeofPack>(v);
-      if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
-      return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+      if (pack.elems.index == 0) {
+        if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
+        return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+      }
+      const auto elems = in_.seqs.elements(pack.elems);
+      // GCC preserves the direct pack-size expression when an alias forwards one pack.
+      if (compatibility_ == ast::Compatibility::gcc && elems.size() == 1)
+        if (auto index = forwarded_pack_index(elems.front()))
+          return *index == 0 ? std::string("sZT_") : std::format("sZT{}_", *index - 1);
+      std::string result = "sP";
+      for (const auto& e : elems) {
+        auto arg = template_arg(e);
+        if (!arg) return arg;
+        result += *arg;
+      }
+      return result + 'E';
     }
     if (in_.values.is<ast::VDepPackIndex>(v)) {
       // `P...[I]`: `sy <template-param> <expression>`. Clang keeps a literal index's own type;
@@ -1979,6 +2010,7 @@ class Mangler {
       return r + "Tk" + delimit_name(name + args, n.scope);
     }
     if (p.kind == ast::TemplateArgKind::value) {
+      if (ast::lvalue_placeholder(p.placeholder)) return r + (p.placeholder == ast::Placeholder::const_lvalue_auto ? "TnRKDa" : "TnRDa");
       if (p.placeholder != ast::Placeholder::none) return r + (p.placeholder == ast::Placeholder::decltype_auto ? "TnDc" : "TnDa");
       auto t = type(p.type);
       if (!t) return t;

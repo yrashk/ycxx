@@ -4026,6 +4026,18 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`trailing-decltype-class-qualified-callees` in `docs/compatibility.toml`). libycxx's
   `std::invoke` and `std::thread` work. A cast to `decltype(fp)` in the operand is still written
   with its canonical type (#3723).
+- A namespace-scope alias template's dependent `decltype` operand is written as a trailing return
+  type's is (`Parser::write_dependent_decltypes`), so a function template signature that names the
+  alias (`template <class R> it_t<R> f(R&)`) has a symbol: the alias is transparent, and the
+  `TDeferredAlias` holds the `decltype` with the alias's arguments substituted into the written
+  expression (`Templates::substitute_written`; [temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269).
+  A specialization still reads the alias again with its arguments. An object called in the operand
+  (`ranges::begin(declval<R&>())`, a customization point object) is written by its variable's
+  name, `L_Z <encoding> E`, in a trailing return type too. GCC 16 and Clang 23 agree in every mode.
+  libycxx's range overloads of `ranges::sort`, `find`, `min_element` and `distance`, and
+  `std::pair`'s and `std::tuple`'s `operator<=>`, have symbols. Tests:
+  `tests/own/alias-decltype/` (linked with a Clang peer),
+  `tests/own/headers/ranges-algorithms-range.run.cpp`.
 
 ## Operators on value-dependent operands in signatures (#1748)
 
@@ -4119,8 +4131,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   identity and for symbols, which write `TnDa`/`TnDc` (`TpTnDa` for a pack) before the argument, as
   Clang and GCC do (GCC writes none for an empty pack).
 - Tests: `tests/own/templates/placeholder-parameters/`, with a Clang peer for the symbols.
-- Not yet: `C auto X` (#286), `auto* P`, `auto& R`, and `decltype(auto)` of a parenthesized lvalue
-  or a reference, which deduces the prvalue's type instead of a reference (#1401). A floating-point
+- `auto& R` and `const auto& R` (`Placeholder::lvalue_auto`, `const_lvalue_auto`), and concrete
+  lvalue-reference parameters (`const T& R`), bind a whole named namespace-scope object. The
+  argument keeps its address (`VLvalue` of a `VEntity`), and a use of `R` in the body names the
+  object. Symbols write `TnRDa`/`TnRKDa` and `L_Z<name>E` (#1401).
+- Not yet: `C auto X` (#286), `auto* P`, reference targets other than whole namespace-scope
+  variables (static members, static locals, subobjects, functions #406), and `decltype(auto)` of a
+  parenthesized lvalue or a reference, which deduces the prvalue's type instead of a reference (#1401). A floating-point
   argument is rejected (#317), and a `nullptr` argument has no symbol yet (#64). `decltype(X)` in
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
@@ -4801,6 +4818,12 @@ hit the ordinary address-of limitation. The tests in `tests/own/builtins/` cover
 address operators, dependent wrappers, qualified operands, constant evaluation on a scalar
 global, and a rejected rvalue.
 
+`__builtin_launder` implements libycxx's `std::launder` ([ptr.launder]) (#2951). It takes one
+object pointer after the array and lvalue conversions and returns it as a prvalue with the same
+type and address, evaluating the operand once. Void, function and non-pointer operands and wrong
+arity are rejected. Clang mode requires a complete pointee. The lifetime and reachability
+preconditions are not checked.
+
 ## Bit-cast expressions (#1359)
 
 `__builtin_bit_cast` reads a written destination type-id and preserves both operands through
@@ -5310,9 +5333,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   namespace declaration, before or after the class, names too. `ClassRec::befriends` grants access
   to each of its specializations. ADL finds it through the class before the namespace declares it
   (`befriended_templates_`, the first specialization's declaration). The class template's own
-  definition declares nothing. A head default argument is an error ([temp.param]/12); `inline`, a
-  head type-constraint in a class template, and qualified or template-id friends are not
-  supported yet ([#1765](https://github.com/yrashk/ycxx/issues/1765)).
+  definition declares nothing. A head default argument is an error ([temp.param]/12). In a class
+  template's specialization the head's type-constraints and requires-clauses are compared, checked
+  and mangled at depth 0, as the namespace declaration has them, so a call through the class alone
+  names the namespace template's symbol; constraints that name the class template's parameters
+  make the declaration an error ([temp.friend]/9). The remaining forms are
+  [#1765](https://github.com/yrashk/ycxx/issues/1765).
 - **Friend class templates** (`template <class U> friend class X;`, `friend_class_template` in
   parse.cppm, [temp.friend]/1, #259), in a class or a class template: `ClassRec::friends` holds
   the class template's entity, and `ClassRec::befriends` grants access to each of its
@@ -6556,8 +6582,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   explicit template arguments: a deduced return type comes from the member's instantiation, made
   while the class is instantiated (`members_so_far`). That body cannot name a member declared
   later (a later member type should be found, #1287). Member alias templates (#1285) and a
-  decltype-specifier as a mem-initializer-id (#1286) are missing. Namespace-scope function template signatures,
-  variable template types and default arguments with an unrepresented operand stay dependent (#1269).
+  decltype-specifier as a mem-initializer-id (#1286) are missing. A function template signature
+  that names such an alias has a symbol (below, #1269). A leading return type, a parameter type, a
+  variable template's type and a default template argument with an unrepresented operand written
+  directly stay dependent (#1269).
   Tests: `tests/own/templates/decltype-*`, `tests/own/inherit/decltype-base*` (#1243).
 - **Functional casts as template arguments** (`function_type_argument_ahead`,
   `tentative_type_argument`): `T(…)` is a type-id only if it can be a function type
