@@ -7624,7 +7624,11 @@ values, end to end; results match Clang's bit for bit.
   the part being analysed are found through `generic_defined`; ones nested in another generic
   lambda through that lambda's instance. A recursive call through a `self` parameter sees the
   type its first return deduced. The instances are `Program::instances()`, emitted as the
-  others, mangled as member template specializations in a <local-name>.
+  others, mangled as member template specializations in a <local-name>. Its candidate is a
+  template specialization for [over.match.best.general]/2.4-2.6, so in the "overloaded" idiom
+  (`using Ts::operator()...;`) a non-template `operator()`, a more specialized or a more
+  constrained template wins over it (#3761; `tests/own/using-member/generic-lambda-overloaded.*`,
+  `tests/own/headers/variant-visit-overloaded.run.cpp`).
 - **Constant evaluation of closures:** `Questions::function_ir` of a closure member is answered
   (`Evaluator::closure_callee` for the part being analysed, `Program::closure_ir` otherwise),
   and closure members are constexpr. The interpreter evaluates closure objects (#338); captures by

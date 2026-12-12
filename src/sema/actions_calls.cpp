@@ -837,7 +837,10 @@ auto Sema::member_call(Ex callee, std::vector<Ex> args, u32 end, u32 paren_at, b
         rejected(&evidence, c->entity, Diag::candidate_substitution, ConstId::none, c->name);
         continue;
       }
-      cands.push_back({c->entity, *st, c->is_static, c->is_deleted});
+      // Its specialization is a function template specialization, ranked after a non-template
+      // and ordered with other templates ([over.match.best.general]/2.4-2.6), also when a
+      // using-declaration brings it in beside other `operator()`s ([namespace.udecl]).
+      cands.push_back({c->entity, *st, c->is_static, c->is_deleted, &td});
       recs.push_back(c);
       deduced.push_back(std::move(*targs));
       continue;
