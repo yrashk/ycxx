@@ -3680,18 +3680,65 @@ auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::opt
     if (fn.variadic || fn.params.size() != 2 || types().canonical(fn.params[0]) != pointer ||
         types().canonical(fn.params[1]) != size_type)
       continue;
-    const EntityId constructor = member.entity;
     const QualType array = types().array(const_element, list.clauses.size());
     Ex backing = list_init(array, list);
     if (!backing.ok()) return backing;
-    Ex first = rvalue(materialize(backing, array, false));
     Ex size = literal(size_type, w_->values.integer(size_type, list.clauses.size()),
                       ValueCategory::prvalue, list.begin, list.end);
-    ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
-    const std::array args{at(first, list.begin), at(size, list.begin)};
-    return node(ast::CtorCall{info, constructor, 0, b_->list(args)}, list.begin, list.end, info);
+    const InitializerListBacking parts{member.entity, Types::unqualified(t), array, backing, size};
+    Ex r = initializer_list_object(parts, false);
+    if (r.ok()) initializer_list_backings_.emplace(std::to_underlying(r.id), parts);
+    return r;
   }
   return std::nullopt;
+}
+
+// The list viewing `b.backing`, a temporary that lives until the end of the full-expression or,
+// `extended`, as long as the list object the result initializes ([dcl.init.list]/6).
+auto Sema::initializer_list_object(const InitializerListBacking& b, bool extended) -> Ex {
+  Ex first = rvalue(materialize(b.backing, b.array, extended));
+  if (!first.ok()) return first;
+  ExprInfo info{b.list, ValueCategory::prvalue, 0};
+  const std::array args{at(first, b.backing.begin), at(b.size, b.backing.begin)};
+  return node(ast::CtorCall{info, b.constructor, 0, b_->list(args)}, b.backing.begin, b.backing.end, info);
+}
+
+auto Sema::deduced_initializer_list(const Braced& list) -> Ex {
+  const Ex failed{NodeId::none, list.begin, list.end};
+  // An empty list, or a nested or designated element, deduces nothing for U ([temp.deduct.call]/1).
+  if (list.clauses.empty()) {
+    diag(list.begin, Diag::initializer_list_element_undeduced);
+    return failed;
+  }
+  std::optional<QualType> element;
+  for (const Braced::Clause& clause : list.clauses) {
+    if (clause.list || clause.designated) {
+      diag(clause.begin, Diag::initializer_list_element_undeduced);
+      return failed;
+    }
+    if (!clause.expr.ok()) return failed;
+    const auto u = deduce_placeholder(types().placeholder(false), clause.expr, clause.begin);
+    if (!u) return failed;
+    if (element && types().canonical(*element) != types().canonical(*u)) {
+      diag(clause.begin, Diag::initializer_list_element_conflict, *u, *element);
+      return failed;
+    }
+    if (!element) element = *u;
+  }
+  // [dcl.init.list]/2: the program is ill-formed if std::initializer_list is not declared.
+  const auto tmpl = std_class_template("initializer_list");
+  if (!tmpl) {
+    diag(list.begin, Diag::initializer_list_undeclared);
+    return failed;
+  }
+  const TemplateArg arg = templates().type_arg(*element);
+  const auto type = class_template_id(*tmpl, std::span(&arg, 1), list.begin);
+  if (!type) return failed;
+  if (!require_complete(*type, list.begin)) return failed;
+  if (auto r = initializer_list_argument(*type, list)) return *r;
+  // A library std::initializer_list without the (pointer, size) constructor ycxx forms it with.
+  diag(list.begin, Diag::not_supported, lex::Tk::l_brace);
+  return failed;
 }
 
 auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::vector<InitializerListCandidate> {

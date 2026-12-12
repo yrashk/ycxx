@@ -8728,12 +8728,6 @@ public:
           decls.push_back(&d);
           continue;
         }
-        if (!lists.empty() && deduces_array_from_list(d, lists)) {
-          // Keep a possible candidate so it cannot disappear before viability is checked (#231).
-          cands.push_back({d.entity, d.type, true, deleted, &d, found_defaults(d)});
-          decls.push_back(&d);
-          continue;
-        }
         // A function template contributes the specialization deduction gives ([temp.over]/1),
         // or nothing when deduction fails ([temp.deduct.general]).
         Templates t = templates_for_use(callee.begin);
@@ -9026,17 +9020,6 @@ public:
     return std::move(entry.mapped());
   }
   bool is_braced(const Ex& e) const { return braced_list(e) != nullptr; }
-  // [temp.deduct.call]/1: whether a braced list argument of a call of function template `d`
-  // deduces an array parameter's bound and element, which is not supported yet (#231).
-  bool deduces_array_from_list(const ast::DeclSema& d, std::span<const Braced* const> lists) {
-    const TypeRec f = types().rec(d.type);
-    for (std::size_t k = 0; k < lists.size() && k < f.params.size(); ++k) {
-      const QualType p = types().canonical(types().referee(f.params[k]));
-      if (lists[k] && types().is_array(p) && types().is_dependent(p)) return true;
-    }
-    return false;
-  }
-
   std::optional<QualType> initializer_list_element(QualType t) {
     if (!types().is_class(t)) return std::nullopt;
     const EntityRec specialization = w_->entities.rec(types().class_of(t));
@@ -9055,6 +9038,11 @@ public:
   // [dcl.init.list]: the compiler forms an array of const elements and initializes the
   // list from that array. libycxx supplies a private pointer/size constructor for this.
   std::optional<Ex> initializer_list_argument(QualType t, const Braced& list);
+  // [dcl.type.auto.deduct]/2.1 with [temp.deduct.call]/1: a placeholder deduced from a
+  // braced-init-list (`auto x = {…}`, the range of [stmt.ranged]/1) is std::initializer_list<U>,
+  // where every element deduces the same U as `auto` would from it alone. The result is the
+  // prvalue of that type the list initializes ([dcl.init.list]/5, /6). Invalid after a diagnostic.
+  Ex deduced_initializer_list(const Braced& list);
 
   // [over.match.list]/1.1: list-initialization of class `t` first considers its
   // initializer-list constructors alone, with the whole list as one std::initializer_list<E>
@@ -9354,6 +9342,18 @@ private:
   std::vector<BlockType> block_types_;
   mutable bool outer_asked_ = false;  // `outer` asked the questions for the block around a local class
   std::map<u32, std::unique_ptr<Braced>> braced_args_;  // by placeholder node: a braced list argument
+  // The std::initializer_list prvalues `initializer_list_argument` formed, by node: what
+  // `extended_aggregate` needs to rebuild one whose backing array lives as long as the list
+  // ([dcl.init.list]/6).
+  struct InitializerListBacking {
+    EntityId constructor;
+    QualType list;
+    QualType array;
+    Ex backing;
+    Ex size;
+  };
+  std::map<u32, InitializerListBacking> initializer_list_backings_;
+  Ex initializer_list_object(const InitializerListBacking& b, bool extended);
   std::map<u32, QualType> declared_types_;  // by DeclRef node: the declared type of what it names
   std::map<u32, std::vector<ast::DeclSema>> overloads_;  // by draft overload-set DeclRef
   std::set<u32> parenthesized_overloads_;  // draft overload-set / bound-member nodes wrapped in `(...)`

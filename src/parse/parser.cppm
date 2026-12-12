@@ -10101,13 +10101,15 @@ public:
       s_->pop_scope();
       return {NodeId::none, begin, pos()};
     }
-    if (is(Tk::l_brace)) {  // a braced list deduces std::initializer_list (#329)
-      s_->diag(pos(), Diag::not_supported, Tk::l_brace);
-      skip_rest();
-      s_->pop_scope();
-      return {NodeId::none, begin, pos()};
+    Ex range;
+    if (is(Tk::l_brace)) {
+      // [stmt.ranged]/1: `auto&& __range = braced-init-list;` deduces std::initializer_list<U>
+      // ([dcl.type.auto.deduct]/2.1), whose prvalue the reference extends ([class.temporary]/6).
+      Ex list = s_->braced_argument(braced_init_list());
+      range = s_->dependent(list) ? list : s_->deduced_initializer_list(*s_->braced_list(list));
+    } else {
+      range = expression();
     }
-    Ex range = expression();
     expect(Tk::r_paren);
     sema::Types& types = s_->types();
     // In a template's definition, or after an error in the header: the body is analysed with the
@@ -10980,11 +10982,13 @@ public:
     u32 at = pos();
     Ex e;
     if (accept(Tk::equal)) {
-      if (is(Tk::l_brace)) {  // `auto x = {…}` deduces std::initializer_list, not supported yet
-        s_->diag(pos(), Diag::not_supported, Tk::l_brace);
-        return {NodeId::none, at, pos()};
+      if (is(Tk::l_brace)) {
+        // `auto x = {…}` deduces std::initializer_list<U> ([dcl.type.auto.deduct]/2.1).
+        Ex list = s_->braced_argument(braced_init_list());
+        e = s_->dependent(list) ? list : s_->deduced_initializer_list(*s_->braced_list(list));
+      } else {
+        e = assignment_expression();
       }
-      e = assignment_expression();
     } else if (is(Tk::l_brace) || is(Tk::l_paren)) {
       e = single_auto_initializer();
     } else {
