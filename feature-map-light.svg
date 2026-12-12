@@ -301,7 +301,7 @@
 <text x="111.7" y="730.2" font-size="10" fill="#ffffff">Nested</text>
 <text x="111.7" y="741.2" font-size="10" fill="#ffffff">classes</text>
 </g>
-<g><title>#70 Local classes: partial, coverage 90% (conformance cases 14/15), usage not measured</title>
+<g><title>#70 Local classes: partial, coverage 90% (conformance cases 20/21), usage not measured</title>
 <rect x="108.7" y="763.0" width="79.8" height="54.0" rx="2" fill="#4777b6" stroke="#1f2328" stroke-width="1" stroke-dasharray="3 2"/>
 <text x="111.7" y="778.0" font-size="13.0" font-weight="600" fill="#ffffff">70</text>
 <text x="111.7" y="790.0" font-size="10" fill="#ffffff">Local classes</text>
