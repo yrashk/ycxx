@@ -52,6 +52,22 @@ export int value();
 '''
 
 [[divergence]]
+id = "module-import-from-inclusion"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/2, #3130"
+spec = "Diagnose a preprocessing import introduced by file inclusion in the named module group."
+gcc = "Diagnose the included directive when compiling the module. Preprocess-only output retains the import without that diagnostic."
+clang = "Allow an explicit import directive from an included file in named module purview."
+limits = "Covers written imports in textually included files in the named group. GCC rejects the private fragment marker during preprocessing and compilation, and also diagnoses its included imports during compilation. Private fragments remain in #2895. Configured include translation remains in #3151."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/module_import_inclusion.py", "https://github.com/yrashk/ycxx/issues/3130"]
+example = '''
+// bridge.h contains `import "dependency.h";`.
+export module example;
+#include "bridge.h"
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -211,6 +227,31 @@ spec = "Use the closing line for replacement tokens and the written line for mac
 gcc = "Use the opening line for replacement tokens and the written line for macro arguments."
 clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
+
+[[divergence]]
+id = "imported-macro-conflict"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[cpp.import]/4–6 and [cpp.replace.general]/2"
+prior = "Preprocessing rejected a written header-unit import."
+spec = "Diagnose incompatible active definitions when the macro is replaced or redefined."
+gcc = "Diagnose incompatible active definitions when the macro is replaced or redefined."
+clang = "Warn on expansion and use the last introduced active imported definition. A local redefinition warns and becomes the preferred definition."
+gcc_observed = "GCC 16.2 rejects a use with conflicting active definitions. It accepts the import sequence when no replacement or redefinition follows."
+clang_observed = "Clang 23.1.6 warns on ambiguous direct expansion. Swapping the two -fmodule-file arguments changes the value of the expansion even when the written imports are unchanged."
+limits = "The native preprocessor uses introduction order and has no Clang PCM registration order. Loading header-unit declarations and compiling them across invocations remain in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
+
+[[divergence]]
+id = "global-module-fragment-header-import"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.pre]/5, #2877"
+spec = "Diagnose a header import written in the global module fragment."
+gcc = "GCC 16.2 accepts the import in preprocessing and interface emission."
+clang = "Clang 23.1.6 accepts the import in preprocessing and interface emission."
+limits = "The native peer modes import the header's macros. Header-unit declarations remain tracked in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
 
 [[divergence]]
 id = "builtin-launder-pointee-completeness"
@@ -874,6 +915,23 @@ clang_observed = "Clang 23.1.6 defines `__cpp_rtti` as `199711L` and `__GXX_RTTI
 probe = "echo __cpp_rtti __GXX_RTTI | clang++ --target=arm64-apple-darwin -std=c++2c -E -P -x c++ -"
 limits = "None known."
 evidence = ["tests/own/pp/predefined-rtti-linux.pp.cpp", "tests/own/pp/predefined-rtti-aarch64-linux.pp.cpp", "tests/own/pp/predefined-rtti-darwin.pp.cpp", "tests/own/pp/predefined-rtti-disabled.pp.cpp", "tests/own/pp/predefined-rtti-native.pp.cpp", "tests/daemon/no_rtti.py"]
+
+[[divergence]]
+id = "rtti-incomplete-and-member-function-pointees"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[expr.typeid], [type.info], Itanium C++ ABI §2.9.5, #3747, #3846"
+spec = "`typeid` of a pointer whose pointee chain reaches an incomplete class or an array of unknown bound, and of a pointer to member function, designates a `__pointer_type_info` or `__pointer_to_member_type_info` whose `__flags` and `__pointee` the ABI describes."
+gcc = "A pointer to an array of unknown bound sets `__incomplete_mask` and binds locally. `__incomplete_mask` for a class completed later in the unit is decided at the end of the unit. A pointer to a cv-qualified member function names the unqualified function type's descriptor, and a pointer to a noexcept member function leaves `__noexcept_mask` clear."
+clang = "A pointer to an array of unknown bound has no `__incomplete_mask` and is weak. `__incomplete_mask` is decided at the first use. A pointer to a cv-qualified member function names the qualified function type's descriptor (`_ZTIKFiiE`), and a pointer to a noexcept member function sets `__noexcept_mask`."
+limits = "ycxx diagnoses these operands as not supported yet in every mode; the other compound types follow both oracles (tests/own/rtti/typeid-compound.run.cpp). Tracked in #3846."
+evidence = ["tests/own/rtti/typeid-compound.run.cpp", "tests/own/rtti/typeid-compound-interop.run.cpp", "https://github.com/yrashk/ycxx/issues/3846"]
+example = '''
+#include <typeinfo>
+struct B {};
+const std::type_info& unknown_bound() { return typeid(int(*)[]); }
+const std::type_info& member_function() { return typeid(int (B::*)(int) const); }
+'''
 
 [[divergence]]
 id = "noexcept-try-terminate"

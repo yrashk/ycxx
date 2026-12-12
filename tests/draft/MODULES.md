@@ -133,7 +133,7 @@ The remaining native import coverage is tracked in #2852 and #2892.
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
 | 1 | header isolation peer witness, #320 | Check both forms of header import after macro expansion, the macro import point after the directive's newline and the absence of a macro import point for a named import. |
-| 2 | #320 | Test direct and rewritten nested imports from included text in a module file. |
+| 2 | `unit.pp`, `daemon.module_import_inclusion`, #3130 | Check nested named and header-unit imports from textual inclusion. Spec diagnoses both in the named module group. GCC mode diagnoses them during compilation and prints them during preprocessing. Clang mode permits the included directives. Configured include translation remains in #3151. |
 | 3 | #320 | Test directive token replacement and reconstructed header name. |
 | 4 | header isolation peer witness, #320 | Check definition identity, first definition and undefinition, reimport, and the exclusion of keyword, module and import macro names. |
 | 5 | header isolation peer witness, #320 | Check definition and undefinition order around import, including a distinct same-spelling local macro. |

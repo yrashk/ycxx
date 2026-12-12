@@ -407,29 +407,88 @@ auto Sema::typeid_result(u32 at_) -> std::optional<QualType> {
   return types().add_cv(Types::unqualified(types().canonical(*found->type)), Cv::const_);
 }
 
-EntityId Sema::type_info_object(QualType t) {
+EntityId Sema::type_info_object(QualType t, QualType type_info) {
   t = Types::unqualified(types().canonical(t));
   if (types().is_class(t)) return type_info_entity(*w_, types().class_of(t));
   // Itanium C++ ABI §2.9.2: the runtime defines the descriptors of the fundamental types and of
   // pointers to them and to their const versions.
-  std::string name = "_ZTI";
-  if (types().is_pointer(t)) {
-    const QualType pointee = types().canonical(types().pointee(t));
-    const Cv cv = object_cv(pointee);
-    if (cv != Cv::none && cv != Cv::const_) return EntityId::none;
-    name += cv == Cv::const_ ? "PK" : "P";
-    t = Types::unqualified(pointee);
+  const auto runtime = [&](QualType fundamental, std::string_view prefix) {
+    const auto builtin_type = types().builtin_of(fundamental);
+    const auto code = builtin_type ? ast::itanium_builtin_code(*builtin_type) : std::nullopt;
+    if (!code) return EntityId::none;
+    const std::string name = std::format("_ZTI{}{}", prefix, *code);
+    return w_->entities.entity({EntityKind::variable, ins().names.intern(name), builtin(Builtin::unsigned_char),
+                                LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
+  };
+  if (const EntityId e = runtime(t, ""); e != EntityId::none) return e;
+  const TypeRec rec = types().rec(t);
+  if (rec.kind == TypeKind::pointer) {
+    const QualType pointee = types().canonical(rec.inner);
+    const Cv cv = ast::cv_of(pointee);
+    if (cv == Cv::none || cv == Cv::const_)
+      if (const EntityId e = runtime(Types::unqualified(pointee), cv == Cv::const_ ? "PK" : "P"); e != EntityId::none)
+        return e;
   }
-  const auto fundamental = types().builtin_of(t);
-  const auto code = fundamental ? ast::itanium_builtin_code(*fundamental) : std::nullopt;
-  if (!code) return EntityId::none;
-  name += *code;
-  return w_->entities.entity({EntityKind::variable, ins().names.intern(name), builtin(Builtin::unsigned_char),
-                              LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
+  // §2.9.5: the other descriptors are emitted with vague linkage by each unit that names them.
+  // A pointer's `__incomplete_mask` and a member pointer's `__incomplete_class_mask` mark an
+  // incomplete class or array of unknown bound along the pointee chain, where GCC 16.2 and Clang
+  // 23 disagree on the flags and binding (docs/compatibility.toml): ycxx does not describe those
+  // yet (#3846).
+  const auto incomplete = [&](this auto&& self, QualType u) -> bool {
+    u = types().canonical(u);
+    if (types().is_class(u)) return !is_complete(u);
+    const TypeRec r = types().rec(u);
+    switch (r.kind) {
+      case TypeKind::array: return r.bound_value == ConstId::none || self(r.inner);
+      case TypeKind::pointer: return self(r.inner);
+      case TypeKind::member_pointer: return self(r.member_owner) || self(r.inner);
+      default: return false;
+    }
+  };
+  // The descriptor a pointer or member pointer descriptor names, used with it.
+  const auto named = [&](QualType u) {
+    const EntityId e = type_info_object(u, type_info);
+    if (e != EntityId::none) q_->use_type_info(e, type_info);
+    return e;
+  };
+  switch (rec.kind) {
+    case TypeKind::enum_: break;
+    case TypeKind::array:
+      if (incomplete(rec.inner)) return EntityId::none;
+      break;
+    case TypeKind::function:
+      // A function type with a cv-qualifier-seq or ref-qualifier is the member type of a pointer
+      // to member function, whose descriptors GCC and Clang describe differently (#3846).
+      if (rec.fn_cv != Cv::none || rec.fn_ref != ast::RefQual::none) return EntityId::none;
+      break;
+    case TypeKind::pointer: {
+      const QualType pointee = Types::unqualified(types().canonical(rec.inner));
+      if (incomplete(pointee)) return EntityId::none;
+      // §2.9.5: a pointer to a noexcept function sets `__noexcept_mask` and names the descriptor
+      // of the function type without it.
+      QualType described = pointee;
+      if (types().is_function(pointee) && types().rec(pointee).fn_noexcept) {
+        const TypeRec f = types().rec(pointee);
+        described = types().function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref);
+      }
+      if (named(described) == EntityId::none) return EntityId::none;
+      break;
+    }
+    case TypeKind::member_pointer: {
+      // A pointer to member function's descriptor is #3846's.
+      if (types().is_function(rec.inner) || incomplete(t)) return EntityId::none;
+      if (named(Types::unqualified(types().canonical(rec.inner))) == EntityId::none ||
+          named(types().canonical(rec.member_owner)) == EntityId::none)
+        return EntityId::none;
+      break;
+    }
+    default: return EntityId::none;
+  }
+  return compound_type_info_entity(*w_, t);
 }
 
 auto Sema::typeid_static(QualType t, QualType result, u32 begin, u32 end) -> Ex {
-  const EntityId object = type_info_object(t);
+  const EntityId object = type_info_object(t, Types::unqualified(result));
   if (object == EntityId::none) {
     diag(begin, Diag::typeid_type_not_supported, t);
     return {NodeId::none, begin, end};

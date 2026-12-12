@@ -422,6 +422,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- Write imports directly in named module purview. Spec mode diagnoses an import introduced by
+  including a file there. GCC mode reports it when compiling, and Clang mode permits it.
+  [#3130](https://github.com/yrashk/ycxx/issues/3130)
 
 Additional import forms and broader compiled-interface coverage are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
@@ -961,7 +964,7 @@ base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 ## Preprocessing
 
-ycxx implements all of translation phase 4:
+Translation phase 4 supports:
 
 - includes;
 - object-like and function-like macros;
@@ -971,7 +974,9 @@ ycxx implements all of translation phase 4:
 - `_Pragma`;
 - the predefined macros.
 
-`ycxx cxx -E` matches Clang's output.
+`ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
+paths and command-line options. Imported macro definitions are available after the import.
+Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 

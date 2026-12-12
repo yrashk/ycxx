@@ -19,7 +19,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
-  `typeid` of compound types other than pointers to fundamental types, typed `dynamic_cast` on
+  `typeid` of pointers to incomplete classes and to member functions
+  ([#3846](https://github.com/yrashk/ycxx/issues/3846)), typed `dynamic_cast` on
   AArch64 ([#2071](https://github.com/yrashk/ycxx/issues/2071)), and virtual destruction for other
   class shapes.
   [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
@@ -42,8 +43,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 - Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
   translation unit can import supported namespace functions from a configured primary interface.
-  The same subset supports separate-invocation interface loading. An import-free primary
-  supports ordinary default-priority dynamic initialization. Partition and re-export startup
+  That subset can also load a separately built native interface from the command line or
+  a project's configured module files.
+  An import-free primary supports ordinary default-priority dynamic initialization. Partition and re-export startup
   ordering remain in [#2897](https://github.com/yrashk/ycxx/issues/2897). Broader interface
   loading and reachability remain in [#319](https://github.com/yrashk/ycxx/issues/319).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
