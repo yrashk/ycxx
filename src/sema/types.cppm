@@ -918,9 +918,10 @@ struct MemberDeclRec {
   // Its first parameter is its explicit object parameter ([dcl.fct]/6): the call's object
   // expression is its first argument ([over.match.funcs.general]/4, [expr.call]/7).
   bool explicit_object = false;
-  // A non-template member function's trailing requires-clause in normal form, the specialization's
-  // in a class template specialization; none without one ([class.mem.general]). A candidate only
-  // while satisfied ([over.match.viable]/3).
+  // A non-template member function's trailing requires-clause in normal form, in a class template
+  // specialization the pattern's with the specialization's arguments, substituted where the member
+  // is used (`ast::VBoundConstraint`, [temp.inst]/17); none without one ([class.mem.general]). A
+  // candidate only while satisfied ([over.match.viable]/3).
   ast::ConstId constraints = ast::ConstId::none;
   // A special member that is not eligible ([special]/6): its constraints are not satisfied, or
   // another of its kind is more constrained. Still user-declared, it is no candidate and does not
