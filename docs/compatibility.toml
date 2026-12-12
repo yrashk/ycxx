@@ -52,6 +52,22 @@ export int value();
 '''
 
 [[divergence]]
+id = "module-import-from-inclusion"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/2, #3130"
+spec = "Diagnose a preprocessing import introduced by file inclusion in the named module group."
+gcc = "Diagnose the included directive when compiling the module. Preprocess-only output retains the import without that diagnostic."
+clang = "Allow an explicit import directive from an included file in named module purview."
+limits = "Covers written imports in textually included files in the named group. GCC rejects the private fragment marker during preprocessing and compilation, and also diagnoses its included imports during compilation. Private fragments remain in #2895. Configured include translation remains in #3151."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/module_import_inclusion.py", "https://github.com/yrashk/ycxx/issues/3130"]
+example = '''
+// bridge.h contains `import "dependency.h";`.
+export module example;
+#include "bridge.h"
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

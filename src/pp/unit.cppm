@@ -67,6 +67,7 @@ public:
     bool root = false;  // a main file: `#pragma once` there is diagnosed, not applied
     Fp128 content;
     bool system = false;  // a system header: its warnings are dropped
+    bool included_in_module_group = false;
     auto operator<=>(const Key&) const = default;
   };
   std::map<Key, std::vector<std::shared_ptr<const FileRegion>>> cache;
@@ -205,6 +206,7 @@ private:
     bool in_condition = false;
     bool in_embed_probe = false;
     bool in_global_module_fragment = false;
+    bool in_module_group = false;  // the main file's group between the named and private markers
     bool diagnosed_global_module_text = false;
     u32 replacing_argument = 0;  // arguments being replaced ([cpp.subst]/1)
     // The include guard: 0 nothing yet; 1 inside `#ifndef guard`'s group; 2 after its #endif; -1
@@ -233,7 +235,9 @@ private:
   std::shared_ptr<const FileRegion> enter(FileId file, std::string_view presumed, u32 found_dir, bool system,
                                           const Files::Content& c, std::vector<Bound>& bounds,
                                           std::vector<RootBinding>* root = nullptr) {
-    Session::Key key{file, s_->spellings.name(presumed), found_dir, root != nullptr, c.fp, system};
+    const bool included_in_module_group = !root && frames_.front()->in_module_group;
+    Session::Key key{file, s_->spellings.name(presumed), found_dir, root != nullptr, c.fp, system,
+                     included_in_module_group};
     if (auto it = cacheable_ ? s_->cache.find(key) : s_->cache.end(); it != s_->cache.end()) {
       for (const std::shared_ptr<const FileRegion>& r : it->second) {
         // The nesting limit is part of the value: a region reused deeper must still fit.
@@ -1380,6 +1384,9 @@ private:
     std::size_t rest = line.size();
     if (is_name(line[i], "import")) {
       diagnose_global_module_text(f, intro);
+      if (frames_.size() > 1 && frames_.front()->in_module_group &&
+          s_->config.compatibility != ast::Compatibility::clang)
+        report(f, intro, lex::LexDiag::module_import_inclusion);  // [cpp.import]/2
       // [cpp.import]/1, /3: recognize a header-name after replacement as well as a written one.
       const auto operands = line.begin() + std::ptrdiff_t(i + 1);
       auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
@@ -1411,9 +1418,11 @@ private:
       };
       if (k < line.size() && line[k].tok.kind == Tk::semi) {
         rest = k;  // `module ;`
+        if (frames_.size() == 1) f.in_module_group = false;
         if (k + 1 < line.size()) diagnose_global_module_text(f, line[k + 1]);
       } else if (k + 1 < line.size() && line[k].tok.kind == Tk::colon && is_name(line[k + 1], "private")) {
         rest = k + 2;  // `module : private`
+        if (frames_.size() == 1) f.in_module_group = false;
       } else if (name_part() && (k >= line.size() || line[k].tok.kind != Tk::colon || (++k, name_part()))) {
         rest = k;
         // [cpp.module]: the name is followed by `;` or `[`, after replacement, perhaps on a later
@@ -1421,7 +1430,10 @@ private:
         std::vector<PTok> tail(line.begin() + std::ptrdiff_t(k), line.end());
         std::vector<PTok> replaced = expand_line(f, tail);
         const PTok& after = !replaced.empty() ? replaced[0] : peek(f, 0);
-        if (after.tok.kind != Tk::semi && after.tok.kind != Tk::l_square) report(f, after, lex::LexDiag::module_name_end);
+        if (after.tok.kind != Tk::semi && after.tok.kind != Tk::l_square)
+          report(f, after, lex::LexDiag::module_name_end);
+        else if (frames_.size() == 1)
+          f.in_module_group = true;
       } else {
         report(f, k < line.size() ? line[k] : line.back(), lex::LexDiag::module_name_end);
         rest = std::min(k, line.size());

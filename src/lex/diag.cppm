@@ -127,6 +127,7 @@ enum class LexDiag : u32 {
   module_name_macro [[=message{Severity::error, "a module name cannot be an object-like macro"}]],
   module_name_end [[=message{Severity::error, "a module name must be followed by ';' or '['"}]],
   global_module_text [[=message{Severity::error, "a global module fragment may contain only preprocessing directives other than imports"}]],
+  module_import_inclusion [[=message{Severity::error, "an import in named module purview cannot come from file inclusion"}]],
   // [cpp.pragma]
   pragma_once_in_main [[=message{Severity::warning, "'#pragma once' is ignored in the primary source file"}]],
   // [cpp.embed]
