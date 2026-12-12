@@ -20,6 +20,7 @@ ERROR = re.compile(r"(m[123]\.cppm):(\d+):\d+: error: ([^\n]+)")
 
 def check(ycxx, scope, resident, mode):
     scope.mkdir()
+    (scope / '.ycxx').mkdir()
     cold = {key: value for key, value in resident.items() if key != 'YCXX_DAEMON'}
     cold['YCXX_NO_DAEMON'] = '1'
     for path, content in CYCLE.items():
