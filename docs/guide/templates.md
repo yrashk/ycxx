@@ -56,6 +56,9 @@ On macOS:
   `tuple<decltype(get<I>(u))...>` and `common_type_t<decltype(s)...>` for a function parameter
   pack `s`, in function bodies, generic lambdas and member aliases of class templates.
   [#1819](https://github.com/yrashk/ycxx/issues/1819) [#2576](https://github.com/yrashk/ycxx/issues/2576)
+- A generic lambda can expand, fold or index its enclosing function's parameter pack, as in
+  `[&](auto k) { return (k + ... + a); }` or `[=]<int... I>(seq<I...>) { return (a...[I] + ...); }`.
+  [#1127](https://github.com/yrashk/ycxx/issues/1127)
 - In function bodies, a non-type template argument's expansion can have any expression as its
   pattern, as in `extents<I, Js * 2 ...>` or `ext<sizes[Js]...>`.
   [#2648](https://github.com/yrashk/ycxx/issues/2648)
@@ -87,6 +90,11 @@ at namespace scope, including `explicit` and constrained ones. A guide's result 
 value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
+
+A braced list first tries the guides whose first parameter is a `std::initializer_list`, with the
+whole list as their argument, so `std::vector v{1, 2, 3}` is a `std::vector<int>`. A default
+template argument written on an earlier declaration of the class template counts too.
+[#1708](https://github.com/yrashk/ycxx/issues/1708) [#3849](https://github.com/yrashk/ycxx/issues/3849)
 
 An aggregate class template without deduction-guides deduces from the elements its initializers
 meet: `Agg a{4}` for `template <class T> struct Agg { T v; }`, with brace elision, designators,
@@ -267,6 +275,10 @@ On macOS, an explicit specialization of a variable template can also use a quali
 An explicitly specialized class can name a flat structural argument directly, as in
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
+
+An explicit specialization of a class template can name it with a nested-name-specifier from a
+namespace that encloses the template's, as in `template <> struct std::formatter<Point> { ... };`.
+[#1143](https://github.com/yrashk/ycxx/issues/1143)
 
 ## Explicit instantiation
 

@@ -3060,6 +3060,9 @@ public:
         for (u32 groups = operand - after_type - 1; groups != 0 && kind(after_name) == Tk::r_paren; --groups)
           ++after_name;
         if (kind(after_name) == Tk::plus || kind(after_name) == Tk::minus) return false;
+        // Nor can a comma after a name that is no type: `T(name, 2)` is a functional
+        // conversion, while `T(A, B)` with type names is an abstract function declarator.
+        if (kind(after_name) == Tk::comma && !s_->class_name(name_of(tok(operand)))) return false;
       }
 
       // A grouped argument such as `T(name)` leaves both readings open. A later argument

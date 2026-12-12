@@ -103,6 +103,16 @@ Member defaults and exception specifications of classes and class templates (inc
 templates of ordinary classes, [#1607](https://github.com/yrashk/ycxx/issues/1607)) can refer to
 members declared later in the class.
 
+### Overload ranking
+
+Overload resolution ranks pointer conversions as the draft does. A conversion that does not turn a
+pointer into `bool` beats one that does, the nearest base class wins, and of two sequences that
+differ only in an added qualification the less qualified target wins. So `f(void*)` and
+`f(const void*)`, or `f(bool)` and `f(const void*)`, resolve for an `int*` argument, and
+`std::cout << &i` prints the address ([#1852](https://github.com/yrashk/ycxx/issues/1852)).
+Pointers to members do not convert implicitly to a base's member or to `bool` yet
+([#411](https://github.com/yrashk/ycxx/issues/411)).
+
 ### Argument-dependent lookup and operators
 
 - Unqualified calls can find and rank functions in associated namespaces, including those of
@@ -386,8 +396,10 @@ A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
 
 On macOS, parenthesized direct initialization works from functional conversions such as
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
-operand as in `Holder h(Tag(n), Tag(n + 1));`.
-[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813)
+operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several operands as in
+`T t(S(input, n));`.
+[#769](https://github.com/yrashk/ycxx/issues/769) · [#813](https://github.com/yrashk/ycxx/issues/813) ·
+[#3820](https://github.com/yrashk/ycxx/issues/3820)
 
 ## Named module interfaces
 
@@ -405,6 +417,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`.
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- Write imports directly in named module purview. Spec mode diagnoses an import introduced by
+  including a file there. GCC mode reports it when compiling, and Clang mode permits it.
+  [#3130](https://github.com/yrashk/ycxx/issues/3130)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
@@ -944,7 +959,7 @@ base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 ## Preprocessing
 
-ycxx implements all of translation phase 4:
+Translation phase 4 supports:
 
 - includes;
 - object-like and function-like macros;
@@ -954,7 +969,9 @@ ycxx implements all of translation phase 4:
 - `_Pragma`;
 - the predefined macros.
 
-`ycxx cxx -E` matches Clang's output.
+`ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
+paths and command-line options. Imported macro definitions are available after the import.
+Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 
