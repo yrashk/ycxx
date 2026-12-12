@@ -3,6 +3,8 @@
 // lambda: a converted constant expression through its conversion function
 // ([temp.arg.nontype]/1, [expr.const]/12, [variant.visit]).
 // EXIT: 0
+// XFAIL: clang@darwin-arm64 the oracle links the SDK's libc++, older than its headers' (#3752)
+// PARITY: #3752
 #include <variant>
 
 int main() {
