@@ -1,0 +1,1980 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ycxx tuning profile v1",
+  "description": "Project-owned rules for choosing registered compiler strategies for captured inputs.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "rules"
+  ],
+  "properties": {
+    "format": {
+      "const": "ycxx.tuning",
+      "description": "Format family."
+    },
+    "version": {
+      "const": 1,
+      "description": "Profile envelope version."
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      },
+      "minItems": 1,
+      "description": "Rules to consider. Array order has no effect on resolution."
+    },
+    "$schema": {
+      "type": "string",
+      "description": "Optional editor hint pointing at a copy of this schema."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ruleId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "A profile-local rule name. IDs must be unique across rules."
+    },
+    "graphId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "A capture-local SSA value or block name. The compiler normalizes definitions by graph order."
+    },
+    "bindingName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "A pattern-local binding for an SSA operand."
+    },
+    "fingerprint": {
+      "type": "string",
+      "minLength": 32,
+      "maxLength": 32,
+      "pattern": "^[0-9a-f]+$",
+      "description": "A 128-bit fingerprint serialized as 32 lowercase hexadecimal digits."
+    },
+    "wordBits": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 16,
+      "pattern": "^[0-9a-f]+$",
+      "description": "The exact 64 bits of the immediate, written as hexadecimal so every bit survives JSON round trips."
+    },
+    "aliasType": {
+      "$ref": "#/$defs/fingerprint",
+      "description": "Stable alias-type fingerprint. All zero digits denote byte access."
+    },
+    "irType": {
+      "description": "A lowered value type. !state explicitly threads memory and other effects.",
+      "enum": [
+        "!state",
+        "i1",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "ptr",
+        "f32",
+        "f64",
+        "f80",
+        "f128"
+      ]
+    },
+    "value": {
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/graphId"
+        },
+        "type": {
+          "$ref": "#/$defs/irType"
+        }
+      },
+      "additionalProperties": false,
+      "description": "An SSA definition in capture order."
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "block",
+        "args"
+      ],
+      "properties": {
+        "block": {
+          "$ref": "#/$defs/graphId",
+          "description": "Destination block in this capture."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/graphId"
+          },
+          "description": "Values supplied to the destination parameters in order."
+        }
+      },
+      "additionalProperties": false,
+      "description": "One ordered outgoing control-flow edge."
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "op",
+        "inputs",
+        "results",
+        "flags",
+        "attrs"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "const",
+            "alloca",
+            "add",
+            "sub",
+            "mul",
+            "neg",
+            "sdiv",
+            "udiv",
+            "srem",
+            "urem",
+            "shl",
+            "lshr",
+            "ashr",
+            "and",
+            "or",
+            "xor",
+            "ctz",
+            "icmp",
+            "select",
+            "fadd",
+            "fsub",
+            "fmul",
+            "fdiv",
+            "fneg",
+            "fabs",
+            "fcmp",
+            "fpext",
+            "fptrunc",
+            "fptosi",
+            "fptoui",
+            "sitofp",
+            "uitofp",
+            "zext",
+            "sext",
+            "trunc",
+            "pair",
+            "high",
+            "umulh",
+            "ptradd",
+            "ptr2int",
+            "int2ptr",
+            "load",
+            "store",
+            "zero_region",
+            "atomic_load",
+            "atomic_store",
+            "atomic_rmw",
+            "atomic_cmpxchg",
+            "fence",
+            "call_ind",
+            "va_start",
+            "va_arg",
+            "int3",
+            "clz",
+            "bitcast",
+            "compiler_memory_barrier",
+            "wasm_memory_size",
+            "wasm_memory_grow",
+            "wasm_memory_copy",
+            "wasm_memory_fill",
+            "wasm_fp_unary",
+            "wasm_fp_copysign",
+            "frame_address",
+            "return_address"
+          ],
+          "description": "An operation from the versioned L2 capture vocabulary."
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/graphId"
+          },
+          "description": "Ordered operand references, including the state operand when present."
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          },
+          "description": "Ordered result definitions and their lowered types."
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "exact",
+              "nsw",
+              "nuw",
+              "variadic",
+              "volatile"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Operation flags. The compiler compares them as a set."
+        },
+        "attrs": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "immediates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Immediate operands in the operation's declared order."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "description": "An instruction before the block terminator.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "const"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "alloca"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "add",
+                  "sub",
+                  "mul",
+                  "shl"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "nsw",
+                    "nuw"
+                  ]
+                }
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "neg"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "nsw"
+                  ]
+                }
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "sdiv",
+                  "udiv",
+                  "lshr",
+                  "ashr"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "exact"
+                  ]
+                }
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "srem",
+                  "urem",
+                  "and",
+                  "or",
+                  "xor",
+                  "fadd",
+                  "fsub",
+                  "fmul",
+                  "fdiv",
+                  "pair",
+                  "umulh",
+                  "ptradd",
+                  "va_start",
+                  "wasm_fp_copysign"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "ctz",
+                  "fneg",
+                  "fabs",
+                  "fpext",
+                  "fptrunc",
+                  "fptosi",
+                  "fptoui",
+                  "sitofp",
+                  "uitofp",
+                  "zext",
+                  "sext",
+                  "trunc",
+                  "high",
+                  "ptr2int",
+                  "int2ptr",
+                  "int3",
+                  "clz",
+                  "bitcast",
+                  "compiler_memory_barrier"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "icmp",
+                  "fcmp"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "select"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "load"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/aliasType"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "store"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/aliasType"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "zero_region"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/aliasType"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "atomic_load"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "atomic_store"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "atomic_rmw"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "results": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "atomic_cmpxchg"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 4,
+                "maxItems": 4
+              },
+              "results": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "volatile"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "fence"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "call_ind"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2
+              },
+              "results": {
+                "minItems": 1
+              },
+              "flags": {
+                "items": {
+                  "enum": [
+                    "variadic"
+                  ]
+                }
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      },
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "va_arg",
+                  "wasm_memory_grow"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "results": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "wasm_memory_size"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "wasm_memory_copy",
+                  "wasm_memory_fill"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 4,
+                "maxItems": 4
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "wasm_fp_unary",
+                  "frame_address",
+                  "return_address"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "terminator": {
+      "type": "object",
+      "required": [
+        "op",
+        "inputs",
+        "results",
+        "flags",
+        "attrs",
+        "successors"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "br",
+            "cond_br",
+            "ret",
+            "tail_call_ind",
+            "unreachable",
+            "unwind_br"
+          ],
+          "description": "An operation from the versioned L2 capture vocabulary."
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/graphId"
+          },
+          "description": "Ordered operand references, including the state operand when present."
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          },
+          "description": "Ordered result definitions and their lowered types."
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "exact",
+              "nsw",
+              "nuw",
+              "variadic",
+              "volatile"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Operation flags. The compiler compares them as a set."
+        },
+        "attrs": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "immediates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Immediate operands in the operation's declared order."
+            }
+          },
+          "additionalProperties": false
+        },
+        "successors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          },
+          "description": "Ordered outgoing edges. Returns and terminal instructions have an empty array."
+        }
+      },
+      "additionalProperties": false,
+      "description": "A block terminator.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "br"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              },
+              "successors": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "cond_br"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1,
+                "maxItems": 1
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              },
+              "successors": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "ret"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 1
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              },
+              "successors": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "tail_call_ind"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              },
+              "successors": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "unreachable"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "properties": {
+                  "immediates": false
+                }
+              },
+              "successors": {
+                "minItems": 0,
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "unwind_br"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inputs": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "results": {
+                "minItems": 0,
+                "maxItems": 0
+              },
+              "flags": {
+                "maxItems": 0
+              },
+              "attrs": {
+                "required": [
+                  "immediates"
+                ],
+                "properties": {
+                  "immediates": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "prefixItems": [
+                      {
+                        "$ref": "#/$defs/wordBits"
+                      }
+                    ],
+                    "items": false
+                  }
+                }
+              },
+              "successors": {
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          }
+        }
+      ]
+    },
+    "block": {
+      "type": "object",
+      "required": [
+        "id",
+        "args",
+        "nodes",
+        "terminator"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/graphId",
+          "description": "A block definition. The graph's first block is the entry."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          },
+          "description": "The block's ordered parameters."
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          },
+          "description": "Instructions in compiler capture order."
+        },
+        "terminator": {
+          "$ref": "#/$defs/terminator"
+        }
+      },
+      "additionalProperties": false
+    },
+    "graph": {
+      "type": "object",
+      "required": [
+        "encoding",
+        "resultTypes",
+        "indirectResult",
+        "handlerChains",
+        "typeTable",
+        "blocks"
+      ],
+      "properties": {
+        "encoding": {
+          "const": "ycxx.l2.graph.v1",
+          "description": "The independent version of the captured IR representation."
+        },
+        "resultTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/irType"
+          },
+          "description": "Function results in ABI order."
+        },
+        "indirectResult": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "description": "Zero for a direct result, or the one-based position of the hidden result parameter."
+        },
+        "handlerChains": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            }
+          },
+          "description": "Ordered unwind action chains and their filter values."
+        },
+        "typeTable": {
+          "type": "array",
+          "items": {
+            "type": "null"
+          },
+          "description": "Catch-all sentinel entries. This matcher supports symbol-free captures."
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/block"
+          },
+          "minItems": 1,
+          "description": "Entire input graph, in compiler block order."
+        }
+      },
+      "additionalProperties": false,
+      "description": "The complete typed optimization input used for exact structural matching."
+    },
+    "requirements": {
+      "type": "object",
+      "required": [
+        "compilerBuild",
+        "targets",
+        "baseline"
+      ],
+      "properties": {
+        "compilerBuild": {
+          "$ref": "#/$defs/fingerprint",
+          "description": "The compiler binary's content fingerprint from the CompilerTuning trace event."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 128,
+            "pattern": "^[a-z0-9_]+(-[a-z0-9_.]+)+$"
+          },
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Canonical compiler target triples covered by this rule's evidence. The compiler checks implementation availability for the active target."
+        },
+        "baseline": {
+          "enum": [
+            "none",
+            "heuristic"
+          ],
+          "description": "The required optimization mode."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Compilation conditions under which this rule's evidence applies."
+    },
+    "patternNode": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "const",
+            "alloca",
+            "add",
+            "sub",
+            "mul",
+            "neg",
+            "sdiv",
+            "udiv",
+            "srem",
+            "urem",
+            "shl",
+            "lshr",
+            "ashr",
+            "and",
+            "or",
+            "xor",
+            "ctz",
+            "icmp",
+            "select",
+            "fadd",
+            "fsub",
+            "fmul",
+            "fdiv",
+            "fneg",
+            "fabs",
+            "fcmp",
+            "fpext",
+            "fptrunc",
+            "fptosi",
+            "fptoui",
+            "sitofp",
+            "uitofp",
+            "zext",
+            "sext",
+            "trunc",
+            "pair",
+            "high",
+            "umulh",
+            "ptradd",
+            "ptr2int",
+            "int2ptr",
+            "load",
+            "store",
+            "zero_region",
+            "atomic_load",
+            "atomic_store",
+            "atomic_rmw",
+            "atomic_cmpxchg",
+            "fence",
+            "call_ind",
+            "va_start",
+            "va_arg",
+            "int3",
+            "clz",
+            "bitcast",
+            "compiler_memory_barrier",
+            "wasm_memory_size",
+            "wasm_memory_grow",
+            "wasm_memory_copy",
+            "wasm_memory_fill",
+            "wasm_fp_unary",
+            "wasm_fp_copysign",
+            "frame_address",
+            "return_address"
+          ],
+          "description": "L2 instruction opcode."
+        },
+        "resultType": {
+          "$ref": "#/$defs/irType",
+          "description": "Type required for the first result."
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bindingName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxItems": 8,
+          "description": "Ordered SSA operands. Repeated names must bind the same value within the match. Null is a wildcard."
+        }
+      },
+      "additionalProperties": false,
+      "description": "One step in an ordered L2 block pattern."
+    },
+    "matcher": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "exact-graph",
+            "l2-block-pattern"
+          ],
+          "description": "Match the entire captured graph or an ordered instruction subsequence in one block."
+        },
+        "graph": {
+          "$ref": "#/$defs/graph"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/patternNode"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Ordered pattern steps in one block. Other instructions may appear between steps."
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "exact-graph"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "graph"
+            ],
+            "properties": {
+              "nodes": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "l2-block-pattern"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "nodes"
+            ],
+            "properties": {
+              "graph": false
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "id",
+        "requires",
+        "phase",
+        "input",
+        "decision",
+        "match",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ruleId"
+        },
+        "requires": {
+          "$ref": "#/$defs/requirements"
+        },
+        "phase": {
+          "enum": [
+            "l2-optimize",
+            "codegen"
+          ],
+          "description": "The compiler phase that consumes the rule."
+        },
+        "input": {
+          "const": "ycxx.l2.graph.v1",
+          "description": "The independently versioned input representation understood by the matcher."
+        },
+        "decision": {
+          "enum": [
+            "ycxx.l2.optimize.unsigned-division.v1",
+            "ycxx.x86_64.codegen.divrem.v1",
+            "ycxx.x86_64.codegen.constant-materialization.v1"
+          ],
+          "description": "The independently versioned compiler decision this rule addresses."
+        },
+        "match": {
+          "type": "object",
+          "description": "A matcher for the decision's input representation."
+        },
+        "action": {
+          "type": "object",
+          "description": "The typed action permitted by the decision."
+        },
+        "evidence": {
+          "type": "string",
+          "description": "Optional project-owned report reference. The compiler treats the string as opaque."
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "ycxx.l2.optimize.unsigned-division.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "phase": {
+                "const": "l2-optimize"
+              },
+              "input": {
+                "const": "ycxx.l2.graph.v1"
+              },
+              "requires": {
+                "properties": {
+                  "baseline": {
+                    "const": "none"
+                  }
+                }
+              },
+              "match": {
+                "$ref": "#/$defs/matcher"
+              },
+              "action": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "strategy"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "apply-rewrite"
+                  },
+                  "strategy": {
+                    "const": "unsigned-power-of-two"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Transform the input IR with a registered rewrite and verify it before emission."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "ycxx.x86_64.codegen.divrem.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "phase": {
+                "const": "codegen"
+              },
+              "input": {
+                "const": "ycxx.l2.graph.v1"
+              },
+              "requires": {
+                "properties": {
+                  "baseline": {
+                    "const": "heuristic"
+                  }
+                }
+              },
+              "match": {
+                "$ref": "#/$defs/matcher"
+              },
+              "action": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "strategy"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "select-strategy"
+                  },
+                  "strategy": {
+                    "const": "unsigned-divrem-fusion"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Select a strategy at a compiler decision and run its validator."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "decision": {
+                "const": "ycxx.x86_64.codegen.constant-materialization.v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "phase": {
+                "const": "codegen"
+              },
+              "input": {
+                "const": "ycxx.l2.graph.v1"
+              },
+              "requires": {
+                "properties": {
+                  "baseline": {
+                    "const": "heuristic"
+                  }
+                }
+              },
+              "match": {
+                "$ref": "#/$defs/matcher"
+              },
+              "action": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "strategy"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "select-strategy"
+                  },
+                  "strategy": {
+                    "const": "zero-extended-immediate"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Select a strategy at a compiler decision and run its validator."
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -20,7 +20,7 @@ enum class Severity : u8 { error, warning };
 // Diagnostic categories the driver can select. A diagnostic without a category is always shown.
 enum class Warning : u8 {
   uncontrolled, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, bit_field_width,
-  overflow, literal_range, unused_variable, unused_label
+  overflow, literal_range, unused_variable, unused_label, global_module
 };
 
 struct message {
@@ -117,9 +117,17 @@ enum class LexDiag : u32 {
   error_directive [[=message{Severity::error, "#error"}]],
   warning_directive [[=message{Severity::warning, "#warning"}]],
   pragma_operator_malformed [[=message{Severity::error, "_Pragma takes a parenthesized string literal"}]],
-  header_unit_unsupported [[=message{Severity::error, "importing a header unit is not supported yet"}]],
+  header_unit_unsupported [[=message{Severity::error, "header-unit declarations are not supported yet"}]],
+  header_unit_cycle [[=message{Severity::error, "header unit imports itself through an import cycle"}]],
+  header_unit_depth [[=message{Severity::error, "header unit imports nested too deeply"}]],
+  header_import_semicolon [[=message{Severity::error, "header-unit import must end with ';'"}]],
+  imported_macro_conflict [[=message{Severity::error, "incompatible definitions of an imported macro"}]],
+  imported_macro_ambiguous [[=message{Severity::warning, "ambiguous expansion of an imported macro"}]],
+  imported_macro_redefined [[=message{Severity::warning, "imported macro redefined with a different replacement list"}]],
   module_name_macro [[=message{Severity::error, "a module name cannot be an object-like macro"}]],
   module_name_end [[=message{Severity::error, "a module name must be followed by ';' or '['"}]],
+  global_module_text [[=message{Severity::error, "a global module fragment may contain only preprocessing directives other than imports"}]],
+  module_import_inclusion [[=message{Severity::error, "an import in named module purview cannot come from file inclusion"}]],
   // [cpp.pragma]
   pragma_once_in_main [[=message{Severity::warning, "'#pragma once' is ignored in the primary source file"}]],
   // [cpp.embed]

@@ -104,6 +104,11 @@ public:
       if (edge == cr->bases.end() || !edge->virtual_) return std::nullopt;
       return cr->vbase_layout->vbase_index(base);
     };
+    virtual_bases_of = [&q](EntityId c) {
+      const ClassRec* cr = q.classes().find(c);
+      if (cr && cr->vbase_layout) return cr->vbase_layout->virtual_bases;
+      return std::vector<EntityId>{};
+    };
     bit_field_width = [&q](EntityId c, std::uint32_t field) -> std::uint8_t {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() ? r->fields[field].bit_width : 0;
@@ -115,6 +120,10 @@ public:
     potentially_overlapping_field = [&q](EntityId c, std::uint32_t field) {
       const ClassRec* r = q.classes().find(c);
       return r && field < r->fields.size() && r->fields[field].no_unique_address;
+    };
+    is_union = [&q](EntityId c) {
+      const ClassRec* r = q.classes().find(c);
+      return r && r->union_;
     };
   }
   static constexpr bool evaluating_constants = true;
@@ -181,6 +190,7 @@ struct Evaluated {
   // manifestly constant-evaluated ([expr.const]).
   bool observed_constant_context = false;
   std::optional<engine::Loc> failure_location = std::nullopt;
+  std::optional<Sema::RuntimeArgumentCall> runtime_argument_call = std::nullopt;
 
   bool diagnosed_failure() const {
     return type_trait_failure || variable_instantiation_failure || function_instantiation_failure;
@@ -212,6 +222,9 @@ public:
   }
 
   Evaluated evaluate(Ex e) { return evaluate(e, false); }
+  Evaluated evaluate_constraint(Ex e, std::optional<interp::FailedIntegerComparison>& comparison) {
+    return evaluate(e, false, {}, nullptr, EntityId::none, false, {}, &comparison);
+  }
   Evaluated evaluate_reference_initializer(Ex e) { return evaluate(e, true); }
   // Evaluate the synthesized statements in the same frame as their result. A local iterator
   // may point into that frame even when the result is an exportable value.
@@ -311,7 +324,8 @@ private:
   Evaluated evaluate(Ex e, bool reference_initializer,
                      irgen::FunctionInput::InitializedFields initialized_fields = {}, ByteEvaluation* bytes = nullptr,
                      EntityId constant_destructor = EntityId::none, bool record_failure_location = false,
-                     std::span<const Ex> statements = {}) {
+                     std::span<const Ex> statements = {},
+                     std::optional<interp::FailedIntegerComparison>* failed_integer_comparison = nullptr) {
     if (!e.ok()) return {};
     if (s_->dependent(e)) return {std::nullopt, reason_unsupported, false, true};
     if (!reference_initializer && statements.empty())
@@ -445,7 +459,8 @@ private:
         .virtual_target = [this](EntityId selected, EntityId receiver, EntityId dynamic, bool immediate) {
           return virtual_target(selected, receiver, dynamic, immediate);
         },
-        .constant_destructor = constant_destructor};
+        .constant_destructor = constant_destructor,
+        .failed_integer_comparison = failed_integer_comparison};
     interp::Outcome out = interp::evaluate(host, in, s_->world().target, body->body, EntityId::none, {}, std::move(config),
                                             bytes ? &bytes->result : nullptr).run();
     if (out.status != interp::Outcome::Status::value) {
@@ -469,8 +484,11 @@ private:
           !f.stack.empty() && f.stack[0].function == EntityId::none)
         f.reason = interp::Reason::not_usable;
       result.reason = reason_arg(f);
-      if (!f.stack.empty() && !result.diagnosed_failure())
+      if (!f.stack.empty() && !result.diagnosed_failure()) {
         result.failure_location = host.failure_location(f.stack.front());
+        if (record_failure_location && f.reason == interp::Reason::not_constexpr)
+          result.runtime_argument_call = runtime_argument_call(*body, expression, f.stack.front());
+      }
       return result;
     }
     if (out.values.empty() && s_->types().is_void(e.type())) return {std::nullopt, 0, true};
@@ -483,6 +501,34 @@ private:
     Evaluated result = constant(value);
     result.observed_constant_context = out.observed_constant_context;
     return result;
+  }
+
+  // Match the failed instruction in the entry thunk to a written direct call in
+  // the immediate invocation. The thunk's debug offsets start at that expression.
+  std::optional<Sema::RuntimeArgumentCall> runtime_argument_call(
+      const irgen::FunctionIr& thunk, const ast::Red& expression, interp::Site site) {
+    if (site.function != EntityId::none || !expression.is<ast::Call>()) return std::nullopt;
+    const auto node = ir::raw(site.node);
+    if (node >= thunk.debug.loc.size() || thunk.body.node(site.node).op != ir::Op::call) return std::nullopt;
+    const auto source = thunk.debug.loc[node];
+    if (source.item != s_->item() || !source.offset || source.offset >= expression.width()) return std::nullopt;
+    const EntityId function{u32(thunk.body.imms_of(site.node).front())};
+    if (function == EntityId::none || function == expression.get<ast::Call>().function) return std::nullopt;
+    const u32 at = expression.offset() + source.offset;
+    std::optional<Sema::RuntimeArgumentCall> found;
+    expression.find(at, [&](const ast::Red& leaf) {
+      std::optional<Sema::RuntimeArgumentCall> candidate;
+      for (auto cursor = &leaf; cursor; cursor = cursor->parent()) {
+        // An omitted default is pinned to the invocation, but its tokens belong
+        // to the declaration rather than the expression under review.
+        if (cursor->is<ast::DefaultArg>()) return;
+        if (!candidate && cursor->offset() == at && cursor->end() <= expression.end() &&
+            cursor->is<ast::Call>() && cursor->get<ast::Call>().function == function)
+          candidate = Sema::RuntimeArgumentCall{function, {s_->diagnostic_location(at), cursor->width()}};
+      }
+      found = candidate;
+    });
+    return found;
   }
 
 public:
@@ -665,7 +711,7 @@ private:
     if (types.is_member_pointer(t) && !types.is_function(types.rec(t).inner))
       return s_->ins().intern_value(ast::VMemberPtr{Types::unqualified(types.canonical(t))});
     if (types.is_enum(t)) return values.integer(s_->underlying_of(t), 0);
-    if (types.is_integral(t)) return values.integer(Types::unqualified(t), 0);
+    if (types.is_integral(t) || types.is_bit_int(t)) return values.integer(Types::unqualified(t), 0);
     if (types.is_value_floating(t))
       return ast::float_value(s_->ins(), s_->world().target, Types::unqualified(t), ast::Bits128{});
     return std::nullopt;
@@ -716,13 +762,15 @@ private:
     result.fields.reserve(fields);
     for (std::size_t i = 0; i < fields; ++i) {
       const FieldRec& field = record->fields[i];
-      if (field.bit_width || field.no_unique_address || !constant_record_field(field.type))
+      const bool unsupported_bitfield =
+          field.bit_width && (record->union_ || field.entity == EntityId::none || field.bit_width > 64);
+      if (unsupported_bitfield || field.no_unique_address || !constant_record_field(field.type))
         return std::nullopt;
       // Preserve the enum type in the field path. The interpreter decodes its underlying value.
       // A reference member holds its referent's address, read through a pointer ([expr.ref]).
       const QualType access = types.is_reference(field.type) ? types.pointer(types.referee(field.type))
                                                               : s_->field_access_type(field, type);
-      result.fields.push_back({access, layout->offsets[i], field.mutable_});
+      result.fields.push_back({access, layout->offsets[i], field.mutable_, field.bit_width});
     }
     return result;
   }

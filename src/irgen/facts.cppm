@@ -52,8 +52,10 @@ concept Facts = requires(F& f, ast::QualType q, ast::ConstId c, ast::EntityId e,
   { f.null_constant(q) } -> std::same_as<ast::ConstId>;    // the null pointer value of type q
   // The address of a string literal object: a VLvalue whose base is the VString `c` ([lex.string]).
   { f.string_address(c) } -> std::same_as<ast::ConstId>;
+  { f.target() } -> std::same_as<const ast::Target&>;
   { f.is_constexpr(e) } -> std::same_as<bool>;  // a constexpr or consteval function
   { f.is_main(e) } -> std::same_as<bool>;       // the program's `main` ([basic.start.main])
+  { f.returns_this(e) } -> std::same_as<bool>;  // Wasm C1/C2/D1/D2 ctors/dtors return `this`
   // A function declared with an ellipsis ([dcl.fct]): how many parameters precede it; nullopt
   // for a function without one.
   { f.ellipsis_after(e) } -> std::same_as<std::optional<std::uint32_t>>;

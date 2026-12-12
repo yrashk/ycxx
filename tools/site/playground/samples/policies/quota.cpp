@@ -7,6 +7,9 @@
 // The contracts are C++26 annotations ([[=...]]), which GCC skips here (#ifdef __ycxx__).
 // expect-policy-error: contract allows at most 2 uses of effect 'Request' per call
 // expect-run: trap
+// try-targets: host
+// try-flags: -I/opt/ycxx/include
+// try-actions: policy run compile syntax
 #include <cstdio>
 #include <ycxx/effects.hpp>
 #include <ycxx/effects/runtime.hpp>

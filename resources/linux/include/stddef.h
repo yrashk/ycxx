@@ -1,7 +1,7 @@
 /* Compiler types and macros ([support.types.layout], [support.types.nullptr]).
    glibc can ask for just size_t, wchar_t or NULL, in any order. A partial inclusion
    leaves the full inclusion available to libycxx's <cstddef>. */
-#if !defined(__need_size_t) && !defined(__need_wchar_t) && !defined(__need_NULL)
+#if !defined(__need_size_t) && !defined(__need_wchar_t) && !defined(__need_NULL) && !defined(__need_wint_t)
 #  ifndef __YCXX_STDDEF_H
 #    define __YCXX_STDDEF_H
 #    define __need_size_t
@@ -42,4 +42,12 @@ typedef __WCHAR_TYPE__ wchar_t;
 #    endif
 #  endif
 #  undef __need_NULL
+#endif
+
+#ifdef __need_wint_t
+#  ifndef __YCXX_WINT_T
+#    define __YCXX_WINT_T
+typedef __WINT_TYPE__ wint_t;
+#  endif
+#  undef __need_wint_t
 #endif

@@ -79,7 +79,7 @@ def github_summary(title, meta, tests, report_path, limit=50):
 
 
 def write(base, title, meta, stages, tests, repo):
-    """tests: dicts with name, code, secs, steps, error, output, stage, kind."""
+    """tests: dicts with name, code, secs, steps, error, output, stage, kind and optional first_error."""
     base = Path(base)
     base.parent.mkdir(parents=True, exist_ok=True)
     tests = sorted(tests, key=lambda t: (t['code'] in GOOD or t['code'] in SKIP, t['name']))

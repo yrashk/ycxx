@@ -7,4 +7,4 @@ else()
 endif()
 target_sources(ycxxc_engine PUBLIC FILE_SET CXX_MODULES
   FILES engine.cppm serial.cppm arena.cppm pool.cppm storage.cppm ${YCXXC_ENGINE_STORAGE_OS})
-target_link_libraries(ycxxc_engine PUBLIC ycxxc_hash ycxxc_memory ycxxc_execution)
+target_link_libraries(ycxxc_engine PUBLIC ycxxc_hash ycxxc_annotations ycxxc_memory ycxxc_execution)

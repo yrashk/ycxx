@@ -24,7 +24,8 @@ def main():
     cold = dict(os.environ, LC_ALL='C', YCXX_NO_DAEMON='1')
     native = [peer, '-std=c++26', '-pedantic-errors', '-fno-lto']
     with tempfile.TemporaryDirectory(prefix='ycxx-local-unwind-') as scope:
-        parts = (('checked', 'peer.cpp'), ('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
+        parts = (('checked', 'peer.cpp'), ('throwing_destructor', 'peer.cpp'),
+                 ('scenarios', 'scenarios_peer.cpp'), ('obligations', 'obligations_peer.cpp'),
                  ('throws', 'throws_peer.cpp'), ('arrays', 'arrays_peer.cpp'), ('frames', 'frames_peer.cpp'),
                  ('class_throws', 'class_throws_peer.cpp'))
         for part, _ in parts:
@@ -59,13 +60,6 @@ def main():
                 scope, cold)
             result = subprocess.run(['./terminating'], cwd=scope, env=cold, capture_output=True, timeout=30)
             assert result.returncode == -signal.SIGABRT and b'terminate called' in result.stderr, result
-        # A destructor that may throw while the others are pending has no landing pad here. The
-        # diagnostic is at the call it refuses (#1938).
-        source = sources / 'throwing_destructor.cpp'
-        run([*target, '-fsyntax-only', source], scope, cold)
-        run([*target, '-c', source, '-o', 'rejected.o'], scope, cold,
-            error='throwing_destructor.cpp:10:5: error: function_ir: a potentially throwing call with an unsupported local unwind cleanup')
-        assert not (Path(scope) / 'rejected.o').exists()
 
 
 if __name__ == '__main__':
