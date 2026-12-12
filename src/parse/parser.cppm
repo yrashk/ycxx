@@ -189,6 +189,11 @@ public:
   u32 deferred_class_immediate_calls() const { return deferred_class_immediate_calls_; }
   u32 deferred_rank_checks() const { return deferred_rank_checks_; }
   u32 deferred_alias_type_arguments() const { return deferred_alias_type_arguments_; }
+  // `decltype` operands written for a signature's symbol (`DT <expression> E`, #1884, #1269).
+  u32 written_decltypes() const { return written_decltype_count_; }
+  // Write a dependent `decltype` operand that has no type, as a trailing return type does: an
+  // alias template's type-id, which a signature naming the alias spells (#1269).
+  bool write_dependent_decltypes(bool on) { return std::exchange(writing_trailing_return_, on); }
   void bump() {
     half_ = false;
     if (i_ < end_) ++i_;
@@ -704,6 +709,7 @@ public:
     if (written_operand != ConstId::none && s_->dependent(e) && s_->types().is(e.type(), Builtin::dependent) &&
         !s_->ins().values.is<ast::VDepFnParam>(written_operand)) {
       ++deferred_argument_checks_;
+      ++written_decltype_count_;
       return s_->types().decltype_of_value(written_operand);
     }
     // `decltype(a)` of an element of a function parameter pack, in a trailing return type's
@@ -5329,6 +5335,11 @@ public:
     if (const auto local = s_->as<ast::LocalRef>(result);
         local && (written_function_parameters_.contains(local->local) || written_requires_parameters_.contains(local->local)))
       return;
+    // An object called (`ranges::begin(r)`, a customization point object) is its variable's
+    // external name, `L <encoding> E` (`written_atom`), as Clang and GCC write it (#1269).
+    if (const auto object = s_->as<ast::DeclRef>(result);
+        object && s_->world().entities.rec(object->entity).kind == sema::EntityKind::variable)
+      return;
     EntityId resolved = EntityId::none;
     // A trailing return type's dependent call names its callee as written: overload resolution
     // waits for the specialization (`cl 1h fp_ E`, Itanium C++ ABI §5.1.6; #1884). A name a
@@ -5466,6 +5477,7 @@ public:
 
   bool writing_constraint_atom_ = false;
   bool writing_trailing_return_ = false;  // a function template's trailing return type (#1884)
+  u32 written_decltype_count_ = 0;
   bool defer_member_constraint_layout = false;
   bool normalizing_constraint_atom_ = false;
   bool writing_pack_index_ = false;
