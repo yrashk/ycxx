@@ -5335,6 +5335,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   `tests/own/templates/adl-specialization-point.run.cpp`,
   `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
   (from #2136).
+- In a generic lambda, a member template call whose explicit template arguments depend on the
+  lambda's own template parameters (`p.template get<I + 1>()`, `this->template get<I + 1>()...`)
+  is resolved by each specialization of the call operator. An empty pack expansion instantiates
+  nothing ([temp.dep.expr], #3083). Tests: `tests/own/lambda/member-template-*.run.cpp`.
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
