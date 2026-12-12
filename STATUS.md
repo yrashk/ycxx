@@ -541,8 +541,8 @@ What is true of the code today. Work in progress and its owners are tracked in
 - LSDAs in `.gcc_except_table` (LPStart omitted, ULEB128 call sites, one row per BL or BLR) for the
   x86-64 Linux subset: `throw` of an `int` or a certified record, landing pads that destroy
   pending locals and temporaries and resume (#1929), the hosted `catch (int)` and `catch (...)`
-  around one call, and the single-cleanup and union-constructor profiles (#663, #738).
-  `pipeline::front`, the union-constructor gate in `parse` and `Lower` give AArch64 Linux the
+  around one call, and the single-cleanup profile (#663).
+  `pipeline::front` and `Lower` give AArch64 Linux the
   same eligibility and `LowerConfig` as x86-64 Linux, and irgen refuses the same calls
   (`UnwindCleanupChecks::all_calls`); `lower` no longer ties `throw` and handlers to `sysv_amd64`. The selector takes x0 and x1
   into each landing pad's header and selector, lowers `unwind_br` and the handler's `invoke`, and
@@ -1843,13 +1843,16 @@ rejected at its marked locations, with `tools/test --cxx ycxx own/slice` on arm6
   continuation destroys it once as well. The cleanup-only landing pad resumes the original
   exception; the mixed-object test checks both paths and the peer's typed handler.
   [Design](docs/design/linux-hosted-catch-all.md#hosted-local-cleanup-663) · [#663](https://github.com/yrashk/ycxx/issues/663)
-- A hosted nondelegating no-argument union constructor can initialize one scalar aggregate
-  variant with a nonthrowing destructor, then run one external `void()` call. If that call
-  throws, the active member is destroyed and the original exception resumes. If an optional
-  external `int()` in the initializer throws first, neither destructor runs. A caller that
-  only constructs one such automatic union in the same unit supplies a cleanup-free frame.
+- A potentially throwing constructor of a union, or of a class with an anonymous union member,
+  destroys its completed variant member when a later initializer or its body throws
+  ([except.ctor]/3), on every target with landing pads. A variant whose own initializer throws
+  is not destroyed. Union templates such as libycxx's `optional` and `expected` storage are
+  included; parse no longer refuses these constructors, and irgen records the variant member's
+  obligation like any other subobject's. The first hosted profile and its pipeline special case
+  are gone. `tests/own/unions/throwing-construction-cleanup.run.cpp` counts the destructor
+  calls; `unit.linux_union_constructor_unwind` keeps the mixed-object peers.
   [Design](docs/design/linux-hosted-catch-all.md#hosted-union-constructor-cleanup-738)
-  · [#738](https://github.com/yrashk/ycxx/issues/738) · [Darwin parity #648](https://github.com/yrashk/ycxx/issues/648)
+  · [#738](https://github.com/yrashk/ycxx/issues/738) · [#203](https://github.com/yrashk/ycxx/issues/203)
 - Explicit native static links keep the first input ELF COMDAT group for each signature. The reader
   validates group membership, including relocation sections, and selection precedes startup and
   layout. `unit.linux_elf_comdat` checks whole-group selection, retained references, startup and
@@ -4163,6 +4166,21 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
 
+## Class arguments for non-class constant template parameters (#3742)
+
+- A template argument of class type for a parameter of a non-class type converts through the
+  class's conversion function ([temp.arg.nontype]/1, [expr.const]/12), so `get<i>()` works with
+  `i` a `std::integral_constant` object, a function or generic-lambda parameter included: the
+  conversion need not read the object ([expr.const]/10). The parameter is unknown while a function
+  template-id's arguments are read, so `Parser::class_conversion_alternative` evaluates the
+  conversion when the class has exactly one non-explicit, non-template conversion function to a
+  scalar type, and `Templates::converted_value` uses that value (the argument's second
+  alternative in `TemplateArg::elems`). This unblocks `std::visit` with a generic visitor.
+- Tests: `tests/own/templates/class-conversion-argument*`, `tests/own/headers/variant-visit-generic.run.cpp`.
+- Not yet (#3744): a class with several such conversion functions, a class-type parameter from a
+  non-constant object (`template <One x>` with `cls<i>()`), and a conversion that reads a
+  variable through a captured reference (`get<i + j>()` in a nested generic lambda).
+
 ## Deduction of dependent constant template parameter types (#1407)
 
 - In a pattern with `template<class T, T N>`, deduction through a class template argument
@@ -5323,6 +5341,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   `tests/own/templates/adl-specialization-point.run.cpp`,
   `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
   (from #2136).
+- In a generic lambda, a member template call whose explicit template arguments depend on the
+  lambda's own template parameters (`p.template get<I + 1>()`, `this->template get<I + 1>()...`)
+  is resolved by each specialization of the call operator. An empty pack expansion instantiates
+  nothing ([temp.dep.expr], #3083). Tests: `tests/own/lambda/member-template-*.run.cpp`.
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
@@ -6954,7 +6976,7 @@ Construction and destruction phases and broader receiver layouts remain tracked 
 - Not yet: TU-local specializations with virtual bases (#1155), classes nested
   in class templates (#1187), local and internal-linkage classes, non-polymorphic, non-public
   or multiple bases, `::delete` through a virtual destructor (#293), covariant returns,
-  `typeid` (#294), broader constant evaluation of polymorphic objects (#322, #25),
+  broader constant evaluation of polymorphic objects (#322, #25),
   virtual bases (#310); follow-ups are listed in #309.
   [Design](docs/design/ordinary-virtual-declarations.md#general-single-inheritance-dynamic-classes-both-targets)
 
@@ -6964,6 +6986,26 @@ and function slots and have a zero typeinfo word. The parser diagnoses
 `typeid` and typed casts that require RTTI. Pointer identity and accessible unambiguous base
 casts use ordinary conversions in either mode.
 [#982](https://github.com/yrashk/ycxx/issues/982) · [Design](docs/design/freestanding-no-rtti.md)
+
+## `typeid` (#294, 2026-12-12)
+
+`typeid(type-id)` and `typeid(expression)` are lvalues of `const std::type_info`, which
+`<typeinfo>` must declare first ([expr.typeid]). The objects are the Itanium C++ ABI's (§2.9), so
+they are the ones GCC and Clang objects name, on every target.
+- A type, or an expression that is not a glvalue of polymorphic class type, gives the descriptor of
+  its type without references and top-level cv-qualifiers, and the expression is not evaluated.
+  A class's descriptor comes with its table where it has a key function, and otherwise is weak in
+  each unit that names it (COMDAT on ELF, weak hidden on Mach-O). The runtime defines the
+  fundamental types' and those of pointers to them and to their const versions (§2.9.2).
+- A polymorphic glvalue is evaluated, and its table's type_info word gives the most derived
+  object's descriptor. In `typeid(*p)` a null `p` calls `__cxa_bad_typeid`, which throws
+  `std::bad_typeid`.
+- `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
+  object outside the evaluation, whose address is constant and whose value is not read.
+- Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
+  functions and pointers to members, #3747), and `__cpp_rtti` (#3748), which libycxx's `any`,
+  `function::target_type` and `exception_ptr` need.
+- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
 
@@ -7562,6 +7604,10 @@ values, end to end; results match Clang's bit for bit.
   element, deduce each field's type, and bind the introduced pack to those fields. An empty
   expansion still binds a pack of length zero. See `temp.variadic-3`,
   `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- A lambda with a capture-default captures `this` where it is defined for a dependent call of a
+  non-static member function template, `construct<i>(x)` ([expr.prim.lambda.capture]/8,
+  [class.mfct.non.static]/2): a specialization cannot add captures (#3742,
+  `tests/own/lambda/generic-dependent-member-this*`).
 - Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)

@@ -422,8 +422,8 @@ call on its parameter to an externally defined `int(int)` function throws. It ca
 `catch (int value)` to return the caught integer and let exceptions of other types reach the
 hosted caller.
 
-A supported union constructor can destroy its active member when its body call throws and
-propagate an exception from its initializer before the member's lifetime begins.
+A union constructor destroys its active member when its body throws, and propagates an
+exception from the member's initializer without destroying it.
 [#578](https://github.com/yrashk/ycxx/issues/578) · [#583](https://github.com/yrashk/ycxx/issues/583) ·
 [#919](https://github.com/yrashk/ycxx/issues/919) · [#738](https://github.com/yrashk/ycxx/issues/738)
 

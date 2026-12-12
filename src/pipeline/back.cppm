@@ -318,9 +318,6 @@ struct FunctionDef {
   UnwindEligibility unwind = UnwindEligibility::none;
   std::optional<HostedCatch> hosted_catch{};
   ast::NodeId cleanup_call = ast::NodeId::none;
-  EntityId constructor_cleanup = EntityId::none;
-  EntityId constructor_initializer_callee = EntityId::none;
-  EntityId unwind_through_constructor = EntityId::none;
   EntityId destructor_table = EntityId::none;  // the primary table installed by D1 and D2
   // The primary table a dynamic class's constructor installs after its base subobject (#309).
   EntityId constructor_table = EntityId::none;
@@ -2315,15 +2312,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     else if (facts.target().triple == ast::aarch64_darwin.triple)
       input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::aggregate_defaults;
   }
-  if (d.constructor_cleanup != EntityId::none && d.unwind == UnwindEligibility::none) {
-    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, d.body_offset},
-                                       "unsupported unwind from a union constructor with a nontrivial active member");
-    co_return Generated{std::nullopt, std::move(error)};
-  }
-  if (d.unwind == UnwindEligibility::hosted_cleanup) {
-    input.cleanup_call = d.cleanup_call;
-    input.constructor_cleanup = d.constructor_cleanup;
-  }
+  if (d.unwind == UnwindEligibility::hosted_cleanup) input.cleanup_call = d.cleanup_call;
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
     auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, f.error().at.value_or(d.body_offset)},
@@ -2951,14 +2940,6 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
         if (e != tu.entities.end()) {
           callee = e->type;
           ordinary_callee = ordinary_free_function(*e);
-          if (e->special == Special::constructor && def.unwind_through_constructor != callee_id) {
-            const auto constructor = std::ranges::find(tu.functions, callee_id, &FunctionDef::entity);
-            if (constructor != tu.functions.end() && constructor->constructor_cleanup != EntityId::none) {
-              auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset},
-                                                   "unsupported caller of a potentially throwing union constructor");
-              co_return Lowered{std::nullopt, {}, std::move(located)};
-            }
-          }
         }
       } else if (op == ir::Op::call_ind || op == ir::Op::invoke_ind) {
         QualType ptr = body.value(body.operands_of(n)[1]).type.type;
