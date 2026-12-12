@@ -4928,3 +4928,7 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+
+- **A member alias template's fold needs the enclosing class context.** Replaying the alias's
+  type-id needs the lexical class and its arguments as well as the alias template's arguments.
+  Test an enclosing alias in the fold and cover true, false and empty packs. (#3052)

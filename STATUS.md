@@ -7262,6 +7262,10 @@ static argument tracked in #1301 and #209.
   inside the class's), kept in `ClassRec::alias_templates` and never among the nested types, so it
   is a type only with arguments. A class template specialization's instantiation declares its own,
   with the class's arguments bound.
+- **Fold arguments:** When a member alias template's constant argument needs replay, the type-id
+  is read in the owning class with both the enclosing class arguments and the member alias
+  arguments. The value-pack and concept-fold tests include true, false and empty packs.
+  [#3052](https://github.com/yrashk/ycxx/issues/3052)
 - **Named** as `C::M<args>` and `C::template M<args>` ([temp.names]/4), by its own name in the
   class and in classes derived from it, before `::`, in a functional conversion, and as a
   template template argument (`C::M`, `C::template M`).
