@@ -3240,6 +3240,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     value. Any cached field that is not in the fingerprint needs its own update rule and test.
   - Learned on #14.
 
+- **Change the source standard without editing the source bytes.** Reuse the resident input
+  slot, compare its diagnostics and cache selection, then restore the original standard.
+  Check new fingerprint tags and serialized byte positions independently. WASI added a flag
+  byte even though its single-threaded targets share the fingerprint for both flag settings.
+  Learned on #3417.
+
 - **A `std::tuple` over a long type list is a compile-time trap with GCC 16.** The AST spike stored
   240 node kinds as `std::tuple<std::vector<Ts>...>`; `std::get` on it cost over 50 s of front-end
   time, while the reflection-derived code for all 240 kinds took about 2 s.

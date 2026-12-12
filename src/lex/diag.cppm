@@ -136,6 +136,7 @@ enum class LexDiag : u32 {
   cond_float_out_of_range [[=message{Severity::warning, "'{0:k}' literal overflows and cannot be used in an integer preprocessor expression"}]],
   include_absolute_not_readable [[=message{Severity::error, "cannot open the header at the absolute path"}]],
   include_next_not_found [[=message{Severity::error, "#include_next found no readable header later in the include search"}]],
+  unavailable_c23 [[=message{Severity::error, "C23 preprocessing is unavailable"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.
