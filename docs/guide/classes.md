@@ -63,9 +63,12 @@ On macOS, classes and class templates can also befriend templates and dependent 
 
 On macOS, a class or class template can befriend a namespace's function template by declaring
 it, `template <class U> friend R f(…);`, before or after the namespace declares it, granting
-access to all its specializations. ADL finds it through the class. A class template's deleted
+access to all its specializations. ADL finds it through the class. In a class template its
+template-head can have type-constraints and requires-clauses, as `std::queue`'s `operator<=>`
+does, as long as they do not name the class template's parameters. A class template's deleted
 friend operators are errors to select.
-[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
+[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181),
+[#1765](https://github.com/yrashk/ycxx/issues/1765)
 
 ### Defaulted comparisons
 
@@ -93,8 +96,8 @@ can be left inactive. This also works when the named union is a class member.
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
-initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
-Linux subset can unwind the construction.
+initializes its selected member. If a later initializer or the constructor body throws, the
+completed member is destroyed, in union templates and anonymous union members too.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
 
 On macOS, GCC mode accepts empty union allocation when the tested variant's nested member or
@@ -173,6 +176,9 @@ On macOS, programs can use:
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
+
+Reference returns and parenthesized `decltype(auto)` return deduction treat a move-eligible
+local or parameter name as an xvalue. [#3539](https://github.com/yrashk/ycxx/issues/3539)
 
 ### Deleted members
 
@@ -508,10 +514,13 @@ So code can use objects of such classes that GCC or Clang constructed, such as l
   `struct D : A, B {}` with `struct B : virtual A {}`. Each `A` is constructed, copied and
   destroyed as GCC and Clang do. When that base is polymorphic or has virtual bases of its own,
   the class is not constructed natively yet ([#2511](https://github.com/yrashk/ycxx/issues/2511)).
-- Not supported yet with virtual bases: a nearly empty virtual base as a primary base
-  ([#2492](https://github.com/yrashk/ycxx/issues/2492)), covariant return types
-  ([#2491](https://github.com/yrashk/ycxx/issues/2491)) and implicit virtual assignment
-  operators ([#2493](https://github.com/yrashk/ycxx/issues/2493)).
+- A nearly empty polymorphic virtual base can supply the primary vptr, including when two
+  branches of a diamond share that base. Nested virtual primaries and nearly empty primary
+  bases with additional empty subobjects still need layout support.
+  [#2492](https://github.com/yrashk/ycxx/issues/2492)
+- Covariant return types and implicit virtual assignment operators with virtual bases are
+  still open. [#2491](https://github.com/yrashk/ycxx/issues/2491) ·
+  [#2493](https://github.com/yrashk/ycxx/issues/2493)
 - The construction tables a VTT points into have GCC's shape under `-fcompat=gcc` and Clang's
   otherwise, so each mode's objects match the oracle's
   ([#2489](https://github.com/yrashk/ycxx/issues/2489)).
@@ -547,11 +556,13 @@ and run. On those targets:
 - The objects link and interoperate with Clang and GCC objects.
 - A class template can have polymorphic, dependent bases, and each specialization's table and
   virtual members are weak, instantiated where the table is used.
+- A specialization for a closure type or a class in an unnamed namespace has its own table and
+  RTTI in each unit, local to it.
 
 Not supported yet:
 
 - internal-linkage and local classes;
-- specializations for them;
+- specializations for them with virtual bases;
 - `delete` through a virtual destructor;
 - `typeid`.
 

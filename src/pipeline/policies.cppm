@@ -34,6 +34,9 @@ struct OwnershipBody {
 
 enum class OwnershipEvent { branch, initialize, borrow, observe, consume, transfer, leave, may_unwind, variant_test, unsupported };
 enum class OwnershipControl { none, jump, label, switch_, try_, if_consteval, if_not_consteval, expansion };
+enum class OwnershipBorrowIssue : ast::u8 {
+  none, initializer, temporary, conditional, self, missing_owner, array_index, array_bounds,
+};
 enum class OwnershipExit {
   none, scope, operation, explicit_throw, destructor, indirect_call, allocation, deallocation,
   default_argument, default_member_initializer,
@@ -58,6 +61,19 @@ struct OwnershipVariantFinding {
   std::optional<OwnershipSpan> extracted_at;
 };
 
+struct OwnershipBorrowFinding {
+  OwnershipBorrowIssue issue;
+  std::string reference;
+  ast::NameId name;
+  std::optional<OwnershipSpan> declaration;
+  std::size_t array_size;
+};
+
+struct OwnershipSignatureFinding {
+  QualType type;
+  std::optional<std::size_t> parameter{};
+};
+
 struct OwnershipFinding {
   ast::u32 offset;
   std::string message;
@@ -71,6 +87,8 @@ struct OwnershipFinding {
   std::optional<OwnershipSpan> owner_initialization{};
   bool owner_parameter = false;
   std::optional<OwnershipVariantFinding> variant{};
+  std::optional<OwnershipBorrowFinding> borrow{};
+  std::optional<OwnershipSignatureFinding> signature{};
 };
 
 struct OwnershipBodyCheck {
@@ -141,14 +159,17 @@ struct OwnershipFlow {
     VariantSide source_alternative = VariantSide::none;
     OwnershipControl control = OwnershipControl::none;
     OwnershipExit unwind_kind = OwnershipExit::none;
+    OwnershipBorrowIssue borrow_issue = OwnershipBorrowIssue::none;
     ast::u32 width = 1;
-    std::optional<OwnershipSpan> variant_use{};
+    std::optional<OwnershipSpan> operation_span{};
+    std::size_t borrow_array_size = 0;
   };
 
   std::vector<Local> locals;
   std::vector<Step> steps;
   std::vector<EntityId> forwarded_observers;
   Point entry = exit;
+  std::optional<OwnershipSignatureFinding> signature{};
 };
 
 namespace {
@@ -192,10 +213,15 @@ class OwnershipFlowBuilder {
     const auto signature = world_.types.rec(body_.type);
     const ast::Red root(world_.ins.ast, body_.tree);
     const auto scope = capability_factory_scope(root, signature);
-    if ((mentions_owner(signature.inner) && !scope) || std::ranges::any_of(signature.params, [&](QualType param) {
-          return mentions_owner(param) && ownership(param) == Ownership::ordinary;
-        })) {
-      flow_.entry = unsupported(0, "ownership checking requires by-value resource parameters and disallows resource returns");
+    if (mentions_owner(signature.inner) && !scope) {
+      flow_.signature = OwnershipSignatureFinding{signature.inner};
+      return std::move(flow_);
+    }
+    const auto parameter = std::ranges::find_if(signature.params, [&](QualType param) {
+      return mentions_owner(param) && ownership(param) == Ownership::ordinary;
+    });
+    if (parameter != signature.params.end()) {
+      flow_.signature = OwnershipSignatureFinding{*parameter, static_cast<std::size_t>(parameter - signature.params.begin())};
       return std::move(flow_);
     }
     capability_guard_ = capability_guard(signature);
@@ -219,6 +245,12 @@ class OwnershipFlowBuilder {
     std::optional<ast::u32> owner;
     std::vector<FieldSlot> children;
     bool array = false;
+  };
+
+  struct ArrayIndexRejection {
+    OwnershipBorrowIssue issue;
+    OwnershipSpan index;
+    std::size_t array_size;
   };
 
   struct Cleanup {
@@ -524,7 +556,7 @@ class OwnershipFlowBuilder {
     return node;
   }
 
-  const FieldSlot* projection_slot(ast::Red node) const {
+  const FieldSlot* projection_slot(ast::Red node, std::optional<ArrayIndexRejection>* rejection = nullptr) const {
     node = unparenthesized(node);
     if (node.is<ast::LocalRef>()) {
       const auto it = field_slots_.find(node.get<ast::LocalRef>().local);
@@ -533,7 +565,7 @@ class OwnershipFlowBuilder {
     if (node.is<ast::Member>()) {
       const auto member = node.get<ast::Member>();
       if (member.arrow || member.reference) return nullptr;
-      const auto* parent = projection_slot(at(node, member.object));
+      const auto* parent = projection_slot(at(node, member.object), rejection);
       return parent && !parent->array && member.field < parent->children.size() ? &parent->children[member.field] : nullptr;
     }
     if (!node.is<ast::Subscript>()) return nullptr;
@@ -542,16 +574,21 @@ class OwnershipFlowBuilder {
     if (!base.is<ast::ImplicitConversion>()) return nullptr;
     const auto decay = base.get<ast::ImplicitConversion>();
     if (decay.conversion != ast::ConversionKind::array_to_pointer) return nullptr;
-    const auto* parent = projection_slot(at(base, decay.operand));
+    const auto* parent = projection_slot(at(base, decay.operand), rejection);
     if (!parent || !parent->array) return nullptr;
     const auto index = unparenthesized(at(node, subscript.index));
+    const auto reject = [&](OwnershipBorrowIssue issue) -> const FieldSlot* {
+      if (rejection) rejection->emplace(issue, OwnershipSpan{index.offset(), index.width()}, parent->children.size());
+      return nullptr;
+    };
     // Read the selected integer literal after sema's promotions. Do not peel a
     // conversion that might have changed which element the expression refers to.
-    if (!index.is<ast::Literal>()) return nullptr;
+    if (!index.is<ast::Literal>()) return reject(OwnershipBorrowIssue::array_index);
     const auto value = index.get<ast::Literal>().value;
-    if (!world_.ins.values.is<ast::VInt>(value)) return nullptr;
+    if (!world_.ins.values.is<ast::VInt>(value)) return reject(OwnershipBorrowIssue::array_index);
     const auto number = ast::int_bits(world_.ins, value);
-    return number.hi == 0 && number.lo < parent->children.size() ? &parent->children[number.lo] : nullptr;
+    if (number.hi != 0 || number.lo >= parent->children.size()) return reject(OwnershipBorrowIssue::array_bounds);
+    return &parent->children[number.lo];
   }
 
   bool observation_scalar(QualType type) const {
@@ -728,11 +765,11 @@ class OwnershipFlowBuilder {
     return add({.event = Event::unsupported, .offset = node.offset(), .control = control});
   }
 
-  Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next,
-                       VariantSide alternative = VariantSide::none, std::optional<OwnershipSpan> variant_use = {}) {
+  Point bind_reference(ast::u32 local, ast::u32 source, ast::u32 offset, Point next, const ast::Red& initializer,
+                       VariantSide alternative = VariantSide::none) {
     flow_.locals[local].borrow = Flow::Borrow{source, offset, alternative};
     const Point point = add({.event = Event::borrow, .offset = offset, .next = next, .local = local,
-                             .source = source, .variant_use = variant_use});
+                             .source = source, .operation_span = OwnershipSpan{initializer.offset(), initializer.width()}});
     borrow_bindings_.push_back(point);
     return point;
   }
@@ -766,7 +803,7 @@ class OwnershipFlowBuilder {
       chain.clear();
       if (!flow_.locals[step.local].borrow) {
         step.event = Event::unsupported;
-        step.problem = "a shared reborrow must resolve to a named owner";
+        step.borrow_issue = step.local == step.source ? OwnershipBorrowIssue::self : OwnershipBorrowIssue::missing_owner;
       }
     }
   }
@@ -979,7 +1016,7 @@ class OwnershipFlowBuilder {
                               std::optional<OwnershipSpan> variant_use = {}) {
       return add({.event = Event::transfer, .offset = initializer.offset(), .next = next, .local = slot,
                   .source = source, .alternative = alternative, .source_alternative = source_alternative,
-                  .variant_use = variant_use});
+                  .operation_span = variant_use});
     };
     if (initializer.is<ast::CtorCall>()) {
       if (const auto source = move_construction_source(initializer)) {
@@ -1032,14 +1069,32 @@ class OwnershipFlowBuilder {
       if (var.init.id != ast::NodeId::none) {
         const auto init = unparenthesized(at(node, var.init));
         if (const auto use = variant_member(init); use && use->operation == VariantOperation::access)
-          return bind_reference(var.local, use->slot, node.offset(), next, use->side,
-                                OwnershipSpan{init.offset(), init.width()});
+          return bind_reference(var.local, use->slot, node.offset(), next, init, use->side);
         if (const auto source = named_local(init, false); source &&
             (flow_.locals[*source].ownership != Ownership::ordinary ||
              (flow_.locals[*source].shared_reference && !flow_.locals[*source].parameter)))
-          return bind_reference(var.local, *source, node.offset(), next);
+          return bind_reference(var.local, *source, node.offset(), next, init);
+
+        auto expression = init;
+        while (expression.is<ast::ImplicitConversion>()) {
+          const auto cast = expression.get<ast::ImplicitConversion>();
+          if (cast.conversion != ast::ConversionKind::qualification) break;
+          expression = unparenthesized(at(expression, cast.operand));
+        }
+        auto issue = OwnershipBorrowIssue::initializer;
+        if (expression.is<ast::Materialize>()) issue = OwnershipBorrowIssue::temporary;
+        else if (expression.is<ast::Conditional>()) issue = OwnershipBorrowIssue::conditional;
+        std::optional<ArrayIndexRejection> array_index;
+        if (issue == OwnershipBorrowIssue::initializer) projection_slot(expression, &array_index);
+        if (array_index)
+          return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local,
+                      .borrow_issue = array_index->issue, .operation_span = array_index->index,
+                      .borrow_array_size = array_index->array_size});
+        return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local, .borrow_issue = issue,
+                    .operation_span = OwnershipSpan{init.offset(), init.width()}});
       }
-      return unsupported(node.offset(), "a shared borrow must bind directly to a named owner or local shared reference");
+      return add({.event = Event::unsupported, .offset = node.offset(), .local = var.local,
+                  .borrow_issue = OwnershipBorrowIssue::initializer});
     }
     if (const auto it = field_slots_.find(var.local); it != field_slots_.end())
       return initialize_fields(node, var.init, it->second, next, context);
@@ -1134,7 +1189,7 @@ class OwnershipFlowBuilder {
           if (const auto use = variant_member(argument); use && use->operation == expected)
             return add({.event = consumes ? Event::consume : Event::observe, .offset = node.offset(),
                         .next = next, .local = use->slot, .observer = observer, .alternative = use->side,
-                        .variant_use = OwnershipSpan{argument.offset(), argument.width()}});
+                        .operation_span = OwnershipSpan{argument.offset(), argument.width()}});
         }
         return unsupported(node.offset(), "an ownership protocol operation requires a named owner");
       }
@@ -1195,7 +1250,8 @@ class OwnershipFlowBuilder {
         return throwing_destructor(expr.destructor) ? OwnershipExit::destructor : OwnershipExit::none;
       else if constexpr (std::is_same_v<T, ast::Throw>) return OwnershipExit::explicit_throw;
       else if constexpr (std::is_same_v<T, ast::NewObject> || std::is_same_v<T, ast::NewArray>) return OwnershipExit::allocation;
-      else if constexpr (std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::DeleteArray>) return OwnershipExit::deallocation;
+      else if constexpr (std::is_same_v<T, ast::DeleteObject> || std::is_same_v<T, ast::VirtualDelete> ||
+                         std::is_same_v<T, ast::DeleteArray>) return OwnershipExit::deallocation;
       else return OwnershipExit::none;
     });
     if (kind != OwnershipExit::none) return OwnershipUnwind{{node.offset(), node.width()}, kind};
@@ -1376,8 +1432,8 @@ class OwnershipAnalysis {
     const auto other_type = requires_first ? variant.second : variant.first;
     const auto operation = take ? (requires_first ? "take_first()" : "take_second()")
                                 : (requires_first ? "first()" : "second()");
-    const auto span = step.variant_use.value_or(OwnershipSpan{step.offset, 1});
-    const auto requiring_operation = step.variant_use ? std::format("'{}'", operation) : "this borrow";
+    const auto span = step.operation_span.value_or(OwnershipSpan{step.offset, 1});
+    const auto requiring_operation = step.operation_span ? std::format("'{}'", operation) : "this borrow";
     const bool possibly_taken = (slot.possible & spent) != 0;
     OwnershipVariantFinding variant_finding{
         .required = required,
@@ -1464,6 +1520,16 @@ class OwnershipAnalysis {
   std::optional<OwnershipFinding> apply(Point point, State& state) const {
     const auto& step = flow_.steps[point];
     if (step.event == Event::unsupported) {
+      if (step.borrow_issue != OwnershipBorrowIssue::none) {
+        const auto span = step.operation_span.value_or(OwnershipSpan{step.offset, 1});
+        std::optional<OwnershipSpan> declaration;
+        if (step.borrow_issue == OwnershipBorrowIssue::self)
+          declaration = OwnershipSpan{step.offset, span.offset > step.offset ? span.offset - step.offset : 1u};
+        return OwnershipFinding{.offset = span.offset, .message = {}, .width = std::max(1u, span.width),
+                                .borrow = OwnershipBorrowFinding{step.borrow_issue, description(step.local),
+                                                                 flow_.locals[step.local].name, declaration,
+                                                                 step.borrow_array_size}};
+      }
       OwnershipFinding finding{.offset = step.offset, .message = step.problem, .control = step.control};
       if (step.control != OwnershipControl::none) {
         for (ast::u32 i = 0; i < flow_.locals.size(); ++i) {
@@ -1498,12 +1564,12 @@ class OwnershipAnalysis {
     case Event::consume:
       if (auto problem = require_live(step, step.local, slot, step.alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.local, state)) return problem;
-      slot = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1})};
+      slot = {spent, step.operation_span.value_or(OwnershipSpan{step.offset, 1})};
       break;
     case Event::transfer:
       if (auto problem = require_live(step, step.source, state[step.source], step.source_alternative)) return problem;
       if (auto problem = require_unborrowed(point, step.source, state)) return problem;
-      state[step.source] = {spent, step.variant_use.value_or(OwnershipSpan{step.offset, 1}), true};
+      state[step.source] = {spent, step.operation_span.value_or(OwnershipSpan{step.offset, 1}), true};
       [[fallthrough]];
     case Event::initialize:
       if (live_linear(flow_.locals[step.local], slot))
@@ -1545,6 +1611,9 @@ struct PolicyDeclarationsFor {
   }
 };
 
+inline constexpr char verified_effect_definition_guide[] =
+    "https://ycxx.org/guides/editors/#resolve-checked-link-effect-conflicts";
+
 struct PolicyRegistryFor {
   using Key = PolicySources;
   using Value = PolicyRegistry;
@@ -1562,7 +1631,12 @@ struct PolicyRegistryFor {
 
     const auto translation_units = co_await cx.par_map<TuUnit>(
         units | std::views::transform([](ast::u32 unit) { return TuId{unit}; }));
-    std::map<PolicyOperation, bool> observers, checked_effects;
+    struct CheckedEffectDefinition {
+      bool supported;
+      std::optional<PolicyOrigin> inline_definition{};
+    };
+    std::map<PolicyOperation, bool> observers;
+    std::map<PolicyOperation, CheckedEffectDefinition> checked_effects;
     std::set<PolicyOperation> labeled_observers, labeled_effects;
     const auto add_definition = [](auto& definitions, PolicyOperation operation, bool supported) {
       const auto [it, fresh] = definitions.try_emplace(operation, supported);
@@ -1570,7 +1644,10 @@ struct PolicyRegistryFor {
     };
     for (std::size_t i = 0; i < translation_units.size(); ++i) {
       const auto& unit = translation_units[i].get();
+      std::set<EntityId> inline_functions;
       for (const auto& entity : unit.entities) {
+        if (entity.inline_function && registry.effects.contains(policy_operation(world, entity.id, units[i])))
+          inline_functions.insert(entity.id);
         if (entity.asm_label.empty()) continue;
         const auto operation = policy_operation(world, entity.id, units[i]);
         if (registry.ownership.effect(operation) == Effect::verified_observe) labeled_observers.insert(operation);
@@ -1583,8 +1660,28 @@ struct PolicyRegistryFor {
                                (operation.second || strong);
         if (registry.ownership.effect(operation) == Effect::verified_observe)
           add_definition(observers, operation, supported);
-        if (const auto effect = registry.effects.find(operation); effect != registry.effects.end() && !effect->second.trusted)
-          add_definition(checked_effects, operation, supported && !(def.decl.flags & sema::decl_flag::consteval_));
+        const auto effect = registry.effects.find(operation);
+        if (effect == registry.effects.end() || effect->second.trusted) continue;
+        const bool immediate = def.decl.flags & sema::decl_flag::consteval_;
+        const bool external_inline = !operation.second && !strong && def.body.tree != ast::NodeId::none &&
+                                     def.decl.contracts == ast::NodeId::none && !immediate &&
+                                     !(def.decl.flags & sema::decl_flag::constexpr_) &&
+                                     ((def.decl.flags & sema::decl_flag::inline_) || inline_functions.contains(def.entity));
+        const auto [definition, fresh] = checked_effects.try_emplace(operation,
+            CheckedEffectDefinition{supported && !immediate});
+        if (!fresh) {
+          definition->second.supported = false;
+          if (!external_inline) definition->second.inline_definition.reset();
+        } else if (external_inline) {
+          const auto& items = co_await cx.fetch<items::RegionItems>(pp::FileId{units[i]});
+          const auto item = std::ranges::find(items.items, world.ins.items.fp(def.item), &items::Item::id);
+          const auto spelling = world.ins.names.spelling(world.entities.rec(def.entity).name);
+          ast::u32 offset = 0;
+          if (item != items.items.end())
+            if (const auto name = std::ranges::find(item->names, spelling, &items::DeclName::name); name != item->names.end())
+              offset = name->offset;
+          definition->second.inline_definition = PolicyOrigin{units[i], {def.item, offset}};
+        }
       }
     }
     for (const auto& [operation, supported] : observers)
@@ -1598,7 +1695,18 @@ struct PolicyRegistryFor {
         const auto def = checked_effects.find(operation);
         if (def == checked_effects.end() && !operation.second) {
           registry.external_effect_declarations.insert(operation);
-        } else if (def == checked_effects.end() || !def->second) {
+        } else if (def != checked_effects.end() && def->second.inline_definition) {
+          const auto spelling = world.ins.names.spelling(world.entities.rec(operation.first).name);
+          registry.problems[origin.unit].push_back({
+              .origin = origin,
+              .message = std::format("cannot verify the effect contract for '{}' because its externally linked definition is inline", spelling),
+              .code = "policy.effect_definition",
+              .help = "keep the effect contract on the declaration and provide one non-inline definition in a checked source file. "
+                      "Remove any written 'inline' specifier",
+              .notes = {{"the inline definition is here", def->second.inline_definition}},
+              .documentation_url = verified_effect_definition_guide,
+          });
+        } else if (def == checked_effects.end() || !def->second.supported) {
           registry.problems[origin.unit].push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs"});
         }
       }
@@ -1742,6 +1850,7 @@ struct CheckOwnershipBody {
   using Value = OwnershipBodyCheck;
   static engine::query_task<Value> run(engine::Ctx& cx, Key body) {
     const auto& flow = co_await cx.fetch<BuildOwnershipFlow>(body);
+    if (flow.signature) co_return Value{OwnershipFinding{.offset = 0, .message = {}, .signature = flow.signature}, {}};
     co_return OwnershipAnalysis(*universe().world_for(body.target), flow).run();
   }
 };
@@ -1772,7 +1881,7 @@ struct EffectBudgetDetails {
 };
 
 struct EffectHandlerSite {
-  // The implementation argument in the handler's local declaration, relative to the body.
+  // An authored handler argument or use, relative to the checked body.
   ast::u32 offset;
   ast::u32 width;
 };
@@ -1784,18 +1893,36 @@ struct EffectCallContractDetails {
   std::optional<EffectHandlerSite> handler = std::nullopt;
 };
 
+struct EffectWrapperEvidence {
+  ast::Loc at;
+  ast::u32 width;
+  bool unexpected_operation = false;
+};
+
+struct EffectHandlerRestriction {
+  std::string_view help;
+  std::optional<EffectHandlerSite> binding = std::nullopt;
+  std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
+};
+
 struct EffectFinding {
   ast::u32 offset;
   std::string message;
   ast::u32 width = 1;
   std::optional<EffectBudgetDetails> budget = std::nullopt;
   std::optional<EffectCallContractDetails> call_contract = std::nullopt;
+  std::optional<EffectHandlerRestriction> handler_restriction = std::nullopt;
 };
 
 struct EffectHandlerBinding {
   EntityId constructor;
   EntityId implementation;
   EffectHandlerSite source;
+};
+
+struct EffectHandlerArgument {
+  EntityId constructor;
+  ast::Red expression;
 };
 
 static ast::Red effect_child(const ast::Red& node, ast::Child child) {
@@ -1906,27 +2033,28 @@ static std::optional<ast::u64> effect_loop_limit(const sema::World& world, const
   return distance > 0 ? static_cast<ast::u64>(distance) : ast::u64{0};
 }
 
-static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::World& world,
-                                                                 const sema::EntityRec& handler,
-                                                                 const ast::Red& declaration) {
+static std::optional<EffectHandlerArgument> effect_handler_argument(const ast::Red& declaration) {
   const auto local = declaration.get<ast::LocalVar>();
-  if (local.destructor != EntityId::none || local.init.id == ast::NodeId::none ||
-      handler.args.size() != 2 || handler.args[1].kind != ast::TemplateArgKind::type ||
-      !world.types.is_function(handler.args[1].type))
-    return std::nullopt;
+  if (local.init.id == ast::NodeId::none) return std::nullopt;
   const auto init = effect_unparen(effect_child(declaration, local.init));
   if (!init.is<ast::CtorCall>()) return std::nullopt;
   const auto constructor = init.get<ast::CtorCall>();
   const auto args = init.ast().children(constructor.args);
   if (args.size() != 1) return std::nullopt;
-  const auto argument = effect_unparen(effect_child(init, args.front()));
-  if (!argument.is<ast::DeclRef>()) return std::nullopt;
-  const auto function = argument.get<ast::DeclRef>();
+  return EffectHandlerArgument{constructor.ctor, effect_unparen(effect_child(init, args.front()))};
+}
+
+static std::optional<EffectHandlerBinding> effect_handler_binding(const sema::World& world,
+                                                                 const sema::EntityRec& handler,
+                                                                 const EffectHandlerArgument& argument) {
+  const auto& expression = argument.expression;
+  if (!expression.is<ast::DeclRef>()) return std::nullopt;
+  const auto function = expression.get<ast::DeclRef>();
   const auto* target = world.entities.find(function.entity);
   if (!target || target->kind != sema::EntityKind::function || function.reference ||
       world.types.canonical(target->type) != world.types.canonical(handler.args[1].type))
     return std::nullopt;
-  return EffectHandlerBinding{constructor.ctor, function.entity, {argument.offset(), argument.width()}};
+  return EffectHandlerBinding{argument.constructor, function.entity, {expression.offset(), expression.width()}};
 }
 
 static std::optional<ast::u32> effect_handler_receiver(const ast::Red& node, ast::MemberCall call) {
@@ -1955,7 +2083,7 @@ struct EffectCalls {
     bool is_switch;
   };
   std::vector<Call> calls;
-  std::vector<std::pair<EntityId, ast::u32>> handler_operations;
+  std::vector<std::pair<EntityId, EffectHandlerSite>> handler_operations;
   std::map<ast::NodeId, EntityId> handler_calls;
   std::map<ast::NodeId, ast::u64> loop_limits;
   std::optional<EffectFinding> unsupported;
@@ -1992,14 +2120,51 @@ struct EffectCallsFor {
           result.calls.push_back({target, node.offset(), node.width(), default_at, handler});
       };
       if (node.is<ast::LocalVar>()) {
-        const auto local = node.get<ast::LocalVar>().local;
+        const auto declaration = node.get<ast::LocalVar>();
+        const auto local = declaration.local;
         if (const auto* handler = scoped_effect_handler(world, locals[local].type)) {
-          if (const auto binding = effect_handler_binding(world, *handler, node);
-              binding && ast::cv_of(world.types.canonical(locals[local].type)) == ast::Cv::none) {
+          const auto type_site = [&] {
+            if (const auto* statement = node.parent(); statement && statement->is<ast::DeclStmt>()) {
+              const auto declarations = statement->ast().children(statement->get<ast::DeclStmt>().decls);
+              if (!declarations.empty() && declarations.front().at)
+                return EffectHandlerSite{statement->offset(), declarations.front().at};
+            }
+            return EffectHandlerSite{node.offset(), node.width()};
+          };
+          if (declaration.destructor != EntityId::none) {
+            result.unsupported = EffectFinding{
+                .offset = node.offset(), .message = "a checked scoped handler cannot require destructor cleanup",
+                .width = node.width(), .handler_restriction = EffectHandlerRestriction{
+                    "use the YCXX Policies scoped handler and perform other cleanup outside the wrapper"}};
+            return;
+          }
+          if (handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type ||
+              !world.types.is_function(handler->args[1].type)) {
+            const auto site = type_site();
+            result.unsupported = EffectFinding{
+                .offset = site.offset, .message = "a checked scoped handler requires a function type as its implementation",
+                .width = site.width, .handler_restriction = EffectHandlerRestriction{
+                    "use the type of a directly named function with a declared effect contract"}};
+            return;
+          }
+          const auto argument = effect_handler_argument(node);
+          const auto binding = argument ? effect_handler_binding(world, *handler, *argument) : std::nullopt;
+          if (binding && ast::cv_of(world.types.canonical(locals[local].type)) == ast::Cv::none) {
             handlers.emplace(local, *binding);
-            result.handler_operations.emplace_back(binding->constructor, node.offset());
-          } else
-            result.unsupported = EffectFinding{node.offset(), "a checked scoped handler must bind directly to a named function"};
+            result.handler_operations.emplace_back(binding->constructor, EffectHandlerSite{node.offset(), node.width()});
+          } else if (binding) {
+            const auto site = type_site();
+            result.unsupported = EffectFinding{
+                .offset = site.offset, .message = "a checked scoped handler cannot be const or volatile", .width = site.width,
+                .handler_restriction = EffectHandlerRestriction{
+                    "declare a non-const, non-volatile local handler and call its 'perform' member directly"}};
+          } else {
+            const auto& source = argument ? argument->expression : node;
+            result.unsupported = EffectFinding{
+                .offset = source.offset(), .message = "a checked scoped handler must bind directly to a named function",
+                .width = source.width(), .handler_restriction = EffectHandlerRestriction{
+                    "pass a named function of the handler's implementation type with a declared effect contract"}};
+          }
           return;
         }
       }
@@ -2011,17 +2176,27 @@ struct EffectCallsFor {
           if (binding != handlers.end() && method && !sema::Types::is_volatile(call.info.type) &&
               world.ins.names.spelling(method->name) == "perform") {
             record_call(binding->second.implementation, binding->second.source);
-            result.handler_operations.emplace_back(call.function, node.offset());
-            result.handler_calls.emplace(node.id(), binding->second.implementation);
             const auto site = current_call();
+            result.handler_operations.emplace_back(call.function, EffectHandlerSite{site.offset, site.width});
+            result.handler_calls.emplace(node.id(), binding->second.implementation);
             for (auto argument : node.ast().children(call.args)) self(self, effect_child(node, argument), site);
             return;
           }
         }
       }
-      if (node.is<ast::LocalRef>() && handlers.contains(node.get<ast::LocalRef>().local)) {
-        result.unsupported = EffectFinding{node.offset(), "a checked scoped handler cannot escape its local perform calls"};
-        return;
+      if (node.is<ast::LocalRef>()) {
+        const auto local = node.get<ast::LocalRef>().local;
+        const auto binding = handlers.find(local);
+        if (binding != handlers.end()) {
+          const auto site = current_call();
+          const auto name = world.ins.names.spelling(locals[local].name);
+          result.unsupported = EffectFinding{
+              .offset = site.offset,
+              .message = std::format("checked scoped handler '{}' can only be used through a direct 'perform' call", name),
+              .width = site.width, .handler_restriction = EffectHandlerRestriction{
+                  "call 'perform' directly on the handler variable in this scope", binding->second.source}};
+          return;
+        }
       }
       if (!result.grade_jump && (node.is<ast::Goto>() || node.is<ast::Switch>()))
         result.grade_jump = EffectCalls::Jump{node.offset(), node.is<ast::Switch>()};
@@ -2299,21 +2474,42 @@ static bool effect_handler_parameter(ast::Red node, ast::u32 index) {
   return node.is<ast::LocalRef>() && node.get<ast::LocalRef>().local == index;
 }
 
-static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters) {
+static bool effect_handler_body(const ast::Red& root, bool constructor, std::size_t parameters,
+                                std::optional<EffectHandlerSite>& unexpected_operation) {
   if (!root.is<ast::Compound>()) return false;
+  const auto record = [&](const ast::Red& statement) {
+    auto expression = statement;
+    if (statement.is<ast::ExprStmt>()) {
+      const auto child = statement.get<ast::ExprStmt>().expr;
+      if (child.id == ast::NodeId::none) return;
+      expression = effect_child(statement, child);
+    }
+    if (expression.width()) unexpected_operation = EffectHandlerSite{expression.offset(), expression.width()};
+  };
   const auto statements = root.ast().children(root.get<ast::Compound>().stmts);
   if (constructor) {
     if (parameters != 1 || statements.size() != 2) return false;
     const auto init = effect_child(root, statements[0]);
     const auto body = effect_child(root, statements[1]);
-    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>() ||
-        !body.ast().children(body.get<ast::Compound>().stmts).empty())
+    if (!init.is<ast::MemberInit>() || !body.is<ast::Compound>()) return false;
+    const auto operations = body.ast().children(body.get<ast::Compound>().stmts);
+    if (!operations.empty()) {
+      record(effect_child(body, operations.front()));
       return false;
+    }
     const auto field = init.get<ast::MemberInit>();
     return field.field == 0 && field.init.id != ast::NodeId::none &&
            effect_handler_parameter(effect_child(init, field.init), 0);
   }
-  if (statements.size() != 1) return false;
+  if (statements.size() != 1) {
+    for (auto child : statements) {
+      const auto operation = effect_child(root, child);
+      if (operation.is<ast::Return>()) continue;
+      record(operation);
+      break;
+    }
+    return false;
+  }
   const auto statement = effect_child(root, statements.front());
   if (!statement.is<ast::Return>()) return false;
   const auto value = statement.get<ast::Return>().value;
@@ -2344,33 +2540,43 @@ struct VerifyEffectHandler {
     WorldId target;
     bool operator==(const Key&) const = default;
   };
-  using Value = bool;
+  struct Value {
+    bool verified = false;
+    std::optional<EffectWrapperEvidence> wrapper = std::nullopt;
+  };
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& analysis = co_await cx.fetch<TuSema>(key.tu);
     const auto& unit = analysis.unit;
     const auto definition = std::ranges::find(unit.functions, key.operation, &FunctionDef::entity);
     const auto entity = std::ranges::find(unit.entities, key.operation, &Entity::id);
-    if (definition == unit.functions.end() || !definition->this_type ||
-        definition->body.tree == ast::NodeId::none || definition->decl.contracts != ast::NodeId::none ||
+    if (definition == unit.functions.end() || definition->body.tree == ast::NodeId::none) co_return Value{};
+    Value unverified{.wrapper = EffectWrapperEvidence{{definition->item, definition->body_offset}, 1}};
+    if (!definition->this_type || definition->decl.contracts != ast::NodeId::none ||
         (entity != unit.entities.end() && !entity->asm_label.empty()))
-      co_return false;
+      co_return unverified;
     const auto& world = *universe().world_for(key.target);
     const auto owner = world.types.rec(*definition->this_type).inner;
     const auto* handler = scoped_effect_handler(world, owner);
     if (!handler || handler->args.size() != 2 || handler->args[1].kind != ast::TemplateArgKind::type)
-      co_return false;
+      co_return unverified;
     const auto shape = std::ranges::find(analysis.shapes.classes, world.types.class_of(owner), &ClassShape::entity);
     if (shape == analysis.shapes.classes.end() || !shape->bases.empty() || shape->fields.size() != 1 ||
         shape->union_ || shape->has_mutable_field)
-      co_return false;
+      co_return unverified;
     const auto reference = world.types.rec(shape->fields.front());
     if (reference.kind != sema::TypeKind::reference || reference.rvalue_ref ||
         world.types.canonical(reference.inner) != world.types.canonical(handler->args[1].type))
-      co_return false;
+      co_return unverified;
     const auto& function = world.entities.rec(key.operation);
     const auto signature = world.types.rec(definition->decl.type);
-    co_return effect_handler_body(ast::Red(world.ins.ast, definition->body.tree),
-                                  function.kind == sema::EntityKind::constructor, signature.params.size());
+    std::optional<EffectHandlerSite> unexpected_operation;
+    if (effect_handler_body(ast::Red(world.ins.ast, definition->body.tree),
+                            function.kind == sema::EntityKind::constructor, signature.params.size(), unexpected_operation))
+      co_return Value{.verified = true};
+    if (unexpected_operation)
+      unverified.wrapper = EffectWrapperEvidence{
+          {definition->item, definition->body_offset + unexpected_operation->offset}, unexpected_operation->width, true};
+    co_return unverified;
   }
 };
 
@@ -2389,9 +2595,17 @@ struct CheckEffectBody {
     const auto& world = *universe().world_for(key.body.target);
     const auto& caller = co_await cx.fetch<EffectBoundFor>({key.sources, key.tu, key.function});
     if (!caller || caller->trusted) co_return Value{};
-    for (const auto& [operation, offset] : calls.handler_operations)
-      if (!(co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.target})))
-        co_return Value{EffectFinding{offset, "scoped handler wrapper must bind and forward to its function without other operations"}, {}};
+    for (const auto& [operation, site] : calls.handler_operations) {
+      const auto& wrapper = co_await cx.fetch<VerifyEffectHandler>({key.tu, operation, key.body.target});
+      if (!wrapper.verified)
+        co_return Value{EffectFinding{
+            .offset = site.offset,
+            .message = "scoped handler wrapper must bind and forward to its function without other operations",
+            .width = site.width,
+            .handler_restriction = EffectHandlerRestriction{
+                .help = "use the YCXX Policies scoped handler, or keep other operations outside the wrapper",
+                .wrapper = wrapper.wrapper}}, {}};
+    }
     Value out;
     std::map<EntityId, const EffectBound*> bounds;
     for (const auto& call : calls.calls) {
@@ -2463,6 +2677,9 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                       .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
+  const pp::FileId file{tu.n};
+  const pp::Source& source = cx.fetch<pp::SourceOf>(file);
+  const auto& world = *universe().world_for(*source.config.target);
   std::vector<PolicyProblem> problems;
   if (const auto it = registry.problems.find(tu.n); it != registry.problems.end()) problems = it->second;
   const bool missing_effects = key.effect_verification == EffectVerification::complete_sources &&
@@ -2470,14 +2687,18 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   if (missing_effects)
     for (const auto& operation : registry.external_effect_declarations) {
       const auto origin = registry.effect_origins.at(operation);
-      if (origin.unit == tu.n)
-        problems.push_back({origin, "verified effect bound requires a unique supported definition in the checked source inputs",
-                            "policy.effect_definition"});
+      if (origin.unit == tu.n) {
+        const auto spelling = world.ins.names.spelling(world.entities.rec(operation.first).name);
+        problems.push_back({
+            .origin = origin,
+            .message = std::format("cannot verify the effect contract for '{}' because the checked inputs have no supported definition", spelling),
+            .code = "policy.effect_definition",
+            .help = "if its definition is in another source file, include that file in the checked invocation",
+            .documentation_url = verified_effect_definition_guide,
+        });
+      }
     }
 
-  const pp::FileId file{tu.n};
-  const pp::Source& source = cx.fetch<pp::SourceOf>(file);
-  const auto& world = *universe().world_for(*source.config.target);
   const WorldId body_target = world_id(*source.config.target);
   std::vector<const FunctionDef*> definitions;
   std::vector<OwnershipBody> bodies;
@@ -2601,11 +2822,65 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
         text += std::format(" ({})", point->where);
     return DiagnosticNote{std::move(text), std::move(source_range)};
   };
-  const auto body_message = [&](const FunctionDef& def, ast::u32 offset, ast::u32 width, std::string text) {
-    const ast::Loc loc{def.item, def.body_offset + offset};
+  const auto source_message = [&](ast::Loc loc, ast::u32 width, std::string text) {
     const auto at = locations.at(in, loc);
     return Message{.offset = at ? std::optional(at->offset) : std::nullopt, .text = std::move(text),
                    .where = at ? at->where : "", .source = range(locations, loc, width)};
+  };
+  const auto body_message = [&](const FunctionDef& def, ast::u32 offset, ast::u32 width, std::string text) {
+    return source_message({def.item, def.body_offset + offset}, width, std::move(text));
+  };
+  const auto signature_range = [&](const FunctionDef& def, bool parameter, std::string_view name) {
+    const ast::Loc body{def.item, def.body_offset};
+    const auto signature = locations.signature(in, body);
+    if (!signature) return OwnershipSpan{def.body_offset, 1};
+    const OwnershipSpan declaration{signature->first.offset, signature->tokens};
+    const auto item = std::ranges::find(items.items, in.items.fp(def.item), &items::Item::id);
+    if (item == items.items.end() || item->names.size() != 1) return declaration;
+    const auto& function = item->names.front();
+    if (!parameter) {
+      // Only a simple prefix declarator places the result type before the function name.
+      if (def.decl.has_trailing_return || item->template_depth || item->qualifier_begin != item->qualifier_end ||
+          function.offset <= declaration.offset || function.offset >= def.body_offset)
+        return declaration;
+      const auto width = function.offset - declaration.offset;
+      const auto before_name = std::span(region.tokens).subspan(item->begin + declaration.offset, width);
+      const auto name_kind = region.tokens[item->begin + function.offset].kind;
+      if (name_kind != lex::Tk::identifier ||
+          std::ranges::any_of(before_name, [](const auto& token) { return token.kind == lex::Tk::l_paren; }))
+        return declaration;
+      return OwnershipSpan{declaration.offset, width};
+    }
+    if (name.empty() || function.offset >= def.body_offset) return declaration;
+    std::optional<ast::u32> match;
+    for (auto offset = function.offset; offset != def.body_offset; ++offset) {
+      const auto token = region.tokens[item->begin + offset];
+      if (token.kind != lex::Tk::identifier || region.name(token) != name) continue;
+      if (match) return declaration;
+      match = offset;
+    }
+    return match ? OwnershipSpan{*match, 1} : declaration;
+  };
+  const auto borrow_declaration = [&](const FunctionDef& def, OwnershipSpan declarator, ast::NameId name) {
+    const auto spelling = in.names.spelling(name);
+    auto span = declarator;
+    for (const auto& item : items.items) {
+      if (item.id != in.items.fp(def.item)) continue;
+      const auto start = item.begin + def.body_offset + declarator.offset;
+      const auto end = std::min(start + declarator.width, item.end);
+      std::optional<ast::u32> match;
+      for (auto index = start; index < end; ++index) {
+        const auto& token = region.tokens[index];
+        if (token.kind != lex::Tk::identifier || region.name(token) != spelling) continue;
+        // If more than one token has this spelling (for example inside an attribute),
+        // use the declarator extent instead of guessing which token introduced the name.
+        if (match) return declarator;
+        match = declarator.offset + index - start;
+      }
+      if (match) span = {*match, 1};
+      break;
+    }
+    return span;
   };
   for (const auto& problem : problems) {
     const auto at = locations.at(in, problem.origin.at);
@@ -2624,6 +2899,107 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
     if (!found) continue;
     const auto& finding = *found;
     const auto& def = *definitions[i];
+    if (const auto& signature = finding.signature) {
+      const auto type = world.types.spell(signature->type);
+      const auto canonical = world.types.canonical(signature->type);
+      const auto record = world.types.rec(canonical);
+      const bool direct_owner = registry.ownership.ownership(canonical) != Ownership::ordinary;
+      const bool aliases_owner = (record.kind == sema::TypeKind::reference || record.kind == sema::TypeKind::pointer) &&
+                                 registry.ownership.ownership(world.types.canonical(record.inner)) != Ownership::ordinary;
+      const bool callback = record.kind == sema::TypeKind::function ||
+                            ((record.kind == sema::TypeKind::pointer || record.kind == sema::TypeKind::reference) &&
+                             world.types.kind(world.types.canonical(record.inner)) == sema::TypeKind::function);
+      std::string_view indirect_help;
+      if (record.kind == sema::TypeKind::member_pointer)
+        indirect_help = "use a member pointer whose class and member type do not refer to a checked resource";
+      else if (callback)
+        indirect_help = "use a callback signature that takes and returns non-resource types";
+      std::string cause;
+      std::string_view code, help, name;
+      if (const auto parameter = signature->parameter) {
+        const auto params = in.seqs.elements(def.decl.params);
+        // A specialization can substitute or expand a parameter pack. Use the concrete
+        // ordinal when it cannot be matched to the authored parameters one for one.
+        const auto function = world.types.rec(def.decl.type);
+        if (*parameter < params.size() && params.size() == function.params.size() &&
+            world.types.canonical(params[*parameter].type) == world.types.canonical(signature->type))
+          name = in.names.spelling(params[*parameter].name);
+        const auto subject = name.empty() ? std::format("parameter {}", *parameter + 1) :
+                                           std::format("parameter '{}'", name);
+        cause = aliases_owner ? std::format("ownership checking cannot accept {} of type '{}' because it aliases a resource",
+                                           subject, type) :
+                                std::format("ownership checking cannot accept {} of type '{}' because its type uses a resource indirectly",
+                                            subject, type);
+        code = "policy.ownership.resource_parameter";
+        if (aliases_owner) help = "take the resource by value if this function should own it, or use a registered observer to inspect it";
+        else if (!indirect_help.empty()) help = indirect_help;
+        else help = "pass the registered resource itself by value if it should enter this function";
+      } else {
+        cause = direct_owner || aliases_owner ?
+            std::format("ownership checking cannot return a resource through result type '{}'", type) :
+            std::format("ownership checking cannot use result type '{}' because it uses a resource indirectly", type);
+        code = "policy.ownership.resource_return";
+        if (aliases_owner) help = "keep the alias within this function and return a non-resource result, such as a scalar value";
+        else if (direct_owner)
+          help = "keep the resource within this function, or use a registered factory if the function issues a new resource";
+        else if (!indirect_help.empty()) help = indirect_help;
+        else help = "return a result whose type does not contain or refer to a checked resource";
+      }
+      const auto span = signature_range(def, signature->parameter.has_value(), name);
+      auto message = source_message({def.item, span.offset}, span.width, std::move(cause));
+      message.code = code;
+      message.help = help;
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      messages.push_back(std::move(message));
+      continue;
+    }
+    if (const auto& borrow = finding.borrow) {
+      std::string cause;
+      std::string_view help;
+      switch (borrow->issue) {
+      case OwnershipBorrowIssue::none: std::unreachable();
+      case OwnershipBorrowIssue::initializer:
+        cause = std::format("ownership checking cannot trace the initializer of {} to a named owner", borrow->reference);
+        help = "bind the reference to a live named owner or to a local shared reference already bound to one";
+        break;
+      case OwnershipBorrowIssue::temporary:
+        cause = std::format("this temporary cannot be the source of {} during ownership checking", borrow->reference);
+        help = "give the result a local owner name first, then bind the reference to that owner";
+        break;
+      case OwnershipBorrowIssue::conditional:
+        cause = "ownership checking cannot use a conditional expression as the source of a shared borrow";
+        help = "branch first and bind the reference to the selected owner inside each branch";
+        break;
+      case OwnershipBorrowIssue::self:
+        cause = borrow->reference + " names itself in its initializer";
+        help = "initialize the reference from a live named owner or a different local shared reference to that owner";
+        break;
+      case OwnershipBorrowIssue::missing_owner:
+        cause = std::format("ownership checking cannot trace {} through its source reference to a named owner", borrow->reference);
+        help = "initialize each reference in the chain from the owner or from a reference already bound to it";
+        break;
+      case OwnershipBorrowIssue::array_index:
+        cause = std::format("ownership checking needs an integer literal to identify the array element for {}", borrow->reference);
+        help = "choose a valid element first, then borrow it using its literal index inside that branch";
+        break;
+      case OwnershipBorrowIssue::array_bounds:
+        cause = std::format("this index is outside the array's {} {} when binding {}", borrow->array_size,
+                            borrow->array_size == 1 ? "element" : "elements", borrow->reference);
+        help = "use an integer literal that selects an element within the array";
+        break;
+      }
+      auto message = body_message(def, finding.offset, finding.width, std::move(cause));
+      message.code = "policy.ownership.borrow_binding";
+      message.help = help;
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      if (const auto declaration = borrow->declaration) {
+        const auto span = borrow_declaration(def, *declaration, borrow->name);
+        message.notes.push_back(related(locations, {def.item, def.body_offset + span.offset}, span.width,
+                                        "this declares the same reference named in the initializer"));
+      }
+      messages.push_back(std::move(message));
+      continue;
+    }
     const ast::Red body(in.ast, def.body.tree);
     const auto width = [&](ast::u32 offset) {
       ast::u32 tokens = 1;
@@ -2827,6 +3203,17 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
             ? "declare the implementation's effects, or bind a function with a known effect contract"
             : "declare the called function's effects, or call a function with a known effect contract";
       }
+    }
+    if (const auto& handler = finding->handler_restriction) {
+      message.code = "policy.effect_handler";
+      message.documentation_url = "https://ycxx.org/guides/editors/#check-ycxx-policies";
+      message.help = handler->help;
+      if (const auto& binding = handler->binding)
+        message.notes.push_back(related(locations, {def.item, def.body_offset + binding->offset}, binding->width,
+                                        "this argument binds the local handler to its implementation"));
+      if (const auto& evidence = handler->wrapper)
+        message.notes.push_back(related(locations, evidence->at, evidence->width, evidence->unexpected_operation
+            ? "this extra operation prevents verification of the wrapper" : "the checker could not verify this wrapper definition"));
     }
     messages.push_back(std::move(message));
   }

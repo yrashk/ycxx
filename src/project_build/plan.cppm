@@ -253,6 +253,12 @@ struct InvalidSourcePath {
   std::string help;
 };
 
+struct InvalidRuleFieldName {
+  SourceLocation location;
+  std::optional<SourceRange> written;
+  std::string spelling;
+};
+
 struct InvalidCheckConfiguration {
   SourceLocation location;
   std::optional<SourceRange> written;
@@ -270,7 +276,9 @@ struct PlanningError {
   std::optional<LibraryDependencyCycle> library_cycle{};
   std::optional<InvalidSourcePath> source_path{};
   std::optional<InvalidCheckConfiguration> check_configuration{};
+  std::optional<InvalidRuleFieldName> rule_field_encoding{};
   std::optional<diagnostics::Message> diagnostic{};
+  std::optional<SourceRange> diagnostic_range{};
 };
 
 struct WatchObservations {
@@ -714,6 +722,26 @@ bool has_capability_bindings(const Value& value) {
   });
 }
 
+void check_rule_field_names(const Value& value);
+
+void check_rule_field_names(const Record& fields) {
+  for (const auto& [name, field] : fields) {
+    if (!lex::unicode::valid_utf8(name)) {
+      const auto at = field.field_name ? field.field_name->location : field.location;
+      auto message = std::format("build.ycxx:{}:{}: rule field name contains invalid UTF-8", at.line, at.column);
+      throw PlanningError{.message = std::move(message),
+                          .rule_field_encoding = InvalidRuleFieldName{at, field.field_name, name}};
+    }
+    check_rule_field_names(field);
+  }
+}
+
+void check_rule_field_names(const Value& value) {
+  if (const auto* fields = std::get_if<Record>(&value.data)) check_rule_field_names(*fields);
+  else if (const auto* entries = std::get_if<List>(&value.data))
+    for (const auto& entry : *entries) check_rule_field_names(entry);
+}
+
 std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<const std::string> reads) {
   std::vector<RulePlanInput> result;
   if (const auto* value = field(decl, "plan_inputs")) {
@@ -730,6 +758,8 @@ std::vector<RulePlanInput> rule_plan_inputs(const TargetDecl& decl, std::span<co
 }
 
 RuleDemand rule_demand(const TargetDecl& decl, std::string_view rule, const RulePackageRef& package) {
+  // Rule field names cross the worker's UTF-8 JSON protocol; keep their authored ranges at validation.
+  check_rule_field_names(decl.fields);
   RuleDemand demand{decl.name, std::string(rule), package, {}, {}, {}};
   const bool capability_header = package.kind == RulePackageRef::Kind::capabilities && rule == "header";
   if (capability_header) {
@@ -939,7 +969,7 @@ class Planner {
       return std::move(plan_);
     }
     if (kind != Primitive::executable && !(inspection_ && kind == Primitive::library))
-      fail(root.location, "build requires a cpp.executable target");
+      reject_root_kind(*declarations_.find(target)->second, kind);
     CxxTraversal traversal{plan_.sources, true};
     const auto& native = cxx_target(root, kind, traversal);
     if (kind == Primitive::executable && plan_.sources.empty()) fail(root.location, "build has no C++ source files");
@@ -1212,6 +1242,38 @@ class Planner {
       if (declaration.kind == "cpp.host_executable") return Primitive::host_executable;
     }
     return Primitive::unknown;
+  }
+
+  [[noreturn]] void reject_root_kind(const TargetDecl& declaration, Primitive kind) const {
+    auto rule = std::format("uses rule '{}'", declaration.kind);
+    auto help = inspection_ ? "run 'ycxx show --targets' to choose an inspectable target"
+                            : "run 'ycxx show --targets' to choose an executable target";
+    auto guide = "https://ycxx.org/guides/projects/#build-a-workspace";
+    if (kind == Primitive::host_executable) {
+      rule = "is a host executable";
+      help = "use this host executable as a generator input, or select an application target to build";
+      guide = "https://ycxx.org/guides/projects/#generators-and-host-tools";
+    } else if (kind == Primitive::library) {
+      rule = "is a library";
+      help = "build an executable target that lists this library in 'deps'";
+    } else if (kind == Primitive::unknown) {
+      rule = std::format("uses unrecognized rule '{}'", declaration.kind);
+      help = "check the rule name and import its package in 'build.ycxx'";
+    }
+
+    const auto at = declaration.location;
+    const auto operation = inspection_ ? "inspected" : "built";
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = diagnostics::display_diagnostic_text(
+            std::format("target '{}' {} and cannot be {} directly", declaration.name, rule, operation)),
+        .where = std::format("build.ycxx:{}:{}", at.line, at.column),
+        .code = "build.target_kind",
+        .help = help,
+        .documentation_url = guide};
+    throw PlanningError{.message = std::format("{}: {}", message.where, message.text),
+                        .diagnostic = std::move(message),
+                        .diagnostic_range = SourceRange{at, at.offset, at.offset + declaration.kind.size()}};
   }
 
   [[noreturn]] void missing_target(std::string_view name, SourceLocation at, std::optional<SourceRange> reference) {
@@ -2183,7 +2245,16 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
                             std::string_view snapshot) {
   if (!diagnostic) return;
   if (error.diagnostic) {
-    *diagnostic = error.diagnostic;
+    auto message = *error.diagnostic;
+    if (error.diagnostic_range && error.diagnostic_range->end <= snapshot.size() &&
+        std::in_range<std::uint32_t>(snapshot.size())) {
+      const ManifestDiagnosticSource source{snapshot, "build.ycxx"};
+      message.offset = static_cast<std::uint32_t>(error.diagnostic_range->first);
+      message.source = source.range(*error.diagnostic_range);
+      const auto first = message.source->first;
+      message.where = std::format("build.ycxx:{}:{}", first.line, first.column);
+    }
+    *diagnostic = std::move(message);
     return;
   }
   const auto place_in_manifest = [&](diagnostics::Message& message, SourceLocation at,
@@ -2197,6 +2268,29 @@ void capture_planning_error(std::optional<diagnostics::Message>* diagnostic, con
     }
     message.where = std::format("build.ycxx:{}:{}", at.line, at.column);
   };
+  if (const auto& field = error.rule_field_encoding) {
+    auto written = field->written;
+    if (written && std::in_range<std::uint32_t>(snapshot.size())) {
+      auto remaining = snapshot.substr(written->first, written->end - written->first);
+      while (!remaining.empty()) {
+        const auto character = lex::unicode::decode_utf8(remaining);
+        if (!character) {
+          written->first = written->end - remaining.size();
+          written->end = written->first + 1;
+          break;
+        }
+        remaining.remove_prefix(character->length);
+      }
+    }
+    diagnostics::Message message{
+        .offset = std::nullopt,
+        .text = std::format("rule field name '{}' contains invalid UTF-8", diagnostics::display_diagnostic_text(field->spelling)),
+        .where = {}, .code = "build.invalid_rule_field_encoding",
+        .help = "save the manifest as UTF-8 or replace the invalid byte in this field name"};
+    place_in_manifest(message, field->location, written);
+    *diagnostic = std::move(message);
+    return;
+  }
   if (const auto& check = error.check_configuration) {
     diagnostics::Message message{
         .offset = std::nullopt, .text = diagnostics::display_diagnostic_text(check->cause), .where = {},

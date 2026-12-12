@@ -193,20 +193,20 @@ public:
     default: return EntityId::none;
     }
   }
-  // Whether a declared type holds a placeholder still to be deduced ([dcl.type.auto.deduct]): as
-  // the type, or as what it points or refers to, an array's element or a function's return type.
-  bool has_placeholder(QualType q) const {
+  // The placeholder to be deduced in the declared type, if any ([dcl.type.auto.deduct]).
+  std::optional<QualType> placeholder_in(QualType q) const {
     TypeRec r = rec(q);
     switch (r.kind) {
-    case TypeKind::placeholder: return true;
+    case TypeKind::placeholder: return q;
     case TypeKind::pointer:
     case TypeKind::member_pointer:
     case TypeKind::reference:
     case TypeKind::array:
-    case TypeKind::function: return has_placeholder(r.inner);
-    default: return false;
+    case TypeKind::function: return placeholder_in(r.inner);
+    default: return std::nullopt;
     }
   }
+  bool has_placeholder(QualType q) const { return placeholder_in(q).has_value(); }
   // `TT<args>` of a template template parameter, and `__make_integer_seq<args>` while dependent.
   QualType dep_spec(u16 depth, u16 index, bool pack, std::span<const ast::TemplateArg> args) {
     return ins_->intern_type(ast::TDepSpec{depth, index, u8(pack), ins_->intern_seq(args)});
@@ -407,6 +407,11 @@ public:
     return f.cv != Cv::none || f.ref != ast::RefQual::none;
   }
   bool is_array(QualType q) const { return ast::is_array(*ins_, q); }
+  // [basic.link]: one declaration of an array can omit its outermost bound.
+  bool differs_only_by_missing_array_bound(QualType a, QualType b) const {
+    return is_array(a) && is_array(b) && rec(a).inner == rec(b).inner &&
+           (rec(a).bound_value == ConstId::none || rec(b).bound_value == ConstId::none);
+  }
   // Peel every array extent. A non-array type is returned as given.
   QualType innermost_array_element(QualType q) const {
     while (is_array(q)) q = canonical(rec(q).inner);
@@ -717,6 +722,7 @@ struct EntityRec {
   u16 lambda_constraint_depth = 0;
   Fp128 lambda_signature{};
   bool static_closure = false;
+  std::optional<NameId> named_module{};
 
   bool has_class_tag(NameId expected) const { return !typedef_class_name && name == expected; }
 };
@@ -735,6 +741,7 @@ public:
     if (a.kind == ast::TemplateArgKind::template_ && a.templ != EntityId::none) return ast::mix(f, ins_->entities.fp(a.templ));
     f = ast::mix(f, types_->fp(types_->canonical(a.type)));
     if (a.value != ConstId::none) f = ast::mix(f, ins_->values.fp(a.value));
+    if (a.kind == ast::TemplateArgKind::value && a.elems.index != 0) f = ast::mix(f, ins_->seqs.fp(a.elems));
     return f;
   }
   explicit Entities(ast::Interners& ins, Types& types) : ins_(&ins), types_(&types) {}
@@ -747,6 +754,8 @@ public:
     f = ast::mix(f, std::to_underlying(r.kind));
     f = ast::mix(f, ins_->names.fp(r.name));
     if (r.scope != EntityId::none) f = ast::mix(f, ins_->entities.fp(r.scope));
+    if (r.named_module)
+      f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.named-module")), ins_->names.fp(*r.named_module));
     // A variable's type is not part of its identity; a function's is ([basic.link]).
     // A data member is never redeclared with a different type in the same class, and two units or
     // revisions in a shared World may define distinct classes of the same name with different
@@ -999,6 +1008,7 @@ struct GroupTable {
   std::vector<Subobject> overriders;          // parallel to slots
   std::vector<std::optional<u32>> vcalls;     // parallel to slots
   std::vector<Subobject> vcall_overriders;
+  std::vector<Subobject> primary_vcall_overriders;
 };
 
 struct DynamicClass {
@@ -1020,6 +1030,7 @@ struct DynamicClass {
   // (§2.5.2), and the final overriders of its own vcall entries, which a construction table of it
   // as a virtual base carries in Clang's form (#2489).
   std::vector<GroupTable> group;
+  std::optional<GroupTable> primary_group;  // a virtual primary can need adjusting entries
   std::vector<Subobject> vcall_overriders;
   std::optional<u32> slot_of(EntityId function, VirtualSlotKind kind = VirtualSlotKind::function) const {
     for (u32 i = 0; i < slots.size(); ++i)
@@ -1028,23 +1039,32 @@ struct DynamicClass {
   }
 };
 
-// The Itanium C++ ABI §2.4 layout of a class with virtual bases (#310): its own vptr at offset
-// zero unless its first nonvirtual dynamic base is primary and shares it; its nonvirtual bases,
-// the primary first; then its virtual bases, direct and indirect, in inheritance graph order.
-// A nearly empty virtual base that would be primary is not supported yet.
+// Itanium C++ ABI §2.4 layout for a class with virtual bases. The primary base supplies the
+// vptr at offset zero. A virtual base that is primary within a base subobject is placed there.
 struct VirtualBaseLayout {
   bool vptr = false;
+  EntityId primary_virtual = EntityId::none;
+  // The virtual base whose vcall offsets are closest to the primary table's address point.
+  EntityId primary_vcall_base = EntityId::none;
+  u32 primary_vcall_count = 0;
   std::vector<u32> nonvirtual;          // indices into `ClassRec::bases`, in allocation order
   std::vector<EntityId> virtual_bases;  // in inheritance graph order
+  // Each virtual base placed within a nonvirtual direct base, by direct base index and local offset.
+  std::vector<std::optional<ast::VirtualBasePlacement>> embedded_virtual_bases;
   // The order a complete object constructs them in ([class.base.init]/13.1): a depth-first
   // left-to-right traversal that reaches a virtual base after its own bases.
   std::vector<EntityId> construction_order;
   // Its tables' vbase offsets ([Itanium §2.5.2]): the primary base's first, then its other
   // virtual bases in inheritance graph order. Entry i is i + 3 words before the address point.
   std::vector<EntityId> vbase_offsets;
+  std::optional<u32> primary_virtual_index() const {
+    if (primary_virtual == EntityId::none) return std::nullopt;
+    const auto at = std::ranges::find(virtual_bases, primary_virtual);
+    return at == virtual_bases.end() ? std::nullopt : std::optional(u32(at - virtual_bases.begin()));
+  }
   std::optional<u32> vbase_index(EntityId base) const {
     const auto at = std::ranges::find(vbase_offsets, base);
-    return at == vbase_offsets.end() ? std::nullopt : std::optional(u32(at - vbase_offsets.begin()));
+    return at == vbase_offsets.end() ? std::nullopt : std::optional(primary_vcall_count + u32(at - vbase_offsets.begin()));
   }
   bool operator==(const VirtualBaseLayout&) const = default;
 };
@@ -1856,6 +1876,9 @@ struct World {
     types.class_dependent = [this](EntityId e) {
       for (EntityId cls = e; cls != EntityId::none;) {
         const EntityRec& r = entities.rec(cls);
+        // A local class, including a closure, belongs to the function template's pattern until
+        // its enclosing function is instantiated ([temp.pre], [temp.dep.type]).
+        if (r.kind == EntityKind::function_template) return true;
         if (r.kind != EntityKind::class_) break;
         if (r.closure_pattern || std::ranges::any_of(r.args, [&](const ast::TemplateArg& a) { return arg_dependent(a); })) return true;
         cls = r.scope;
@@ -2063,7 +2086,8 @@ struct World {
   // Whether a template argument depends on a template parameter; a pack, whether an element does.
   bool arg_dependent(const ast::TemplateArg& a) const {
     if (a.kind == ast::TemplateArgKind::type) return types.is_dependent(a.type);
-    if (a.kind == ast::TemplateArgKind::value) return ins.values.is_dependent(a.value);
+    if (a.kind == ast::TemplateArgKind::value)
+      return ins.values.is_dependent(a.value) || (a.elems.index != 0 && arg_dependent(ins.seqs.at(a.elems, 0)));
     if (a.kind == ast::TemplateArgKind::template_) return a.templ == EntityId::none;
     return std::ranges::any_of(ins.seqs.elements(a.elems), [&](const ast::TemplateArg& x) { return arg_dependent(x); });
   }

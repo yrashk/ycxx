@@ -24,19 +24,16 @@ draft/basic/class.member.lookup-5.reject.cpp errors elsewhere: 'struct' not supp
 draft/basic/intro.memory-1.accept.cpp 'struct' not supported yet
 draft/basic/intro.object-2.accept.cpp preprocessing directives are not supported yet
 draft/basic/intro.object-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/class/class.abstract-3.accept.cpp 'class' not supported yet
 draft/class/class.access.base-2.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.general-4.accept.cpp 'class' not supported yet
 draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
-draft/class/class.cdtor-4.accept.cpp 'struct' not supported yet
 draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.default-2.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.copy.elision-2.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.free-1.reject.cpp errors elsewhere: 'new' is not supported yet	first-error: 'new' is not supported yet
 draft/class/class.free-3.accept.cpp 'delete' is not supported yet	first-error: 'delete' is not supported yet
 draft/class/class.free-4.accept.cpp 'new' is not supported yet	first-error: 'new' is not supported yet
@@ -51,10 +48,8 @@ draft/class/class.mfct-2.accept.cpp 'typedef' not supported yet
 draft/class/class.prop-1.accept.cpp 'struct' not supported yet
 draft/class/class.protected-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.union.general-1.accept.cpp preprocessing directives are not supported yet
-draft/class/class.virtual-1.accept.cpp 'struct' not supported yet
 draft/class/class.virtual-6.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/special-1.accept.cpp 'struct' not supported yet
-draft/dcl/basic.namespace.general-1.accept.cpp preprocessing directives are not supported yet
 draft/dcl/dcl.align-4.reject.cpp errors elsewhere: 'alignas' not supported yet
 draft/dcl/dcl.ambig.res-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.ambig.res-2.reject.cpp errors elsewhere: 'template' not supported yet
@@ -62,8 +57,6 @@ draft/dcl/dcl.array-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.attr.annotation-3.accept.cpp 'template' not supported yet
 draft/dcl/dcl.attr.annotation-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/dcl/dcl.attr.fallthrough-1.reject.cpp errors elsewhere: '(' not supported yet
-draft/dcl/dcl.attr.grammar-1.reject.cpp errors elsewhere: '[' not supported yet
-draft/dcl/dcl.attr.grammar-2.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.nodiscard-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'	first-error: expected ';'
 draft/dcl/dcl.contract.func-3.reject.cpp errors elsewhere: 'template' not supported yet
@@ -151,7 +144,6 @@ draft/expr/expr.throw-1.run.cpp@darwin-arm64 ycxx's own Mach-O link does not tak
 draft/module/module.global.frag-1.accept.cpp 'template' is not supported yet	first-error: 'template' is not supported yet
 draft/module/module.interface-3.accept.cpp preprocessing directives are not supported yet
 draft/module/module.interface-4.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/module/module.interface-6.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.private.frag-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/module/module.reach-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.assign-1.accept.cpp 'struct' not supported yet
@@ -162,7 +154,6 @@ draft/over/over.ics.rank-1.accept.cpp preprocessing directives are not supported
 draft/over/over.ics.rank-5.accept.cpp overloading 'f' not supported yet
 draft/over/over.ics.rank-9.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.inc.default-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/over/over.inc.general-1.accept.cpp 'struct' not supported yet
 draft/over/over.match.best.general-2.accept.cpp 'template' not supported yet
 draft/over/over.match.best.general-3.accept.cpp 'template' not supported yet
 draft/over/over.match.class.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
@@ -179,7 +170,6 @@ draft/stmt/stmt.expand-2.accept.cpp the local constexpr std::array cannot be imp
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.general-6.accept.cpp 'template' not supported yet
-draft/temp/temp.arg.nontype-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-4.reject.cpp errors elsewhere: 'template' not supported yet
@@ -206,8 +196,6 @@ draft/temp/temp.expl.spec-4.reject.cpp errors elsewhere: 'class' not supported y
 draft/temp/temp.expl.spec-7.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-8.accept.cpp 'template' not supported yet
 draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supported yet
-draft/temp/temp.explicit-1.accept.cpp 'template' not supported yet
-draft/temp/temp.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet
@@ -227,7 +215,6 @@ draft/temp/temp.names-3.reject.cpp errors elsewhere: preprocessing directives ar
 draft/temp/temp.names-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.param-2.accept.cpp 'class' not supported yet
 draft/temp/temp.param-4.reject.cpp errors elsewhere: 'using' not supported yet
-draft/temp/temp.param-7.accept.cpp 'template' not supported yet
 draft/temp/temp.pre-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.pre-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.res.general-1.accept.cpp 'struct' not supported yet

@@ -318,9 +318,6 @@ struct FunctionDef {
   UnwindEligibility unwind = UnwindEligibility::none;
   std::optional<HostedCatch> hosted_catch{};
   ast::NodeId cleanup_call = ast::NodeId::none;
-  EntityId constructor_cleanup = EntityId::none;
-  EntityId constructor_initializer_callee = EntityId::none;
-  EntityId unwind_through_constructor = EntityId::none;
   EntityId destructor_table = EntityId::none;  // the primary table installed by D1 and D2
   // The primary table a dynamic class's constructor installs after its base subobject (#309).
   EntityId constructor_table = EntityId::none;
@@ -476,8 +473,7 @@ struct OwnedVirtualTable {
 // table's offset-to-top relative to the base subobject, and the base's RTTI.
 struct ConstructionTable {
   std::int64_t offset_to_top = 0;
-  std::vector<std::int64_t> vbase_offsets{};  // in the order of the table's class's (§2.5.2)
-  std::vector<std::int64_t> vcall_offsets{};  // the one nearest the address point first (§2.5.3)
+  std::vector<std::int64_t> offsets{};  // vbase and vcall offsets, nearest the address point first
   std::uint32_t slots = 0;  // its entries, after the class's own tables' in `DynamicTable::slots`
 };
 struct ConstructionGroup {
@@ -509,10 +505,8 @@ struct DynamicTable {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<EntityId, std::int64_t>> vmi_bases{};
-  std::vector<std::int64_t> vbase_offsets{};  // the primary table's (#1780), entry i is i + 3 words before its address point
-  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // each secondary table's, as `vbase_offsets`
-  // Each secondary table's vcall offsets (#1780), the one nearest the address point first (§2.5.3).
-  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};
+  std::vector<std::int64_t> offsets{};  // primary table, entry i is i + 3 words before its address point
+  std::vector<std::vector<std::int64_t>> secondary_offsets{};
   std::vector<ConstructionGroup> construction_groups{};
   std::vector<VttEntry> vtt{};  // empty: no VTT
 };
@@ -557,6 +551,7 @@ struct TranslationUnit {
   // Its initialization functions ([basic.start.dynamic] and __attribute__((constructor))), in order.
   std::vector<InitFunction> init_functions;
   std::optional<ast::Loc> duplicate_c_definition;  // GCC mode defers the error to native emission
+  std::optional<ast::Loc> module_dynamic_initialization;
   bool front_failed = false;           // the front end reported errors: nothing to compile
   bool virtual_emission_blocked = false;
   std::optional<ast::Loc> virtual_declaration;
@@ -1124,6 +1119,7 @@ struct FunctionIr {
   using Value = FunctionIrValue;
   static engine::query_task<Value> run(engine::Ctx& cx, FnKey k);
   static std::string show(const Value& v);  // the L1 text, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.error ? v.error->detail() : std::string(); }
 };
 
@@ -1153,6 +1149,7 @@ struct Lower {
   using Value = Lowered;
   static engine::query_task<Value> run(engine::Ctx& cx, FnKey k);
   static std::string show(const Value& v);  // the L2 text, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.error ? v.error->detail() : std::string(); }
 };
 
@@ -1236,6 +1233,7 @@ struct Optimized {
   static engine::query_task<Value> run(engine::Ctx& cx, OptKey k);
   static std::string describe(const Key& k);
   static std::string show(const Value& v);  // the instruction words, for traces (#245)
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return v.ok() ? std::string() : v.error; }
 };
 
@@ -1293,6 +1291,7 @@ struct Codegen {
   };
   static engine::query_task<Value> run(engine::Ctx& cx, Key k);
   static std::string show(const Value& v);
+  static annotations::AnnotatedText show_annotated(const engine::Db& db, const Key& k, const Value& v);  // #3712
   static std::string errors(const Value& v) { return Optimized::errors(v.machine); }
 };
 
@@ -1877,7 +1876,8 @@ std::optional<ClassLayout> QueryLayout::class_layout(QualType c) const {
       direct.push_back(std::ranges::contains(v->nonvirtual, i)
                            ? -1 : std::int32_t(std::ranges::find(v->virtual_bases, it->bases[i]) - v->virtual_bases.begin()));
     r = ast::virtual_base_record_layout(bases, v->nonvirtual, virtuals, direct, places, key, v->vptr ? target_ : nullptr,
-                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_));
+                                        it->explicit_alignment, ast::max_record_bytes(*target_, compatibility_),
+                                        v->primary_virtual_index(), v->embedded_virtual_bases);
   } else if (it->dynamic_primary != 0) {
     // Itanium §2.4: the primary base first, at offset zero, then the others in declaration order.
     std::vector<std::uint32_t> order;
@@ -2312,15 +2312,7 @@ engine::query_task<Generated> FunctionGen::run(engine::Ctx& cx, FnKey k) {
     else if (facts.target().triple == ast::aarch64_darwin.triple)
       input.unwind_cleanup_checks = irgen::UnwindCleanupChecks::aggregate_defaults;
   }
-  if (d.constructor_cleanup != EntityId::none && d.unwind == UnwindEligibility::none) {
-    auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, d.body_offset},
-                                       "unsupported unwind from a union constructor with a nontrivial active member");
-    co_return Generated{std::nullopt, std::move(error)};
-  }
-  if (d.unwind == UnwindEligibility::hosted_cleanup) {
-    input.cleanup_call = d.cleanup_call;
-    input.constructor_cleanup = d.constructor_cleanup;
-  }
+  if (d.unwind == UnwindEligibility::hosted_cleanup) input.cleanup_call = d.cleanup_call;
   auto f = irgen::function_ir(*universe().in, input, facts);
   if (!f) {
     auto error = co_await located_error(cx, k.tu, ast::Loc{d.item, f.error().at.value_or(d.body_offset)},
@@ -2463,6 +2455,290 @@ std::string Codegen::show(const Value& v) {
     for (const auto byte : v.machine.linux_code->bytes)
       std::format_to(std::back_inserter(out), "{:02x}", byte);
     out += '\n';
+  }
+  return out;
+}
+
+namespace {
+
+const ir::FunctionDebug* peek_function_debug(const engine::Db& db, FnKey k) {
+  if (const ir::FunctionDebug* dbg = db.peek<FunctionDebug>(k)) return dbg;
+  if (const Generated* gen = db.peek<FunctionGen>(k); gen && gen->ir) return &gen->ir->debug;
+  return nullptr;
+}
+
+std::optional<pp::FileId> peek_tu_file(const engine::Db& db, TuId tu) {
+  const TuSource* src = db.peek<TuSourceIn>(tu);
+  if (!src || !src->file) return std::nullopt;
+  return pp::FileId{*src->file};
+}
+
+void shift_unnamed(std::string& text, std::span<annotations::RecordedSpan> spans) {
+  const std::size_t brace = text.find(" {");
+  if (!text.starts_with("func @") || brace == std::string::npos) return;
+  const std::uint32_t delta = static_cast<std::uint32_t>(brace - 4);
+  text.replace(0, brace, "func");
+  for (annotations::RecordedSpan& s : spans) {
+    if (s.span.begin >= brace) s.span.begin -= delta;
+    if (s.span.end >= brace) s.span.end -= delta;
+  }
+}
+
+void add_l1_source_span(annotations::AnnotatedText& out, const engine::Db& db, std::optional<pp::FileId> file,
+                        TuId tu, EntityId fn, std::uint32_t l1_node, annotations::TextSpan span) {
+  if (!file) return;
+  const ir::FunctionDebug* dbg = peek_function_debug(db, FnKey{tu, fn});
+  if (!dbg || l1_node >= dbg->loc.size()) return;
+  const engine::SourceSpan src = loc_span(db, *universe().in, *file, dbg->loc[l1_node]);
+  if (src.file.empty() || src.line == 0) return;
+  const std::uint32_t fi = out.intern_file(src.file);
+  const annotations::SourceSpanAnnotation ann{fi, src.line, src.column, src.end_line, src.end_column};
+  for (const auto& existing : out.annotations) {
+    if (existing.span == span && std::holds_alternative<annotations::SourceSpanAnnotation>(existing.payload) &&
+        std::get<annotations::SourceSpanAnnotation>(existing.payload) == ann)
+      return;
+  }
+  out.add(span, ann);
+}
+
+annotations::AnnotatedText annotate_machine(const Machine& m, const engine::Db* db, const FnKey* fn_key,
+                                            const Codegen::Value* cg) {
+  annotations::AnnotatedText out;
+  std::string decision;
+  switch (m.rewrites) {
+    case RewriteOutcome::none: break;
+    case RewriteOutcome::applied:
+      decision = std::format("{0}=heuristic candidates={1} applied={1} validation=passed\n",
+                             m.fused_pairs ? "prepass" : "path", m.candidates);
+      break;
+    case RewriteOutcome::no_candidates:
+      if (!m.fused_pairs && m.fusion == FusionOutcome::none) decision = "path=baseline fallback=no_candidates\n";
+      break;
+    case RewriteOutcome::rejected:
+      decision = std::format("path=baseline candidates={} applied=0 fallback=validation_or_emission_failed\n",
+                             m.candidates);
+      break;
+    case RewriteOutcome::unsupported_target: decision = "path=baseline fallback=unsupported_target\n"; break;
+  }
+  if (m.fused_pairs != 0)
+    decision = std::format("path=solver fused_pairs={} saved_bytes={} validation=passed\n", m.fused_pairs, m.saved_bytes) + decision;
+  std::string_view fusion_fallback;
+  switch (m.fusion) {
+    case FusionOutcome::none: break;
+    case FusionOutcome::no_candidates: fusion_fallback = "no_candidates"; break;
+    case FusionOutcome::invalid_model: fusion_fallback = "invalid_model"; break;
+    case FusionOutcome::budget_exhausted: fusion_fallback = "budget_exhausted"; break;
+    case FusionOutcome::rejected: fusion_fallback = "emitted_size_or_codegen_validation_failed"; break;
+  }
+  if (!fusion_fallback.empty()) {
+    if (decision.empty()) decision = "path=baseline ";
+    decision += std::format("fusion_fallback={}\n", fusion_fallback);
+  }
+
+  const auto tu_file = db && fn_key ? peek_tu_file(*db, fn_key->tu) : std::nullopt;
+  const Lowered* lowered = db && fn_key ? db->peek<Lower>(*fn_key) : nullptr;
+  const l2::Function* l2_fn = lowered && lowered->body ? &lowered->body->f : nullptr;
+
+  auto attach_l2_and_source = [&](annotations::TextSpan span, std::uint32_t l2_node) {
+    if (l2_node == annotations::no_node) return;
+    out.add(span, annotations::OriginAnnotation{annotations::CodeStage::l2, 0, l2_node});
+    if (!l2_fn || !db || !fn_key || l2_node >= l2_fn->origins.size()) return;
+    for (const ir::Origin& orig : l2_fn->origins.of(ir::NodeId(l2_node))) {
+      const std::uint32_t sym = orig.function == fn_key->fn ? 0 : out.intern_string(entity_name(orig.function));
+      out.add(span, annotations::OriginAnnotation{annotations::CodeStage::l1, sym, ir::raw(orig.node)});
+      add_l1_source_span(out, *db, tu_file, fn_key->tu, orig.function, ir::raw(orig.node), span);
+    }
+  };
+
+  auto attach_tuning_summary = [&](std::uint32_t line_end) {
+    const annotations::TextSpan hdr{0, line_end, 1, 1, 1, line_end + 1};
+    if (m.fused_pairs != 0) {
+      out.add(hdr, annotations::TuningAnnotation{
+                       out.intern_string("divrem"),
+                       cg && !cg->tuning_rules.empty() ? out.intern_string(cg->tuning_rules.front()) : 0,
+                       out.intern_string("applied"),
+                       static_cast<std::int32_t>(m.saved_bytes),
+                       0,
+                   });
+    } else if (cg && cg->tuning != TuningOutcome::none) {
+      out.add(hdr, annotations::TuningAnnotation{
+                       out.intern_string("tuning"),
+                       !cg->tuning_rules.empty() ? out.intern_string(cg->tuning_rules.front()) : 0,
+                       out.intern_string(tuning_outcome(cg->tuning)),
+                       static_cast<std::int32_t>(m.saved_bytes),
+                       0,
+                   });
+    }
+    if (!fusion_fallback.empty()) {
+      out.add(hdr, annotations::NoteAnnotation{annotations::NoteSeverity::info, out.intern_string("tuning"),
+                                               out.intern_string(fusion_fallback)});
+    }
+  };
+
+  if (m.linux_code) {
+    out.text = decision + std::format("{} bytes, {} relocations\n", m.linux_code->bytes.size(), m.linux_code->relocs.size());
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    const std::uint32_t end = nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl;
+    const annotations::TextSpan hdr{0, end, 1, 1, 1, end + 1};
+    out.add(hdr, annotations::MetricAnnotation{out.intern_string("size"),
+                                               static_cast<std::int64_t>(m.linux_code->bytes.size()),
+                                               annotations::MetricUnit::bytes});
+    attach_tuning_summary(end);
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  if (m.wasm_code) {
+    const std::string prefix = decision + std::format("{} bytes, {} relocations\n", m.wasm_code->expr.size(), m.wasm_code->relocs.size());
+    std::vector<annotations::RecordedSpan> spans;
+    const std::string body = wasm::disassemble(*m.wasm_code, [](EntityId e) { return entity_name(e); }, &spans);
+    const std::uint32_t shift = static_cast<std::uint32_t>(prefix.size());
+    out.text = prefix + body;
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    attach_tuning_summary(nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl);
+    const std::uint32_t s_size = out.intern_string("size");
+    for (const auto& rec : spans) {
+      annotations::TextSpan sp = rec.span;
+      sp.begin += shift;
+      sp.end += shift;
+      out.add(sp, annotations::NodeRefAnnotation{annotations::CodeStage::asm_, rec.kind, rec.id, rec.pc_begin, rec.pc_end});
+      if (rec.kind == annotations::NodeKind::func) {
+        out.add(sp, annotations::MetricAnnotation{s_size, static_cast<std::int64_t>(m.wasm_code->expr.size()),
+                                                  annotations::MetricUnit::bytes});
+      } else if (rec.kind == annotations::NodeKind::directive && rec.id < m.wasm_code->relocs.size()) {
+        const auto& r = m.wasm_code->relocs[rec.id];
+        const std::string sym = r.target != EntityId::none ? entity_name(r.target) : std::string();
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::reloc, out.intern_string(sym), r.offset});
+        attach_l2_and_source(sp, annotations::origin_at(m.wasm_code->origins, r.offset));
+      }
+    }
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  if (m.code) {
+    const std::string prefix = decision + std::format("{} bytes, {} relocations\n", m.code->bytes.size(), m.code->relocs.size());
+    std::vector<annotations::RecordedSpan> spans;
+    const std::string body = aarch64::disassemble(*m.code, [](EntityId e) { return entity_name(e); }, &spans);
+    const std::uint32_t shift = static_cast<std::uint32_t>(prefix.size());
+    out.text = prefix + body;
+    const std::uint32_t nl = static_cast<std::uint32_t>(out.text.find('\n'));
+    attach_tuning_summary(nl == std::uint32_t(std::string::npos) ? static_cast<std::uint32_t>(out.text.size()) : nl);
+    const std::uint32_t s_size = out.intern_string("size");
+    for (const auto& rec : spans) {
+      annotations::TextSpan sp = rec.span;
+      sp.begin += shift;
+      sp.end += shift;
+      out.add(sp, annotations::NodeRefAnnotation{annotations::CodeStage::asm_, rec.kind, rec.id, rec.pc_begin, rec.pc_end});
+      out.add(sp, annotations::MetricAnnotation{s_size, static_cast<std::int64_t>(rec.pc_end - rec.pc_begin),
+                                                annotations::MetricUnit::bytes});
+      const std::uint32_t l2_node = annotations::origin_at(m.code->origins, rec.pc_begin);
+      attach_l2_and_source(sp, l2_node);
+      for (const obj::reloc& r : m.code->relocs) {
+        if (r.offset != rec.pc_begin) continue;
+        const std::string sym = r.symbol < m.code->targets.size() ? entity_name(m.code->targets[r.symbol]) : "?";
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::reloc, out.intern_string(sym), r.offset});
+      }
+      for (const aarch64::CallSite& c : m.code->calls) {
+        if (c.call != rec.pc_begin) continue;
+        const std::string det = c.landing ? std::format("lp=0x{:x}{}", *c.landing, c.handler ? " handler" : " cleanup")
+                                          : std::string("call");
+        out.add(sp, annotations::CodegenAnnotation{annotations::CodegenFact::call_site, out.intern_string(det),
+                                                   c.landing.value_or(0)});
+      }
+      for (const aarch64::FrameRow& fr : m.code->frame_rows) {
+        if (fr.offset != rec.pc_begin) continue;
+        const auto fact = fr.state == aarch64::FrameState::entry ? annotations::CodegenFact::epilogue
+                                                                 : annotations::CodegenFact::prologue;
+        const std::string_view st = fr.state == aarch64::FrameState::entry ? "entry"
+                                  : fr.state == aarch64::FrameState::saved_pair ? "saved_pair"
+                                  : "frame_pointer";
+        out.add(sp, annotations::CodegenAnnotation{fact, out.intern_string(st), fr.offset});
+      }
+    }
+    annotations::recompute_line_columns(out.text, out.annotations);
+    out.sort();
+    return out;
+  }
+
+  out.text = m.error.empty() ? decision : decision + "error: " + m.error;
+  if (!m.error.empty()) {
+    const std::uint32_t b = static_cast<std::uint32_t>(decision.size());
+    const std::uint32_t e = static_cast<std::uint32_t>(out.text.size());
+    out.add({b, e, 1, 1, 1, 1},
+            annotations::NoteAnnotation{annotations::NoteSeverity::error, out.intern_string("codegen"),
+                                        out.intern_string(m.error)});
+    annotations::recompute_line_columns(out.text, out.annotations);
+  }
+  return out;
+}
+
+}  // namespace
+
+annotations::AnnotatedText FunctionIr::show_annotated(const engine::Db& db, const FnKey& k, const FunctionIrValue& v) {
+  if (v.error) return {v.error->detail()};
+  if (!v.body) return {};
+  annotations::AnnotatedText out;
+  std::vector<annotations::RecordedSpan> spans;
+  out.text = ir::print(EntityId::none, *v.body, &spans);
+  shift_unnamed(out.text, spans);
+  const auto tu_file = peek_tu_file(db, k.tu);
+  for (const auto& rec : spans) {
+    out.add(rec.span, annotations::NodeRefAnnotation{annotations::CodeStage::l1, rec.kind, rec.id, 0, 0});
+    if (rec.kind == annotations::NodeKind::node) {
+      add_l1_source_span(out, db, tu_file, k.tu, k.fn, rec.id, rec.span);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+annotations::AnnotatedText Lower::show_annotated(const engine::Db& db, const FnKey& k, const Lowered& v) {
+  if (v.error) return {v.error->detail()};
+  if (!v.body) return {};
+  annotations::AnnotatedText out;
+  std::vector<annotations::RecordedSpan> spans;
+  out.text = l2::print(EntityId::none, v.body->f, &spans);
+  shift_unnamed(out.text, spans);
+  const auto tu_file = peek_tu_file(db, k.tu);
+  for (const auto& rec : spans) {
+    out.add(rec.span, annotations::NodeRefAnnotation{annotations::CodeStage::l2, rec.kind, rec.id, 0, 0});
+    if (rec.kind == annotations::NodeKind::node && rec.id < v.body->f.origins.size()) {
+      for (const ir::Origin& orig : v.body->f.origins.of(ir::NodeId(rec.id))) {
+        const std::uint32_t sym = orig.function == k.fn ? 0 : out.intern_string(entity_name(orig.function));
+        out.add(rec.span, annotations::OriginAnnotation{annotations::CodeStage::l1, sym, ir::raw(orig.node)});
+        add_l1_source_span(out, db, tu_file, k.tu, orig.function, ir::raw(orig.node), rec.span);
+      }
+    }
+  }
+  out.sort();
+  return out;
+}
+
+annotations::AnnotatedText Optimized::show_annotated(const engine::Db& db, const OptKey&, const Machine& m) {
+  return annotate_machine(m, &db, nullptr, nullptr);
+}
+
+annotations::AnnotatedText Codegen::show_annotated(const engine::Db& db, const Key& k, const Value& v) {
+  annotations::AnnotatedText out = annotate_machine(v.machine, &db, &k.function, &v);
+  if (!v.machine.ok()) return out;
+  if (v.tuning_fingerprint) {
+    const auto fp = *v.tuning_fingerprint;
+    out.text += std::format("tuning_fingerprint={:016x}{:016x}\n", fp.hi, fp.lo);
+    if (const auto* unit = universe().units->find(fp)) {
+      const auto graph = capture_tuning_graph(unit->body.f, *universe().in);
+      if (!graph.empty()) out.text += "tuning_graph=" + graph + '\n';
+    }
+  }
+  if (v.tuning != TuningOutcome::none) out.text += std::format("tuning={}\n", tuning_outcome(v.tuning));
+  for (const auto& id : v.tuning_rules) out.text += "tuning_rule=" + id + '\n';
+  if (v.machine.linux_code) {
+    out.text += "code_hex=";
+    for (const auto byte : v.machine.linux_code->bytes)
+      std::format_to(std::back_inserter(out.text), "{:02x}", byte);
+    out.text += '\n';
   }
   return out;
 }
@@ -2664,14 +2940,6 @@ engine::query_task<Lowered> Lower::run(engine::Ctx& cx, FnKey k) {
         if (e != tu.entities.end()) {
           callee = e->type;
           ordinary_callee = ordinary_free_function(*e);
-          if (e->special == Special::constructor && def.unwind_through_constructor != callee_id) {
-            const auto constructor = std::ranges::find(tu.functions, callee_id, &FunctionDef::entity);
-            if (constructor != tu.functions.end() && constructor->constructor_cleanup != EntityId::none) {
-              auto located = co_await located_error(cx, k.tu, ast::Loc{def.item, def.body_offset},
-                                                   "unsupported caller of a potentially throwing union constructor");
-              co_return Lowered{std::nullopt, {}, std::move(located)};
-            }
-          }
         }
       } else if (op == ir::Op::call_ind || op == ir::Op::invoke_ind) {
         QualType ptr = body.value(body.operands_of(n)[1]).type.type;
@@ -2909,6 +3177,11 @@ struct TuSymbolAddresses {
     };
     for (const FunctionDef& f : u.functions) add(f.entity);
     for (const Variable& v : u.variables) add(v.entity);
+    // A table or descriptor local to the unit (#1155) is defined here and has no GOT entry.
+    for (const DynamicTable& t : u.dynamic_tables) {
+      const auto e = indexed(index.entities, t.entity);
+      if (e && u.entities[*e].has_local_binding()) out.direct.push_back(t.entity);
+    }
     if (target_is_linux) {
       for (const Entity& e : u.entities)
         if (!e.has_local_binding() && (e.linkage == ast::Linkage::external || e.linkage == ast::Linkage::module))
@@ -3627,8 +3900,8 @@ constexpr std::string_view class_type_info = "_ZTVN10__cxxabiv117__class_type_in
 constexpr std::string_view si_class_type_info = "_ZTVN10__cxxabiv120__si_class_type_infoE";
 constexpr std::string_view vmi_class_type_info = "_ZTVN10__cxxabiv121__vmi_class_type_infoE";
 
-// A table slot that is a null word rather than a symbol: a construction table's destructor entry
-// in GCC's shape (#2489).
+// A table slot containing a null word, such as a suppressed destructor or an inherited slot
+// whose virtual primary has a separate address point.
 constexpr std::uint32_t null_slot = ~std::uint32_t{0};
 
 void emit_rtti_word(obj::section& section, obj::target arch, std::uint64_t value) {
@@ -3658,9 +3931,10 @@ void emit_rtti_pointer(obj::object& o, std::uint32_t index, std::uint32_t symbol
 std::uint32_t emit_type_info_name(obj::object& o, std::uint32_t names, const std::string& encoding, obj::binding bind) {
   const bool macho = o.arch == obj::target::aarch64_macos;
   const std::string name = (macho ? "__ZTS" : "_ZTS") + encoding;
+  const bool local = bind == obj::binding::local;
   const auto symbol = o.add_symbol({.name = name, .bind = bind, .section = names, .offset = o.sections[names].size(),
-                                    .weak = true, .object_size = encoding.size() + 1});
-  if (!macho) o.comdat_groups.push_back({name, {names}});
+                                    .weak = !local, .object_size = encoding.size() + 1});
+  if (!macho && !local) o.comdat_groups.push_back({name, {names}});
   o.sections[names].emit(encoding);
   o.sections[names].bytes.push_back(0);
   return symbol;
@@ -3761,12 +4035,14 @@ struct DynamicTableOut {
   bool vmi = false;
   std::uint32_t vmi_flags = 0;
   std::vector<std::pair<std::string, std::int64_t>> vmi_bases{};  // by type encoding
-  std::vector<std::int64_t> vbase_offsets{};  // `DynamicTable::vbase_offsets`
-  std::vector<std::vector<std::int64_t>> secondary_vbase_offsets{};  // `DynamicTable::secondary_vbase_offsets`
-  std::vector<std::vector<std::int64_t>> secondary_vcall_offsets{};  // `DynamicTable::secondary_vcall_offsets`
+  std::vector<std::int64_t> offsets{};  // `DynamicTable::offsets`
+  std::vector<std::vector<std::int64_t>> secondary_offsets{};
   std::vector<ConstructionGroup> construction_groups{};  // `DynamicTable::construction_groups`
   std::vector<std::string> construction_bases{};  // their bases' type encodings
   std::vector<VttEntry> vtt{};  // `DynamicTable::vtt`
+  // The class is local to the unit ([basic.link]/4), as a specialization for a closure type
+  // is: its table, descriptor and name bind locally, one per unit and in no COMDAT group (#1155).
+  bool local = false;
 };
 
 // Itanium C++ ABI §2.5.2, §2.9.5 and §5.2.3–4 for the general dynamic classes (#309): the table
@@ -3807,9 +4083,8 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     descriptors.emplace(table.type_encoding, table_symbol);
     return;
   }
-  std::size_t offset_count = table.vbase_offsets.size();
-  for (const auto& offsets : table.secondary_vbase_offsets) offset_count += offsets.size();
-  for (const auto& offsets : table.secondary_vcall_offsets) offset_count += offsets.size();
+  std::size_t offset_count = table.offsets.size();
+  for (const auto& offsets : table.secondary_offsets) offset_count += offsets.size();
   std::size_t construction_slots = 0;
   for (const ConstructionGroup& group : table.construction_groups)
     for (const ConstructionTable& t : group.tables) construction_slots += t.slots;
@@ -3822,6 +4097,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   symbol.offset = o.sections[pointers].size();
   symbol.object_size = table_size;
   symbol.weak = table.weak;
+  if (table.local) symbol.bind = obj::binding::local;
   if (!macho && table.weak) o.comdat_groups.push_back({std::string(symbol.name_view()), {pointers}});
   std::optional<std::uint32_t> typeinfo;
   if (table.emit_type_info) typeinfo = named(prefix + "_ZTI" + table.type_encoding);
@@ -3829,24 +4105,26 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
   std::size_t secondary_slots = 0;
   for (const auto& [offset, count] : table.secondaries) secondary_slots += count;
   std::size_t next = 0;
+  const auto emit_slot = [&](std::uint32_t section_index) {
+    const auto slot = slots[next++];
+    if (slot == null_slot) emit_rtti_word(o.sections[section_index], o.arch, 0);
+    else emit_rtti_pointer(o, section_index, slot, 0, true);
+  };
   const auto emit_table = [&](std::int64_t offset_to_top, std::size_t count) {
     emit_rtti_word(o.sections[pointers], o.arch, std::uint64_t(offset_to_top));
     if (typeinfo) emit_rtti_pointer(o, pointers, *typeinfo);
     else emit_rtti_word(o.sections[pointers], o.arch, 0);
-    for (std::size_t i = 0; i < count; ++i) emit_rtti_pointer(o, pointers, slots[next++], 0, true);
+    for (std::size_t i = 0; i < count; ++i) emit_slot(pointers);
   };
-  // The primary table's vbase offsets precede its offset-to-top, the last first (§2.5.2).
-  for (auto offset = table.vbase_offsets.rbegin(); offset != table.vbase_offsets.rend(); ++offset)
-    emit_rtti_word(o.sections[pointers], o.arch, std::uint64_t(*offset));
-  const auto emit_vbase_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
+  // Write the negative-offset components from farthest to nearest the address point (§2.5.2).
+  const auto emit_offsets = [&](std::uint32_t section, std::span<const std::int64_t> offsets) {
     for (auto offset = offsets.rbegin(); offset != offsets.rend(); ++offset)
       emit_rtti_word(o.sections[section], o.arch, std::uint64_t(*offset));
   };
+  emit_offsets(pointers, table.offsets);
   emit_table(0, slots.size() - secondary_slots - construction_slots);
-  // A secondary table's vcall offsets precede its vbase offsets, each list the last first (§2.5.2).
   for (std::size_t i = 0; i < table.secondaries.size(); ++i) {
-    if (i < table.secondary_vcall_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vcall_offsets[i]);
-    if (i < table.secondary_vbase_offsets.size()) emit_vbase_offsets(pointers, table.secondary_vbase_offsets[i]);
+    if (i < table.secondary_offsets.size()) emit_offsets(pointers, table.secondary_offsets[i]);
     emit_table(table.secondaries[i].first, table.secondaries[i].second);
   }
   // A class with virtual bases: its construction groups and VTT (§2.6), weak as the table is,
@@ -3860,7 +4138,7 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     const auto group_symbol = named(name);
     std::uint64_t size = 0;
     for (const ConstructionTable& t : group.tables)
-      size += addr_point + ptr_size * (t.vcall_offsets.size() + t.vbase_offsets.size() + t.slots);
+      size += addr_point + ptr_size * (t.offsets.size() + t.slots);
     auto& defined = o.symbols[group_symbol];
     defined.section = section_index;
     defined.offset = o.sections[section_index].size();
@@ -3870,15 +4148,11 @@ void emit_dynamic_table(obj::object& o, const DynamicTableOut& table, std::uint3
     std::optional<std::uint32_t> base_typeinfo;
     if (table.emit_type_info) base_typeinfo = named(prefix + "_ZTI" + table.construction_bases[g]);
     for (const ConstructionTable& t : group.tables) {
-      emit_vbase_offsets(section_index, t.vcall_offsets);
-      emit_vbase_offsets(section_index, t.vbase_offsets);
+      emit_offsets(section_index, t.offsets);
       emit_rtti_word(o.sections[section_index], o.arch, std::uint64_t(t.offset_to_top));
       if (base_typeinfo) emit_rtti_pointer(o, section_index, *base_typeinfo);
       else emit_rtti_word(o.sections[section_index], o.arch, 0);
-      for (std::uint32_t i = 0; i < t.slots; ++i, ++next) {
-        if (slots[next] == null_slot) emit_rtti_word(o.sections[section_index], o.arch, 0);
-        else emit_rtti_pointer(o, section_index, slots[next], 0, true);
-      }
+      for (std::uint32_t i = 0; i < t.slots; ++i) emit_slot(section_index);
     }
     construction_symbols.push_back(group_symbol);
   }
@@ -3926,7 +4200,7 @@ void emit_dynamic_descriptor(obj::object& o, const DynamicTableOut& table, std::
   // A weak descriptor has its own ELF/Wasm COMDAT group; a strong one follows its table.
   const auto descriptor_section = !macho && table.weak ? o.add_section(S::data_const) : shared_pointers;
   o.sections[descriptor_section].align(rtti_align_log2(o.arch));
-  const auto bind = macho && table.weak ? obj::binding::hidden : obj::binding::global;
+  const auto bind = table.local ? obj::binding::local : macho && table.weak ? obj::binding::hidden : obj::binding::global;
   auto& descriptor = o.symbols[*typeinfo];
   descriptor.bind = bind;
   descriptor.section = descriptor_section;
@@ -4447,6 +4721,13 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
     rels.push_back({out.size(), tgt, addend, fn_target});
     emit_word(out, 0);
   };
+  auto emit_table_slot = [&](std::vector<std::uint8_t>& out, std::vector<wasm::DataReloc>& rels, EntityId target) {
+    if (target == EntityId::none) emit_word(out, 0);
+    else emit_ptr(out, rels, target, 0, true);
+  };
+  auto emit_table_offsets = [&](std::vector<std::uint8_t>& out, std::span<const std::int64_t> offsets) {
+    for (std::int64_t offset : offsets | std::views::reverse) emit_word(out, std::uint64_t(offset));
+  };
   auto emit_zts = [&](const std::string& encoding) -> EntityId {
     const std::string zts_name = "_ZTS" + encoding;
     const EntityId e = get_or_add_rtti_entity(zts_name);
@@ -4562,18 +4843,12 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
         emit_word(bytes, std::uint64_t(offset_to_top));
         if (ti_ent) emit_ptr(bytes, rels, *ti_ent);
         else emit_word(bytes, 0);
-        for (std::size_t i = 0; i < count; ++i) emit_ptr(bytes, rels, dt.slots[next++], 0, true);
+        for (std::size_t i = 0; i < count; ++i) emit_table_slot(bytes, rels, dt.slots[next++]);
       };
-      for (auto it = dt.vbase_offsets.rbegin(); it != dt.vbase_offsets.rend(); ++it)
-        emit_word(bytes, std::uint64_t(*it));
+      emit_table_offsets(bytes, dt.offsets);
       emit_subtable(0, dt.slots.size() - secondary_slots - construction_slots);
       for (std::size_t i = 0; i < dt.secondaries.size(); ++i) {
-        if (i < dt.secondary_vcall_offsets.size())
-          for (auto it = dt.secondary_vcall_offsets[i].rbegin(); it != dt.secondary_vcall_offsets[i].rend(); ++it)
-            emit_word(bytes, std::uint64_t(*it));
-        if (i < dt.secondary_vbase_offsets.size())
-          for (auto it = dt.secondary_vbase_offsets[i].rbegin(); it != dt.secondary_vbase_offsets[i].rend(); ++it)
-            emit_word(bytes, std::uint64_t(*it));
+        if (i < dt.secondary_offsets.size()) emit_table_offsets(bytes, dt.secondary_offsets[i]);
         emit_subtable(dt.secondaries[i].first, dt.secondaries[i].second);
       }
       wasm_data.push_back({dt.entity, wasm::DataKind::data_const, std::move(bytes), 0, ptr_align, std::move(rels),
@@ -4591,14 +4866,11 @@ std::expected<obj::object, aarch64::CodegenError> assemble_wasm(
       std::vector<std::uint8_t> bytes;
       std::vector<wasm::DataReloc> rels;
       for (const ConstructionTable& t : group.tables) {
-        for (auto it = t.vcall_offsets.rbegin(); it != t.vcall_offsets.rend(); ++it)
-          emit_word(bytes, std::uint64_t(*it));
-        for (auto it = t.vbase_offsets.rbegin(); it != t.vbase_offsets.rend(); ++it)
-          emit_word(bytes, std::uint64_t(*it));
+        emit_table_offsets(bytes, t.offsets);
         emit_word(bytes, std::uint64_t(t.offset_to_top));
         if (base_ti != EntityId::none) emit_ptr(bytes, rels, base_ti);
         else emit_word(bytes, 0);
-        for (std::uint32_t i = 0; i < t.slots; ++i) emit_ptr(bytes, rels, dt.slots[next++], 0, true);
+        for (std::uint32_t i = 0; i < t.slots; ++i) emit_table_slot(bytes, rels, dt.slots[next++]);
       }
       if (defined_data_entities.insert(cent).second) {
         wasm_data.push_back({cent, wasm::DataKind::data_const, std::move(bytes), 0, ptr_align, std::move(rels),
@@ -4658,6 +4930,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     errors.push_back({tu.duplicate_c_definition, "repeated definition of a C-linkage function"});
     co_return co_await locate_errors(cx, id, std::move(out));
   }
+  if (tu.module_dynamic_initialization) {
+    errors.push_back({tu.module_dynamic_initialization, "native dynamic initialization in a module unit is not supported yet"});
+    co_return co_await locate_errors(cx, id, std::move(out));
+  }
   if (tu.unsupported_typed_dynamic_cast) {
     errors.push_back({tu.unsupported_typed_dynamic_cast,
                       "typed dynamic_cast requires a supported default-visible root and its direct public peer-owned derived class on Linux x86-64"});
@@ -4682,6 +4958,11 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
   std::map<std::uint32_t, const Entity*> by_id;
   for (const Entity& e : tu.entities) by_id.emplace(ir::raw(e.id), &e);
   const sema::World* closure_world = universe().world_for(target);
+  const auto named_module = [&](EntityId id) -> std::string_view {
+    const auto* record = closure_world ? closure_world->entities.find(id) : nullptr;
+    return record && record->named_module && record->linkage != ast::Linkage::internal
+        ? in.names.spelling(*record->named_module) : std::string_view{};
+  };
   std::map<EntityId, std::uint32_t> written_closure_numbers;
   if (closure_world) {
     std::map<Fp128, std::uint32_t> signature_counts;
@@ -4764,16 +5045,19 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
       const sema::World* w = universe().world_for(target);
       if (!w) return std::nullopt;
       const sema::EntityRec& r = w->entities.rec(id);
-      if (r.kind != sema::EntityKind::function || r.templ != EntityId::none || r.linkage != ast::Linkage::external)
+      if (r.kind != sema::EntityKind::function || r.templ != EntityId::none ||
+          (r.linkage != ast::Linkage::external && r.linkage != ast::Linkage::module))
         return std::nullopt;
-      return FunctionName{{std::string(w->ins.names.spelling(r.name)), r.type, r.scope, false, std::nullopt}, r.lang};
+      return FunctionName{{std::string(w->ins.names.spelling(r.name)), r.type, r.scope, false, std::nullopt,
+                           false, false, {}, false, std::string(named_module(id))}, r.lang};
     }
     const Entity& fn = *found->second;
-    if (!fn.is_function || fn.linkage != ast::Linkage::external || fn.local_parameter_binding)
+    if (!fn.is_function || (fn.linkage != ast::Linkage::external && fn.linkage != ast::Linkage::module) ||
+        fn.local_parameter_binding)
       return std::nullopt;
     return FunctionName{
         {fn.name, fn.type, fn.scope, false, fn.template_type ? std::optional(spec_of(fn)) : std::nullopt,
-         false, false, fn.trailing_constraint, fn.explicit_object},
+         false, false, fn.trailing_constraint, fn.explicit_object, std::string(named_module(id))},
         fn.lang};
   };
   const ObjectNames object_names = [&](EntityId id) -> std::optional<ObjectName> {
@@ -4795,11 +5079,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     if (auto found = by_id.find(ir::raw(id)); found != by_id.end()) {
       const Entity& object = *found->second;
       if (object.local_function != EntityId::none || !object.asm_label.empty()) return std::nullopt;
-      return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal};
+      return ObjectName{object.name, object.type, r.scope, namespace_object && object.linkage == ast::Linkage::internal,
+                        std::string(named_module(id))};
     }
     // A constant may occur only in a written type and have no emitted object.
     return ObjectName{std::string(w->ins.names.spelling(r.name)), r.type, r.scope,
-                      namespace_object && r.linkage == ast::Linkage::internal};
+                      namespace_object && r.linkage == ast::Linkage::internal, std::string(named_module(id))};
   };
   ClassNames names = [&](EntityId c) {
     const sema::World* w = universe().world_for(target);
@@ -4807,6 +5092,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     const sema::EntityRec& r = w->entities.rec(c);
     ClassName n{std::string(w->ins.names.spelling(r.name)), r.scope, r.templ, r.args,
                 r.kind == sema::EntityKind::class_ || r.kind == sema::EntityKind::class_template};
+    n.named_module = named_module(c);
     n.unnamed_type_ordinal = r.unnamed_type_ordinal;
     if (n.is_class && r.templ != EntityId::none) {
       auto params = tu.class_template_parameters.find(r.templ);
@@ -4825,7 +5111,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
         n.local = std::make_shared<const LocalFunction>(LocalFunction{
             fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt,
-            false, false, {}, fe.explicit_object});
+            false, false, {}, fe.explicit_object, std::string(named_module(fe.id))});
       }
     } else if (r.kind == sema::EntityKind::class_ && n.name.empty() && !n.unnamed_type_ordinal &&
                (r.scope != EntityId::none || written != written_closure_numbers.end() || r.lambda_signature != Fp128{})) {
@@ -4860,7 +5146,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
           n.local = std::make_shared<const LocalFunction>(LocalFunction{
               fname, fe.type, fe.scope, fe.special != Special::none,
               fe.template_type ? std::optional(spec_of(fe)) : std::nullopt, internal_name, c_name,
-              fe.trailing_constraint, fe.explicit_object});
+              fe.trailing_constraint, fe.explicit_object, std::string(named_module(fe.id))});
         } else {
           n.closure_variable = fe.id;
         }
@@ -4885,7 +5171,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
                        entity.special != Special::none, entity.template_type ? &spec : nullptr, macho,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
-                       entity.explicit_object, entity.inherited_base);
+                       entity.explicit_object, entity.inherited_base, named_module(entity.id));
   };
 
   // Checked policy records can require a definition, and raw linker names can refer to
@@ -5206,7 +5492,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
       symbols.push_back({e.id, std::format("{}{}{}", macho ? "_" : "", table ? "_ZTV" : "_ZTI", *encoding),
-                         obj::binding::global});
+                         e.has_local_binding() ? obj::binding::local : obj::binding::global});
       if (const auto& owned = tu.owned_virtual_table; table && owned && owned->entity == e.id) {
         std::optional<std::string> base;
         if (emit_table_type_info && owned->primary_base != EntityId::none) {
@@ -5238,10 +5524,12 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         for (const auto& [cls, offset_flags] : dynamic->vmi_bases)
           if (auto name = base_name(cls)) vmi_bases.emplace_back(std::move(*name), offset_flags);
         if (!named_bases) continue;
-        dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak, emit_table_type_info,
-                                  dynamic->rtti_only, dynamic->secondaries, dynamic->vmi, dynamic->vmi_flags,
-                                  std::move(vmi_bases), dynamic->vbase_offsets, dynamic->secondary_vbase_offsets,
-                                  dynamic->secondary_vcall_offsets, dynamic->construction_groups});
+        const bool local = e.has_local_binding();
+        dynamic_tables.push_back({e.id, *encoding, dynamic->slots, std::move(base), dynamic->weak && !local,
+                                  emit_table_type_info, dynamic->rtti_only, dynamic->secondaries, dynamic->vmi,
+                                  dynamic->vmi_flags, std::move(vmi_bases), dynamic->offsets,
+                                  dynamic->secondary_offsets, dynamic->construction_groups});
+        dynamic_tables.back().local = local;
         for (const ConstructionGroup& group : dynamic->construction_groups)
           if (auto name = base_name(group.base)) dynamic_tables.back().construction_bases.push_back(std::move(*name));
         if (dynamic_tables.back().construction_bases.size() != dynamic->construction_groups.size()) continue;

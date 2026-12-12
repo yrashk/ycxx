@@ -131,7 +131,9 @@ Templates can declare these non-type parameters:
 - `auto...`
 
 Each argument keeps its own type, so `v<1>` and `v<sizeof(char)>` are different
-specializations. Constrained `C auto` and `auto*` or `auto&` parameters are not supported yet.
+specializations. `auto&` and `const auto&` parameters, and reference parameters such as
+`const T&`, accept a named namespace-scope variable. Constrained `C auto`, `auto*`, and reference
+arguments naming static members, local statics, subobjects or functions are not supported yet.
 [#1244](https://github.com/yrashk/ycxx/issues/1244) [#1401](https://github.com/yrashk/ycxx/issues/1401)
 
 ### Values of structural classes
@@ -258,12 +260,18 @@ specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
 ## Explicit instantiation
 
-Programs can explicitly instantiate a function template specialization or a member function of a
-class template specialization, as in `extern template int get<char>(char);`,
-`template long twice(long);` or `template int Box<int>::size();`. An `extern template`
-declaration leaves a non-inline function to the unit that defines its instantiation. Classes,
-variables and member templates cannot be explicitly instantiated yet.
-[#2394](https://github.com/yrashk/ycxx/issues/2394) [#315](https://github.com/yrashk/ycxx/issues/315)
+An explicit instantiation can name a function template, including with its namespace
+qualifier, or a member function of a class template specialization. An `extern template`
+declaration leaves a non-inline function to the translation unit that defines its instantiation.
+[#2394](https://github.com/yrashk/ycxx/issues/2394)
+
+An explicit instantiation definition such as `template class Box<int>;` instantiates the
+ordinary member functions defined at that point. An ordinary variable template can also be
+explicitly instantiated. The written type must match the specialization's type. The outermost
+array bound can be omitted when the template supplies it. Open follow-up work includes extern
+variable instantiations, member templates, and classes with virtual functions, nested classes,
+or static data that need special emission.
+[#315](https://github.com/yrashk/ycxx/issues/315)
 
 ## Members of class templates
 

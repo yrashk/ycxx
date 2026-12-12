@@ -2611,7 +2611,7 @@ coverage_tests = [
   'own/templates/placeholder-parameters/identity.accept.cpp',
 ]
 issues = [286, 1401]
-note = '`auto`, `decltype(auto)` and `auto...` parameters deduce the type of each argument, which is part of the identity and the name of the specialization (#1244), including the mode-specific array-bound deduction. Constrained `C auto` (#286), `auto*` and `auto&`, and `decltype(auto)` of a parenthesized lvalue (#1401) remain open.'
+note = '`auto`, `decltype(auto)` and `auto...` parameters deduce the type of each argument, including the mode-specific array-bound deduction (#1244). `auto&` and `const auto&` can deduce the type and preserve the identity of whole named namespace-scope objects. Constrained placeholders (#286), pointer placeholders, `decltype(auto)` reference deduction and other reference targets (#1401) remain open.'
 probe = '''
 template<auto N> int get() { return N; }
 int main() { return get<3>() + get<'a'>() - 100; }
@@ -2836,13 +2836,14 @@ clauses = ['module', 'module.unit', 'module.interface', 'module.import', 'module
 std = 'C++20'
 ftm = '__cpp_modules'
 detect = '(?m)^\s*(?:export\s+)?module\s+[\w.:]+\s*;|^\s*(?:export\s+)?import\s+[\w.:]+\s*;'
-status = 'missing'
+status = 'partial'
 compile_only = true
 probe = '''
 export module m;
 export int f() { return 0; }
 '''
 issues = [319]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Interface loading, reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'

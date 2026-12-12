@@ -67,7 +67,11 @@ struct ProgramId {
 void trace_describe(std::string& out, ProgramId p);
 // Synthesizes a minimal WebAssembly 64-bit reactor startup object exporting `_initialize`,
 // calling `__wasm_call_ctors` once with a double-initialization trap guard.
+obj::object wasm_reactor_startup(bool is_wasm64);
 obj::object wasm64_reactor_startup();
+// Minimal clean-room glibc CRT startup ELF64 object (`_start` -> `__libc_start_main`)
+// for zero-sysroot dynamic Linux cross-links (#3700).
+std::string linux_glibc_startup_elf(bool is_aarch64);
 
 struct LinkOperand {
   enum class Kind : std::uint8_t { source, object, archive, darwin_runtime_archive, wasm_runtime_archive };
@@ -337,11 +341,13 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames a
         0x49, 0x83, 0xc4, 8,    // add r12, 8
         0xeb, 0xf1});            // jmp loop
   }
-  // Initializers may clobber argument registers. Set them just before calling main.
-  code.emit(std::array<std::uint8_t, 13>{
-      0x8b, 0x3c, 0x24,          // mov edi, [rsp]
-      0x48, 0x8d, 0x74, 0x24, 8, // lea rsi, [rsp + 8]
-      0xe8, 0, 0, 0, 0});       // call main
+  // Initializers may clobber argument registers. Set them just before calling main(argc, argv, envp).
+  code.emit(std::array<std::uint8_t, 20>{
+      0x8b, 0x3c, 0x24,              // mov edi, [rsp]          (argc)
+      0x48, 0x8d, 0x74, 0x24, 8,     // lea rsi, [rsp + 8]      (argv)
+      0x89, 0xf8,                    // mov eax, edi            (zero-extend argc)
+      0x48, 0x8d, 0x54, 0xc6, 8,     // lea rdx, [rsi + rax*8 + 8] (envp)
+      0xe8, 0, 0, 0, 0});            // call main
   code.relocate(obj::reloc_kind::x86_64_plt32, startup.reference("main"), -4);
   // The destructors and the callback take main's result from no register: keep it in a
   // callee-saved one.
@@ -372,8 +378,8 @@ obj::object linux_startup(std::int64_t init_array_size, bool dynamic, AbiNames a
   if (dynamic || table) code.emit(std::array<std::uint8_t, 3>{0x44, 0x89, 0xe7});  // exit: mov edi, r12d
   else code.emit(std::array<std::uint8_t, 2>{0x89, 0xc7});                          // mov edi, eax
   code.emit(std::array<std::uint8_t, 7>{
-      0xb8, 60, 0, 0, 0,  // mov eax, 60 (Linux exit)
-      0x0f, 0x05});       // syscall
+      0xb8, 231, 0, 0, 0,  // mov eax, 231 (Linux exit_group)
+      0x0f, 0x05});        // syscall
   if (table) {
     // int __cxa_atexit(void (*f)(void*) in rdi, void* p in rsi, void* d in rdx).
     define_abi_function(startup, text, abi_name::atexit);
@@ -453,9 +459,11 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic, Ab
     code.emit32(0xd63f0200);  // blr x16
     code.emit32(0x17fffffc);  // b loop (-16)
   }
-  // Initializers may clobber argument registers. Set them just before calling main.
+  // Initializers may clobber argument registers. Set them just before calling main(argc, argv, envp).
   code.emit32(0xb9400260);  // done: ldr w0, [x19]: argc
   code.emit32(0x91002261);  // add x1, x19, #8: argv
+  code.emit32(0x8b000c22);  // add x2, x1, x0, lsl #3
+  code.emit32(0x91002042);  // add x2, x2, #8: envp
   code.emit32(0x94000000);  // bl main
   code.relocate(obj::reloc_kind::branch26, startup.reference("main"));
   if (dynamic || table) code.emit32(0x2a0003f7);  // mov w23, w0
@@ -480,7 +488,7 @@ obj::object aarch64_linux_startup(std::int64_t init_array_size, bool dynamic, Ab
     code.emit32(0xd63f02c0);  // blr x22
   }
   if (dynamic || table) code.emit32(0x2a1703e0);  // exit: mov w0, w23
-  code.emit32(0xd2800ba8);  // mov x8, #93 (Linux exit); main's result is in w0
+  code.emit32(0xd2800bc8);  // mov x8, #94 (Linux exit_group); main's result is in w0
   code.emit32(0xd4000001);  // svc #0
   if (table) {
     // int __cxa_atexit(void (*f)(void*) in x0, void* p in x1, void* d in x2).
@@ -631,8 +639,8 @@ std::expected<std::vector<std::uint8_t>, std::vector<link::error>> link_executab
     if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
     if (!darwin_dylibs.empty())
       return std::unexpected(std::vector<link::error>{{"Mach-O dylib inputs require an arm64 Darwin executable link"}});
-    return link::wasm::link(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
-        [](std::string message) { return std::vector<link::error>{{std::move(message)}}; });
+    return link::wasm::link_with_diagnostics(objects, wasm_options ? *wasm_options : link::wasm::options{}).transform_error(
+        [](link::error failure) { return std::vector<link::error>{std::move(failure)}; });
   }
   if (dynamic) return std::unexpected(std::vector<link::error>{{"dynamic ELF options require Linux objects"}});
 
@@ -714,20 +722,56 @@ std::optional<std::string> write_file(const std::filesystem::path& path, std::sp
 
 namespace {
 
+std::string diagnostic_link_symbol(std::string_view name, obj::target architecture) {
+  const auto format = architecture == obj::target::aarch64_macos ? diagnostics::CxxSymbolFormat::macho
+                                                                : diagnostics::CxxSymbolFormat::elf;
+  return diagnostics::linker_symbol_text(name, format);
+}
+
+std::string diagnostic_link_object(std::string_view name) {
+  if (name.empty()) return "an unnamed object";
+  return std::format("'{}'", diagnostics::display_diagnostic_text(name));
+}
+
 Message describe_link_error(link::error error, std::string_view output) {
+  if (const auto& symbol = error.competing_definitions) {
+    const auto name = diagnostic_link_symbol(symbol->name, symbol->architecture);
+    auto first = diagnostic_link_object(symbol->first.object);
+    if (symbol->first.index == symbol->second.index) {
+      return {.offset = std::nullopt,
+              .text = std::format("duplicate symbol {}: one linked input defines this symbol twice", name),
+              .where = {},
+              .notes = {{std::format("both definitions are in {}", first)}},
+              .code = "link.duplicate_symbol",
+              .help = "Rebuild this object with exactly one definition of this symbol."};
+    }
+    auto second = diagnostic_link_object(symbol->second.object);
+    if (first == second) {
+      first += std::format(" (input #{})", symbol->first.index + 1);
+      second += std::format(" (input #{})", symbol->second.index + 1);
+    }
+    return {.offset = std::nullopt,
+            .text = std::format("duplicate symbol {}: two linked inputs define this symbol", name),
+            .where = {},
+            .notes = {{std::format("the first definition is in {}", first)},
+                      {std::format("the second definition is in {}", second)}},
+            .code = "link.duplicate_symbol",
+            .help = "Link exactly one definition of this symbol. Remove a repeated input or, if both definitions are "
+                    "needed, give them distinct names or internal linkage where appropriate."};
+  }
   if (!error.missing_definition)
     return {.offset = std::nullopt, .text = std::move(error.message), .where = {}};
   const auto& symbol = *error.missing_definition;
-  const auto format = obj::is_elf(symbol.architecture) ? diagnostics::CxxSymbolFormat::elf
-                                                       : diagnostics::CxxSymbolFormat::macho;
-  const auto input = symbol.object.empty() ? "an unnamed object"
-                                          : std::format("'{}'", diagnostics::display_diagnostic_text(symbol.object));
   const auto output_name = diagnostics::display_diagnostic_text(output);
+  const auto context = symbol.object.empty() && obj::is_wasm(symbol.architecture)
+                           ? std::format("the symbol is required while linking '{}'", output_name)
+                           : std::format("{} references this symbol while linking '{}'",
+                                         diagnostic_link_object(symbol.object), output_name);
   return {.offset = std::nullopt,
           .text = std::format("undefined symbol {}: no linked input provides a matching definition",
-                              diagnostics::linker_symbol_text(symbol.name, format)),
+                              diagnostic_link_symbol(symbol.name, symbol.architecture)),
           .where = {},
-          .notes = {{std::format("{} references this symbol while linking '{}'", input, output_name)}},
+          .notes = {{context}},
           .code = "link.undefined_symbol",
           .help = "Add the source or object file that defines this symbol. If you already linked its definition, "
                   "check that its signature and language linkage match the declaration."};
@@ -901,7 +945,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
   co_return out;
 }
 
-obj::object wasm64_reactor_startup() {
+obj::object wasm_reactor_startup(bool is_wasm64) {
   namespace ow = obj::wasm;
   ow::module m;
   m.types.push_back(ow::func_type{{}, {}});
@@ -910,7 +954,7 @@ obj::object wasm64_reactor_startup() {
   mem_imp.module_name = "env";
   mem_imp.field_name = "__linear_memory";
   mem_imp.kind = ow::external_kind::memory;
-  mem_imp.memory = ow::limits::make_64(0);
+  mem_imp.memory = is_wasm64 ? ow::limits::make_64(0) : ow::limits::make_32(0);
   m.imports.push_back(std::move(mem_imp));
 
   ow::import_entry ctors_imp;
@@ -945,7 +989,7 @@ obj::object wasm64_reactor_startup() {
 
   ow::linking_info linking;
   linking.version = ow::linking_version;
-  linking.target_arch = "wasm64";
+  linking.target_arch = is_wasm64 ? "wasm64" : "wasm32";
   linking.symbols.push_back(ow::symbol_info{
       .kind = ow::symbol_kind::function,
       .flags = ow::symbol_flags::binding_global | ow::symbol_flags::exported | ow::symbol_flags::no_strip,
@@ -966,10 +1010,10 @@ obj::object wasm64_reactor_startup() {
   });
   m.linking = std::move(linking);
 
-  m.target_features = std::vector<ow::target_feature>{
-      {ow::feature_prefix::used, "memory64"},
-      {ow::feature_prefix::used, "mutable-globals"},
-  };
+  std::vector<ow::target_feature> features;
+  if (is_wasm64) features.push_back({ow::feature_prefix::used, "memory64"});
+  features.push_back({ow::feature_prefix::used, "mutable-globals"});
+  m.target_features = std::move(features);
 
   const ow::section_layout sl = ow::compute_section_layout(m);
   const auto cl = ow::compute_code_layout(m);
@@ -986,9 +1030,69 @@ obj::object wasm64_reactor_startup() {
 
   obj::object o;
   o.name = "<ycxx WASI reactor startup>";
-  o.arch = obj::target::wasm64;
+  o.arch = is_wasm64 ? obj::target::wasm64 : obj::target::wasm32;
   o.wasm = std::move(m);
   return o;
+}
+
+obj::object wasm64_reactor_startup() { return wasm_reactor_startup(true); }
+
+std::string linux_glibc_startup_elf(bool is_aarch64) {
+  obj::object startup;
+  startup.name = "<ycxx glibc startup>";
+  startup.arch = is_aarch64 ? obj::target::aarch64_linux : obj::target::x86_64_linux;
+  const auto text = startup.add_section(obj::standard_section::text);
+  startup.define("_start", obj::binding::global, text);
+  const auto data = startup.add_section(obj::standard_section::data);
+  startup.sections[data].align(3);
+  startup.define("__dso_handle", obj::binding::global, data);
+  startup.sections[data].emit(std::array<std::uint8_t, 8>{});
+  auto& code = startup.sections[text];
+  const auto sym_main = startup.reference("main");
+  const auto sym_start_main = startup.reference("__libc_start_main");
+  if (!is_aarch64) {
+    // AMD64 System V ABI: __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end).
+    code.emit(std::array<std::uint8_t, 18>{
+        0x31, 0xed,                    // xor ebp, ebp
+        0x49, 0x89, 0xd1,              // mov r9, rdx       (rtld_fini)
+        0x5e,                          // pop rsi           (argc)
+        0x48, 0x89, 0xe2,              // mov rdx, rsp      (argv)
+        0x48, 0x83, 0xe4, 0xf0,        // and rsp, -16
+        0x50,                          // push rax          (align stack)
+        0x54,                          // push rsp          (stack_end)
+        0x45, 0x31, 0xc0,              // xor r8d, r8d      (fini = nullptr)
+    });
+    code.emit(std::array<std::uint8_t, 9>{
+        0x31, 0xc9,                    // xor ecx, ecx      (init = nullptr)
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0,  // lea rdi, [rip + main]
+    });
+    code.relocate(obj::reloc_kind::x86_64_pc32, sym_main, -4);
+    code.emit(std::array<std::uint8_t, 5>{0xe8, 0, 0, 0, 0});  // call __libc_start_main
+    code.relocate(obj::reloc_kind::x86_64_plt32, sym_start_main, -4);
+    code.emit(std::array<std::uint8_t, 1>{0xf4});  // hlt
+  } else {
+    // AAPCS64 Linux ABI: __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end).
+    code.emit(std::array<std::uint8_t, 32>{
+        0x1d, 0x00, 0x80, 0xd2,  // mov x29, #0
+        0x1e, 0x00, 0x80, 0xd2,  // mov x30, #0
+        0xe5, 0x03, 0x00, 0xaa,  // mov x5, x0        (rtld_fini)
+        0xe1, 0x03, 0x40, 0xf9,  // ldr x1, [sp]      (argc)
+        0xe2, 0x23, 0x00, 0x91,  // add x2, sp, #8    (argv)
+        0xe6, 0x03, 0x00, 0x91,  // mov x6, sp        (stack_end)
+        0x03, 0x00, 0x80, 0xd2,  // mov x3, #0        (init = nullptr)
+        0x04, 0x00, 0x80, 0xd2,  // mov x4, #0        (fini = nullptr)
+    });
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x90});  // adrp x0, main
+    code.relocate(obj::reloc_kind::page21, sym_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x91});  // add x0, x0, :lo12:main
+    code.relocate(obj::reloc_kind::pageoff12, sym_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x00, 0x94});  // bl __libc_start_main
+    code.relocate(obj::reloc_kind::branch26, sym_start_main);
+    code.emit(std::array<std::uint8_t, 4>{0x00, 0x00, 0x20, 0xd4});  // brk #0
+  }
+  const auto bytes = obj::elf::write_object(startup);
+  if (!bytes) return {};
+  return std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
 }
 
 }  // namespace ycxx::pipeline

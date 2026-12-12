@@ -50,6 +50,15 @@ bool Sema::is_function_pack_pattern(NameId name) {
   return types().kind(l.type) == TypeKind::pack_expansion;
 }
 
+std::optional<QualType> Sema::function_pack_pattern(NameId name) {
+  auto src = capture_source(name);
+  if (!src || (src->second & capture_bit)) return std::nullopt;
+  auto [ctx, key] = *src;
+  const QualType type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  return types().rec(type).inner;
+}
+
 auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
   auto src = capture_source(name);
   if (!src) return std::nullopt;
@@ -1006,25 +1015,34 @@ auto Sema::variable_template_id(const ast::DeclSema& tmpl, std::span<const Templ
       owner != EntityId::none && w_->entities.rec(owner).kind == EntityKind::class_ &&
       types().is_dependent(types().class_type(owner)))
     return dependent_variable_template_id(tmpl, args, begin, end, false, false, {}, written);
+  const auto resolved = resolve_variable_template_id(tmpl, args, begin, end, written);
+  if (!resolved) return {NodeId::none, begin, end};
+  const auto [spec, type] = *resolved;
+  if (!unevaluated) demands.push_back({spec, ast::Loc{item_, loc_base_ + begin}, type});
+  ExprInfo info{types().referee(type), ValueCategory::lvalue, 0};
+  return node(ast::DeclRef{info, spec}, begin, end, info);
+}
+
+auto Sema::resolve_variable_template_id(const ast::DeclSema& tmpl, std::span<const TemplateArg> args,
+                                        u32 begin, u32 end, std::span<const WrittenTemplateArgument> written)
+    -> std::optional<std::pair<EntityId, QualType>> {
   auto full = template_arguments(tmpl, args, begin, end, written);
-  if (!full) return {NodeId::none, begin, end};
+  if (!full) return std::nullopt;
   std::vector<ast::TemplateParamSema> params = ins().seqs.elements(tmpl.template_params);
   const Bindings bindings = Bindings::of(params.empty() ? 0 : params[0].depth, *full);
   const EntityRec& entity = w_->entities.rec(tmpl.entity);
   const NameId name = entity.name;
   if (entity.kind == EntityKind::variable_template &&
       !check_named_type_constraints(tmpl, args.size(), *full, bindings, begin))
-    return {NodeId::none, begin, end};
+    return std::nullopt;
   auto t = templates().substitute(tmpl.type, bindings);
   if (!t) {
     diag(begin, Diag::template_args_mismatch, name);
-    return {NodeId::none, begin, end};
+    return std::nullopt;
   }
   EntityId spec = variable_specialization(tmpl.entity, *full);
   if (auto st = q_->specialization_type(spec)) t = *st;
-  if (!unevaluated) demands.push_back({spec, ast::Loc{item_, loc_base_ + begin}, *t});
-  ExprInfo info{types().referee(*t), ValueCategory::lvalue, 0};
-  return node(ast::DeclRef{info, spec}, begin, end, info);
+  return std::pair{spec, *t};
 }
 
 auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag> {
@@ -1081,7 +1099,7 @@ auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag
   return observed;
 }
 
-auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
+auto Sema::placeholder_concept(NameId name, u32 at, std::optional<EntityId> namespace_scope) -> std::optional<EntityId> {
   auto not_concept = [&]() -> std::optional<EntityId> {
     diag(at, Diag::not_a_concept, name);
     return std::nullopt;
@@ -1100,6 +1118,7 @@ auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
     }
     return candidate->entity;
   };
+  if (namespace_scope) return select(q_->namespace_members(*namespace_scope, name, /*type_only=*/false));
   for (std::size_t depth = scopes_.size(); depth-- > 0;) {
     auto names_here = [=](const auto& binding) { return binding.depth == depth && binding.name == name; };
     if (std::ranges::any_of(scopes_[depth], [&](const auto& local) { return local.first == name; }) ||
@@ -1185,11 +1204,13 @@ auto Sema::check_placeholder_constraint(QualType placeholder, QualType deduced, 
   // BOOTSTRAP: -Warray-bounds: reserved and appended, as `parameters` in `member_call` (#748).
   // Without the bug: `std::vector<TemplateArg> args{templates().type_arg(deduced)};` and
   // `args.insert(args.end(), tail.begin(), tail.end());`
-  const auto tail = ins().seqs.elements(p.args);
+  auto tail = templates_for_use(at).substitute_args(ins().seqs.elements(p.args), template_args);
+  if (!tail) return unresolved();
+  if (in_template_definition() && std::ranges::any_of(*tail, [&](const auto& a) { return dependent(a); })) return true;
   std::vector<TemplateArg> args;
-  args.reserve(1 + tail.size());
+  args.reserve(1 + tail->size());
   args.push_back(templates().type_arg(deduced));
-  args.append_range(tail);
+  args.append_range(*tail);
   const std::size_t before = diag_count();
   auto nf = concept_constraint(*c, args, at);
   if (!nf) return has_error_since(before) ? false : unresolved();
@@ -2380,6 +2401,13 @@ auto Sema::reference_temporary_expr(ast::DepOp op, NameId name, QualType target,
   const bool prvalue = !ts.is_reference(from);
   const QualType from_object = ts.canonical(prvalue ? from : ts.referee(from));
   const bool binds_rvalue = ts.rec(to).rvalue_ref || Types::cv(to_object) == Cv::const_;
+  // A reference to function binds a function lvalue directly or not at all: no temporary
+  // ([dcl.init.ref]/5.1, /5.3.1, [expr.prim.id.unqual]/3: a function is an lvalue).
+  if (ts.is_function(from_object) && ts.is_function(to_object)) return bool_literal(false, begin, end);
+  // An array glvalue binds directly when reference-compatible (a bound dropped or cv added), and
+  // otherwise no conversion makes an array: no temporary either way. A prvalue array is left to
+  // the diagnostic below; GCC 16 and Clang 23 disagree on it (docs/compatibility.toml).
+  if (!prvalue && ts.is_array(from_object) && ts.is_array(to_object)) return bool_literal(false, begin, end);
   if (ts.is_arithmetic(from_object) && ts.is_arithmetic(to_object)) {
     // A prvalue of the same type is materialized; another type is converted to a temporary.
     const bool converted = Types::unqualified(from_object) != Types::unqualified(to_object);
@@ -2822,7 +2850,7 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
 
 auto Sema::qualified_destructor_type(QualType object, bool global,
                                      std::span<const DestructorQualifier> qualifiers,
-                                     NameId name, u32 name_at) -> std::optional<QualType> {
+                                     NameId name, u32 name_at, std::optional<QualType> computed_type) -> std::optional<QualType> {
   const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
                                                                    : std::nullopt;
   const auto member_scope = [&](const Scope& context, NameId member, u32 at,
@@ -2873,6 +2901,11 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
   }
   const QualType type = *scope->type;
   if (types().is_dependent(type)) return type;
+  if (computed_type) {
+    if (same_unqualified(*computed_type, type)) return type;
+    diag(name_at, Diag::destructor_type_mismatch, name, type);
+    return std::nullopt;
+  }
   // [basic.lookup.qual]: look up the name after '~' in the scope preceding
   // the nominated type. A lone qualifier allows member and unqualified lookup.
   const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
@@ -2898,12 +2931,14 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
 }
 
 auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
-                            bool global, std::span<const DestructorQualifier> qualifiers) -> Ex {
+                            bool global, std::span<const DestructorQualifier> qualifiers,
+                            std::optional<QualType> computed_type) -> Ex {
   const u32 begin = object.begin;
   const Ex fail{NodeId::none, begin, end};
   if (!object.ok()) return fail;
   const QualType void_type = builtin(Builtin::void_);
-  if (dependent(object)) return dependent_node({object}, begin, end, void_type);
+  if (dependent(object) || (computed_type && types().is_dependent(*computed_type)))
+    return dependent_node({object}, begin, end, void_type);
   QualType type = object.type();
   if (arrow) {
     object = rvalue(object);
@@ -2917,10 +2952,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   const bool qualified = global || !qualifiers.empty();
   std::optional<QualType> nominated;
   if (qualified) {
-    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at);
+    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at, computed_type);
     if (!nominated) return fail;
     if (types().is_dependent(*nominated)) return dependent_node({object}, begin, end, void_type);
   }
+  const auto unqualified_type = [&] {
+    return computed_type ? computed_type : class_name(name, false, true, name_at);
+  };
   if (!types().is_class(type)) {
     // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
     // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
@@ -2929,7 +2967,7 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
       diag(op_at, Diag::member_of_non_class, type);
       return fail;
     }
-    const auto named = qualified ? nominated : class_name(name, false, true, name_at);
+    const auto named = qualified ? nominated : unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       diag(name_at, Diag::destructor_type_mismatch, name, type);
@@ -2958,8 +2996,8 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     object = to_base(object, owner, name_at);
     if (!object.ok()) return fail;
     type = arrow ? types().pointee(object.type()) : object.type();
-  } else if (!qualified && w_->entities.rec(owner).name != name) {
-    const auto named = class_name(name, false, true, name_at);
+  } else if (!qualified && (computed_type || w_->entities.rec(owner).name != name)) {
+    const auto named = unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       int paths = 0;
@@ -3384,7 +3422,7 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   }
   // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
   if (initializer_list_element(t))
-    if (auto backed = initializer_list_argument(t, b)) return *backed;
+    if (auto backed = initializer_list_argument(t, b)) return extend_reference ? extended_aggregate(*backed) : *backed;
   // [dcl.init.list]/3.5, /3.7: a class with constructors: `{}` value-initializes it, else an
   // initializer-list constructor takes the list ([over.match.list]/1.1), else the clauses are a
   // constructor's arguments, without narrowing.
@@ -3393,8 +3431,12 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (b.clauses.empty() && form == Construction::direct_list) return value_init(t, b.begin, b.end);
     return construct_from_list(t, b, form);
   }
-  // A reference from one element ([dcl.init.list]/3.10).
-  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
+  // A reference from one element ([dcl.init.list]/3.10). A reference to an array binds the
+  // element only when it is reference-related; `{e}` otherwise initializes a temporary array
+  // (/3.11), as `const T (&)[N]` from `{4}` does.
+  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
+      (!types().is_array(types().referee(t)) || !b.clauses[0].expr.ok() ||
+       reference_related(types().referee(t), b.clauses[0].expr.type())))
     return list_element(t, b.clauses[0].expr, extend_reference);
   // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
   // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).
@@ -3808,6 +3850,9 @@ auto Sema::templates() -> Templates {
   };
   t.trailing_return = [this](const ast::DeclSema& tmpl, std::span<const TemplateArg> args, QualType type) {
     return q_->replay_trailing_return(*this, tmpl, args, type);
+  };
+  t.lambda_value_default = [this](EntityId tmpl, const ast::TemplateParamSema& param, const Bindings& args) {
+    return q_->replay_lambda_value_default(*this, tmpl, param, args);
   };
   t.array_extent_fits = [this](QualType elem, u64 bound) {
     bool record_overflow = false;

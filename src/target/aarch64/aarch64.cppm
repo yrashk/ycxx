@@ -16,6 +16,7 @@ export import :select;
 export import :emit;
 
 import std;
+import ycxx.annotations;
 import ycxx.ir;
 import ycxx.ir.l2;
 import ycxx.obj;
@@ -86,13 +87,15 @@ export struct MachineCode {
   // The L2 function's handler chains and type table (`l2::Function`, #2454).
   std::vector<std::vector<std::int32_t>> handler_chains{};
   std::vector<ir::EntityId> type_table{};
+  std::vector<annotations::CodeOrigin> origins{};
 };
 
 // Assembly text of a function's code, for reading (the engine trace, #245): one line per word,
 // `offset:  word  mnemonic operands`, decoded with the form table the encoder uses, so it shows
 // exactly the forms code generation emits. A relocated operand is the target's `name`; a branch
 // shows its destination's offset. A word no form matches is `.word`.
-export std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name);
+export std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name,
+                               std::vector<annotations::RecordedSpan>* spans = nullptr);
 
 // Selection, slot allocation and emission of one function. `defined` lists the entities whose
 // addresses are formed directly, sorted by handle (`select`).
@@ -170,6 +173,7 @@ std::expected<MachineCode, std::string> compile_function(const l2::Function& bod
   out.calls = std::move(e->calls);
   out.handler_chains = body.handler_chains;
   out.type_table = body.type_table;
+  out.origins = std::move(e->origins);
   return out;
 }
 
@@ -951,9 +955,12 @@ std::int64_t sign_extend(std::uint32_t v, std::uint32_t width) {
 
 }  // namespace
 
-std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name) {
+std::string disassemble(const MachineCode& m, const std::function<std::string(ir::EntityId)>& name,
+                        std::vector<annotations::RecordedSpan>* spans) {
   std::string out;
-  for (std::size_t at = 0; at + 4 <= m.bytes.size(); at += 4) {
+  annotations::SpanTracker tracker;
+  std::uint32_t inst_idx = 0;
+  for (std::size_t at = 0; at + 4 <= m.bytes.size(); at += 4, ++inst_idx) {
     const std::uint32_t w = m.bytes[at] | m.bytes[at + 1] << 8 | m.bytes[at + 2] << 16 | std::uint32_t(m.bytes[at + 3]) << 24;
     const obj::reloc* rel = nullptr;
     for (const obj::reloc& r : m.relocs) {
@@ -971,9 +978,17 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
       const int n = std::popcount(fixed);
       if (n > best_fixed) best = f, best_fixed = n;
     }
+    annotations::TextSpan ispan;
+    if (spans) ispan = tracker.mark_begin(out);
     std::format_to(std::back_inserter(out), "{:4x}:  {:08x}  ", at, w);
     if (!best) {
-      std::format_to(std::back_inserter(out), ".word 0x{:08x}\n", w);
+      std::format_to(std::back_inserter(out), ".word 0x{:08x}", w);
+      if (spans) {
+        tracker.mark_end(ispan, out, out.size());
+        spans->push_back({ispan, annotations::NodeKind::inst, inst_idx, static_cast<std::uint32_t>(at),
+                          static_cast<std::uint32_t>(at + 4)});
+      }
+      out += '\n';
       continue;
     }
     const FormInfo& fi = form_table[*best];
@@ -1088,6 +1103,11 @@ std::string disassemble(const MachineCode& m, const std::function<std::string(ir
     }
     out += mn;
     for (std::size_t i = 0; i < ops.size(); ++i) out += (i ? ", " : " ") + ops[i];
+    if (spans) {
+      tracker.mark_end(ispan, out, out.size());
+      spans->push_back({ispan, annotations::NodeKind::inst, inst_idx, static_cast<std::uint32_t>(at),
+                        static_cast<std::uint32_t>(at + 4)});
+    }
     out += '\n';
   }
   return out;

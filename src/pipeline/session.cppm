@@ -107,6 +107,14 @@ struct Build {
     if (v.linked) out += Link::errors(*v.linked);
     return out;
   }
+  static std::string warnings(const Value& v, const engine::Tracer& tracer) {
+    std::string out;
+    for (const UnitBuilt& u : v.units) {
+      for (const Message& m : u.messages) m.append_trace_warning(out, tracer);
+      for (const Message& m : u.errors) m.append_trace_warning(out, tracer);
+    }
+    return out;
+  }
 };
 
 // A unit named by what it is (#139, daemon design §4.4): its spelled path, the working directory

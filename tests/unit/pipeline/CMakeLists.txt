@@ -14,6 +14,12 @@ add_test(NAME unit.tuning_profile_schema
   COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tools/gen-tuning-profile-schema --check)
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
+add_test(NAME unit.linux_ycxx_static
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_ycxx_static.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.linux_ycxx_static PROPERTIES LABELS "unit;area:pipeline")
+add_test(NAME unit.linux_cross_hosted_elf
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_cross_hosted_elf.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.linux_cross_hosted_elf PROPERTIES LABELS "unit;area:pipeline")
 set(ownership_include ${PROJECT_SOURCE_DIR}/packages/ycxx-policies/include)
 add_test(NAME unit.policies_ownership
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/policies_ownership.py
@@ -44,6 +50,9 @@ add_test(NAME unit.dependent_fabsl
 # Both targets' objects, on every host: the string builtins' C symbols appear once (#248).
 add_test(NAME unit.string_builtin_symbols
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/string_builtin_symbols.py $<TARGET_FILE:ycxxc>)
+add_test(NAME unit.named_module_interface
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/named_module_interface.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(unit.named_module_interface PROPERTIES LABELS "unit;compat;area:pipeline")
 add_test(NAME unit.checked_unsigned_overflow
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/checked_unsigned_overflow.py $<TARGET_FILE:ycxxc>)
 # PARITY: by design: all hosts check the emitted and linked arm64 Mach-O records.

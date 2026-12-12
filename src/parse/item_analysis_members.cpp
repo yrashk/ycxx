@@ -164,22 +164,75 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
   }
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
   // A class template's definition: its specializations declare the friend, with its arguments.
-  if (!inst_ && !p_->enclosing_heads(k_).empty()) {
-    ps_.expect(Tk::semi);
-    return;
+  if (!inst_) {
+    const std::vector<std::vector<ast::TemplateParamSema>> outer = p_->enclosing_heads(k_);
+    if (!outer.empty()) {
+      // [temp.friend]/9: one whose constraints name an enclosing template's parameter is a
+      // definition. A requires-clause's tokens tell; moving the enclosing parameters elsewhere
+      // changes a type-constraint that names one.
+      sema::Templates t = s_.templates();
+      sema::Bindings moved;
+      for (const std::vector<ast::TemplateParamSema>& h : outer) {
+        if (h.empty()) continue;
+        std::vector<ast::TemplateParamSema> far = h;
+        for (ast::TemplateParamSema& p : far) {
+          p.depth = u16(p.depth + 64);
+          if (p.kind == ast::TemplateArgKind::type) p.type = types.template_param(p.depth, p.index, p.pack);
+        }
+        if (moved.levels.size() <= h.front().depth) moved.levels.resize(h.front().depth + 1);
+        for (const sema::TemplateArg& a : t.own_args(far)) moved.levels[h.front().depth].push_back(a);
+      }
+      const ConstId constraints = associated_constraints();
+      const std::optional<ConstId> c = t.substitute_constraint(constraints, moved);
+      if (ps_.clause_named_outer || (c && *c != constraints)) {
+        s_.diag(d.name_at, Diag::friend_template_outer_constraint);
+        return bad();
+      }
+      ps_.expect(Tk::semi);
+      return;
+    }
   }
   const bool nested = !head.empty() && head.front().depth != 0;
-  // A type-constraint's normal form names the parameter at its depth in the class, which the
-  // namespace's declaration does not: comparing them is not supported yet (#1765).
-  if (nested && !s_.head_constraints.empty()) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
-    return bad();
-  }
   // The head and the type as the namespace's declaration has them, at depth 0 ([temp.over.link]/6).
   std::vector<ast::TemplateParamSema> own = head;
   for (ast::TemplateParamSema& p : own) {
     if (p.kind == ast::TemplateArgKind::value) p.type = s_.rebased(p.type, head);
     p.depth = 0;
+  }
+  // In a class template's specialization the head is at depth 1, and its constraints with it:
+  // they are compared ([temp.over.link]/6), checked ([temp.constr.decl]/3) and mangled
+  // (Itanium C++ ABI §5.1.5.7) as the namespace declaration has them, at depth 0 (#1765).
+  // The requires-clauses' tokens are fingerprinted at depth 0 already (`clause_depth_base`).
+  sema::Templates t = s_.templates();
+  std::vector<ast::TemplateParamSema> zero = own;  // a pack's argument is its expansion
+  for (ast::TemplateParamSema& p : zero)
+    if (p.kind == ast::TemplateArgKind::type) p.type = types.template_param(0, p.index, p.pack);
+  const std::vector<sema::TemplateArg> to = nested ? t.own_args(zero) : std::vector<sema::TemplateArg>{};
+  const sema::Bindings at_zero = sema::Bindings::of(nested ? head.front().depth : 0, to);
+  auto rebased_value = [&](ConstId& v) {
+    if (!nested || v == ConstId::none) return true;
+    const std::optional<ConstId> r = t.substitute_value(v, at_zero);
+    if (r) v = *r;
+    return r.has_value();
+  };
+  auto rebased_constraint = [&](ConstId& c) {
+    if (!nested) return true;
+    const std::optional<ConstId> r = t.substitute_constraint(c, at_zero);
+    if (r) c = *r;
+    return r.has_value();
+  };
+  auto unsupported = [&] {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_friend);
+    return bad();
+  };
+  // A type-constraint is its concept and the arguments after the parameter's own: only these move.
+  for (ast::TemplateParamSema& p : own) {
+    if (!nested || !s_.world().ins.values.is<ast::VDepConcept>(p.type_constraint)) continue;
+    auto c = s_.world().ins.values.get<ast::VDepConcept>(p.type_constraint);
+    const auto args = t.substitute_args(s_.world().ins.seqs.elements(c.args), at_zero);
+    if (!args) return unsupported();
+    c.args = s_.world().ins.intern_seq(std::span<const sema::TemplateArg>(*args));
+    p.type_constraint = s_.world().ins.intern_value(c);
   }
   const QualType type = s_.rebased(d.type, head);
   ast::DeclSema sem = class_decl(EntityId::none, false);
@@ -198,8 +251,23 @@ auto ItemAnalysis::friend_function_template(const DeclSpec& spec, const parse::D
                       p.element ? sema::param_flag::pack_element : u16(0)});
   sem.params = b_.seq(std::span<const ast::ParamSema>(params));
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(own));
-  const ConstId constraints = associated_constraints();
-  sem.constraints = nested ? ConstId::none : constraints;  // a class template's: its fingerprint only
+  const sema::Fp128 clauses_fp = constraints_fp_;
+  ConstId constraints = associated_constraints();
+  if (nested) {
+    if (!rebased_constraint(constraints)) return unsupported();
+    constraints_fp_ = clauses_fp;
+    for (const std::vector<ConstId>* list : {&s_.head_constraints, &abbreviated_constraints_})
+      for (ConstId tc : *list) {
+        if (!rebased_constraint(tc)) return unsupported();
+        constraints_fp_ = ast::mix(constraints_fp_, s_.world().ins.values.fp(tc));
+      }
+  }
+  sem.constraints = constraints;
+  // What its name encodes when no namespace declaration is reachable.
+  sem.head_constraint = head_constraint_;
+  sem.trailing_constraint = trailing_constraint_;
+  if (!rebased_value(sem.head_constraint.expression) || !rebased_value(sem.trailing_constraint.expression))
+    return unsupported();
   const EntityId target = d.qualified ? *d.scope.ns : ns_entity();
   sema::EntityRec e{sema::EntityKind::function_template, d.name, type, LangLinkage::cxx, sem.linkage, {}, target};
   e.head = head_fp(own);
@@ -370,6 +438,12 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   bool has_mem = false;
   std::optional<std::string> c_namespace;
   bool linkage_conflict = false;
+  struct ReturnConflict {
+    DeclId declaration;
+    EntityId entity;
+  };
+  std::optional<ReturnConflict> return_conflict;
+  bool ambiguous_return_conflict = false;
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
@@ -396,8 +470,25 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
         // An unspecified linkage inherits that of this redeclaration ([dcl.link]).
         auto& ins = p_->world().ins;
         auto inherited = ins.types.get<ast::TFunction>(type);
-        inherited.linkage = ins.types.get<ast::TFunction>(prior_type).linkage;
-        if (ins.intern_type(inherited) != prior_type) continue;
+        const auto declared = ins.types.get<ast::TFunction>(prior_type);
+        const bool linkage_matches = inherited.linkage == declared.linkage;
+        inherited.linkage = declared.linkage;
+        if (ins.intern_type(inherited) != prior_type) {
+          // Keep a return mismatch as evidence only if no exact declaration matches.
+          // A name exposed by a using-declaration need not be a member of this namespace.
+          if (!ambiguous_return_conflict && inherited.ret != declared.ret && (!explicit_lang || linkage_matches) &&
+              !s_.types().has_placeholder(inherited.ret) && !s_.types().has_placeholder(declared.ret) &&
+              !((ds->flags | sem.flags) & sema::decl_flag::template_)) {
+            std::string owner = target.value_or(p_->namespace_path(p_->world().entities.rec(ds->entity).scope));
+            while (owner != ns && p_->is_inline_namespace(owner, k_)) owner = Program::parent_of(owner);
+            inherited.ret = declared.ret;
+            if (owner == ns && ins.intern_type(inherited) == prior_type) {
+              if (!return_conflict) return_conflict = ReturnConflict{p, ds->entity};
+              else if (return_conflict->entity != ds->entity) ambiguous_return_conflict = true;
+            }
+          }
+          continue;
+        }
         if (explicit_lang) {
           linkage_conflict = true;
           continue;
@@ -412,6 +503,11 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
     c_namespace = std::move(target);
   }
   if (!has_mem) {
+    if (!linkage_conflict && !ambiguous_return_conflict && return_conflict)
+      if (const auto earlier = p_->decl_sema(return_conflict->declaration)) {
+        conflicting_type(Diag::conflicting_function_return, d.name_at, d.name, *earlier, sem.type);
+        return false;
+      }
     s_.diag(d.name_at, linkage_conflict ? Diag::linkage_conflict : Diag::no_namespace_member, d.name);
     return false;
   }
@@ -1678,7 +1774,7 @@ auto ItemAnalysis::member_function_or_static(const DeclSpec& spec, parse::Declar
     // A member template's trailing return type, read again in its class for a specialization
     // whose substitution cannot form it ([temp.deduct.general]/7, #1893).
     if (member_template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (overridden) p_->overridden_virtuals_.emplace(sem.entity, overridden->entity);
     remember_member_defaults(sem.entity, d.params);
   } else if (member_template_ && !var_) {
@@ -2389,6 +2485,13 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // `T a[] = {…}`: the bound from the list ([dcl.array]/8), parsed here and used below.
   std::unique_ptr<sema::Braced> early;
   const bool fn = types.is_function(d.type);
+  const auto module = explicit_lang ? std::string_view{} : p_->module_name(k_);
+  const auto named_module = module.empty() ? std::optional<NameId>{} : std::optional{s_.ins().names.intern(module)};
+  const bool exported = p_->is_module_interface(k_) && p_->exported(k_);
+  if (named_module && fn && name == "main" && ns_entity() == EntityId::none) {
+    s_.diag(d.name_at, Diag::module_main);
+    return false;
+  }
   // [dcl.type.class.deduct]/3: a deduced class type is no function's return type or parameter.
   if (fn && types.deduced_class_in(types.rec(d.type).inner) != EntityId::none) {
     s_.diag(d.name_at, Diag::class_deduction_context,
@@ -2398,7 +2501,39 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   // [basic.link]/3–4: static, certain const declarations, and names in unnamed namespaces.
   const auto has_internal_linkage = [&] {
     return spec.is_static || Program::unnamed(p_->ns_of(k_)) ||
-           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline && !template_ && !explicit_);
+           (!fn && sema::Types::is_const(d.type) && !effective_extern && !spec.is_inline &&
+            !template_ && !explicit_ && !p_->is_module_interface(k_) && !p_->is_module_partition(k_));
+  };
+  if (exported && has_internal_linkage()) {
+    s_.diag(d.name_at, Diag::module_export_internal);
+    return false;
+  }
+  const auto redeclaration_attachment_ok = [&](const ast::DeclSema& prior) {
+    if (s_.world().entities.rec(prior.entity).named_module == named_module)
+      return true;
+    s_.diag(d.name_at, Diag::module_attachment_conflict, d.name);
+    return false;
+  };
+  const auto export_redeclaration_ok = [&](const ast::DeclSema& prior) {
+    if (!exported) return true;
+    if (prior.linkage == ast::Linkage::internal) {
+      s_.diag(d.name_at, Diag::module_export_internal);
+      return false;
+    }
+    if (prior.linkage == ast::Linkage::module) {
+      s_.diag(d.name_at, Diag::module_export_redeclaration, d.name);
+      return false;
+    }
+    if (s_.compatibility() != ast::Compatibility::spec) return true;
+    // [module.interface]/6 and CWG 2990 require the introducing declaration to be exported.
+    const auto declarations = p_->decls_.find(std::to_underlying(prior.entity));
+    if (declarations != p_->decls_.end() &&
+        std::ranges::any_of(declarations->second, [&](const auto& entry) {
+          return entry.first <= k_ && p_->is_module_interface(entry.first) && p_->exported(entry.first);
+        }))
+      return true;
+    s_.diag(d.name_at, Diag::module_export_after_unexported, d.name);
+    return false;
   };
   const auto declaration_entity = [&](sema::EntityKind kind, QualType type, ast::Linkage linkage, sema::Fp128 head) {
     sema::EntityRec record{kind, d.name, type, lang, linkage,
@@ -2406,6 +2541,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         lang == LangLinkage::c ? EntityId::none : ns_entity()};
     record.head = head;
     record.constraints = constraints_fp_;
+    record.named_module = named_module;
     return record;
   };
   // What owns the closure types of the initializer's lambdas, where the initializer is read before
@@ -2488,7 +2624,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
   sem.has_written_noexcept = fn && d.has_noexcept;
   sem.has_trailing_return = fn && d.trailing_return;
   sem.storage = spec.is_static ? ast::Storage::static_ : spec.is_extern ? ast::Storage::extern_ : ast::Storage::none;
-  sem.linkage = has_internal_linkage() ? ast::Linkage::internal : ast::Linkage::external;
+  sem.linkage = has_internal_linkage() ? ast::Linkage::internal
+      : named_module && !exported ? ast::Linkage::module : ast::Linkage::external;
   sem.access = ast::Access::none;
   sem.constraint = NodeId::none;
   sem.constraints = ast::ConstId::none;
@@ -2789,6 +2926,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     if (d.qualified) {
       if (d.scope.ns) {
         if (!define_namespace_member(d, sem, fn, definition, ord, explicit_lang)) return false;
+        if (!redeclaration_attachment_ok(sem) || !export_redeclaration_ok(sem))
+          return false;
         // `R N::f(…)`: the namespace's earlier declarations' default arguments ([dcl.fct.default]/4).
         if (fn) {
           if (!merge_defaults(params, q_.namespace_members(*d.scope.ns, d.name), sem.entity, d)) return false;
@@ -2837,6 +2976,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::linkage_conflict, d.name);
         return false;
       }
+      if (!redeclaration_attachment_ok(p)) return false;
       const bool canonical_match = fn && (allocation || ordinary_friend ||
                                           (p.flags & (sema::decl_flag::friend_ | sema::decl_flag::lang_c)) ||
                                           lang == LangLinkage::c);
@@ -2862,21 +3002,18 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       }
       // [basic.link]/11: the same type, cv included, except that an array's bound may be
       // given by one declaration and not another.
-      auto bound_only = [&](QualType a, QualType b) {
-        return types.is_array(a) && types.is_array(b) && types.rec(a).inner == types.rec(b).inner &&
-               (types.rec(a).bound_value == ConstId::none || types.rec(b).bound_value == ConstId::none);
-      };
-      if (!fn && p.type != sem.type && bound_only(p.type, sem.type)) {
+      if (!fn && p.type != sem.type && types.differs_only_by_missing_array_bound(p.type, sem.type)) {
         if (types.rec(sem.type).bound_value == ConstId::none) sem.type = p.type;  // the bound known before
       } else if (!fn && p.type != sem.type) {
         conflicting_type(Diag::conflicting_object_type, d.name_at, d.name, p, sem.type);
         return false;
       }
       // [dcl.stc]: a later declaration may not give internal linkage to a name with external.
-      if (spec.is_static && p.linkage == ast::Linkage::external) {
+      if (spec.is_static && p.linkage != ast::Linkage::internal) {
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
       }
+      if (!export_redeclaration_ok(p)) return false;
       sem.linkage = p.linkage;
       // [dcl.constexpr]/1: every declaration of a function says constexpr, or consteval, or neither.
       if (fn && (p.flags & sema::decl_flag::consteval_) != (flags & sema::decl_flag::consteval_)) {
@@ -2911,7 +3048,7 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // Its trailing return type, read again for a specialization whose substitution cannot form
     // it (#1884).
     if (fn && template_ && d.trailing_tokens)
-      p_->trailing_returns_.emplace(sem.entity, Program::MemberException{k_, d.trailing_tokens});
+      p_->trailing_returns_.emplace(sem.entity, Program::TrailingReturn{k_, *d.trailing_tokens, d.trailing_has_lambda});
     if (fn) {  // for a later declarator of this declaration (`merge_defaults`)
       std::vector<NodeId>& own = s_.own_function_defaults[sem.entity];
       own.clear();
@@ -3478,6 +3615,27 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
   return true;
 }
 
+std::optional<engine::DiagnosticNote> AtomAnalysis::integer_comparison_failure(engine::DiagnosticRange written) {
+  if (!evaluated_false_ || !comparison_) return std::nullopt;
+  const auto [predicate, type, left, right] = *comparison_;
+  const auto spelling = [predicate] {
+    using enum ir::Pred;
+    switch (predicate) {
+    case eq: return Tk::equalequal;
+    case ne: return Tk::exclaimequal;
+    case slt: case ult: case lt: return Tk::less;
+    case sle: case ule: case le: return Tk::lessequal;
+    case sgt: case ugt: case gt: return Tk::greater;
+    case sge: case uge: case ge: return Tk::greaterequal;
+    }
+    return Tk::eof;
+  }();
+  if (spelling == Tk::eof || !s_.types().builtin_of(type)) return std::nullopt;
+  auto& values = p_->world().values;
+  return engine::DiagnosticNote{written, sema::diag_id(Diag::constraint_false_integer_comparison),
+      {s_.arg(values.integer(type, left)), s_.arg(spelling), s_.arg(values.integer(type, right))}};
+}
+
 auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution_failed) -> std::optional<bool> {
   auto& ins = p_->world().ins;
   // A satisfaction check is a constant evaluation that no code runs ([temp.constr.atomic]/3).
@@ -3630,7 +3788,20 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
     hard.insert(hard.end(), sink_.begin(), sink_.end());
     return false;
   }
-  sema::Evaluated v = sema::Evaluator(s_, q_).evaluate(s_.rvalue(e));
+  Ex top = e;
+  while (auto parens = s_.as<ast::Paren>(top)) top = s_.conversion_operand(top, parens->operand);
+  bool integer_comparison = false;
+  if (const auto binary = s_.as<ast::Binary>(top);
+      !fold_ && binary && !(binary->info.flags & ast::Binary::rewritten_three_way)) {
+    const auto left = s_.conversion_operand(top, binary->lhs);
+    const auto right = s_.conversion_operand(top, binary->rhs);
+    integer_comparison = left.end <= right.begin &&
+        s_.types().is_integral(left.type()) && s_.types().is_integral(right.type());
+  }
+  sema::Evaluator evaluator(s_, q_);
+  const auto value = s_.rvalue(e);
+  sema::Evaluated v = integer_comparison
+      ? evaluator.evaluate_constraint(value, comparison_) : evaluator.evaluate(value);
   if (v.type_trait_failure) return std::nullopt;
   if (!v.value) {
     s_.diag(0, Diag::constraint_not_constant, v.reason);
@@ -3833,7 +4004,7 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
         if (move) source = s_.static_cast_to(source, parameter, 0);
         root = p_->copy_constructor_body(s_, s_.current_class, source, root, move);
       } else {
-        root = constructor_body(std::move(inits), root, signature.fn_noexcept);
+        root = constructor_body(std::move(inits), root);
       }
     }
     if (root.ok() && dtor) root = destructor_body(s_, s_.current_class, root, templated_pattern());
@@ -3921,7 +4092,7 @@ auto BodyAnalysis::implicit_default_constructor(const ast::DeclSema& ctor) -> Re
       inits.subobjects.emplace(virtual_base_initializer_key(rec, base), init_base(base, callee));
   }
   Ex body = s_.node(ast::Compound{b_.list({})}, 0, 0);
-  Ex root = constructor_body(std::move(inits), body, s_.types().rec(ctor.type).fn_noexcept);
+  Ex root = constructor_body(std::move(inits), body);
   s_.pop_scope();
   if (s_.has_error_since(0)) root = {};  // a deleted constructor (`validate_dynamic_constructors`)
   std::vector<ast::LocalRec> locals(s_.locals().begin(), s_.locals().end());
@@ -4335,18 +4506,12 @@ void Program::check_delegation_cycles(u32 first, u32 group_end) {
   }
 }
 
-auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing) -> Ex {
+auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body) -> Ex {
   std::vector<ast::Child> stmts;
   const sema::ClassRec& rec = p_->classes_.rec(s_.current_class);
   if (inits.delegation) {
     const Ex& init = *inits.delegation;
     if (!init.ok()) return {};
-    if (rec.union_ && !nonthrowing && std::ranges::any_of(rec.fields, [&](const sema::FieldRec& field) {
-          return s_.destructor_of(field.type) != EntityId::none;
-        })) {
-      s_.diag(init.begin, Diag::union_constructor_unwind);
-      return {};
-    }
     Ex delegate = s_.node(ast::DelegatingInit{sema::Sema::at(init, init.begin)}, init.begin, init.end);
     stmts.push_back(sema::Sema::at(delegate, 0));
     stmts.push_back(sema::Sema::at(body, 0));
@@ -4416,19 +4581,9 @@ auto BodyAnalysis::constructor_body(ConstructorInitializers inits, Ex body, bool
     else init = s_.default_init(f.type, 0, 0);
     if (!init.ok()) continue;
     if (rec.union_) {
+      // [class.base.init]/12: the selected variant's destructor is potentially invoked. If a later
+      // step throws, irgen destroys the completed variant ([except.ctor]/3).
       if (!s_.check_destructor_access(s_.types().innermost_array_element(f.type), init.begin)) return {};
-      // [except.ctor]: if construction unwinds, the completed variant must be cleaned up.
-      // Only the ordinary written bodies collected by the Linux pipeline get this proof.
-      // Generated and template bodies retain the source diagnostic.
-      const bool native_cleanup = (s_.types().target().triple == ast::x86_64_linux.triple ||
-                                   s_.types().target().triple == ast::aarch64_linux.triple) &&
-                                  !inst_ && !it_->specialization && !templated_pattern() &&
-                                  p_->world().entities.rec(s_.current_class).templ == EntityId::none &&
-                                  (p_->in_global_scope(k_) || p_->namespace_class_friend(k_));
-      if (!nonthrowing && s_.destructor_of(f.type) != EntityId::none && !native_cleanup) {
-        s_.diag(init.begin, Diag::union_constructor_unwind);
-        return {};
-      }
     }
     stmts.push_back({s_.node(ast::MemberInit{i, f.type, {init.id, 0}}, 0, 0).id, 0});
   }

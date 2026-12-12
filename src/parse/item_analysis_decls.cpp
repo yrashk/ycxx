@@ -296,29 +296,38 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
   } matching{partial_matching_, key};
   // Substitution can instantiate a class and discover more partial specializations.
   const std::vector<Partial> candidates = it->second;
+  const auto& primary = w_->entities.rec(rec.templ);
+  const EntityId owner = primary.kind == sema::EntityKind::class_template ? primary.scope : EntityId::none;
   sema::Templates t = templates();
   struct Match {
     const Partial* p;
     std::vector<ast::TemplateParamSema> params;
-    std::vector<ast::TemplateArg> pattern, args;
+    std::vector<ast::TemplateArg> pattern;
+    sema::Bindings args;
     ConstId constraints;
   };
   std::vector<Match> matches;
   for (const Partial& p : candidates) {
     if (p.item >= point) continue;
-    const ast::DeclSema decl = w_->ins.seqs.at(item_sema(p.item).value.decls, 0);
+    const auto member = class_member_cells_.find({p.item, std::to_underlying(owner)});
+    const auto& declarations = member == class_member_cells_.end() ? item_sema(p.item) : member->second;
+    const ast::DeclSema decl = w_->ins.seqs.at(declarations.value.decls, 0);
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(decl.template_params);
     std::vector<ast::TemplateArg> pattern = w_->entities.rec(p.entity).args;
     auto a = t.deduce_partial(params, pattern, rec.args);
     if (!a) continue;
-    auto back = substitute_partial_args(p.item, point, params, pattern, sema::Bindings::of(params[0].depth, *a));
+    auto args = sema::Bindings::of(params[0].depth, *a);
+    if (const auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end())
+      for (std::size_t level = 0; level < outer->second.levels.size() && level < args.levels.size(); ++level)
+        if (args.levels[level].empty()) args.levels[level] = outer->second.levels[level];
+    auto back = substitute_partial_args(p.item, point, params, pattern, args);
     if (!back || !std::ranges::equal(*back, rec.args)) continue;
     // [temp.spec.partial.match]/2: the deduced arguments satisfy its associated constraints.
     if (decl.constraints != ConstId::none) {
-      auto nf = t.substitute_constraint(decl.constraints, sema::Bindings::of(params[0].depth, *a));
+      auto nf = t.substitute_constraint(decl.constraints, args);
       if (!nf || satisfied(*nf, point) != true) continue;
     }
-    matches.push_back({&p, std::move(params), std::move(pattern), std::move(*a), decl.constraints});
+    matches.push_back({&p, std::move(params), std::move(pattern), std::move(args), decl.constraints});
   }
   if (matches.empty()) return std::nullopt;
   auto best = std::ranges::find_if(matches, [&](const Match& m) {
@@ -327,7 +336,7 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
     });
   });
   if (best == matches.end()) return Chosen{matches[0].p->item, {}, true, true};
-  return Chosen{best->p->item, sema::Bindings::of(best->params[0].depth, best->args), false, best->p->defined};
+  return Chosen{best->p->item, std::move(best->args), false, best->p->defined};
 }
 
 auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
@@ -519,16 +528,83 @@ auto AtItem::introduced_declaration(const sema::MemberDeclRec& f) -> ast::DeclSe
   return d;
 }
 
+void ItemAnalysis::analyse_module_directive() {
+  const auto directive = items::module_directive(p_->region(), it_->declaration_begin());
+  const auto& facts = p_->index_facts();
+  using Kind = items::ModuleDirectiveKind;
+  switch (directive->kind) {
+    case Kind::declaration:
+      if (it_->parent != items::none)
+        s_.diag(0, Diag::module_declaration_position);
+      else if (facts.module_declaration != k_)
+        s_.diag(0, Diag::module_repeated_declaration);
+      else if (facts.global_fragment == items::none && k_ != p_->items().unlogged().top.front())
+        s_.diag(0, Diag::module_declaration_position);
+      else if (!directive->exported && facts.module_partition.empty())
+        s_.diag(0, Diag::module_implicit_import_unsupported, s_.ins().names.intern(directive->name));
+      else return;
+      break;
+    case Kind::global_fragment:
+      if (facts.global_fragment == k_ && facts.module_declaration != items::none) return;
+      s_.diag(0, Diag::module_fragment_position);
+      break;
+    case Kind::private_fragment:
+      s_.diag(0, Diag::module_private_fragment_unsupported);
+      break;
+    case Kind::import:
+      if (directive->exported && !p_->is_module_interface(k_))
+        s_.diag(0, Diag::module_export_position);
+      else if (it_->parent != items::none || (p_->in_module_purview(k_) && k_ > facts.first_non_import))
+        s_.diag(0, Diag::module_import_position);
+      else if (directive->name.starts_with(':') && !p_->in_module_purview(k_))
+        s_.diag(0, Diag::module_partition_import_position);
+      else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
+        s_.diag(0, Diag::module_self_import);
+      else
+        s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
+      break;
+  }
+  bad();
+}
+
 auto ItemAnalysis::analyse() -> void {
   // A local class its block never defined (an error came first, and said so) declares nothing.
   if (const u32 l = p_->local_class_item(k_); l != items::none && !p_->local_class(l)) return;
   // Keep token offsets relative to the item's written beginning.
   ps_.seek(it_->declaration_begin());
+  if (p_->compatibility() == ast::Compatibility::gcc && k_ == p_->index_facts().global_fragment_text)
+    s_.diag(0, Diag::module_global_text_gcc);
   bool member = it_->parent != items::none && p_->items().items[it_->parent].kind == ItemKind::class_def;
   const bool anonymous_union = member && p_->items().items[it_->parent].anonymous_union_variable;
   if (anonymous_union && it_->kind != ItemKind::empty && it_->kind != ItemKind::access_spec &&
       (it_->kind != ItemKind::declaration || ps_.is(Tk::kw_using))) {
     s_.diag(ps_.pos(), Diag::anonymous_union_declaration);
+    return bad();
+  }
+  if (it_->kind == ItemKind::module_directive) return analyse_module_directive();
+  const bool written_export = ps_.is(Tk::kw_export);
+  if (written_export) {
+    if (!p_->is_module_interface(k_) || !p_->in_global_scope(k_)) {
+      s_.diag(0, Diag::module_export_position);
+      return bad();
+    }
+    if (it_->parent != items::none && p_->exported(it_->parent)) {
+      s_.diag(0, Diag::module_export_nested);
+      return bad();
+    }
+    ps_.bump();
+  }
+  if (p_->is_module_interface(k_) && p_->exported(k_) && (Program::unnamed(p_->ns_of(k_)) ||
+      (it_->kind == ItemKind::namespace_def && Program::unnamed(p_->index_facts().inner_of[k_])))) {
+    s_.diag(0, Diag::module_export_internal);
+    return bad();
+  }
+  // Classes, enums and templates need module-aware type identities and mangling (#319).
+  if (p_->in_module_purview(k_) && !enclosing_linkage() && it_->local_owner == items::none &&
+      (it_->kind == ItemKind::class_def || it_->kind == ItemKind::enum_def ||
+       (Parser::is_class_key(ps_.kind()) && ps_.kind(1) == Tk::identifier && ps_.kind(2) == Tk::semi) ||
+       ps_.is(Tk::kw_enum) || it_->template_depth || it_->specialization || it_->explicit_instantiation)) {
+    s_.diag(ps_.pos(), Diag::module_declaration_kind_unsupported);
     return bad();
   }
   switch (it_->kind) {
@@ -555,7 +631,8 @@ auto ItemAnalysis::analyse() -> void {
     s_.diag(0, Diag::extraneous_brace);
     bad();
     break;
-  case ItemKind::linkage_block:  // its members are items of their own
+  case ItemKind::export_block:
+  case ItemKind::linkage_block:  // their members are items of their own
     braces_closed();
     break;
   case ItemKind::declaration:
@@ -699,7 +776,8 @@ auto ItemAnalysis::declaration() -> void {
       s_.diag(ps_.pos(), Diag::not_supported, Tk::kw_template);
       return bad();
     }
-    if (!ps_.template_head(0)) return bad();
+    if (!ps_.template_head(0, /*keyword=*/true, /*template_parameter_head=*/false,
+                           /*defer_lambda_defaults=*/true)) return bad();
     head_requires_clause();
     // `template<class U> template<class T> R X<U>::f(T)`: a member template of a class template
     // defined outside it ([temp.mem]/1); its body is in the scope of both heads.
@@ -762,11 +840,16 @@ auto ItemAnalysis::declaration() -> void {
       const auto layouts = ps_.formed_layout_arguments();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
+      const u32 written_decltypes = ps_.written_decltypes();
       ps_.namespace_alias_type = true;
+      // A dependent `decltype` is written for the symbols of signatures that name the alias: an
+      // alias template is transparent ([temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269).
+      const bool writing = ps_.write_dependent_decltypes(s_.templated() && !s_.instantiating());
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.write_dependent_decltypes(writing);
       ps_.namespace_alias_type = false;
       if (!t || !alias_template(name, name_at, *t)) return bad();
       sema::AliasCallPattern pattern;
@@ -776,7 +859,9 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts ||
+                                          ps_.written_decltypes() != written_decltypes)) {
+        // A written `decltype` has no type until the alias is read again with its arguments.
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
@@ -1328,11 +1413,16 @@ auto ItemAnalysis::using_declarator() -> bool {
   }
   std::vector<DeclId> found;
   ast::DeclSema first{};
+  const bool exported = p_->is_module_interface(k_) && p_->exported(k_);
   for (DeclId d : p_->qualified_decls(p_->world().ins.names.spelling(n), p_->namespace_path(*sc->ns), k_, false,
                                      Program::LookupNames::using_declaration))
     if (auto ds = p_->decl_sema(d); ds && ds->entity != EntityId::none) {
       if (ds->kind == ast::DeclKind::namespace_) {  // [namespace.udecl]/3: it names no namespace
         s_.diag(at, Diag::using_namespace_name, n);
+        return false;
+      }
+      if (exported && ds->kind != ast::DeclKind::type_alias && ds->linkage != ast::Linkage::external) {
+        s_.diag(at, Diag::module_export_using_linkage, n);
         return false;
       }
       if (found.empty()) first = *ds;
@@ -1585,10 +1675,12 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   // arguments when a specialization it matches is instantiated (`instantiate_base`).
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
-  if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
-  if (!ps_.is(Tk::l_brace)) {
-    ps_.unsupported(ps_.pos());
-    return bad();
+  if (!inst_) {
+    if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
+    if (!ps_.is(Tk::l_brace)) {
+      ps_.unsupported(ps_.pos());
+      return bad();
+    }
   }
   if (auto prior = p_->declaration(pattern, k_); prior && (prior->flags & sema::decl_flag::definition)) {
     s_.diag(name_at, Diag::class_redefinition, name);
@@ -1600,9 +1692,11 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   sem.constraints = partial_constraints_;
   if (!class_declared(sem, key, name_at)) return bad();
-  if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
-  if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
-  p_->current_instantiation(pattern, k_, sem);
+  if (!inst_) {
+    if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
+    if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+    p_->current_instantiation(pattern, k_, sem);
+  }
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
@@ -1670,18 +1764,99 @@ auto ItemAnalysis::alias_template(NameId name, u32 at, QualType type) -> bool {
   return true;
 }
 
+auto ItemAnalysis::explicit_class_instantiation(const DeclSpec& spec, u32 at, bool definition) -> void {
+  if (!spec.written_type_template_id || !s_.types().is_class(spec.type)) {
+    s_.diag(at, Diag::explicit_instantiation_class_template_id);
+    return bad();
+  }
+  const EntityId cls = s_.types().class_of(spec.type);
+  const auto& entities = s_.world().entities;
+  const auto& name = entities.rec(cls);
+  if (name.templ == EntityId::none) {
+    s_.diag(at, Diag::not_a_template, name.name);
+    return bad();
+  }
+  if (!Program::encloses(p_->ns_of(k_), p_->enclosing_namespace_path(name.scope))) {
+    s_.diag(at, Diag::explicit_instantiation_namespace, name.name);
+    return bad();
+  }
+  if (!ps_.expect(Tk::semi)) return bad();
+  if (p_->explicitly_specialized(cls, k_)) return;
+  if (!s_.require_complete(spec.type, at)) return bad();
+  const sema::ClassRec& record = p_->classes_.rec(cls);
+  if (record.layout_requires_virtual_support || record.vbase_layout ||
+      std::ranges::any_of(record.members, [](const auto& member) { return !member.is_function; }) ||
+      std::ranges::any_of(record.types, [&](const auto& member) {
+        return member.entity != EntityId::none && entities.rec(member.entity).kind == sema::EntityKind::class_;
+      })) {
+    s_.diag(at, Diag::not_supported, Tk::kw_template);
+    return bad();
+  }
+  // [temp.explicit]/9–10: only direct non-template members, and for a definition only
+  // members defined at the point of instantiation. Implicit members have no pattern.
+  for (const auto& member : record.members) {
+    if (member.is_template || member.ineligible || p_->explicitly_specialized(member.entity, k_)) continue;
+    if (member.constraints != ConstId::none && !p_->satisfied(member.constraints, k_).value_or(false)) continue;
+    const auto pattern = p_->member_patterns_.find(std::to_underlying(member.entity));
+    if (pattern == p_->member_patterns_.end()) continue;
+    if (definition && !p_->items().items[pattern->second.item].has_body()) {
+      const auto outside = p_->out_of_class_definition(member.entity, pattern->second);
+      if (!outside || *outside >= k_) continue;
+    }
+    p_->explicitly_instantiated(member.entity, k_, definition);
+    if (definition) s_.demands.push_back({member.entity, ast::Loc{s_.item(), at}});
+  }
+}
+
+auto ItemAnalysis::explicit_variable_instantiation(const parse::Declarator& d, u32 at, bool definition) -> void {
+  // Suppression of ordinary variable-template emission by an extern declaration is separate.
+  if (!definition || d.scope.type) {
+    s_.diag(d.name_at, Diag::not_supported, Tk::kw_template);
+    return bad();
+  }
+  const auto tmpl = d.scope.ns ? s_.namespace_template(*d.scope.ns, d.name, ast::DeclKind::variable, d.name_at)
+                              : s_.variable_template(d.name);
+  if (!tmpl || !d.template_args) {
+    s_.diag(d.name_at, Diag::not_a_template, d.name);
+    return bad();
+  }
+  const EntityId scope = s_.world().entities.rec(tmpl->entity).scope;
+  if (!Program::encloses(p_->ns_of(k_), p_->namespace_path(scope))) {
+    s_.diag(d.name_at, Diag::explicit_instantiation_namespace, d.name);
+    return bad();
+  }
+  if (!ps_.expect(Tk::semi)) return bad();
+  const auto resolved = s_.resolve_variable_template_id(*tmpl, *d.template_args, d.template_args_at, ps_.pos());
+  if (!resolved) return bad();
+  const auto [entity, type] = *resolved;
+  auto& types = s_.types();
+  const auto written = types.canonical(d.unknown_bound ? types.array_unknown(d.type) : d.type);
+  const auto actual = types.canonical(type);
+  if (written != actual && !types.differs_only_by_missing_array_bound(written, actual)) {
+    s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+    return bad();
+  }
+  if (p_->explicitly_specialized(entity, k_)) return;
+  s_.demands.push_back({entity, ast::Loc{s_.item(), at}, type});
+}
+
 auto ItemAnalysis::explicit_instantiation() -> void {
   const bool definition = !ps_.accept(Tk::kw_extern);
   const u32 at = ps_.pos();
   ps_.bump();  // `template`
-  // A class's (#315), and a constructor's or destructor's, are not supported yet.
-  if (Parser::is_class_key(ps_.kind()) || !ps_.starts_declaration()) {
+  const bool class_key = Parser::is_class_key(ps_.kind());
+  // An explicit instantiation of a constructor or destructor has no decl-specifier-seq.
+  if (!ps_.starts_declaration()) {
     s_.diag(at, Diag::not_supported, Tk::kw_template);
     return bad();
   }
   s_.defer_type_access = true;
   ps_.template_ids_in_declarators = true;
   const DeclSpec spec = ps_.decl_specifiers();
+  if (class_key && spec.ok && ps_.is(Tk::semi)) {
+    s_.settle_type_access(EntityId::none);
+    return explicit_class_instantiation(spec, at, definition);
+  }
   const parse::Declarator d = spec.ok ? ps_.declarator(spec.type, false, false) : parse::Declarator{};
   s_.settle_type_access(EntityId::none);
   if (!spec.ok || !d.ok || !d.named) {
@@ -1698,17 +1873,13 @@ auto ItemAnalysis::explicit_instantiation() -> void {
       s_.diag(spec.begin, Diag::explicit_instantiation_specifier, keyword);
       return bad();
     }
-  // A variable's, and a function's through a namespace qualifier, are not supported yet (#315).
-  if (!d.function || (d.qualified && !d.scope.type)) {
-    s_.diag(d.name_at, Diag::not_supported, Tk::kw_template);
-    return bad();
-  }
+  if (!d.function) return explicit_variable_instantiation(d, at, definition);
   if (it_->has_body()) {
     s_.diag(d.name_at, Diag::explicit_instantiation_body);
     return bad();
   }
   EntityId entity = EntityId::none;
-  if (d.qualified) {
+  if (d.qualified && d.scope.type) {
     // `R X<A>::f(P)`: the member function of the class template specialization, whose
     // definition is its class template's member's ([temp.explicit]/1). A member template's is
     // not supported yet (#315).
@@ -1737,10 +1908,18 @@ auto ItemAnalysis::explicit_instantiation() -> void {
     sema::Templates t = s_.templates();
     const std::vector<ast::TemplateArg> given = d.template_args.value_or(std::vector<ast::TemplateArg>{});
     std::vector<std::pair<ast::DeclSema, std::vector<ast::TemplateArg>>> found;
-    for (DeclId p : q_.visible_decls(d.name))
-      if (auto ds = p_->decl_sema(p); ds && ds->kind == ast::DeclKind::function && (ds->flags & sema::decl_flag::template_) &&
-                                      std::ranges::none_of(found, [&](const auto& f) { return f.first.entity == ds->entity; }))
-        if (auto a = t.deduce_declaration(*ds, d.type, given)) found.push_back({*ds, std::move(*a)});
+    const auto consider = [&](const ast::DeclSema& candidate) {
+      if (candidate.kind != ast::DeclKind::function || !(candidate.flags & sema::decl_flag::template_) ||
+          std::ranges::any_of(found, [&](const auto& f) { return f.first.entity == candidate.entity; })) return;
+      if (auto args = t.deduce_declaration(candidate, d.type, given))
+        found.push_back({candidate, std::move(*args)});
+    };
+    if (d.qualified && d.scope.ns) {
+      for (const auto& candidate : q_.namespace_members(*d.scope.ns, d.name)) consider(candidate);
+    } else {
+      for (DeclId id : q_.visible_decls(d.name))
+        if (const auto candidate = p_->decl_sema(id)) consider(*candidate);
+    }
     if (found.empty()) {
       s_.diag(d.name_at, Diag::no_template_matches, d.name);
       return bad();
@@ -1752,6 +1931,13 @@ auto ItemAnalysis::explicit_instantiation() -> void {
     if (best == found.end()) {
       s_.diag(d.name_at, Diag::ambiguous_specialization, d.name);
       return bad();
+    }
+    if (d.qualified && d.scope.ns) {
+      const EntityId scope = s_.world().entities.rec(best->first.entity).scope;
+      if (!Program::encloses(p_->ns_of(k_), p_->namespace_path(scope))) {
+        s_.diag(d.name_at, Diag::explicit_instantiation_namespace, d.name);
+        return bad();
+      }
     }
     entity = s_.specialization(best->first, best->second, d.type);
   }
@@ -1940,7 +2126,8 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition, EntityId ow
   // template of one name, which [temp.pre]/7 forbids.
   for (DeclId d : q_.visible_decls(name)) {
     auto prior = p_->decl_sema(d);
-    if (!prior || prior->kind != ast::DeclKind::class_ || !same_scope(*prior) || !(prior->flags & sema::decl_flag::template_))
+    if (!prior || prior->kind != ast::DeclKind::class_ || !(prior->flags & sema::decl_flag::template_) ||
+        s_.world().entities.rec(prior->entity).scope != t.scope)
       continue;
     if (prior->entity != templ) {
       s_.diag(0, Diag::conflicting_declaration, name);

@@ -217,27 +217,33 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
   };
   // A table for subobject `sub` of class `k`.
   const auto table = [&](const Subobject& sub, EntityId k) {
-    sema::GroupTable t{sub, {}, {}, {}, {}};
+    sema::GroupTable t{sub, {}, {}, {}, {}, {}};
     const auto* d = dynamic_of(k);
+    const auto& class_layout = record(k)->vbase_layout;
+    const EntityId vcall_base = class_layout ? class_layout->primary_vcall_base : EntityId::none;
     const std::span<const sema::VirtualSlot> slots = d ? std::span<const sema::VirtualSlot>(d->slots) : std::span<const sema::VirtualSlot>{};
     for (u32 index = 0; index < slots.size(); ++index) {
       // The slot belongs to the subobject on this one's primary chain whose class introduced it.
       Subobject owner = sub;
       for (EntityId g = k;;) {
         const auto p = primary_of(g);
-        if (!p) break;
-        const EntityId base = record(g)->bases[*p].cls;
+        const auto& g_layout = record(g)->vbase_layout;
+        const EntityId virtual_primary = g_layout ? g_layout->primary_virtual : EntityId::none;
+        const EntityId base = p ? record(g)->bases[*p].cls : virtual_primary;
+        if (base == EntityId::none) break;
         const auto* bd = dynamic_of(base);
         if (!bd || index >= bd->slots.size()) break;
-        owner.path.push_back(*p);
+        if (p) owner.path.push_back(*p);
+        else owner = {virtual_primary, {}};
         g = base;
       }
       auto overrider = final_overrider(owner, slots[index]);
       if (!overrider) return false;
       std::optional<u32> vcall;
       if (!nvcontains(overrider->first, owner)) {
-        if (sub.root == EntityId::none) return false;
-        vcall = vcall_index(sub.root, slots[index]);
+        const EntityId root = owner.root == vcall_base && vcall_base != EntityId::none ? vcall_base : sub.root;
+        if (root == EntityId::none) return false;
+        vcall = vcall_index(root, slots[index]);
         if (!vcall) return false;
       }
       t.slots.push_back(overrider->second);
@@ -246,7 +252,10 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     }
     if (sub.root != EntityId::none && sub.path.empty())
       if (const auto* vd = dynamic_of(sub.root); vd && !vcall_overriders(sub, vd->vcalls, t.vcall_overriders)) return false;
-    out->group.push_back(std::move(t));
+    if (vcall_base != EntityId::none &&
+        !vcall_overriders({vcall_base, {}}, dynamic_of(vcall_base)->vcalls, t.primary_vcall_overriders)) return false;
+    if (sub.root == EntityId::none && sub.path.empty()) out->primary_group = std::move(t);
+    else out->group.push_back(std::move(t));
     return true;
   };
   // §2.5.2: after a table, its subobject's dynamic nonvirtual bases' tables in declaration order,
@@ -263,6 +272,8 @@ bool Program::virtual_group(u32 item, EntityId cls, const sema::ClassRec& rec, s
     }
     return true;
   };
+  if (rec.vbase_layout && rec.vbase_layout->primary_vcall_base != EntityId::none &&
+      !table(Subobject{}, cls)) return false;
   if (!nonvirtual_tables(Subobject{}, cls)) return false;
   for (EntityId v : shared_bases) {
     if (!is_dynamic(v)) continue;

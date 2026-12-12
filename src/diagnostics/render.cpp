@@ -138,6 +138,9 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::cond_float_out_of_range) {
     m.code = "pp.float_operand_overflow";
     m.help = "use an integer expression in this directive";
+  } else if (kind == lex::LexDiag::global_module_text) {
+    m.code = "pp.global_module_text";
+    m.clause = "cpp.pre";
   } else if (kind == lex::LexDiag::include_not_found) {
     m.code = "pp.include_not_found";
     m.clause = "cpp.include";
@@ -222,6 +225,11 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
 void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
   if (error || (tracer && tracer->promotes_warning(std::to_underlying(warning))))
     render_diagnostic(out, *this, "ycxx", true, false, false);
+}
+
+void Message::append_trace_warning(std::string& out, const engine::Tracer& tracer) const {
+  if (!error && tracer.shows_warning(std::to_underlying(warning)))
+    render_diagnostic(out, *this, "ycxx", false, false, false);
 }
 
 static std::optional<std::string> demangle_itanium(std::string_view encoding) {
