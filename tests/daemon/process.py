@@ -26,7 +26,7 @@ import os, platform, shutil, signal, socket, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 
 failures = []
 GATES = {
@@ -63,7 +63,7 @@ class Env:
         (self.scope / '.ycxx').write_text('')
         base = {k: v for k, v in os.environ.items() if k not in ('YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_ROOT', 'YCXX_NO_WATCH')}
         base['YCXX_RUNTIME_DIR'] = self.runtime
-        base['YCXX_DAEMON_IDLE_EXIT'] = '300'
+        base['YCXX_DAEMON_IDLE_EXIT'] = idle_exit(300)
         if driver is not None:
             base['YCXX_THREADS'] = '2'
         base['XDG_CACHE_HOME'] = str(self.scope / '.cache')  # the persistent cache, once #17 has one

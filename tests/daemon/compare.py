@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
 
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 
 failures = []
 
@@ -102,7 +102,7 @@ def main():
     for k in ('YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_ROOT', 'YCXX_NO_WATCH', 'YCXX_THREADS', 'YCXX_CHAOS_SEED'):
         base.pop(k, None)
     base['YCXX_RUNTIME_DIR'] = runtime
-    base['YCXX_DAEMON_IDLE_EXIT'] = '300'
+    base['YCXX_DAEMON_IDLE_EXIT'] = idle_exit(300)
     cache = tempfile.mkdtemp(prefix='ycxx-cache-')
     base['XDG_CACHE_HOME'] = cache  # the persistent cache, once #17 has one
     cold = dict(base, YCXX_NO_DAEMON='1', YCXX_THREADS='1')
