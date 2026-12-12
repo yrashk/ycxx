@@ -1097,6 +1097,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     enabled through the ordered translation-unit harness.
   - Learned on #319.
 
+- **Module exposure depends on written names and on the requested output.** Spec checks
+  the named overload set, while the measured GCC and Clang cases diagnose the selected
+  function. GCC defers its diagnostic until emission. Test syntax and both kinds of output
+  and alternate requests in one resident compiler. (#3372)
+
 - **Namespace redeclaration checks need the resolved declaration.** A qualified definition
   silently reused a global-fragment entity from named module purview. An export with no
   written `static` silently inherited internal linkage from an earlier declaration.
@@ -4933,8 +4938,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
-
-- **Module exposure depends on written names and on the requested output.** Spec checks
-  the named overload set, while the measured GCC and Clang cases diagnose the selected
-  function. GCC defers its diagnostic until emission. Test syntax and both kinds of output
-  and alternate requests in one resident compiler. (#3372)
