@@ -5244,7 +5244,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   unsatisfied conjunct, so a later conjunct's mapping is not instantiated with the class; a clause
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
-  (#2178).
+  (#2178). The clause itself is read in the class template's pattern
+  (`ItemAnalysis::member_requires_clause`), so an expression that names a member through `this`
+  (`requires { get(derived()); }` in a CRTP base) stays dependent and is analysed when the
+  member's constraint is checked, not while the derived class is still incomplete.
 
   A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
   `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
