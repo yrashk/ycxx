@@ -1605,7 +1605,7 @@ struct PolicyDeclarationsFor {
     const TuId tu{unit};
     const auto& analysis = co_await cx.fetch<TuSema>(tu);
     if (analysis.policy_aliases.empty() && analysis.policy_annotations.empty()) co_return Value{};
-    const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{unit});
+    const auto& source = cx.fetch<pp::SourceOf>(tu_file(cx, tu));
     co_return read_policy_declarations(*universe().world_for(*source.config.target), unit, analysis.policy_aliases,
                                      analysis.policy_annotations);
   }
@@ -1621,7 +1621,7 @@ struct PolicyRegistryFor {
     const auto units = universe().in->seqs.elements(sources);
     if (units.empty()) co_return Value{};
     const auto fragments = co_await cx.par_map<PolicyDeclarationsFor>(units);
-    const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{units.front()});
+    const auto& source = cx.fetch<pp::SourceOf>(tu_file(cx, TuId{units.front()}));
     const auto& world = *universe().world_for(*source.config.target);
     auto registry = compose_policy_registry(world, fragments);
     const bool verified_observations = std::ranges::any_of(registry.ownership.operations, [](const auto& operation) {
@@ -1673,7 +1673,7 @@ struct PolicyRegistryFor {
           definition->second.supported = false;
           if (!external_inline) definition->second.inline_definition.reset();
         } else if (external_inline) {
-          const auto& items = co_await cx.fetch<items::RegionItems>(pp::FileId{units[i]});
+          const auto& items = co_await cx.fetch<items::RegionItems>(tu_file(cx, TuId{units[i]}));
           const auto item = std::ranges::find(items.items, world.ins.items.fp(def.item), &items::Item::id);
           const auto spelling = world.ins.names.spelling(world.entities.rec(def.entity).name);
           ast::u32 offset = 0;
@@ -1737,7 +1737,7 @@ struct OwnershipRecordsFor {
     const auto& policy = co_await cx.fetch<OwnershipPolicyFor>(key.sources);
     if (policy.resources.empty()) co_return Value{};
     const auto& shapes = co_await cx.fetch<UnitShapes>(key.tu);
-    const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{key.tu.n});
+    const auto& source = cx.fetch<pp::SourceOf>(tu_file(cx, key.tu));
     const auto& types = universe().world_for(*source.config.target)->types;
 
     // Trace containment in reverse from registered owners. Affected types outside the
@@ -2265,7 +2265,7 @@ struct EffectBoundFor {
   using Value = std::optional<EffectBound>;
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& registry = co_await cx.fetch<PolicyRegistryFor>(key.sources);
-    const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{key.tu.n});
+    const auto& source = cx.fetch<pp::SourceOf>(tu_file(cx, key.tu));
     const auto& world = *universe().world_for(*source.config.target);
     const auto bound = registry.effects.find(policy_operation(world, key.function, key.tu.n));
     if (bound == registry.effects.end()) co_return std::nullopt;
@@ -2677,7 +2677,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
                       .where = "ycxx", .code = std::string(unsupported_effect_link_code)}}, {}};
   if (analysis.unit.virtual_emission_blocked && !registry.ownership.resources.empty() && registry.problems.empty())
     co_return Value{{{std::nullopt, true, "ownership analysis is unavailable for this unit's virtual declarations", {}}}, {}};
-  const pp::FileId file{tu.n};
+  const pp::FileId file = tu_file(cx, tu);
   const pp::Source& source = cx.fetch<pp::SourceOf>(file);
   const auto& world = *universe().world_for(*source.config.target);
   std::vector<PolicyProblem> problems;
@@ -2803,7 +2803,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   }
   std::map<ast::u32, SourceLocations> related_locations;
   for (const auto unit : related_units) {
-    const pp::FileId other{unit};
+    const pp::FileId other = tu_file(cx, TuId{unit});
     const auto& other_source = cx.fetch<pp::SourceOf>(other);
     const auto& other_region = co_await cx.fetch<pp::Pp>(other);
     const auto& other_items = co_await cx.fetch<items::RegionItems>(other);

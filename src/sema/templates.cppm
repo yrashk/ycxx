@@ -822,11 +822,15 @@ public:
       return type_arg(*s);
     }
     if (a.kind == TemplateArgKind::value && a.elems.index != 0) {
-      const auto reference = substitute_arg(reference_alternative(a), b);
-      if (!reference) return std::nullopt;
+      std::vector<TemplateArg> alternatives;
+      for (const TemplateArg& alternative : ins().seqs.elements(a.elems)) {
+        const auto substituted = substitute_arg(alternative, b);
+        if (!substituted) return std::nullopt;
+        alternatives.push_back(*substituted);
+      }
       auto value = substitute_arg(value_arg(a.type, a.value), b);
       TemplateArg argument = value ? *value : value_arg(a.type, ConstId::none);
-      argument.elems = ins().intern_seq({*reference});
+      argument.elems = ins().intern_seq(std::span<const TemplateArg>(alternatives));
       return argument;
     }
     QualType t = a.type;
@@ -900,6 +904,10 @@ public:
       QualType source = t;
       if (ins().values.is<ast::VInt>(*v)) source = ins().values.get<ast::VInt>(*v).type;
       if (ins().values.is<ast::VFloat>(*v)) source = ins().values.get<ast::VFloat>(*v).type;
+      // An enumeration constant's value has the underlying type; the variable has the
+      // enumeration's, which converts to a parameter of that type ([temp.arg.nontype]/1).
+      if (ins().values.is<ast::VInt>(*v) && types().is_enum(t))
+        if (auto declared = variable_value_type(a.value, b); declared && types().is_enum(*declared)) source = *declared;
       return converted_value(value_arg(source, *v), t);
     }
     return TemplateArg{TemplateArgKind::value, t, *v};
@@ -1347,13 +1355,51 @@ public:
   std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::both);
   }
-  // A non-template member's requires-clause when its class template is instantiated: substituted
-  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
-  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
-  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
-  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  // A non-template member's requires-clause in a class template specialization, as subsumption
+  // compares it: substituted whole, except after a conjunct that is not satisfied, which then
+  // stands for its conjunction (#2170). The member is not viable, so nothing compares that form,
+  // and a later conjunct's mapping is not instantiated ([temp.constr.op]/2). A form that can still
+  // be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
   std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  // A non-template member's requires-clause `form` in the specialization whose arguments `b`
+  // binds, unsubstituted until the member is used ([temp.inst]/17, #2178): satisfaction
+  // substitutes it in order (`substitute_for_satisfaction`), subsumption by
+  // `substitute_member_constraint` (`comparable_constraint`).
+  ConstId bound_constraint(ConstId form, const Bindings& b) {
+    if (form == ConstId::none) return form;
+    std::vector<TemplateArg> args;
+    std::vector<u32> slots;
+    for (std::size_t depth = 0; depth < b.levels.size(); ++depth)
+      for (std::size_t index = 0; index < b.levels[depth].size(); ++index)
+        if (const auto& a = b.levels[depth][index]) {
+          args.push_back(*a);
+          slots.push_back(u32(depth) << 16 | u32(index));
+        }
+    if (args.empty()) return form;
+    return ins().intern_value(ast::VBoundConstraint{form, ins().intern_seq(std::span<const TemplateArg>(args)),
+                                                    ins().intern_seq(std::span<const u32>(slots))});
+  }
+  Bindings bound_bindings(const ast::VBoundConstraint& c) {
+    Bindings b;
+    const auto args = ins().seqs.elements(c.args);
+    const auto slots = ins().seqs.elements(c.slots);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      const u16 depth = u16(slots[i] >> 16);
+      const u16 index = u16(slots[i]);
+      if (b.levels.size() <= depth) b.levels.resize(depth + 1);
+      if (b.levels[depth].size() <= index) b.levels[depth].resize(index + 1);
+      b.levels[depth][index] = args[i];
+    }
+    return b;
+  }
+  // `c` as subsumption compares it: a member's bound requires-clause substituted
+  // (`substitute_member_constraint`); a mapping that cannot be formed leaves it unsatisfiable.
+  ConstId comparable_constraint(ConstId c) {
+    if (c == ConstId::none || !ins().values.is<ast::VBoundConstraint>(c) || constraint_dependent(c)) return c;
+    return substitute_member_constraint(c, Bindings{}).value_or(
+        ins().intern_value(ast::VConstraint{1, ins().intern_seq(std::span<const ConstId>{})}));
   }
   std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
     auto saved_memo = std::exchange(constraint_memo_, {});
@@ -1367,6 +1413,20 @@ public:
   }
   // The substitution itself, of one subformula.
   std::optional<ConstId> substitute_constraint_once(ConstId c, const Bindings& b) {
+    if (ins().values.is<ast::VBoundConstraint>(c)) {
+      auto bound = ins().values.get<ast::VBoundConstraint>(c);
+      const auto args = ins().seqs.elements(bound.args);
+      // Still dependent (a specialization named in a template): `b` substitutes its arguments.
+      if (std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) {
+        if (b.levels.empty()) return c;
+        const auto mapped = substitute_args(args, b);
+        if (!mapped) return std::nullopt;
+        bound.args = ins().intern_seq(std::span<const TemplateArg>(*mapped));
+        return ins().intern_value(bound);
+      }
+      // The member is used: its own arguments substitute the clause, in the current order.
+      return substitute_constraint(bound.form, bound_bindings(bound));
+    }
     if (ins().values.is<ast::VConceptParameter>(c)) {
       auto ref = ins().values.get<ast::VConceptParameter>(c);
       const auto parameter = substitute_arg(ref.parameter, b);
@@ -1524,6 +1584,9 @@ public:
   // Whether an atom's mapping still names a template parameter: its satisfaction waits for them.
   bool constraint_dependent(ConstId c) {
     if (c == ConstId::none) return false;
+    if (ins().values.is<ast::VBoundConstraint>(c))
+      return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VBoundConstraint>(c).args),
+                                 [&](const TemplateArg& a) { return w_->arg_dependent(a); });
     if (ins().values.is<ast::VConceptParameter>(c)) {
       const auto ref = ins().values.get<ast::VConceptParameter>(c);
       return w_->arg_dependent(ref.parameter) ||
@@ -1546,6 +1609,8 @@ public:
   // clause subsuming another when they share an atom. Past a fixed number of clauses neither
   // subsumes, deterministically.
   bool subsumes(ConstId p, ConstId q) {
+    p = comparable_constraint(p);
+    q = comparable_constraint(q);
     if (q == ConstId::none) return true;
     if (p == ConstId::none) return false;
     auto dnf = clauses(p, 1);
@@ -1576,7 +1641,7 @@ private:
   std::optional<std::vector<std::vector<ConstId>>> clauses(ConstId c, u8 outer) {
     constexpr std::size_t budget = 65536;
     if (ins().values.is<ast::VAtom>(c) || ins().values.is<ast::VFoldConstraint>(c) ||
-        ins().values.is<ast::VConceptParameter>(c))
+        ins().values.is<ast::VConceptParameter>(c) || ins().values.is<ast::VBoundConstraint>(c))
       return std::vector<std::vector<ConstId>>{{c}};
     auto v = ins().values.get<ast::VConstraint>(c);
     // No operands (an atom whose mapping was invalid, false): no clause beside the others, or one
@@ -2319,10 +2384,14 @@ public:
   // explicitly specified `explicit_args` ([temp.arg.explicit]); none when deduction fails
   // ([temp.deduct.general]).
   // `defaults` are its parameters' default arguments, by position ([dcl.fct.default]).
+  // With `aggregate`, `tmpl` is an aggregate deduction candidate: its trailing pack takes its
+  // length from the remaining arguments only if no other parameter deduces it
+  // ([over.match.class.deduct]/5).
   std::optional<std::vector<TemplateArg>> deduce_call(const ast::DeclSema& tmpl, std::span<const ArgShape> args,
                                                        std::span<const TemplateArg> explicit_args,
                                                        std::span<const ast::NodeId> defaults = {},
-                                                       CallDeductionFailure* failure = nullptr) {
+                                                       CallDeductionFailure* failure = nullptr,
+                                                       bool aggregate = false) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
@@ -2432,12 +2501,40 @@ public:
       std::vector<TemplateArg> as;
       QualType p = *p0;
       Allowance allow;
-      for (std::size_t i = fixed; i < args.size(); ++i) {
-        if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
-        auto [pi, a, al] = call_pair(*p0, args[i], depth);
-        p = pi;
-        allow = al;
-        as.push_back(type_arg(a));
+      // The aggregate candidate's pack already deduced from an earlier parameter: each remaining
+      // argument deduces its element, and an element without a deducible argument is the one
+      // deduced, so that it agrees.
+      std::optional<std::size_t> known;
+      std::vector<std::pair<u16, u16>> refs;
+      if (aggregate) refs = own_packs(type_arg(*p0));
+      for (auto [d, k] : refs)
+        if (d == depth && k < out.arguments.size() && out.arguments[k] &&
+            out.arguments[k]->kind == TemplateArgKind::pack)
+          known = ins().seqs.size(out.arguments[k]->elems);
+      if (known) {
+        const CallPair pattern = call_pair(*p0, ArgShape{*p0}, depth);
+        p = pattern.p;
+        allow = pattern.allow;
+        const Bindings deduced = bindings(depth, out.arguments);
+        const std::size_t remaining = args.size() > fixed ? args.size() - fixed : 0;
+        for (std::size_t j = 0; j < std::max(*known, remaining); ++j) {
+          if (j < remaining && args[fixed + j].deducible) {
+            as.push_back(type_arg(call_pair(*p0, args[fixed + j], depth).a));
+            continue;
+          }
+          if (j >= *known) return argument_failure(fixed + j);
+          auto e = substitute(p, element(deduced, j, refs));
+          if (!e) return std::nullopt;
+          as.push_back(type_arg(*e));
+        }
+      } else {
+        for (std::size_t i = fixed; i < args.size(); ++i) {
+          if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
+          auto [pi, a, al] = call_pair(*p0, args[i], depth);
+          p = pi;
+          allow = al;
+          as.push_back(type_arg(a));
+        }
       }
       out.type_conflict.reset();
       std::optional<std::size_t> element;
@@ -2925,6 +3022,11 @@ public:
         return std::nullopt;
       return value_arg(t, address);
     }
+    // A class argument for a parameter of another type converts by its conversion function
+    // ([temp.arg.nontype]/1, [expr.const]/12), whose value the parser recorded.
+    if (types().is_class(a.type) && !types().is_class(t) && !types().is_dependent(t) && a.kind == TemplateArgKind::value &&
+        ins().seqs.size(a.elems) > 1)
+      return converted_value(ins().seqs.at(a.elems, 1), t);
     if (a.value == ConstId::none || types().is_reference(a.type)) return std::nullopt;
     if (needs_class_value_check(a.type, t, a.value)) {
       if (!structural_class_parameter(t)) return std::nullopt;
@@ -3551,6 +3653,16 @@ private:
       return keep_reference();
     }
     return read ? read(spec) : std::nullopt;
+  }
+
+  // The unqualified type of the specialization a dependent `v<args>` names once `b` is bound.
+  std::optional<QualType> variable_value_type(ConstId v, const Bindings& b) {
+    const auto& ref = ins().values.get<ast::VDepVariable>(v);
+    auto args = substitute_args(ins().seqs.elements(ref.args), b);
+    if (!args || std::ranges::any_of(*args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) return std::nullopt;
+    auto type = declared_variable_type(specialize_variable(ref.templ, *args), ref.templ, *args);
+    if (!type) return std::nullopt;
+    return types().canonical(Types::unqualified(types().referee(*type)));
   }
 
   std::optional<QualType> declared_variable_type(EntityId spec, EntityId templ, std::span<const TemplateArg> args) {

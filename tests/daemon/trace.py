@@ -23,7 +23,7 @@ import json, os, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
 from process import Env
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 
 failures = []
 
@@ -111,7 +111,7 @@ def main(ycxx):
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))
     (scope / '.ycxx').write_text('')
     base = {k: v for k, v in os.environ.items() if k not in ('YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_ROOT', 'NO_COLOR')}
-    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT='300', YCXX_THREADS='4')
+    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT=idle_exit(300), YCXX_THREADS='4')
     daemon = dict(base, YCXX_DAEMON='require')
     target = '--target=arm64-apple-darwin'
     watchers = []

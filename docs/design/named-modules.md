@@ -25,8 +25,49 @@ interface has its own preprocessing configuration and declarations. An importer 
 on the configured provider and its interface value. Header units and their macro deltas
 are covered by [#320](https://github.com/yrashk/ycxx/issues/320).
 
-For project builds, `ModuleProviders` supplies the configured translation-unit IDs and
-resolved edges. `ModuleProviderReport` adds physical source sites for diagnostics and
-inspection. The IDs in `ycxx show --format=json` are local to the report. The configured
+The compiler pipeline's `ModuleProviders` resolves edges for the ordered configured
+translation-unit IDs. Builds with the same inputs share the graph across output names.
+`ModuleProviderReport` adds physical source sites for diagnostics and inspection. The
+IDs in `ycxx show --format=json` are local to the report. The configured
 provider fixture under `examples/project-build/module-providers` exercises conditional
 providers and a diamond.
+
+Build and link select the same semantic translation-unit identity for an importer.
+A configured importer has an identity for each ordered provider set while its
+preprocessing file stays the same. Units without named imports keep their ordinary
+identity. The declaration-group cache uses a source-only key, so configured importers
+currently bypass that cache until the key can account for imported declarations.
+
+An ordinary translation unit can use a direct top-level import of a configured,
+import-free primary interface that exports ordinary namespace functions with builtin
+parameter and return types.
+Lookup reads the provider's exported declarations after the written import. The
+consumer uses the provider's original module-attached entity and emits a startup call
+to its module initializer. Repeated imports of the same interface share that call.
+The configured importer references the initializer even for an empty interface.
+GCC 16.2 and Clang 23.1.6 omit the reference when the provider has no dynamic work.
+Both peers reference the same initializer entry when the provider has required dynamic
+initialization. The startup work is tracked in #2897.
+The interface projection is a separate query, so provider body edits can rebuild the
+object and reuse the importer's semantics when the exported declarations agree.
+Exported using-declarations, namespace aliases, and reachable default arguments need
+more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
+Imports in linkage specifications are part of the remaining import forms in #319.
+
+## Compiled primary interfaces
+
+`ycxx cxx --precompile example.cppm -o example.ycmi` writes the builtin-function
+projection of an import-free primary interface. The artifact starts with a format
+signature and version. It carries the module's name, canonical target with its
+environment and deployment version, compatibility mode, exceptions and RTTI settings,
+namespace bindings and complete supported function types. The payload identifies builtin
+types by name. Function bodies and source positions are absent from the payload, so edits
+to those alone preserve its bytes.
+
+`-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
+module graph used for source imports. The reader checks the file format, module name,
+target, compatibility mode, exceptions and RTTI settings before recreating declarations
+in the importing world. It reads the artifact from the session file table, so replacing
+or removing the mapped file invalidates the relevant importer. Object dependency files
+include the artifacts used by their translation units. Matching a compiled interface to
+a known provider object is tracked in #2903. Project manifest support is tracked in #2904.

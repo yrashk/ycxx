@@ -209,38 +209,7 @@ void collect_constraint_lambdas(const ast::Interners& in, ast::ConstId expressio
 }
 
 // Itanium §5.1.5.2, <builtin-type>.
-std::optional<std::string_view> builtin_code(ast::Builtin b) {
-  using enum ast::Builtin;
-  switch (b) {
-    case void_: return "v";
-    case nullptr_t: return "Dn";
-    case bool_: return "b";
-    case char_: return "c";
-    case signed_char: return "a";
-    case unsigned_char: return "h";
-    case wchar_t_: return "w";
-    case char8_t_: return "Du";
-    case char16_t_: return "Ds";
-    case char32_t_: return "Di";
-    case short_: return "s";
-    case unsigned_short: return "t";
-    case int_: return "i";
-    case unsigned_int: return "j";
-    case long_: return "l";
-    case unsigned_long: return "m";
-    case long_long: return "x";
-    case unsigned_long_long: return "y";
-    case int128: return "n";
-    case unsigned_int128: return "o";
-    case float_: return "f";
-    case double_: return "d";
-    case long_double: return "e";
-    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
-    case float32: return "DF32_";
-    case float64: return "DF64_";
-    default: return std::nullopt;
-  }
-}
+std::optional<std::string_view> builtin_code(ast::Builtin b) { return ast::itanium_builtin_code(b); }
 
 // <seq-id>: base 36 with digits and upper-case letters.
 std::string substitution(std::size_t index) {
@@ -733,6 +702,65 @@ class Mangler {
     std::uint32_t ordinal = *n.unnamed_type_ordinal;
     return "Ut" + (ordinal ? std::to_string(ordinal - 1) : "") + "_";
   }
+  // `q` with its template parameters `delta` template-heads deeper, for the forms a <lambda-sig>
+  // commonly has (cv-qualified parameters, pointers, references, arrays, function types and pack
+  // expansions of them); none for any other dependent form. `keep_return`: a function type's
+  // return type stays as it is, as the closure type's, which is no part of the <lambda-sig>.
+  std::optional<ast::QualType> deeper(ast::QualType q, ast::u16 delta, bool keep_return = false) {
+    auto& in = const_cast<ast::Interners&>(in_);
+    const ast::QualType cq = in_.canonical(q);
+    const ast::Cv cv = ast::Cv(std::to_underlying(cq) & 3);
+    const auto c = in_.types.canon(ast::without_cv(cq));
+    auto known_value = [&](ast::ConstId v) { return v == ast::ConstId::none || in_.values.is<ast::VInt>(v); };
+    if (in_.types.is<ast::TBuiltin>(c) || in_.types.is<ast::TClass>(c) || in_.types.is<ast::TEnum>(c) ||
+        in_.types.is<ast::TBitInt>(c) || in_.types.is<ast::TComplex>(c))
+      return cq;
+    if (in_.types.is<ast::TTemplateParam>(c)) {
+      auto p = in_.types.get<ast::TTemplateParam>(c);
+      p.depth = ast::u16(p.depth + delta);
+      return in.intern_type(p, cv);
+    }
+    if (in_.types.is<ast::TPointer>(c))
+      return deeper(in_.types.get<ast::TPointer>(c).pointee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TPointer{t}, cv); });
+    if (in_.types.is<ast::TLRef>(c))
+      return deeper(in_.types.get<ast::TLRef>(c).referee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TLRef{t}, cv); });
+    if (in_.types.is<ast::TRRef>(c))
+      return deeper(in_.types.get<ast::TRRef>(c).referee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TRRef{t}, cv); });
+    if (in_.types.is<ast::TPackExpansion>(c))
+      return deeper(in_.types.get<ast::TPackExpansion>(c).pattern, delta).transform([&](ast::QualType t) {
+        return in.intern_type(ast::TPackExpansion{t}, cv);
+      });
+    if (in_.types.is<ast::TArray>(c)) {
+      const auto a = in_.types.get<ast::TArray>(c);
+      if (!known_value(a.bound)) return std::nullopt;
+      return deeper(a.elem, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TArray{t, a.bound}, cv); });
+    }
+    if (in_.types.is<ast::TMemberPtr>(c)) {
+      const auto m = in_.types.get<ast::TMemberPtr>(c);
+      auto cls = deeper(m.cls, delta);
+      auto member = deeper(m.member, delta);
+      if (!cls || !member) return std::nullopt;
+      return in.intern_type(ast::TMemberPtr{*cls, *member}, cv);
+    }
+    if (in_.types.is<ast::TFunction>(c)) {
+      ast::TFunction f = in_.types.get<ast::TFunction>(c);
+      if (!known_value(f.noexcept_)) return std::nullopt;
+      if (!keep_return) {
+        auto ret = deeper(f.ret, delta);
+        if (!ret) return std::nullopt;
+        f.ret = *ret;
+      }
+      std::vector<ast::QualType> params;
+      for (ast::QualType p : in_.seqs.elements(f.params)) {
+        auto moved = deeper(p, delta);
+        if (!moved) return std::nullopt;
+        params.push_back(*moved);
+      }
+      f.params = in.intern_seq(std::span<const ast::QualType>(params));
+      return in.intern_type(f, cv);
+    }
+    return std::nullopt;
+  }
   // <lambda-sig> ::= <template-param-decl>* <parameter type>+: a generic lambda's explicit
   // template parameters, then its parameters' types (§5.1.8; `Ty` as Clang has it).
   std::expected<std::string, std::string> closure_sig(const ClassName& n) {
@@ -750,7 +778,18 @@ class Mangler {
     own_depth = saved_depth;
     if (!constraint) return constraint;
     out += *constraint;
-    auto sig = signature(in_.types.get<ast::TFunction>(in_.types.canon(n.closure_type)), false);
+    // The closure type's signature has a generic lambda's parameters at depth 0 (sema's
+    // `rebased`). Inside another template's encoding (a member template of a class template
+    // specialization taking the closure), they are moved to that template's own depth, so they
+    // are written relative to it and share substitutions with its parameters' equal spellings,
+    // as Clang and GCC do (`DaS2_` for `T_`). A form `deeper` does not walk is written at depth 0.
+    ast::QualType closure_type = n.closure_type;
+    if (own_depth != 0) {
+      if (auto moved = deeper(closure_type, own_depth, true)) closure_type = *moved;
+      else own_depth = 0;
+    }
+    auto sig = signature(in_.types.get<ast::TFunction>(in_.types.canon(closure_type)), false);
+    own_depth = saved_depth;
     if (!sig) return sig;
     return out + *sig;
   }
@@ -1579,6 +1618,18 @@ class Mangler {
         auto e = expression(operands[0].value);
         if (!e) return e;
         return "nt" + *e;
+      }
+      // `a && b` over dependent variable-template-ids, kept as a conjunction (#3748): `aa`, as
+      // the operator `&&` is written (§5.1.6).
+      if (op.op == ast::DepOp::logical_and) {
+        std::string encoded = "aa";
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '&&'");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        return encoded;
       }
       return std::unexpected("a dependent type-trait operation as a template argument");
     }

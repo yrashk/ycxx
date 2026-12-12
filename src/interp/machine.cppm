@@ -372,7 +372,7 @@ private:
   Flow constant(ConstId c, QualType type, Value& out);
   std::optional<u32> literal_object(ConstId s);
   Flow global_object(EntityId e, u32& out);
-  Flow unknown_global_object(EntityId e, QualType type, u32& out);
+  Flow unknown_global_object(EntityId e, QualType type, u32& out, const ConstantRecordLayout* known = nullptr);
   Flow unknown_global_reference(EntityId e, QualType pointer, u32& out);
   Flow address(u32 obj, QualType pointee, i64 offset, Value& out);
   Flow address_from_path(u32 obj, QualType pointee, std::span<const u32> indices, i64 offset, Value& out);
@@ -1151,6 +1151,9 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
   }
   if (!info->second) return fail(Reason::ill_formed, 0, e);
   const GlobalVar& g = *info->second;
+  if (config_.mode == Mode::constant && !g.usable && !g.value && g.record &&
+      in_->types.is<ast::TClass>(in_->canonical(g.type)))
+    return unknown_global_object(e, g.type, out, &*g.record);  // an object the host describes opaquely
   if (config_.mode == Mode::constant && !g.usable && !g.record) {
     if (in_->types.is<ast::TClass>(in_->canonical(g.type))) return unknown_global_object(e, g.type, out);
     if (g.reference && in_->types.is<ast::TClass>(in_->canonical(shape(g.type).inner)))
@@ -1200,8 +1203,8 @@ Machine::Flow Machine::global_object(EntityId e, u32& out) {
 // type is constexpr-unknown. Its address and its non-virtual member functions can be used; an
 // lvalue-to-rvalue conversion of any of its subobjects cannot (`Object::usable`), nor can a
 // virtual call or a write (`Object::outside`).
-Machine::Flow Machine::unknown_global_object(EntityId e, QualType type, u32& out) {
-  const RecordStorage* record = record_storage(type);
+Machine::Flow Machine::unknown_global_object(EntityId e, QualType type, u32& out, const ConstantRecordLayout* known) {
+  const RecordStorage* record = record_storage(type, known);
   if (!record || !can_allocate(record->ncells)) return fail(Reason::unsupported_constant);
   const u32 o = make_object(type, Origin::global, record);
   Object& ob = objects_[o];

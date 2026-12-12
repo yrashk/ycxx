@@ -172,6 +172,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   slots for the enclosing function's parameter pack. Its `sizeof...` needs the bound count and
   the pack's lexical depth. Keep the extent through nested replay so a nearer ordinary parameter
   can still hide it. Learned on #1127.
+  - For element uses, declare the elements again as locals of the enclosing context and map
+    them to the closure's fields in the frame's `captures`. A first version bound the pack to
+    the fields, as an init-capture pack is, and lost unevaluated uses (`decltype(a)...`) of a
+    pack the lambda does not capture. Rebuilding the definition's state keeps both.
 
 - **Render the website treemap from the same layout as the README.** A second layout flattened
   the chapter blocks and dropped their coverage labels. Generate the linked SVG with the site's
@@ -688,6 +692,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Keep shared lexical checks at the lexer boundary.** Importing the full pipeline into the
+  project planner for module-name validation made bootstrap GCC fail while instantiating
+  `basic_ifstream`. Share the spelling check through the existing lexer import and use the
+  same check for the manifest and compiled-interface reader. Learned on #2904.
+
 - **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
   header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
   `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older
@@ -702,6 +711,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   showed one cause behind all three: postfix `operator++(int)` on a class (#3215).
   - Do: when a library entry point rejects a standard container, assert the concepts it needs
     (`weakly_incrementable`, `range`, ...) and then their parts, before filing per program.
+  - Learned on #3714.
+
+- **A sweep diagnostic at a use can come from a header's member, and a line reducer finds it.**
+  The `<generator>` program failed with `'=' is not supported yet` at `co_yield a;`: the cause
+  was `__gen_promise_base* __root_ = this;`, a default member initializer of a class template
+  replayed by its implicit default constructor (#118). Its later `'iterator' is an incomplete
+  type` survived several hand-written reductions of the class's shape.
+  - Do: copy the header into a scratch include directory that `-I` puts first, copy the
+    compiler binary aside so a rebuild cannot change it mid-run, and delete line chunks while
+    the same single diagnostic remains. Then rewrite what is left without the library.
   - Learned on #3714.
 
 - **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
@@ -873,6 +892,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   once as a control and verify that both oracles diagnose the dependent call. This confirms
   that the ordered harness exercises lookup across the module boundary.
   - Learned on #2378.
+
+- **An ordered module check needs a diagnostic at the measured step.** The peer expected
+  failures for the dependent ADL example also accepted a deliberate error in the first
+  provider. Record each peer's required diagnostic location and continue through header-unit
+  preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -1422,7 +1446,48 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Delete them, and turn the profile's "unsupported" checks into positive runs.
   - Learned on #203 (slice for #3714).
 
+- **The macOS Clang oracle links the SDK's libc++, older than the release's headers.** On #3742,
+  a `std::visit` run test failed only on `macos-arm64 oracles`, at the link, with undefined
+  `std::__bad_variant_access_with_msg`. Three pushes then went to guessed link flags, each tested
+  in a 10-minute macOS CI round. The release's dylibs (`-L<lib> -rpath`, `-lc++abi`) aborted every
+  throw and crashed `std::cout`. Its static archives crashed `std::cout` and, through
+  `Compiler.build()`, also reached compile-only steps and broke the module tests.
+  - Do: when a symbol is undefined only on the macOS Clang oracle and no macOS host is at hand,
+    mark the test `XFAIL: clang@darwin-arm64` with `PARITY: #3752` and add it to #3752. Don't
+    iterate on link flags through CI.
+  - Learned on #3742.
+
 ## Data the front end needs
+
+- **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
+  substituted a class template member's requires-clause when the class was instantiated, in
+  conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
+  base (`view_interface<ref_view<R>>`) still had its atoms checked while the derived class was
+  incomplete, which cached `range<ref_view<R>>` as false, and mappings such as `iterator_t<D>`
+  still called into the incomplete class. Skipping the check for an incomplete argument then
+  failed in the substitution itself (#2178). Keeping the pattern's normal form and the
+  specialization's arguments as one value (`ast::VBoundConstraint`, as `VConceptParameter` defers
+  a concept-id) needed changes only where a form is consumed: substitution, dependence,
+  satisfaction, failure notes and subsumption.
+  - Do: for a deferred step ([temp.inst]/17), store what it needs and resolve it in the consumers;
+    do not make the eager step more careful.
+  - Learned on #2178.
+- **Test a new kind of constrained declaration with an atom, not only a concept-id.** A
+  deduction-guide declares no entity, and replaying an atomic constraint took the template head
+  from the item's first declared entity, so `requires (sizeof(W) == 4)` on a guide never found W,
+  while `requires C<W>` passed: a concept-id's atoms live in the concept's own item. Every
+  constrained guide in `<ranges>` (`iota_view(W, B)`) failed through this one gap. Probe each
+  constrained form with a plain expression, a trait and a concept-id (#3718).
+
+- **A data object the back end defines with a local symbol also needs a direct-access entry.** The
+  first #3747 build emitted the descriptor of `typeid(Hidden*)` (an enumeration in an unnamed
+  namespace) as a local symbol, and codegen failed with "symbol address needs a direct or
+  GOT-relative reference": the per-unit access query (`SymbolAccess`, back.cppm) lists local
+  definitions from `functions`, `variables` and `dynamic_tables` only, and gives everything else
+  external a GOT entry.
+  - Do: when a new kind of definition can bind locally, add it to that query's `direct` list, and
+    test it with a type from an unnamed namespace as well as a global one.
+  - Learned on #3747.
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
   used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
@@ -1911,6 +1976,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     false.
   - Learned on #218.
 
+- **Closure records skip the class-completion path.** `publish_class` builds a closure's record
+  without `record_trivial_copyability`, and leaves `member_declarations_valid` false, so every
+  class trait that starts from `TrivialCopyability` said "not supported yet" for a lambda, and a
+  closure captured by another closure was unknown too. That stopped `<functional>` on #3714.
+  - Do: when a trait or fact is "not supported" for `(lambda)`, check `publish_class` and the
+    `!record->closure` exceptions to `member_declarations_valid` before the trait itself.
+  - Learned on #218.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left
@@ -2036,7 +2109,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
   - Do: `tools/build` and `tools/test` run `tools/sync-submodules` first, so the pin is enforced
     rather than remembered.
-  - Learned on the α slice (#39), 2026-11-18.
+  - Do: to build against a libycxx commit, commit the new pin before `tools/build`.
+    `tools/sync-submodules` compares with `HEAD`, so a clean submodule checked out at an
+    uncommitted commit is moved back to the old pin, and the build tests the old library: on #3809
+    a 30-minute build under load did.
+  - Learned on the α slice (#39), 2026-11-18, and #3809.
 
 - **A helper whose "no" also means "not modelled" misleads its next caller.**
   `unique_public_base` returned null both for "no unique public base" and for "a polymorphic
@@ -2416,8 +2493,73 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   local. The variant that passes names the substitution path. On #3733, `rebind<C>` failed and
   `rebind<C<T>>` passed: `substitute_arg` returned a template argument with a known template
   unchanged, though its class was still the dependent `C<T>`. Learned on #3733.
+- **A library header can hide a feature behind a macro ycxx does not define.** On #294, `typeid`
+  worked, yet `std::any::type()` stayed undeclared: libycxx enables its RTTI paths only with
+  `__cpp_rtti` or `__GXX_RTTI`, and ycxx defines neither. Defining a macro turns on every header
+  path behind it at once, and `exception_ptr` then needed a `dynamic_cast` ycxx refuses.
+  - Do: before a predefined macro changes, measure its flip with `tools/header-sweep/header-sweep
+    --flag=-D<macro>=<value> used` against a run without the flag, and file what regresses.
+  - Learned on #294 (#3748).
+- **A constant address of an object the interpreter cannot lay out needs an opaque record.**
+  `&typeid(T)` failed with "the interpreter does not evaluate this constant yet": `std::type_info`
+  is a dynamic class with a field, which `evaluation_record_layout` refuses. Only its address and
+  identity matter, so the host (`Program::global`) describes it with a record that has no fields
+  and is not usable, and the interpreter makes it a constexpr-unknown object.
+  - Do: for an object outside the evaluation whose members are never read, return a `GlobalVar`
+    with a `record` and no value instead of widening the dynamic-class layout rules.
+  - Learned on #294.
+- **"cannot convert 'T' to 'T'" with two identical types is often language linkage, and the fix
+  can be in the library.** The `<cstdlib>` sweep program failed with this message for
+  `std::qsort(…, cmp)`. In `spec` mode a C function type differs from the C++ one
+  (`function-type-language-linkage` in `docs/compatibility.toml`), and the draft covers that
+  with a second, C++-linkage overload of `qsort`, `bsearch`, `atexit` and `at_quick_exit`,
+  which libycxx lacks (#3809). Changing ycxx would have broken the recorded `spec` behavior.
+  - Do: reproduce with `-fcompat=gcc` and `-fcompat=clang`. If those accept it, look for an
+    `extern "C"` declaration and check the draft's library synopsis before touching sema.
+  - Learned on #3714.
+- **A synthesized function's entity scope is not always its class.** The implicit `==` of a
+  friend `<=>` (#1196) is a namespace member, and the emitters read the class from
+  `entities.rec(decl.entity).scope`, which crashed `unit_of` on `Entities::rec(none)`.
+  - Do: ask `Program::synthesized_class` for a `Synthesized`'s class.
+  - Learned on #1196.
+
+- **Read the error's own words before reducing the library around it.** `views::split(s, ',')`
+  reported "called object of type 'unsigned int' is not a function": the template template
+  parameter `_View` in `_View(e, f)` was read as an expression, not as a deduced class type, which
+  pointed straight at `deducible_template` refusing template parameters. The same gap failed
+  `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
+  callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
 ## Evidence and tests
+
+- **An included region's diagnostics can depend on the enclosing module group.** Moving
+  the same include across a module declaration changes whether its import is permitted.
+  Include the enclosing group in the included region's cache identity, even for nested
+  headers with identical file contents and macro inputs. Learned on #3130.
+
+- **A compiled interface needs names and types that survive the producing process.**
+  Project declaration and type handles to builtin kinds and qualified names before serializing.
+  Check stable bytes after body edits and different bytes after a header changes the signature.
+  Load by the configured path through the session file table so edits at the same path
+  invalidate the importer in the same daemon.
+  Learned on #2878.
+
+- **A configured interface can publish a provider-owned declaration at a local import point.**
+  Keep the provider's entity for lookup, type information and native mangling. Use an importer
+  item for its lookup position so the parser never tries to index the provider's source items
+  in the consumer. Learned on #2852.
+
+- **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
+  can have a different provider set while the group cache still sees the same source and
+  preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
+  provider context. Select that context from the same preprocessed tokens as sema.
+  The physical provider report's diagnostic dependencies caused a second diagnostic
+  projection to run on ordinary edits. Learned on #2852.
+
+- **Configured module edges are shared across output names.** A request ID also describes
+  the output and compilation stage. Key the provider query by the ordered configured sources
+  so builds for different outputs can share it. Check provider reuse and the physical report
+  in the same resident session. Learned on #2852.
 
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
@@ -3310,6 +3452,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: run tools/tsan this way before dispatching the nightly job. A canary keeps a clean run
     honest: reintroduce a known race (here, the deque's fence-based push) and see the test fail.
   - Learned on #105.
+- **A sanitizer build's libycxx is the compiler's, not the programs'.** #390 pointed ycxx's hosted
+  Linux link at the build tree's libycxx archives. In the TSan build those are instrumented, so
+  every program ycxx linked failed on undefined `__tsan_*` symbols, and the nightly TSan job stayed
+  red for eleven nights while its failure list grew from 3 to 13 tests. The PR gates never build
+  with a sanitizer, so nothing caught it before main.
+  - Do: when ycxx starts to use something of its own build as a runtime for the programs it
+    builds, take it from `ycxxc_program_runtime` (cmake/ycxx-program-runtime.cmake), and dispatch
+    the nightly with `tsan-only` before merging.
+  - Do: read a red nightly the day it turns red; a cause that is new to a tracking issue gets its
+    own issue then.
+  - Learned on #3743.
 - **GCC 16.2 can write a module interface it cannot read back.** Adding a member of a new struct
   type to `pipeline::TranslationUnit` (a reflection-serialized engine value) made every importer of
   `ycxx.pipeline` fail with `failed to read compiled module cluster N: Bad file data` and `failed
@@ -3418,6 +3571,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a decision names other compilers' behaviour, write the test first and run it with
     `tools/test --cxx clang` and `--cxx gcc`, then implement what they do.
   - Learned on #229.
+- **Read a clause's list item numbers from the pinned draft, not from an issue.** #1852 cited
+  [over.ics.rank]/3.2.6 for the qualification-only tie-break; in the pinned draft it is /3.2.5,
+  and /3.2.6 is the reference-binding rule ycxx's comments and docs/compatibility.toml already
+  cited by that number. Mixing the two would have made the comments contradict each other.
+  - Do: before citing a numbered item, find it in the pinned draft's `source/*.tex`
+    (`tests/draft/PINS`; `tools/draft-examples` downloads it into `build/spec-cache/`).
+  - Learned on #1852.
 - **`ycxx cxx` runs through a resident daemon, which outlives a rebuild.** After #139 made the daemon
   the default, a hand-run `ycxx cxx` after `cmake --build` could be answered by a daemon started
   from the previous binary, and a debug print went to the daemon's stderr, not the terminal: a
@@ -4783,3 +4943,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
   Branch to the new node after the checks every path owes, and probe the reject cases against
   GCC and Clang, not only the run case. (#3141)
+- **A header-sweep program can hide several bugs behind its first error.** `format` (#3714) needed
+  five fixes, each found only once the one before it was fixed: CTAD's initializer-list phase,
+  defaults from an earlier declaration, a partial specialization's constraint mapping, an
+  enumeration variable template argument and a qualified explicit specialization. Keep one
+  fix per branch and PR, and build a throwaway tree with all the branches merged to find the
+  next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
+  compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
+  slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+- **Before building support for a form, look for the path that already handles it elsewhere.**
+  A nested list as a constructor argument (`It{*this, last, {}}`) was refused in
+  `construct_from_list`, while calls and class template argument deduction already ranked list
+  arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
+  same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).

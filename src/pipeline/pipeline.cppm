@@ -7,6 +7,7 @@ export module ycxx.pipeline;
 export import :lines;
 export import :diagnostic;
 export import :module_discovery;
+export import :module_providers;
 export import :mangle;
 export import :tuning;
 export import :back;

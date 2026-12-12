@@ -406,12 +406,41 @@ struct DynamicCastVoid {
   [[=sequenced]] Child operand;
 };
 
-// A typed runtime pointer cast ([expr.dynamic.cast]), with opaque Itanium RTTI imports.
+// A typed runtime pointer cast ([expr.dynamic.cast]) through `runtime`, Itanium `__dynamic_cast`
+// (§2.9.7), with the source and target classes' RTTI. `hint` is its `src2dst` argument.
 struct DynamicCastPointer {
   ExprInfo info;
   EntityId source_rtti;
   EntityId target_rtti;
   EntityId runtime;
+  std::int8_t hint = -1;
+  [[=sequenced]] Child operand;
+};
+
+// A typed runtime cast to a reference ([expr.dynamic.cast]/9): `cast` is the pointer cast of the
+// operand's address, and a null result calls `bad_cast` (`__cxa_bad_cast`, Itanium C++ ABI §3.4),
+// which throws std::bad_cast. Otherwise the result designates the object the pointer points to.
+struct DynamicCastReference {
+  ExprInfo info;
+  EntityId bad_cast;
+  [[=sequenced]] Child cast;
+};
+
+// `typeid` whose result is known without evaluating anything ([expr.typeid]/4, /5): an lvalue of
+// `const std::type_info` that designates `object`, the type's Itanium descriptor (Itanium C++ ABI
+// §2.9.2). The operand of `typeid(expression)` is unevaluated and is not kept.
+struct TypeidStatic {
+  ExprInfo info;
+  EntityId object;
+};
+
+// `typeid` of a glvalue of polymorphic class type ([expr.typeid]/3): the descriptor of the most
+// derived object, from the type_info slot of its virtual table (Itanium C++ ABI §2.5.2). When the
+// operand is `*p`, a null `p` calls `bad_typeid` (`__cxa_bad_typeid`, §3.4), which throws
+// `std::bad_typeid`.
+struct TypeidDynamic {
+  ExprInfo info;
+  EntityId bad_typeid;
   [[=sequenced]] Child operand;
 };
 
@@ -1115,7 +1144,9 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           DepName, CondDecl, Switch, Case, Default, Label, Goto, BuiltinCall, Lambda, DefaultArg,
                           StaticInit, StaticVar, NewObject, DeleteObject, VirtualDelete, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
-                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
+                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer,
+                          DynamicCastReference,
+                          TypeidStatic, TypeidDynamic, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,

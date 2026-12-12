@@ -623,11 +623,13 @@ void Splitter::local_types(u32 k, u32 from, u32 to) {
     while (before > from && (kind(before - 1) == Tk::kw_const || kind(before - 1) == Tk::kw_volatile)) --before;
     if (j > from && (kind(j - 1) == Tk::kw_enum || (before > from && (kind(before - 1) == Tk::arrow || kind(before - 1) == Tk::kw_new))))
       continue;
-    const u32 open = local_class_open(j, to);
+    // `enum class E` and `enum struct E`: the head goes on after the second key ([dcl.enum]).
+    const bool scoped = enumeration && (kind(j + 1) == Tk::kw_class || kind(j + 1) == Tk::kw_struct);
+    const u32 open = local_class_open(scoped ? j + 1 : j, to);
     if (open == none) continue;
     const u32 name = class_name_token(j, open);
     if (enumeration) {
-      if (name != 0) continue;  // The ordinary unnamed form ([dcl.enum]).
+      if (scoped && name == 0) continue;  // a scoped enumeration needs a name ([dcl.enum]/2)
       const u32 end = match(open, /*require_close=*/true);
       if (end == none || end > to || kind(end - 1) != Tk::r_brace) continue;
       const std::string scope = at(k).scope + (at(k).scope.empty() ? "" : "::") + "(local)";

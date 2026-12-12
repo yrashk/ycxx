@@ -306,14 +306,17 @@ def index_graph(graph):
         identifier = integer(unit['id'], 0)
         assert identifier not in units, unit
         units[identifier] = unit
-        assert unit['scan'] in {'complete', 'preprocessing_incomplete', 'generated_inputs_unavailable'}, unit
+        assert unit['scan'] in {'complete', 'preprocessing_incomplete', 'generated_inputs_unavailable',
+                                'configured_artifact'}, unit
+        if unit['scan'] == 'configured_artifact':
+            assert len(unit['declarations']) == 1 and unit['declarations'][0]['kind'] == 'interface_unit', unit
         for declaration in unit['declarations']:
             key = identifier, integer(declaration['directive_index'], 0)
             assert key not in declarations, declaration
             declarations[key] = declaration
             assert declaration['kind'] in {'interface_unit', 'implementation_unit'}, declaration
             site(declaration['location'])
-    assert graph['complete'] == all(unit['scan'] == 'complete' for unit in units.values()), graph
+    assert graph['complete'] == all(unit['scan'] in {'complete', 'configured_artifact'} for unit in units.values()), graph
 
     for entry in graph['imports']:
         key = integer(entry['unit_id'], 0), integer(entry['directive_index'], 0)

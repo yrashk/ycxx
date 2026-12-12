@@ -308,16 +308,51 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
     diag(begin, Diag::rtti_disabled, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  if (!pointer || !w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
+  if (!w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  // The final unit checks the peer's ownership and layout before lowering a runtime cast.
-  // In a constant expression the null path can finish without consulting any RTTI.
+  if (reference && !check_enclosing_locals(e)) return fail;
+  // The final unit checks the classes' RTTI before lowering a runtime cast. In a constant
+  // expression the null path of a pointer cast can finish without consulting any RTTI.
   if (unevaluated == 0) q_->use_typed_dynamic_cast();
-  const ExprInfo info{target, ValueCategory::prvalue, 0};
-  return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
-                                      dynamic_cast_runtime(*w_), at(e, begin)}, begin, end, info);
+  const std::int8_t hint = dynamic_cast_hint(dst, src);
+  if (pointer) {
+    const ExprInfo info{target, ValueCategory::prvalue, 0};
+    return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                        dynamic_cast_runtime(*w_), hint, at(e, begin)}, begin, end, info);
+  }
+  // /9: the cast of the operand's address; a null result throws std::bad_cast.
+  const ExprInfo address{types().pointer(e.type()), ValueCategory::prvalue, 0};
+  const Ex operand = node(ast::Unary{address, ast::UnaryOp::address_of, at(e, begin)}, e.begin, e.end, address);
+  const ExprInfo cast_info{types().pointer(destination), ValueCategory::prvalue, 0};
+  const Ex cast = node(ast::DynamicCastPointer{cast_info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                               dynamic_cast_runtime(*w_), hint, at(operand, begin)},
+                       begin, end, cast_info);
+  const bool rvalue_reference = types().rec(target).rvalue_ref;
+  const ExprInfo info{destination, rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue, 0};
+  return node(ast::DynamicCastReference{info, bad_cast_runtime(*w_), at(cast, begin)}, begin, end, info);
+}
+
+// Itanium C++ ABI §2.9.7: the `src2dst` hint of `__dynamic_cast`. The offset of the source
+// subobject when it is a unique public nonvirtual base of the target along primary bases (offset
+// zero), -2 when it is not a base of the target, and -1 (no hint) otherwise. Any of them is a valid
+// argument when the hint is weaker than the facts, -1 always.
+std::int8_t Sema::dynamic_cast_hint(EntityId target, EntityId source) {
+  int paths = 0;
+  const auto path = base_path(target, source, paths);
+  if (!path) return -2;
+  bool primary = paths == 1;
+  EntityId cls = target;
+  for (EntityId step : *path) {
+    const ClassRec* record = class_rec(cls);
+    if (!record) return -1;
+    const auto base = std::ranges::find(record->bases, step, &BaseRec::cls);
+    if (base == record->bases.end()) return -1;
+    if (base->virtual_ || base->access != ast::Access::public_ || base != record->bases.begin()) primary = false;
+    cls = step;
+  }
+  return primary ? 0 : -1;
 }
 
 auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {
@@ -359,6 +394,153 @@ auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   if (!e.ok()) return fail;
   const ExprInfo info{target, ValueCategory::prvalue, 0};
   return node(ast::DynamicCastVoid{info, at(e, begin)}, begin, end, info);
+}
+
+auto Sema::typeid_result(u32 at_) -> std::optional<QualType> {
+  const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
+  const auto found = std_scope && std_scope->ns ? scope_member(*std_scope, ins().names.intern("type_info"), false)
+                                                : std::nullopt;
+  if (!found || !found->type || !types().is_class(*found->type)) {
+    diag(at_, Diag::typeid_requires_typeinfo);
+    return std::nullopt;
+  }
+  return types().add_cv(Types::unqualified(types().canonical(*found->type)), Cv::const_);
+}
+
+EntityId Sema::type_info_object(QualType t, QualType type_info) {
+  t = Types::unqualified(types().canonical(t));
+  if (types().is_class(t)) return type_info_entity(*w_, types().class_of(t));
+  // Itanium C++ ABI §2.9.2: the runtime defines the descriptors of the fundamental types and of
+  // pointers to them and to their const versions.
+  const auto runtime = [&](QualType fundamental, std::string_view prefix) {
+    const auto builtin_type = types().builtin_of(fundamental);
+    const auto code = builtin_type ? ast::itanium_builtin_code(*builtin_type) : std::nullopt;
+    if (!code) return EntityId::none;
+    const std::string name = std::format("_ZTI{}{}", prefix, *code);
+    return w_->entities.entity({EntityKind::variable, ins().names.intern(name), builtin(Builtin::unsigned_char),
+                                LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
+  };
+  if (const EntityId e = runtime(t, ""); e != EntityId::none) return e;
+  const TypeRec rec = types().rec(t);
+  if (rec.kind == TypeKind::pointer) {
+    const QualType pointee = types().canonical(rec.inner);
+    const Cv cv = ast::cv_of(pointee);
+    if (cv == Cv::none || cv == Cv::const_)
+      if (const EntityId e = runtime(Types::unqualified(pointee), cv == Cv::const_ ? "PK" : "P"); e != EntityId::none)
+        return e;
+  }
+  // §2.9.5: the other descriptors are emitted with vague linkage by each unit that names them.
+  // A pointer's `__incomplete_mask` and a member pointer's `__incomplete_class_mask` mark an
+  // incomplete class or array of unknown bound along the pointee chain, where GCC 16.2 and Clang
+  // 23 disagree on the flags and binding (docs/compatibility.toml): ycxx does not describe those
+  // yet (#3846).
+  const auto incomplete = [&](this auto&& self, QualType u) -> bool {
+    u = types().canonical(u);
+    if (types().is_class(u)) return !is_complete(u);
+    const TypeRec r = types().rec(u);
+    switch (r.kind) {
+      case TypeKind::array: return r.bound_value == ConstId::none || self(r.inner);
+      case TypeKind::pointer: return self(r.inner);
+      case TypeKind::member_pointer: return self(r.member_owner) || self(r.inner);
+      default: return false;
+    }
+  };
+  // The descriptor a pointer or member pointer descriptor names, used with it.
+  const auto named = [&](QualType u) {
+    const EntityId e = type_info_object(u, type_info);
+    if (e != EntityId::none) q_->use_type_info(e, type_info);
+    return e;
+  };
+  switch (rec.kind) {
+    case TypeKind::enum_: break;
+    case TypeKind::array:
+      if (incomplete(rec.inner)) return EntityId::none;
+      break;
+    case TypeKind::function:
+      // A function type with a cv-qualifier-seq or ref-qualifier is the member type of a pointer
+      // to member function, whose descriptors GCC and Clang describe differently (#3846).
+      if (rec.fn_cv != Cv::none || rec.fn_ref != ast::RefQual::none) return EntityId::none;
+      break;
+    case TypeKind::pointer: {
+      const QualType pointee = Types::unqualified(types().canonical(rec.inner));
+      if (incomplete(pointee)) return EntityId::none;
+      // §2.9.5: a pointer to a noexcept function sets `__noexcept_mask` and names the descriptor
+      // of the function type without it.
+      QualType described = pointee;
+      if (types().is_function(pointee) && types().rec(pointee).fn_noexcept) {
+        const TypeRec f = types().rec(pointee);
+        described = types().function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref);
+      }
+      if (named(described) == EntityId::none) return EntityId::none;
+      break;
+    }
+    case TypeKind::member_pointer: {
+      // A pointer to member function's descriptor is #3846's.
+      if (types().is_function(rec.inner) || incomplete(t)) return EntityId::none;
+      if (named(Types::unqualified(types().canonical(rec.inner))) == EntityId::none ||
+          named(types().canonical(rec.member_owner)) == EntityId::none)
+        return EntityId::none;
+      break;
+    }
+    default: return EntityId::none;
+  }
+  return compound_type_info_entity(*w_, t);
+}
+
+auto Sema::typeid_static(QualType t, QualType result, u32 begin, u32 end) -> Ex {
+  const EntityId object = type_info_object(t, Types::unqualified(result));
+  if (object == EntityId::none) {
+    diag(begin, Diag::typeid_type_not_supported, t);
+    return {NodeId::none, begin, end};
+  }
+  q_->use_type_info(object, Types::unqualified(result));
+  const ExprInfo info{result, ValueCategory::lvalue, 0};
+  return node(ast::TypeidStatic{info, object}, begin, end, info);
+}
+
+auto Sema::typeid_of_type(QualType t, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (types().is_dependent(t)) return dependent_node({}, begin, end, *result, ValueCategory::lvalue);
+  // /5: the type a reference refers to, without its top-level cv-qualifiers. /6 (via /5): a
+  // class type, or a reference to one, is completely defined.
+  t = Types::unqualified(types().canonical(types().referee(t)));
+  if (types().is_class(t) && !require_complete(t, begin)) return fail;
+  return typeid_static(t, *result, begin, end);
+}
+
+auto Sema::typeid_of_expression(Ex e, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!e.ok()) return fail;
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (dependent(e)) return dependent_node({e}, begin, end, *result, ValueCategory::lvalue);
+  const QualType type = Types::unqualified(types().canonical(types().referee(e.type())));
+  if (types().is_class(type)) {
+    // /4: a class type is completely defined.
+    if (!require_complete(type, begin)) return fail;
+    // /3: a glvalue of polymorphic class type designates its most derived object, whose
+    // descriptor its virtual table holds. Only this operand is evaluated.
+    const ClassRec* record = class_rec(types().class_of(type));
+    if (record && record->polymorphic && e.glvalue()) {
+      const EntityId bad_typeid = bad_typeid_runtime(*w_);
+      if (unevaluated == 0) q_->use_type_info(bad_typeid, Types::unqualified(*result));
+      const ExprInfo info{*result, ValueCategory::lvalue, 0};
+      return node(ast::TypeidDynamic{info, bad_typeid, at(e, begin)}, begin, end, info);
+    }
+  }
+  // /4: otherwise the expression is an unevaluated operand, and the result designates the
+  // descriptor of its static type, without top-level cv-qualifiers (/5).
+  return typeid_static(type, *result, begin, end);
 }
 
 auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
@@ -2184,7 +2366,7 @@ auto Sema::overloaded(std::string_view op, std::vector<Ex> operands, u32 begin, 
           return left.rank.ref && right.rank.ref && left.rank.to_rvalue && right.rank.to_rvalue &&
                  left.rank.rvalue_ref && !right.rank.rvalue_ref;
         }
-        return left.rank < right.rank;
+        return better_ics(left.rank, right.rank);
       };
       // [over.match.best.general]/2: then a non-template before a template specialization.
       auto better = [&](const UnaryCandidate& left, const UnaryCandidate& right) {
@@ -2340,10 +2522,10 @@ auto Sema::builtin_class_operands(BinOp op, Ex l, Ex r, u32 op_at) -> std::optio
   };
   // [over.ics.rank]/2, /3.3: a standard conversion sequence before a user-defined one; two
   // user-defined ones by their second standard conversion when they use the same function.
-  const auto compare = [](const Arg& a, const Arg& b) {
+  const auto compare = [this](const Arg& a, const Arg& b) {
     if (a.through.has_value() != b.through.has_value()) return a.through ? 1 : -1;
     if (a.through && a.through->member != b.through->member) return 0;
-    return a.ics < b.ics ? -1 : b.ics < a.ics ? 1 : 0;
+    return better_ics(a.ics, b.ics) ? -1 : better_ics(b.ics, a.ics) ? 1 : 0;
   };
   struct Candidate {
     std::array<Arg, 2> args;
@@ -3789,7 +3971,7 @@ auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::v
         worst.reset();
         break;
       }
-      if (*worst < conversion) worst = conversion;
+      if (better_ics(*worst, conversion)) worst = conversion;
     }
     if (worst && std::ranges::none_of(viable, [&](const InitializerListCandidate& v) { return v.list_type == list_type; }))
       viable.push_back({list_type, *worst});
@@ -3806,9 +3988,9 @@ auto Sema::initializer_list_construction(QualType t, const Braced& list, Constru
   // lists by their elements' worst conversions.
   const InitializerListCandidate* best = &viable.front();
   for (const InitializerListCandidate& v : viable)
-    if (v.worst < best->worst) best = &v;
+    if (better_ics(v.worst, best->worst)) best = &v;
   for (const InitializerListCandidate& v : viable)
-    if (&v != best && !(best->worst < v.worst)) {
+    if (&v != best && !better_ics(best->worst, v.worst)) {
       diag(list.begin, Diag::ambiguous_constructor, Types::unqualified(t));
       return Ex{NodeId::none, list.begin, list.end};
     }
