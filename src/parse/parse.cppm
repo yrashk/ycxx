@@ -106,17 +106,38 @@ class ItemsView {
 class Program {
 public:
   struct Index;
+  struct ModuleExport {
+    std::string scope;
+    ast::NameId name;
+    ast::DeclSema declaration;
+  };
+  struct SourceImport {
+    u32 item;
+    std::span<const ModuleExport> exports;
+  };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
   Program(sema::World& w, const pp::Region& r, const items::Items& its, const pp::Config& config = {},
-          std::shared_ptr<const Index> index = nullptr)
+          std::shared_ptr<const Index> index = nullptr, std::span<const SourceImport> imports = {})
       : instantiation_limit(config.template_depth), exceptions_enabled_(config.exceptions_enabled),
         rtti_enabled_(config.rtti_enabled), threadsafe_statics_(config.threadsafe_statics),
         compatibility_(config.compatibility), w_(&w), r_(&r),
-        view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its)) {
+        view_(its), items_(&view_), ix_(index ? std::move(index) : make_index(w, r, its)), source_imports_(imports) {
     w.install_builtin_classes(classes_);
     may_have_virtual_layouts_ = classes_.has_virtual_layouts() || ix_->says_virtual;
+    for (const auto& source : source_imports_)
+      for (const auto& entry : source.exports) {
+        namespace_entity(entry.scope);
+        if (entry.declaration.kind == ast::DeclKind::namespace_)
+          namespace_entity(entry.scope.empty() ? std::string(w.ins.names.spelling(entry.name))
+                                              : entry.scope + "::" + std::string(w.ins.names.spelling(entry.name)));
+      }
   }
+
+  bool has_source_import(u32 item) const {
+    return std::ranges::contains(source_imports_, item, &SourceImport::item);
+  }
+  std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])
   //
@@ -1329,10 +1350,16 @@ public:
   std::optional<ast::DeclSema> declaration(EntityId e, u32 item) {
     ensure_declared(e, item);
     auto it = decls_.find(std::to_underlying(e));
-    if (it == decls_.end()) return std::nullopt;
     std::optional<ast::DeclSema> r;
-    for (const auto& [k, d] : it->second)
-      if (declared_at(k) <= item) r = completed_declaration(d);
+    if (it != decls_.end())
+      for (const auto& [k, d] : it->second)
+        if (declared_at(k) <= item) r = completed_declaration(d);
+    if (!r)
+      for (const auto& source : source_imports_) {
+        if (source.item >= item) break;
+        for (const auto& entry : source.exports)
+          if (entry.declaration.entity == e) return entry.declaration;
+      }
     return r;
   }
   bool static_reference_target(EntityId e, u32 item) {
@@ -2441,6 +2468,7 @@ private:
   bool may_have_virtual_layouts_ = true;
   std::map<u32, u32> declared_scan_;  // by entity: the items `ensure_declared` has gone through
   std::shared_ptr<const Index> ix_;
+  std::span<const SourceImport> source_imports_;
   const std::vector<ItemId>& ids_ = ix_->ids;
   const std::unordered_map<u32, u32>& index_ = ix_->index;
   // An item's cells, made as the analysis reaches it: a group's Program reaches few (#947).
@@ -6528,6 +6556,12 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
 }
 
 std::optional<ast::DeclSema> Program::decl_sema(DeclId d) {
+  if (ast::class_of(d.ord) == ast::DeclClass::injected) {
+    const auto source = std::ranges::find(source_imports_, index(d.item), &SourceImport::item);
+    if (source != source_imports_.end() && ast::number_of(d.ord) < source->exports.size())
+      return source->exports[ast::number_of(d.ord)].declaration;
+    return std::nullopt;
+  }
   if (ast::class_of(d.ord) != ast::DeclClass::syntactic) return std::nullopt;
   // The members of a class whose item is still being analysed (its declarators after the
   // brace ask for the class's completeness) see its head, which was declared first.
