@@ -3572,7 +3572,9 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
     if (!unnamed) s_.own.push_back({name, sem});
   };
   if (!unnamed) {
-    if (cls == EntityId::none && !enum_redeclaration_ok(name, name_at, scoped, fixed, definition)) return bad();
+    // A block's names are checked where the block declares them (`Program::define_local_enum`).
+    const bool namespace_member = cls == EntityId::none && !local_definition;
+    if (namespace_member && !enum_redeclaration_ok(name, name_at, scoped, fixed, definition)) return bad();
     // A member class of the same name ([basic.scope.scope]/4).
     if (cls != EntityId::none && replay == EntityId::none)
       if (auto previous = q_.earlier_member(name, /*type_only=*/true); previous && previous->kind == ast::DeclKind::class_) {
@@ -3581,7 +3583,7 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
       }
     // [support.dynamic]: the implicit prototypes use this scoped enum with a fixed base.
     // Check its shape on the first written declaration too.
-    if (cls == EntityId::none && p_->ns_of(k_) == "std" && s_.ins().names.spelling(name) == "align_val_t") {
+    if (namespace_member && p_->ns_of(k_) == "std" && s_.ins().names.spelling(name) == "align_val_t") {
       if (!scoped) {
         s_.diag(name_at, Diag::enum_scope_mismatch, name);
         return bad();
@@ -3591,14 +3593,19 @@ auto ItemAnalysis::enum_declaration(EntityId cls) -> void {
         return bad();
       }
     }
-    e = replay == EntityId::none
-            ? s_.world().entities.entity({.kind = sema::EntityKind::enum_, .name = name, .scope = scope}) : replay;
+    sema::EntityRec entity{.kind = sema::EntityKind::enum_, .name = name, .scope = scope};
+    if (local_definition) {
+      // Local to its function, one entity per definition ([basic.link]/2, [dcl.enum]).
+      entity.linkage = ast::Linkage::none;
+      entity.head = ast::mix(ast::seed("ycxx.sema.local-enum"), u64(local->second.ordinal));
+    }
+    e = replay == EntityId::none ? s_.world().entities.entity(std::move(entity)) : replay;
     QualType t = types.enum_type(e);
-    if (cls == EntityId::none && alias_clash(name, t)) {
+    if (namespace_member && alias_clash(name, t)) {
       s_.diag(name_at, Diag::conflicting_declaration, name);
       return bad();
     }
-    if (cls == EntityId::none && clashes_with_using(name, name_at, ast::DeclKind::enum_, t)) return bad();
+    if (namespace_member && clashes_with_using(name, name_at, ast::DeclKind::enum_, t)) return bad();
     publish_head();
   } else if (ps_.is(Tk::r_brace) && !local_definition) {
     s_.diag(at, Diag::not_supported, Tk::kw_enum);  // an unnamed enumeration with no linkage name
@@ -3866,12 +3873,20 @@ auto Program::define_local_enum(u32 owner, u32 index, sema::Sema& s, u32 at)
   const auto& declaration = w_->ins.seqs.at(head.value.decls, 0);
   const auto* enumeration = classes_.find_enum(declaration.entity);
   if (!enumeration) return out;
-  for (const auto& enumerator : enumeration->enumerators) {
-    const std::string_view spelling = w_->ins.names.spelling(enumerator.name);
-    const auto name = std::ranges::find(it.names, spelling, &items::DeclName::name);
-    s.check_local_enumerator(enumerator.name, name == it.names.end() ? at : at + name->offset);
+  // A named enumeration's name is a tag in the block ([basic.scope.block], [dcl.enum]/2).
+  if (const NameId name = w_->entities.rec(declaration.entity).name; name != s.no_name()) {
+    const u32 key_tokens = enumeration->scoped ? 2 : 1;  // `enum` or `enum class`
+    s.local_class_tag(name, declaration.type, at + key_tokens);
   }
-  s.introduce_local_enum(declaration.entity);
+  // A scoped enumeration's enumerators are in its own scope ([basic.scope.enum]).
+  if (!enumeration->scoped) {
+    for (const auto& enumerator : enumeration->enumerators) {
+      const std::string_view spelling = w_->ins.names.spelling(enumerator.name);
+      const auto name = std::ranges::find(it.names, spelling, &items::DeclName::name);
+      s.check_local_enumerator(enumerator.name, name == it.names.end() ? at : at + name->offset);
+    }
+    s.introduce_local_enum(declaration.entity);
+  }
   out.type = declaration.type;
   return out;
 }

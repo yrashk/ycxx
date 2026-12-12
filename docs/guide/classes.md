@@ -400,9 +400,11 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
-- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+- In an ordinary function body, an enum can read enclosing constants and earlier
   enumerators. The completed enumerators are visible through the end of the declaring block.
-  [#1442](https://github.com/yrashk/ycxx/issues/1442)
+  A named or scoped enum there (`enum class Mode : unsigned char { off, on };`) works too: its
+  name is visible through the end of the block, and a scoped enum's enumerators are named
+  `Mode::on`. [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -643,8 +645,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Named and scoped local enums,
-local enums in templated function bodies, and local classes with virtual functions remain open.
+Each specialization of a templated function has its own local class. Local enums in templated
+function bodies and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)
