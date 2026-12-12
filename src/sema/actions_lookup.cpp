@@ -1379,6 +1379,12 @@ auto Sema::trivial_copyability_expr(QualType operand, u32 begin, u32 end) -> Ex 
         return literal(builtin(Builtin::bool_), *value, ValueCategory::prvalue, begin, end);
       }
     if (auto at_satisfaction = trait_at_satisfaction(loc, begin, end)) return *at_satisfaction;
+    // A templated function's body is read again for each specialization ([temp.inst]), as for
+    // the destructibility traits.
+    if (current_function != EntityId::none && templated()) {
+      q_->record_dependent_type_trait_operand(loc);
+      return dependent_node({}, begin, end, builtin(Builtin::bool_));
+    }
     return fail(Diag::trivial_copyability_dependent);
   }
   const QualType element = ts.innermost_array_element(canonical);
@@ -1757,15 +1763,16 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       known = false;
       continue;
     }
-    if (record->polymorphic) return false;
+    // No virtual member functions and no virtual base classes ([meta.unary.prop]).
+    if (record->polymorphic || std::ranges::any_of(record->bases, &BaseRec::virtual_)) return false;
     // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
     if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
       return false;
     for (const FieldRec& field : record->fields) {
+      // Only a potentially-overlapping member of empty class type has zero size
+      // ([intro.object]/9; Itanium §1.1's empty data member), even where two of them, or one and
+      // a base, of one type take distinct addresses and so make the class larger than one byte.
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
-      // [intro.object]: a nonzero subobject proves this overlapping member has
-      // nonzero size. An otherwise empty member needs a layout fact.
-      known = false;
       pending.push_back(types().class_of(field.type));
     }
     for (const BaseRec& base : record->bases) pending.push_back(base.cls);
@@ -3301,16 +3308,26 @@ auto Sema::conversion_member(Ex object, bool arrow, QualType target, u32 end, u3
 }
 
 auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool allow_base_copy) -> bool {
-  const auto arithmetic_record = [&](QualType type, const ClassRec& record) {
+  if (!types().is_class(t)) return false;
+  const auto trivial_empty_member = [&](QualType type) {
+    if (!types().is_class(type)) return false;
+    const ClassRec* member = class_rec(types().class_of(type));
+    return member && is_aggregate_class(*member) && !member->union_ && member->bases.empty() && member->fields.empty() &&
+           member->destructor_usable && member->destructor == EntityId::none &&
+           member->trivial_copyability.copy_constructor == CopyOperation::eligible_trivial &&
+           member->trivial_copyability.move_constructor == CopyOperation::eligible_trivial;
+  };
+  const auto supported_record = [&](QualType type, const ClassRec& record, bool empty_members) {
     return is_aggregate(type) && !record.union_ && record.destructor_usable &&
            record.destructor == EntityId::none &&
            std::ranges::all_of(record.fields, [&](const FieldRec& f) {
              return record.access_of(f.entity) == ast::Access::public_ &&
-                    f.bit_width == 0 && types().is_arithmetic(f.type);
+                    f.bit_width == 0 &&
+                    (types().is_arithmetic(f.type) || (empty_members && trivial_empty_member(f.type)));
            });
   };
   const ClassRec* c = class_rec(types().class_of(t));
-  if (!c || !arithmetic_record(t, *c)) return false;
+  if (!c || !supported_record(t, *c, c->bases.empty())) return false;
   // A sole class expression normally uses the class conversion path, including base adjustment.
   if (c->bases.empty())
     return args.size() != 1 || (args.front().ok() && !types().is_class(args.front().type()));
@@ -3328,7 +3345,7 @@ auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool
   const QualType source = types().canonical(first.type());
   if (Types::is_volatile(source)) return false;
   const ClassRec* base = class_rec(edge.cls);
-  if (!base || !base->bases.empty() || base->unapplied_layout || !arithmetic_record(base_type, *base) ||
+  if (!base || !base->bases.empty() || base->unapplied_layout || !supported_record(base_type, *base, false) ||
       base->trivial_copyability.copy_constructor != CopyOperation::eligible_trivial ||
       base->trivial_copyability.destructor != CopyOperation::eligible_trivial ||
       base->copy_deleted || base->copy_nontrivial() ||
@@ -3614,13 +3631,14 @@ auto Sema::parenthesized_aggregate(QualType t, std::span<const Ex> args, u32 beg
   out.reserve(elems.size());
   const bool replay = replay_default_members_ && can_replay_default_members(t);
   // The derived fallback has proved that its first element is the supplied exact base.
-  const EntityId required_base = !elems.empty() && types().is_class(elems.front().type)
+  const ClassRec* record = class_rec(types().class_of(t));
+  const EntityId required_base = record && !record->bases.empty()
       ? types().class_of(elems.front().type) : EntityId::none;
   for (std::size_t i = 0; i < elems.size(); ++i) {
     Ex init;
     if (i < args.size()) {
       Ex source = args[i];
-      if (i == 0 && types().is_class(elems[i].type) && source.cat() == ValueCategory::prvalue) {
+      if (i == 0 && required_base != EntityId::none && source.cat() == ValueCategory::prvalue) {
         const Ex* list = explicit_aggregate_prvalue(source);
         if (!list) {
           diag(begin, Diag::no_viable_constructor, Types::unqualified(t));

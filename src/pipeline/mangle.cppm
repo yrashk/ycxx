@@ -209,38 +209,7 @@ void collect_constraint_lambdas(const ast::Interners& in, ast::ConstId expressio
 }
 
 // Itanium §5.1.5.2, <builtin-type>.
-std::optional<std::string_view> builtin_code(ast::Builtin b) {
-  using enum ast::Builtin;
-  switch (b) {
-    case void_: return "v";
-    case nullptr_t: return "Dn";
-    case bool_: return "b";
-    case char_: return "c";
-    case signed_char: return "a";
-    case unsigned_char: return "h";
-    case wchar_t_: return "w";
-    case char8_t_: return "Du";
-    case char16_t_: return "Ds";
-    case char32_t_: return "Di";
-    case short_: return "s";
-    case unsigned_short: return "t";
-    case int_: return "i";
-    case unsigned_int: return "j";
-    case long_: return "l";
-    case unsigned_long: return "m";
-    case long_long: return "x";
-    case unsigned_long_long: return "y";
-    case int128: return "n";
-    case unsigned_int128: return "o";
-    case float_: return "f";
-    case double_: return "d";
-    case long_double: return "e";
-    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
-    case float32: return "DF32_";
-    case float64: return "DF64_";
-    default: return std::nullopt;
-  }
-}
+std::optional<std::string_view> builtin_code(ast::Builtin b) { return ast::itanium_builtin_code(b); }
 
 // <seq-id>: base 36 with digits and upper-case letters.
 std::string substitution(std::size_t index) {

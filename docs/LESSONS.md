@@ -1422,6 +1422,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Delete them, and turn the profile's "unsupported" checks into positive runs.
   - Learned on #203 (slice for #3714).
 
+- **The macOS Clang oracle links the SDK's libc++, older than the release's headers.** On #3742,
+  a `std::visit` run test failed only on `macos-arm64 oracles`, at the link, with undefined
+  `std::__bad_variant_access_with_msg`. Three pushes then went to guessed link flags, each tested
+  in a 10-minute macOS CI round. The release's dylibs (`-L<lib> -rpath`, `-lc++abi`) aborted every
+  throw and crashed `std::cout`. Its static archives crashed `std::cout` and, through
+  `Compiler.build()`, also reached compile-only steps and broke the module tests.
+  - Do: when a symbol is undefined only on the macOS Clang oracle and no macOS host is at hand,
+    mark the test `XFAIL: clang@darwin-arm64` with `PARITY: #3752` and add it to #3752. Don't
+    iterate on link flags through CI.
+  - Learned on #3742.
+
 ## Data the front end needs
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
@@ -1909,6 +1920,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: start a class trait from `TrivialCopyability`, check the class's own access from an
     unrelated context, and fail without a second diagnostic when `member_declarations_valid` is
     false.
+  - Learned on #218.
+
+- **Closure records skip the class-completion path.** `publish_class` builds a closure's record
+  without `record_trivial_copyability`, and leaves `member_declarations_valid` false, so every
+  class trait that starts from `TrivialCopyability` said "not supported yet" for a lambda, and a
+  closure captured by another closure was unknown too. That stopped `<functional>` on #3714.
+  - Do: when a trait or fact is "not supported" for `(lambda)`, check `publish_class` and the
+    `!record->closure` exceptions to `member_declarations_valid` before the trait itself.
   - Learned on #218.
 
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
@@ -2416,6 +2435,21 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   local. The variant that passes names the substitution path. On #3733, `rebind<C>` failed and
   `rebind<C<T>>` passed: `substitute_arg` returned a template argument with a known template
   unchanged, though its class was still the dependent `C<T>`. Learned on #3733.
+- **A library header can hide a feature behind a macro ycxx does not define.** On #294, `typeid`
+  worked, yet `std::any::type()` stayed undeclared: libycxx enables its RTTI paths only with
+  `__cpp_rtti` or `__GXX_RTTI`, and ycxx defines neither. Defining a macro turns on every header
+  path behind it at once, and `exception_ptr` then needed a `dynamic_cast` ycxx refuses.
+  - Do: before a predefined macro changes, measure its flip with `tools/header-sweep/header-sweep
+    --flag=-D<macro>=<value> used` against a run without the flag, and file what regresses.
+  - Learned on #294 (#3748).
+- **A constant address of an object the interpreter cannot lay out needs an opaque record.**
+  `&typeid(T)` failed with "the interpreter does not evaluate this constant yet": `std::type_info`
+  is a dynamic class with a field, which `evaluation_record_layout` refuses. Only its address and
+  identity matter, so the host (`Program::global`) describes it with a record that has no fields
+  and is not usable, and the interpreter makes it a constexpr-unknown object.
+  - Do: for an object outside the evaluation whose members are never read, return a `GlobalVar`
+    with a `record` and no value instead of widening the dynamic-class layout rules.
+  - Learned on #294.
 
 ## Evidence and tests
 

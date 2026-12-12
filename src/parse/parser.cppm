@@ -348,6 +348,24 @@ public:
     return next == close && groups == 0;
   }
 
+  // `N::C auto` or `::N::C<args> auto`: a placeholder constrained by a qualified concept name.
+  bool qualified_constrained_auto_ahead() {
+    if (!qualified_ahead()) return false;
+    u32 next = is(Tk::coloncolon) ? 1 : 0;
+    while (kind(next) == Tk::identifier && kind(next + 1) == Tk::coloncolon) next += 2;
+    return next > 0 && (constrained_auto_ahead(next) || constrained_auto_with_arguments_ahead(next, /*qualified=*/true));
+  }
+  // Whether a declaration read after `leading_return_constraint_` may keep its constrained
+  // placeholder: only as the declared return type of a function ([dcl.spec.auto.general]/3);
+  // a variable's is diagnosed as before.
+  bool leading_return_constraint_ok(const DeclSpec& spec, QualType declared) {
+    if (!spec.constrained_auto_at) return true;
+    auto& types = s_->types();
+    if (types.is_function(declared) && types.has_placeholder(types.rec(declared).inner)) return true;
+    s_->diag(*spec.constrained_auto_at, Diag::constrained_auto_context);
+    return false;
+  }
+
   bool constrained_auto_ahead(u32 at = 0) const {
     return kind(at) == Tk::identifier && kind(at + 1) == Tk::kw_auto;
   }
@@ -483,6 +501,7 @@ public:
     if (is(Tk::kw_alignas) && kind(1) == Tk::l_paren) return true;
     if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead() || constrained_auto_ahead() || constrained_auto_with_arguments_ahead()) return true;
+    if (qualified_constrained_auto_ahead()) return true;
     // [stmt.ambig]: `int(x) + 1;`, `int(3);` and `void();` are expressions; `int(x);`, `int(x) = 1;`
     // and `int(*f)(int);` declare.
     if (is(Tk::kw_auto) && kind(1) == Tk::l_brace) return false;
@@ -898,6 +917,7 @@ public:
     d.begin = pos();
     // A parameter-declaration's own decl-specifier-seq, not one nested in it.
     const bool parameter = std::exchange(parameter_specifiers_, false);
+    const bool leading_return = std::exchange(leading_return_constraint_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
     int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
@@ -1395,7 +1415,7 @@ public:
           continue;
         }
         if (!any_type()) {
-          if (in_type_id && allow_constrained_auto && qualified_ahead()) {
+          if (((in_type_id && allow_constrained_auto) || leading_return) && qualified_ahead()) {
             u32 next = is(Tk::coloncolon) ? 1 : 0;
             while (kind(next) == Tk::identifier && kind(next + 1) == Tk::coloncolon) next += 2;
             const bool simple = constrained_auto_ahead(next);
@@ -1426,7 +1446,8 @@ public:
             const NameId name = name_of(tok());
             bump();
             bump();
-            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
+            if (!leading_return &&
+                (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing()))) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -1450,7 +1471,8 @@ public:
               d.ok = false;
               goto done;
             }
-            if (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing())) {
+            if (!leading_return &&
+                (!allow_constrained_auto || (!in_type_id && s_->templated() && !placeholder_params && !inventing()))) {
               s_->diag(at, Diag::constrained_auto_context);
               d.ok = false;
               goto done;
@@ -3749,6 +3771,10 @@ public:
   }
   // Set by a caller whose declaration can declare a variable with a placeholder for a deduced
   // class type ([dcl.type.class.deduct]/1): a class template's name without arguments.
+  // The next decl_specifiers reads a namespace-scope or member declaration's, whose constrained
+  // placeholder can be a function's return type ([dcl.spec.auto.general]/3). The caller checks
+  // the declarator with `leading_return_constraint_ok` (#3069).
+  bool leading_return_constraint_ = false;
   bool deduced_class_ok = false;
 private:
   bool qualified_deduced_ok_ = false;  // `qualified_type` may name a deduced class type
@@ -4447,17 +4473,68 @@ public:
     return ast::TemplateArg{ast::TemplateArgKind::value, type, address};
   }
 
+  // [temp.arg.nontype]/1, [expr.const]/12: a template argument of class type for a parameter of
+  // a non-class type is a converted constant expression through one of the class's conversion
+  // functions ([over.match.conv]), which need not read the object ([expr.const]/10): `get<i>()`
+  // with `i` a `std::integral_constant` parameter. The parameter is not known while a function
+  // template-id's arguments are read, so the conversion is evaluated here when the class has
+  // exactly one non-explicit, non-template conversion function to a scalar type. Its value, of
+  // that type, is the argument's conversion alternative (`Templates::converted_value`).
+  std::optional<ast::TemplateArg> class_conversion_alternative(Ex e) {
+    sema::Types& types = s_->types();
+    if (!e.ok() || s_->dependent(e) || !types.is_class(e.type()) || types.is_dependent(e.type()) ||
+        !s_->is_complete(e.type()))
+      return std::nullopt;
+    const NameId name = s_->ins().names.intern(lex::conversion_function_name);
+    std::optional<QualType> result;
+    std::vector<EntityId> pending{types.class_of(e.type())};
+    std::set<EntityId> visited;
+    while (!pending.empty()) {
+      const EntityId current = pending.back();
+      pending.pop_back();
+      if (!visited.insert(current).second) continue;
+      const sema::ClassRec* record = s_->class_rec(current);
+      if (!record) return std::nullopt;
+      for (const auto& member : record->members) {
+        if (member.name != name) continue;
+        if (member.is_template) return std::nullopt;
+        if (member.is_explicit) continue;
+        const QualType r = types.canonical(sema::Types::unqualified(types.referee(types.rec(member.type).inner)));
+        if (!types.is_scalar(r) || types.is_dependent(r)) continue;
+        if (result && *result != r) return std::nullopt;
+        result = r;
+      }
+      for (const auto& edge : record->bases) pending.push_back(edge.cls);
+    }
+    if (!result) return std::nullopt;
+    const auto before = s_->diag_count();
+    const auto diagnosed_calls = s_->diagnosed_constant_calls;
+    Ex c = s_->convert(e, *result, e.begin);
+    std::optional<ConstId> value;
+    if (c.ok()) value = sema::Evaluator(*s_, questions()).evaluate(c).value;
+    s_->truncate_diags(before);
+    s_->diagnosed_constant_calls = diagnosed_calls;
+    if (!value) return std::nullopt;
+    return ast::TemplateArg{ast::TemplateArgKind::value, *result, *value};
+  }
+
   std::optional<ast::TemplateArg> written_value_argument(Ex e, std::optional<ConstId> v = std::nullopt) {
     const auto reference = template_reference_argument(e);
+    const auto conversion = v ? std::nullopt : class_conversion_alternative(e);
     const auto before_value = s_->diag_count();
     const auto diagnosed_calls = s_->diagnosed_constant_calls;
     QualType t = s_->builtin(Builtin::bool_);
     if (!v) t = reference ? ast::adjust_parameter(s_->ins(), e.type()) : sema::Types::unqualified(s_->rvalue(e).type());
     if (!v) v = template_value(e, t);
-    if (!v && (!reference || diagnosed_calls != s_->diagnosed_constant_calls)) return std::nullopt;
-    if (!v) s_->truncate_diags(before_value);
+    if (!v && !conversion && (!reference || diagnosed_calls != s_->diagnosed_constant_calls)) return std::nullopt;
+    if (!v) {
+      s_->truncate_diags(before_value);
+      s_->diagnosed_constant_calls = diagnosed_calls;
+    }
     ast::TemplateArg result{ast::TemplateArgKind::value, s_->types().canonical(t), v.value_or(ConstId::none)};
-    if (reference) result.elems = s_->ins().intern_seq({*reference});
+    // The alternatives: the reference (or the value itself), then the class conversion's value.
+    if (conversion) result.elems = s_->ins().intern_seq({reference.value_or(result), *conversion});
+    else if (reference) result.elems = s_->ins().intern_seq({*reference});
     return result;
   }
 
@@ -7446,6 +7523,7 @@ public:
           // A call of it is a dependent call ([temp.dep.candidate]): its instantiation adds
           // argument-dependent lookup.
           if (is(Tk::l_paren)) s_->dependent_calls.push_back(begin);
+          s_->capture_this_for_dependent_name(n, begin, pos());
           Ex result = s_->dependent_node({}, begin, pos());
           if (is(Tk::l_paren)) record_written_callee(result, n, begin, /*template_id=*/true, *args);
           return result;
@@ -7544,11 +7622,28 @@ public:
       if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
-    case Tk::kw_typeid:
-      s_->diag(begin, is(Tk::kw_typeid) && !s_->questions().rtti_enabled() ? Diag::rtti_disabled : Diag::not_supported,
-               kind());
+      s_->diag(begin, Diag::not_supported, kind());
       bump();
       return {NodeId::none, begin, pos()};
+    case Tk::kw_typeid: {
+      // `typeid ( type-id )` or `typeid ( expression )` ([expr.typeid]). As for sizeof, the
+      // parenthesized operand is a type-id when it can be one.
+      bump();
+      if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
+      if (starts_type_id()) {
+        const u32 back = i_;
+        const std::size_t n = s_->diag_count();
+        const auto t = type_id();
+        if (t && accept(Tk::r_paren)) return s_->typeid_of_type(*t, begin, pos());
+        s_->truncate_diags(n);
+        i_ = back;
+      }
+      const int saved = std::exchange(angle_, 0);
+      const Ex operand = expression();
+      angle_ = saved;
+      if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
+      return s_->typeid_of_expression(operand, begin, pos());
+    }
     default:
       if (simple_type_keyword(kind()) && (kind(1) == Tk::l_paren || kind(1) == Tk::l_brace)) {
         // `int(x)`, `unsigned{}` ([expr.type.conv]): one simple-type-specifier keyword.

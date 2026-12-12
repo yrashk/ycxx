@@ -211,6 +211,9 @@ public:
   virtual void use_library_function(EntityId) {}
   // The static object denoted by a class-valued template parameter ([temp.param]).
   virtual void use_template_parameter_object(EntityId) {}
+  // A type_info object, or the runtime function, that a `typeid` expression names
+  // ([expr.typeid]); `type_info` is the class std::type_info.
+  virtual void use_type_info(EntityId, QualType /*type_info*/) {}
   // Check the selected implicitly declared copy assignment against its subobjects.
   virtual CopyAssignment require_copy_assignment(EntityId) { return CopyAssignment::unsupported; }
   // [except.spec]: whether the implicit exception specification of `f`, a special member defaulted
@@ -398,6 +401,10 @@ public:
   // ([temp.deduct.guide]): function declarations, templates or not, whose return type names a
   // specialization of `t`.
   virtual std::vector<DeductionGuide> deduction_guides(EntityId /*t*/) { return {}; }
+  // The base-specifiers of the definition of class template pattern `cls`, dependent and
+  // pack-expanded ones included, in declaration order ([class.derived.general]); none when `cls`
+  // has no such definition here.
+  virtual std::optional<std::vector<ast::BaseSpec>> class_base_pattern(EntityId /*cls*/) { return std::nullopt; }
   virtual std::optional<ast::DeclSema> replay_function_decl(EntityId function) { return template_decl(function); }
   virtual bool value_dependent_member(EntityId /*v*/) { return false; }
   // False when its initializer was in error, which was reported: what uses it says nothing more.
@@ -614,6 +621,13 @@ EntityId pure_virtual_handler(World& world) {
   const auto lang = LangLinkage::c;
   const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
   return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_pure_virtual"), type, lang});
+}
+
+// `void __cxa_bad_typeid()` (Itanium C++ ABI §3.4): throws std::bad_typeid.
+EntityId bad_typeid_runtime(World& world) {
+  const auto lang = LangLinkage::c;
+  const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
+  return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_typeid"), type, lang});
 }
 
 EntityId dynamic_cast_runtime(World& world) {
@@ -5281,6 +5295,12 @@ public:
     return path(naming);
   }
 
+  // [expr.prim.lambda.capture]/8, [class.mfct.non.static]/2: an unqualified name of a
+  // non-static member in a lambda is `(*this).name` even in a dependent call such as
+  // `construct<i>(x)`, so a lambda with a capture-default captures `this` at its definition: a
+  // generic lambda's specializations cannot add captures. Lookup decides; it says nothing here.
+  void capture_this_for_dependent_name(NameId name, u32 begin, u32 end);
+
   Ex this_expr(u32 begin, u32 end) {
     if (!this_type || (!lambdas_.empty() && lambdas_.back().static_)) {
       diag(begin, Diag::this_outside_member);
@@ -5792,7 +5812,7 @@ public:
   // ------------------------------------------------------------ overload resolution ([over.match])
 
   enum class DefaultArgumentOrigin : u8 { interned, current_item };
-  enum class GuideKind : u8 { none, user, constructor, constructor_template, copy };
+  enum class GuideKind : u8 { none, user, constructor, constructor_template, copy, aggregate };
 
   // A candidate function: its entity (none for an implicit trivial special member), its type,
   // whether it takes no implicit object (a non-member or static function), and whether it is
@@ -6405,6 +6425,20 @@ public:
   // `Builtin::dependent` while an argument is type-dependent; none after a diagnosed failure at `at`.
   std::optional<QualType> deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
                                           Construction form, u32 at, u32 end);
+  // The aggregate deduction candidate of the class template whose definition is `pattern`, with
+  // base-specifiers `bases`, for the initializer elements `args`, designated by `designators`
+  // where written ([over.match.class.deduct]/1): its parameter types, a trailing pack element's
+  // one parameter pack, and the parameter packs of the pack elements that are not trailing, which
+  // correspond to no initializer. None when some initializer has no element.
+  struct AggregateGuide {
+    std::vector<QualType> params;
+    std::vector<QualType> skipped_packs;
+  };
+  std::optional<AggregateGuide> aggregate_deduction_parameters(const ClassRec& pattern,
+                                                               std::span<const ast::BaseSpec> bases,
+                                                               std::span<const Ex> args,
+                                                               std::span<const NameId> designators,
+                                                               bool parenthesized);
 
   // ------------------------------------------------------------ constructors and references
 
@@ -6466,11 +6500,13 @@ public:
     }
     if (!unevaluated && !check_destructor_access(t, begin)) return {NodeId::none, begin, end};
     if (args.empty()) return value_init(t, begin, end);
+    if (can_parenthesize_aggregate(t, args, !immediate_context))
+      return construct(t, std::move(args), begin, end, Construction::direct_paren_aggregate);
     // [expr.type.conv]/2: one argument is the cast-expression `(T)e`, as static_cast does it.
     if (!has_user_ctors(t) && args.size() == 1)
       return types().is_class(t) ? convert(args[0], t, begin) : static_cast_to(args[0], t, begin);
     if (!has_user_ctors(t)) {
-      diag(begin, Diag::no_viable_constructor, Types::unqualified(t));  // parenthesized aggregate init is not supported
+      diag(begin, Diag::no_viable_constructor, Types::unqualified(t));
       return {NodeId::none, begin, end};
     }
     return construct(t, std::move(args), begin, end);
@@ -7574,6 +7610,16 @@ public:
 
   // [expr.dynamic.cast]: the pointer must designate the source polymorphic subobject.
   Ex dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end);
+
+  // [expr.typeid]: `typeid(type-id)` and `typeid(expression)`, lvalues of `const std::type_info`.
+  Ex typeid_of_type(QualType t, u32 begin, u32 end);
+  Ex typeid_of_expression(Ex e, u32 begin, u32 end);
+  Ex typeid_static(QualType t, QualType result, u32 begin, u32 end);
+  // [expr.typeid]/1, /7: `const std::type_info`, which <typeinfo> declares.
+  std::optional<QualType> typeid_result(u32 at_);
+  // The Itanium descriptor of `t`, a cv-unqualified non-reference type, or none where ycxx does
+  // not emit or import one yet.
+  EntityId type_info_object(QualType t);
 
   // [except.handle]: no void, rvalue reference, or incomplete object, with the cv void* exception.
   bool check_handler_type(QualType type, u32 at_) {

@@ -190,7 +190,6 @@ replace = [
     { from = 'typeid(D)  == typeid(const D&);', to = 'if (!(typeid(D) == typeid(const D&))) return 1;' },
 ]
 append = "  return 0;\n}"
-xfail = "'typeid' is not supported yet"
 
 ['expr.static.cast-1']
 fingerprint = "f074061f30a92c0d"

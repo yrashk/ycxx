@@ -2574,10 +2574,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   use call-free arithmetic on literals and fields of the initialized base. The replay binds
   implicit and explicit `this` to the destination object. Explicit clauses keep the enclosing
   receiver and an explicit field initializer takes precedence over the default.
+- A functional cast `T(a, b)` or `T(a)` builds the same aggregate prvalue ([expr.type.conv]/2),
+  for these records and for a record without bases whose other public fields are empty classes
+  with trivial copy and move (`prop(query, value)` in `<execution>`, #3053). Tests:
+  `tests/own/initialization/parenthesized-aggregate-prvalue*`.
 - Parenthesized arrays, nested fields, unions, reference members, bit-fields, and nontrivial
   destruction remain in [#301](https://github.com/yrashk/ycxx/issues/301). The issue also tracks
   multiple bases, other base prvalues, default member initializers with calls, mutation or reads
-  outside the base, constant evaluation of base copies, static storage and functional casts.
+  outside the base, constant evaluation of base copies, static storage, and functional casts
+  beyond the records above.
   Linux x86-64 runtime conversions between floating-point and integer types remain in
   [#201](https://github.com/yrashk/ycxx/issues/201).
   Spec-only fixtures are in `tests/own/parenthesized-aggregate/`.
@@ -4166,6 +4171,21 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
 
+## Class arguments for non-class constant template parameters (#3742)
+
+- A template argument of class type for a parameter of a non-class type converts through the
+  class's conversion function ([temp.arg.nontype]/1, [expr.const]/12), so `get<i>()` works with
+  `i` a `std::integral_constant` object, a function or generic-lambda parameter included: the
+  conversion need not read the object ([expr.const]/10). The parameter is unknown while a function
+  template-id's arguments are read, so `Parser::class_conversion_alternative` evaluates the
+  conversion when the class has exactly one non-explicit, non-template conversion function to a
+  scalar type, and `Templates::converted_value` uses that value (the argument's second
+  alternative in `TemplateArg::elems`). This unblocks `std::visit` with a generic visitor.
+- Tests: `tests/own/templates/class-conversion-argument*`, `tests/own/headers/variant-visit-generic.run.cpp`.
+- Not yet (#3744): a class with several such conversion functions, a class-type parameter from a
+  non-constant object (`template <One x>` with `cls<i>()`), and a conversion that reads a
+  variable through a captured reference (`get<i + j>()` in a nested generic lambda).
+
 ## Deduction of dependent constant template parameter types (#1407)
 
 - In a pattern with `template<class T, T N>`, deduction through a class template argument
@@ -4322,7 +4342,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   deduction-guides declared before the point. Overload resolution is `resolve` with the
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
-  type-dependent the type is dependent.
+  type-dependent the type is dependent. A nested braced-init-list is a list argument
+  (`Sema::braced_argument`).
+- **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
+  or parenthesized initializer, a class template without deduction-guides whose pattern is an
+  aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
+  `C(T1, …, Tn)` from the elements the initializers meet (`Sema::aggregate_deduction_parameters`):
+  brace elision into non-dependent subaggregates and arrays with a non-dependent bound,
+  designators, a reference for an array element meeting a list or string literal, a trailing pack
+  element as one parameter pack (`template <class... Ts> struct overloaded : Ts... {…}`), and a
+  pack that is not trailing matching nothing, so its pack must be empty. Deducing a trailing pack
+  takes its length from an earlier parameter when one deduces it
+  (`Templates::deduce_call(…, aggregate)`), and the elements past the initializers count as
+  omitted.
 - **Deduction-guides** ([temp.deduct.guide]) at namespace scope: the splitter marks the item
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
@@ -4331,10 +4363,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (14), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
-  class template's qualified name (#1706); aggregate deduction candidates and alias
-  template deduction (C++20, #1707); the initializer-list phase of [over.match.list] for
+  class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
+  through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
+  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
   guides (#1708); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
@@ -4603,6 +4636,9 @@ session's.*
   are ineligible: not trivially copyable and passed by address, as with Clang. Under
   `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
   (docs/compatibility.toml, `volatile-member-call-abi`, #641).
+  A closure type gets the same facts from its captures: defaulted copy and move constructors, an
+  implicit destructor, and with a lambda-capture a deleted copy assignment and no move assignment
+  ([expr.prim.lambda.closure]/14, `tests/own/lambda/closure-trivially-copyable.run.cpp`, #218).
   A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member whose class writes a copy or move operation, a subobject whose
   class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
@@ -4614,7 +4650,8 @@ session's.*
   position when a constructor re-reads an initializer. It reports incomplete class elements
   separately from complete classes with unknown facts. A dependent operand can appear in the
   supported single base of a primary class template, including an alias template-id, or in a
-  namespace-scope variable template initializer. The selected definition replays the written
+  namespace-scope variable template initializer, or in a function template's body, which reads it
+  again for each specialization. The selected definition replays the written
   operand at the instantiation demand and retains trait errors at the source spelling. General
   dependent substitution and wider class classification remain in
   [#218](https://github.com/yrashk/ycxx/issues/218).
@@ -4790,7 +4827,9 @@ session's.*
   standard-layout or alignment facts (unapplied layout attributes) get hard diagnostics.
   `__has_builtin` answers 0 for all three (#218).
 - `__is_empty(T)` gives false for nonclass types and unions. For a complete nonunion class, it
-  checks polymorphism, non-static data members, and emptiness of the recorded bases. Missing base
+  checks polymorphism, virtual bases, non-static data members, and emptiness of the recorded bases.
+  A `[[no_unique_address]]` member of empty class type leaves the class empty, as in Itanium §1.1,
+  even when two of them of one type make it two bytes (`is_empty_overlapping_members`, #218). Missing base
   records and skipped layout attributes are diagnosed when they prevent a result. Dependent operands
   in supported class-template bases and variable-template initializers check completeness when
   instantiated. Concrete operands in those contexts check at the source point. A surviving use of a
@@ -5226,9 +5265,15 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   (`Program::substitute_constraint_at`), so a concept-id whose mapping names a member type of the
   element (`(same<typename decay<Args>::type, Args> && ...)`) is satisfied as outside a fold
   ([temp.constr.fold], #2657). Test: `tests/own/concepts/fold-constraint-member-type.run.cpp`.
+- A constrained placeholder (`C auto`, `N::C auto`, `C<A> auto`) as a function's leading or
+  trailing return type, at namespace scope, in a class or class template and in an explicit
+  instantiation. Return deduction checks the constraint on the replacement type
+  ([dcl.type.auto.deduct]); symbols follow `constrained-trailing-return-symbol` in
+  docs/compatibility.toml (#3039, #3069). Tests: `tests/own/templates/constrained-*-return*`,
+  `tests/own/abi/constrained-leading-return-*`.
 - Not yet: class and variable template constraints outside those cases, members, broader
-  constrained packs, and constrained placeholders outside ordinary block declarations
-  (#234). Open follow-ups include re-verification of satisfaction at END
+  constrained packs, and constrained placeholders outside ordinary block declarations and
+  return types, such as a namespace-scope or static member variable's (#234, #286). Open follow-ups include re-verification of satisfaction at END
   (#235), Itanium constraint mangling (#236), recorded discarded extents for `if constexpr` (#237),
   and value-dependent mapping arguments (#209).
 
@@ -5320,6 +5365,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   `tests/own/templates/adl-specialization-point.run.cpp`,
   `tests/own/lambda/generic-fold-capture.run.cpp`, `tests/own/headers/{map,pair}.run.cpp`
   (from #2136).
+- In a generic lambda, a member template call whose explicit template arguments depend on the
+  lambda's own template parameters (`p.template get<I + 1>()`, `this->template get<I + 1>()...`)
+  is resolved by each specialization of the call operator. An empty pack expansion instantiates
+  nothing ([temp.dep.expr], #3083). Tests: `tests/own/lambda/member-template-*.run.cpp`.
 - The unary operators `+ - ! ~ * &`, prefix `++` and `--`, and the compound assignments find
   hidden friends by ADL, on class and enumeration operands and, for a dependent operand, at the
   point of instantiation (#1178). With no class operand only a candidate with an enumeration
@@ -6951,7 +7000,7 @@ Construction and destruction phases and broader receiver layouts remain tracked 
 - Not yet: TU-local specializations with virtual bases (#1155), classes nested
   in class templates (#1187), local and internal-linkage classes, non-polymorphic, non-public
   or multiple bases, `::delete` through a virtual destructor (#293), covariant returns,
-  `typeid` (#294), broader constant evaluation of polymorphic objects (#322, #25),
+  broader constant evaluation of polymorphic objects (#322, #25),
   virtual bases (#310); follow-ups are listed in #309.
   [Design](docs/design/ordinary-virtual-declarations.md#general-single-inheritance-dynamic-classes-both-targets)
 
@@ -6961,6 +7010,26 @@ and function slots and have a zero typeinfo word. The parser diagnoses
 `typeid` and typed casts that require RTTI. Pointer identity and accessible unambiguous base
 casts use ordinary conversions in either mode.
 [#982](https://github.com/yrashk/ycxx/issues/982) · [Design](docs/design/freestanding-no-rtti.md)
+
+## `typeid` (#294, 2026-12-12)
+
+`typeid(type-id)` and `typeid(expression)` are lvalues of `const std::type_info`, which
+`<typeinfo>` must declare first ([expr.typeid]). The objects are the Itanium C++ ABI's (§2.9), so
+they are the ones GCC and Clang objects name, on every target.
+- A type, or an expression that is not a glvalue of polymorphic class type, gives the descriptor of
+  its type without references and top-level cv-qualifiers, and the expression is not evaluated.
+  A class's descriptor comes with its table where it has a key function, and otherwise is weak in
+  each unit that names it (COMDAT on ELF, weak hidden on Mach-O). The runtime defines the
+  fundamental types' and those of pointers to them and to their const versions (§2.9.2).
+- A polymorphic glvalue is evaluated, and its table's type_info word gives the most derived
+  object's descriptor. In `typeid(*p)` a null `p` calls `__cxa_bad_typeid`, which throws
+  `std::bad_typeid`.
+- `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
+  object outside the evaluation, whose address is constant and whose value is not read.
+- Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
+  functions and pointers to members, #3747), and `__cpp_rtti` (#3748), which libycxx's `any`,
+  `function::target_type` and `exception_ptr` need.
+- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
 
@@ -7559,6 +7628,10 @@ values, end to end; results match Clang's bit for bit.
   element, deduce each field's type, and bind the introduced pack to those fields. An empty
   expansion still binds a pack of length zero. See `temp.variadic-3`,
   `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- A lambda with a capture-default captures `this` where it is defined for a dependent call of a
+  non-static member function template, `construct<i>(x)` ([expr.prim.lambda.capture]/8,
+  [class.mfct.non.static]/2): a specialization cannot add captures (#3742,
+  `tests/own/lambda/generic-dependent-member-this*`).
 - Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)
