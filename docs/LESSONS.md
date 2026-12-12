@@ -2458,6 +2458,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   so builds for different outputs can share it. Check provider reuse and the physical report
   in the same resident session. Learned on #2852.
 
+- **Verify mapped fixture sources before enabling their test stage.** Compare the
+  original blobs and validate their clause IDs against the pinned draft. Record
+  a multi-source case as unmeasured until the runner registers and executes it,
+  even when all its companion files are present. (#3425)
+
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
   fix, and only main's binary could tell whether they were new: that took checking `src` out of
