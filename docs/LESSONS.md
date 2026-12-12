@@ -4373,6 +4373,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
 
+- **Check local symbol spelling alongside module attachment.** GCC and Clang omit the module
+  component and put `L` on an ordinary namespace static function's unqualified name. A qualified
+  definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
+  its local class members and function-local statics, and the external module names. (#193, #2896)
+
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
   - Do: place the readable name first in a native link error and retain the exact linker name

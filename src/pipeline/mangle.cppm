@@ -126,7 +126,8 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                     const ast::WrittenConstraint& trailing = {},
                                                     bool explicit_object = false,
                                                          ast::EntityId inherited = ast::EntityId::none,
-                                                         std::string_view named_module = {});
+                                                         std::string_view named_module = {},
+                                                         bool internal_name = false);
 
 // `special`: `name` is a <ctor-dtor-name> (`C1`), a constructor template's specialization.
 // `inherited`: the class whose constructor an inheriting constructor inherits; `name` is then
@@ -160,7 +161,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const ast::WrittenConstraint& trailing = {},
                                                     bool explicit_object = false,
                                                     ast::EntityId inherited = ast::EntityId::none,
-                                                    std::string_view named_module = {});
+                                                    std::string_view named_module = {}, bool internal_name = false);
 
 }  // namespace ycxx::pipeline
 
@@ -2377,10 +2378,10 @@ std::expected<std::string, std::string> mangled_function(const ast::Interners& i
                                                          const ObjectNames& objects, ast::Compatibility compatibility,
                                                          const ast::Target& target, const ast::WrittenConstraint& trailing,
                                                          bool explicit_object, ast::EntityId inherited,
-                                                         std::string_view named_module) {
+                                                         std::string_view named_module, bool internal_name) {
   Mangler m(in, classes, functions, objects, compatibility, target);
   m.inherited_ = inherited;
-  auto e = m.encoding(name, type, scope, special, false, trailing, explicit_object, named_module);
+  auto e = m.encoding(name, type, scope, special, internal_name, trailing, explicit_object, named_module);
   if (!e) return e;
   return "_Z" + *e;
 }
@@ -2404,7 +2405,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
                                                     const FunctionNames& functions, const ObjectNames& objects,
                                                     ast::Compatibility compatibility, const ast::Target& target,
                                                     const ast::WrittenConstraint& trailing, bool explicit_object,
-                                                    ast::EntityId inherited, std::string_view named_module) {
+                                                    ast::EntityId inherited, std::string_view named_module, bool internal_name) {
   const std::string prefix = leading_underscore ? "_" : "";
   if (spec) {
     auto m = mangled_specialization(in, name, *spec, classes, scope, special, functions, objects, compatibility, target,
@@ -2434,7 +2435,7 @@ std::expected<std::string, std::string> symbol_name(const ast::Interners& in, st
   if (!is_function || lang == ast::LangLinkage::c)
     return prefix + std::string(name);
   auto m = mangled_function(in, name, type, classes, scope, special, functions, objects, compatibility, target, trailing,
-                            explicit_object, inherited, named_module);
+                            explicit_object, inherited, named_module, internal_name);
   if (!m) return m;
   return prefix + *m;
 }
