@@ -1516,9 +1516,7 @@ class Gen {
       const bool was_selecting_return = selecting_return_;
       if (result_ && r.value.id != NodeId::none) {
         const At written = strip_parens(value);
-        const bool selection = !F::evaluating_constants && !fn_.thunk &&
-                               is<ast::Conditional>(written) && class_prvalue(info(written)) &&
-                               !is_wasm_mp(info(written).type);
+        const bool selection = !F::evaluating_constants && !fn_.thunk && class_selection(written);
         const bool sequence = fn_.thunk && is<ast::OrderedBinary>(written) &&
                               get<ast::OrderedBinary>(written).op == ast::OrderedOp::comma;
         if (selection) {
