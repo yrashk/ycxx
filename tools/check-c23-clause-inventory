@@ -14,6 +14,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/c23-clauses.toml"
 CORPUS = ROOT / "tests/own/c23"
+N3220_PDF_SHA256 = "bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113"
 # The pinned PDF's interior headings are indented. Its lowercase titles are
 # listed here to distinguish headings from numbered clause citations in prose.
 HEADING = re.compile(
@@ -83,21 +84,25 @@ def check(inventory, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path, help="local copy of the pinned N3220 PDF")
-    parser.add_argument("--inventory", type=Path, default=INVENTORY)
+    parser.add_argument("--inventory", type=Path, default=INVENTORY,
+                        help="alternate clause mappings to check against the pinned PDF")
     args = parser.parse_args()
 
     try:
         with args.inventory.open("rb") as source:
             inventory = tomllib.load(source)
-        digest = hashlib.sha256(args.pdf.read_bytes()).hexdigest()
-        if digest != inventory["reference"]["public_pdf_sha256"]:
-            raise ValueError("N3220 PDF SHA-256 differs from the inventory pin")
+        reference = inventory["reference"]
+        if reference["public_draft"] != "WG14 N3220" or reference["public_pdf_sha256"] != N3220_PDF_SHA256:
+            raise ValueError("inventory reference differs from the approved WG14 N3220 PDF pin")
+        pdf = args.pdf.read_bytes()
+        if hashlib.sha256(pdf).hexdigest() != N3220_PDF_SHA256:
+            raise ValueError("N3220 PDF SHA-256 differs from the approved PDF pin")
         text = subprocess.run(
-            ["pdftotext", "-enc", "UTF-8", "-layout", str(args.pdf), "-"],
+            ["pdftotext", "-enc", "UTF-8", "-layout", "-", "-"],
             check=True,
             capture_output=True,
-            encoding="utf-8",
-        ).stdout
+            input=pdf,
+        ).stdout.decode("utf-8")
         expected = clause_headings(text)
         errors = check(inventory, expected)
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
