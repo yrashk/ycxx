@@ -7338,7 +7338,9 @@ static argument tracked in #1301 and #209.
   function type (`deduced`, `deduced_type`). Naming the function (`Sema::deduced_function`) asks
   `Questions::deduced_type`: a definition before the point, or a function template or class
   template member specialization instantiated where it is named ([temp.inst]/8); its own body
-  sees the type once a return deduced it. The back end and the interpreter get the deduced type
+  sees the type once a return deduced it. A member template of a class template specialization
+  defined outside the class is instantiated from that definition when it comes before the point
+  ([temp.mem]/1), with an implicit or explicit object parameter (#3745). The back end and the interpreter get the deduced type
   with the body. Mangling keeps a template's declared placeholder as `Da`/`Dc`.
   An unevaluated use of a non-constexpr static function of a class template specialization
   checks the member and its required callees when deducing the return type. An evaluated call
@@ -7394,6 +7396,9 @@ checked against Clang 23 and GCC 16 probes).
   body that has it. Mangling: `<local-name>`s with `Ul <lambda-sig> E [n] _`, the invoker
   `8__invoke`, closure types as template arguments; a specialization for a TU-local closure is
   TU-local. Names and capture layout are checked against Clang objects (`p2-impl-mangle`).
+  As a member template's argument, a generic lambda's `<lambda-sig>` is written relative to that
+  template's head and shares its substitutions, as Clang and GCC do
+  (`tests/own/abi/closure-member-template-args`, #3745).
 - Tests: `tests/own/lambda/` (56 spec-only, 1 ABI): 55 pass, 2 XFAIL (default arguments #300,
   block-scope statics #291).
 - Front attributes are parsed before the lambda-declarator. In a template-head requires-clause,
