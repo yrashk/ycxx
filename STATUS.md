@@ -2571,10 +2571,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   use call-free arithmetic on literals and fields of the initialized base. The replay binds
   implicit and explicit `this` to the destination object. Explicit clauses keep the enclosing
   receiver and an explicit field initializer takes precedence over the default.
+- A functional cast `T(a, b)` or `T(a)` builds the same aggregate prvalue ([expr.type.conv]/2),
+  for these records and for a record without bases whose other public fields are empty classes
+  with trivial copy and move (`prop(query, value)` in `<execution>`, #3053). Tests:
+  `tests/own/initialization/parenthesized-aggregate-prvalue*`.
 - Parenthesized arrays, nested fields, unions, reference members, bit-fields, and nontrivial
   destruction remain in [#301](https://github.com/yrashk/ycxx/issues/301). The issue also tracks
   multiple bases, other base prvalues, default member initializers with calls, mutation or reads
-  outside the base, constant evaluation of base copies, static storage and functional casts.
+  outside the base, constant evaluation of base copies, static storage, and functional casts
+  beyond the records above.
   Linux x86-64 runtime conversions between floating-point and integer types remain in
   [#201](https://github.com/yrashk/ycxx/issues/201).
   Spec-only fixtures are in `tests/own/parenthesized-aggregate/`.
