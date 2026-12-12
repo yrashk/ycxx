@@ -41,6 +41,8 @@ constexpr std::uint8_t compatibility_shift = 5, compatibility_mask = 0x60;
 constexpr std::uint8_t host_overlay_bit = 0x80;
 // The source encoding used only the low 32 bits of the second option word for proposals.
 constexpr std::uint64_t openmp_bit = std::uint64_t{1} << 32;
+// A zero standard field retains the existing C++26 encoding.
+constexpr unsigned source_standard_shift = 33;
 }
 
 export namespace ycxx::pp {
@@ -177,8 +179,7 @@ const std::optional<std::string>* host_overlay_content(const Config& config, std
 const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name);
 const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
 
-// The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the
-// configuration's fingerprint and stored with the target's triple.
+// A `Source` hashes the configuration's fingerprint and stores its canonical target specification.
 void hash_into(Hasher& h, const Source& s) { h.bytes(s.path).uint(u8(0)).bytes(s.cwd).uint(u8(0)).fp(s.config.fingerprint()); }
 void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, s.path);
@@ -200,7 +201,8 @@ void serialize_into(engine::Sink& out, const Source& s) {
   if (s.config.host_overlay) modes |= host_overlay_bit;
   engine::serialize(out, modes);
   const auto language_options = static_cast<std::uint64_t>(s.config.proposals.bits);
-  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0));
+  const auto standard = static_cast<std::uint64_t>(s.config.standard) << source_standard_shift;
+  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0) | standard);
   engine::serialize(out, static_cast<std::uint8_t>(s.config.threadsafe_statics ? 1 : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
@@ -249,6 +251,11 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   const auto threadsafe_statics = engine::deserialize<std::uint8_t>(in);
   if (threadsafe_statics > 1) in.fail();
   s.config.threadsafe_statics = threadsafe_statics != 0;
+  switch (language_options >> source_standard_shift) {
+    case std::to_underlying(lex::SourceStandard::cxx26): break;
+    case std::to_underlying(lex::SourceStandard::c23): s.config.standard = lex::SourceStandard::c23; break;
+    default: in.fail(); break;
+  }
   if (modes & host_overlay_bit) {
     HostOverlay::Files files;
     const auto count = in.length();
@@ -764,7 +771,7 @@ engine::query_task<Region> Pp::run(engine::Ctx& cx, FileId file) {
         const std::string& path = result.region.files[id];
         if (const auto* content = s.files.content(s.files.id(path))) {
           const std::string& name = id == 0 ? src.path : path;
-          entry->second.emplace(name, content->text, src.config.proposals.empty() && !name.starts_with('<'));
+          entry->second.emplace(name, content->text, s.files.proposals.empty() && !name.starts_with('<'));
         }
       }
       return entry->second ? &*entry->second : nullptr;
