@@ -6,6 +6,7 @@ module ycxx.link.elf.hosted;
 
 import std;
 import ycxx.diagnostics;
+import ycxx.obj;
 import ycxx.obj.archive;
 import ycxx.link.elf.shared;
 
@@ -1522,6 +1523,14 @@ std::expected<bytes, std::string> linker::run() {
     return std::unexpected("hosted ELF linking requires an absolute interpreter path");
   }
   if (auto r = resolve(); !r) return std::unexpected(r.error());
+  obj::module_pairings pairings;
+  for (const auto& object : objects_)
+    for (const auto& symbol : object.symbols)
+      if (auto error = pairings.add(object.name, symbol.name,
+                                    symbol.bind == stb_local && symbol.shndx != shn_undef &&
+                                    symbol.shndx < object.sections.size()))
+        return std::unexpected(std::move(*error));
+  if (auto error = pairings.check()) return std::unexpected(std::move(*error));
   if (!m_) return std::unexpected("hosted ELF linking requires an object");
   if (shared_ && m_ != &aarch64_machine)
     return std::unexpected("this linker writes AArch64 shared objects; x86-64 ones are leaf shared objects (#391)");

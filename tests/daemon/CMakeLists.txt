@@ -158,6 +158,9 @@ add_test(NAME daemon.module_interface_producer
 add_test(NAME daemon.module_interface_loader
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_loader.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.module_interface_pairing
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_pairing.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+
 add_test(NAME daemon.project_link_inputs
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
