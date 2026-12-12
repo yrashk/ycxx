@@ -2074,7 +2074,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
   - Do: `tools/build` and `tools/test` run `tools/sync-submodules` first, so the pin is enforced
     rather than remembered.
-  - Learned on the α slice (#39), 2026-11-18.
+  - Do: to build against a libycxx commit, commit the new pin before `tools/build`.
+    `tools/sync-submodules` compares with `HEAD`, so a clean submodule checked out at an
+    uncommitted commit is moved back to the old pin, and the build tests the old library: on #3809
+    a 30-minute build under load did.
+  - Learned on the α slice (#39), 2026-11-18, and #3809.
 
 - **A helper whose "no" also means "not modelled" misleads its next caller.**
   `unique_public_base` returned null both for "no unique public base" and for "a polymorphic
