@@ -998,11 +998,28 @@ public:
     return named_template(name, ast::DeclKind::class_, at);
   }
   // The class template `name` names where its name alone can be a placeholder for a deduced class
-  // type ([dcl.type.class.deduct]); none for anything else, a template template parameter included.
+  // type ([dcl.type.class.deduct]): a class template, or the class template a type template
+  // template parameter is bound to ([dcl.type.simple]/3); none for anything else.
   EntityId deducible_template(NameId name) {
-    if (template_param(name)) return EntityId::none;
+    if (const ast::TemplateParamSema* p = template_param(name)) {
+      if (p->kind != ast::TemplateArgKind::template_ || p->concept_template) return EntityId::none;
+      auto a = bound_arg(*p);
+      return a && a->kind == ast::TemplateArgKind::template_ && a->templ != EntityId::none &&
+                     w_->entities.rec(a->templ).kind == EntityKind::class_template
+                 ? a->templ
+                 : EntityId::none;
+    }
     auto c = class_template(name);
     return c ? c->entity : EntityId::none;
+  }
+  // Whether `name` is a type template template parameter whose template is not known yet: as a
+  // placeholder for a deduced class type it gives a dependent type ([dcl.type.simple]/3,
+  // [temp.dep.type]), deduced once the parameter is bound.
+  bool dependent_deducible_param(NameId name) {
+    const ast::TemplateParamSema* p = template_template_param(name);
+    if (!p) return false;
+    auto a = bound_arg(*p);
+    return !a || a->kind != ast::TemplateArgKind::template_ || a->templ == EntityId::none;
   }
   // A template-name that names a type with its arguments ([temp.names]): a class template, or an
   // alias template ([temp.alias]).
@@ -6511,17 +6528,7 @@ public:
   // ------------------------------------------------------------ constructors and references
 
   Ex construct_from_list(QualType t, const Braced& b, Construction form,
-                         ConstructorDestination destination = ConstructorDestination::object) {
-    std::vector<Ex> args;
-    for (const Braced::Clause& c : b.clauses) {
-      if (c.list || c.designated) {
-        diag(c.begin, Diag::not_supported, lex::Tk::l_brace);  // nested lists as constructor arguments
-        return {NodeId::none, b.begin, b.end};
-      }
-      args.push_back(c.expr);
-    }
-    return construct(t, std::move(args), b.begin, b.end, form, destination);
-  }
+                         ConstructorDestination destination = ConstructorDestination::object);
 
   // Initializes a `t` by a constructor from `args` ([over.match.ctor], [dcl.init.general]/17.6):
   // the class's constructors and, where they are implicit, its default and copy constructors.
