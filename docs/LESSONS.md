@@ -893,6 +893,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   that the ordered harness exercises lookup across the module boundary.
   - Learned on #2378.
 
+- **A module conformance row needs the test scope and the landed integration.** A provider graph,
+  a source import, a detached interface, and a project-supplied artifact verify different paths.
+  Record which path the test used and keep unresolved clause cases tied to their issue. (#2864)
+
 - **An ordered module check needs a diagnostic at the measured step.** The peer expected
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
