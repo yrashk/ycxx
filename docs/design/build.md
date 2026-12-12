@@ -852,9 +852,9 @@ usage error in this mode.
 ### Structured named-module graph (#1363)
 
 `ycxx show app --format=json` includes `module_graph` for a resolved plan under
-a supported native configuration. A plan with no C++ translation units has an
-empty graph. The field is absent while rule expansion is unresolved or when no
-native configuration is available.
+a supported native configuration. A plan with neither C++ translation units
+nor configured module artifacts has an empty graph. The field is absent while
+rule expansion is unresolved or when no native configuration is available.
 The graph reports `native_target` as the selected target triple. `complete`
 indicates whether every source scan is complete. Configured artifacts contribute
 their declared binding without a source scan. The graph contains `units`,

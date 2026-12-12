@@ -76,7 +76,7 @@ bool valid_interface_type(const InterfaceType& type, bool parameter) {
 
 bool interface_function_name(std::string_view name) {
   if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
-  return module_identifier_spelling(name);
+  return lex::identifier_spelling(name);
 }
 
 std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
@@ -85,7 +85,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || !primary_module_spelling(interface.name) || interface.target.empty())
+  if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty())
     return std::nullopt;
 
   std::set<std::string_view> namespaces;
@@ -94,8 +94,8 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
   for (const auto path : namespaces) {
     const auto split = path.rfind("::");
     if (split == std::string_view::npos) {
-      if (!module_identifier_spelling(path)) return std::nullopt;
-    } else if (!namespaces.contains(path.substr(0, split)) || !module_identifier_spelling(path.substr(split + 2))) {
+      if (!lex::identifier_spelling(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !lex::identifier_spelling(path.substr(split + 2))) {
       return std::nullopt;
     }
   }

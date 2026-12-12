@@ -4,31 +4,10 @@ export module ycxx.pipeline:module_discovery;
 import std;
 import ycxx.engine;
 import ycxx.items;
-import ycxx.lex;
 import ycxx.pp;
 import :lines;
 
 export namespace ycxx::pipeline {
-
-bool module_identifier_spelling(std::string_view text) {
-  const auto first = lex::unicode::decode_utf8(text);
-  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
-  text.remove_prefix(first->length);
-  while (!text.empty()) {
-    const auto next = lex::unicode::decode_utf8(text);
-    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
-    text.remove_prefix(next->length);
-  }
-  return true;
-}
-
-bool primary_module_spelling(std::string_view name) {
-  return !name.empty() && std::ranges::all_of(std::views::split(name, '.'), [](auto part) {
-    const std::string_view component(part.begin(), part.end());
-    return component != "module" && component != "import" && !lex::keyword(component) &&
-           !lex::alternative_token(component) && module_identifier_spelling(component);
-  });
-}
 
 enum class ModuleDirectiveKind { interface_unit, implementation_unit, import, exported_import };
 

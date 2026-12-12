@@ -15,7 +15,6 @@ import ycxx.ast.target;
 import ycxx.diagnostics;
 import ycxx.hash;
 import ycxx.lex;
-import ycxx.pipeline;
 import ycxx.pp;
 import ycxx.proposals;
 import ycxx.sema.check_catalog;
@@ -1994,7 +1993,7 @@ class Planner {
       if (!name || !file || fields.size() != 2)
         fail(entry.location, "a module file mapping requires name and file fields");
       const auto& module = as<std::string>(*name, "a module name");
-      if (!pipeline::primary_module_spelling(module)) fail(name->location, "expected a primary module name");
+      if (!lex::primary_module_spelling(module)) fail(name->location, "expected a primary module name");
       std::string path;
       if (const auto* disk = std::get_if<std::string>(&file->data)) {
         path = path_text(cwd_ / relative_path(*disk, file->location));
