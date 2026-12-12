@@ -4859,7 +4859,14 @@ auto ItemAnalysis::friend_declaration() -> void {
     s_.diag(*friend_at, Diag::not_supported, Tk::kw_friend);  // a friend function of a template (#259)
     return bad();
   }
-  parse::Declarator d = ps_.declarator(spec.type, false);
+  const auto read_declarator = [&] { return ps_.declarator(spec.type, false); };
+  parse::Declarator d;
+  if (definition) {
+    const bool abbreviated = abbreviated_declarator(friend_template, read_declarator, d);
+    friend_template = friend_template || abbreviated;
+  } else {
+    d = read_declarator();
+  }
   if (!d.ok || !d.named) return bad();
   if (d.attributes.has_any_init_priority()) {
     s_.diag(d.name_at, Diag::attributes_not_allowed);
