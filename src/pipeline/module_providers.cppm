@@ -1,15 +1,19 @@
-// Resolve named imports against the module declarations found in a project's reachable units (#1353).
-export module ycxx.build.module_providers;
+// Resolve named imports against the declarations in a configured set of units (#1353, #2852).
+export module ycxx.pipeline:module_providers;
 
 import std;
-import ycxx.pipeline;
+import ycxx.ast;
+import ycxx.engine;
+import ycxx.pp;
+import :back;
+import :module_discovery;
 
-export namespace ycxx::build {
+export namespace ycxx::pipeline {
 
 struct ModuleUnitDependencies {
   std::string source;
   bool complete;
-  std::vector<std::pair<pipeline::ModuleDirectiveKind, std::string>> directives;
+  std::vector<std::pair<ModuleDirectiveKind, std::string>> directives;
   std::optional<std::size_t> same_unit_as = std::nullopt;  // earlier occurrence of the same registered TU
 };
 
@@ -38,9 +42,70 @@ struct ModuleResolution {
 
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph);
 
-}  // namespace ycxx::build
+// Provider resolution depends on the ordered inputs, independent of the build output and stage.
+using ModuleSources = ast::SeqId<ast::u32>;
 
-namespace ycxx::build {
+ModuleSources module_sources(std::span<const TuId> units) {
+  const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
+  return universe().in->intern_seq<ast::u32>(ids);
+}
+
+void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
+                        pp::FileId file, const std::string& path, const ModuleScan& scan) {
+  const auto [first, inserted] = units.try_emplace(file, graph.size());
+  auto& unit = graph.emplace_back(ModuleUnitDependencies{path, scan.complete, {}});
+  if (!inserted) unit.same_unit_as = first->second;
+  for (const auto& directive : scan.directives)
+    unit.directives.emplace_back(directive.kind, directive.name);
+}
+
+struct ModuleGraph {
+  using Key = ModuleSources;
+  using Value = std::vector<ModuleUnitDependencies>;
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key sources) {
+    const auto units = universe().in->seqs.elements(sources);
+    const auto files = units | std::views::transform([](ast::u32 unit) { return pp::FileId{unit}; });
+    const auto scans = co_await cx.par_map<ModuleDirectives>(files);
+    Value result;
+    std::map<pp::FileId, std::size_t> seen;
+    for (std::size_t i = 0; i < scans.size(); ++i) {
+      const auto& source = cx.fetch<pp::SourceOf>(files[i]);
+      append_module_unit(result, seen, files[i], source.path, scans[i].get());
+    }
+    co_return result;
+  }
+
+  static std::string show(const Value& graph) {
+    std::string text;
+    for (const auto& unit : graph) {
+      for (const auto& [kind, name] : unit.directives)
+        std::format_to(std::back_inserter(text), "{}: {} {}\n", unit.source, module_directive_name(kind), name);
+      if (!unit.complete) std::format_to(std::back_inserter(text), "{}: preprocessing incomplete\n", unit.source);
+    }
+    if (text.empty()) return "no named module dependencies";
+    text.pop_back();
+    return text;
+  }
+};
+
+struct ModuleProviders {
+  using Key = ModuleGraph::Key;
+  using Value = ModuleResolution;
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key sources) {
+    co_return resolve_module_providers(co_await cx.fetch<ModuleGraph>(sources));
+  }
+
+  static std::string show(const Value& resolution) {
+    return std::format("{} imports, {} conflicts, {} cyclic components ({})", resolution.imports.size(),
+                       resolution.conflicts.size(), resolution.cycles.size(), resolution.complete ? "complete" : "partial");
+  }
+};
+
+}  // namespace ycxx::pipeline
+
+namespace ycxx::pipeline {
 namespace {
 
 using UnitEdges = std::vector<std::vector<std::size_t>>;
@@ -104,7 +169,7 @@ std::vector<std::vector<std::size_t>> cyclic_components(const UnitEdges& provide
 }  // namespace
 
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph) {
-  using Kind = pipeline::ModuleDirectiveKind;
+  using Kind = ModuleDirectiveKind;
   ModuleResolution result{true, {}, {}, {}};
   std::map<std::string_view, std::vector<ModuleProviderSite>> declarations;
   for (std::size_t unit = 0; unit < graph.size(); ++unit) {
@@ -143,4 +208,4 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
   return result;
 }
 
-}  // namespace ycxx::build
+}  // namespace ycxx::pipeline
