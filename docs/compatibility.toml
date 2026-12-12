@@ -195,6 +195,31 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "imported-macro-conflict"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[cpp.import]/4–6 and [cpp.replace.general]/2"
+prior = "Preprocessing rejected a written header-unit import."
+spec = "Diagnose incompatible active definitions when the macro is replaced or redefined."
+gcc = "Diagnose incompatible active definitions when the macro is replaced or redefined."
+clang = "Warn on expansion and use the last introduced active imported definition. A local redefinition warns and becomes the preferred definition."
+gcc_observed = "GCC 16.2 rejects a use with conflicting active definitions. It accepts the import sequence when no replacement or redefinition follows."
+clang_observed = "Clang 23.1.6 warns on ambiguous direct expansion. Swapping the two -fmodule-file arguments changes the value of the expansion even when the written imports are unchanged."
+limits = "The native preprocessor uses introduction order and has no Clang PCM registration order. Loading header-unit declarations and compiling them across invocations remain in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
+
+[[divergence]]
+id = "global-module-fragment-header-import"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.pre]/5, #2877"
+spec = "Diagnose a header import written in the global module fragment."
+gcc = "GCC 16.2 accepts the import in preprocessing and interface emission."
+clang = "Clang 23.1.6 accepts the import in preprocessing and interface emission."
+limits = "The native peer modes import the header's macros. Header-unit declarations remain tracked in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877"]
+
+[[divergence]]
 id = "builtin-launder-pointee-completeness"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

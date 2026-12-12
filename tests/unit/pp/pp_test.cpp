@@ -87,6 +87,105 @@ void includes() {
   check(text(once.region) == "int o ;" && kinds(once) == std::vector{lex::LexDiag::pragma_once_in_main}, "#pragma once");
 }
 
+void module_import_operands() {
+  MemHost host;
+  host.files["unit.h"] = "#define FROM_HEADER 9\nint not_textually_included;\n";
+  pp::Config cfg;
+  cfg.angle_dirs = {"."};
+  pp::Session session(host, cfg);
+  const auto result = pp::preprocess(session,
+      "#define QUOTED \"unit.h\"\n#define ANGLED <unit.h>\n#define NAME choice.core\n"
+      "import \"unit.h\";\nimport QUOTED;\nexport import ANGLED;\nimport NAME;\nint value = FROM_HEADER;\n",
+      "importer.cpp");
+  check(kinds(result) == std::vector(3, lex::LexDiag::header_unit_unsupported),
+        "the frontend rejects header declarations after preprocessing their macros");
+  check(text(result.region) ==
+            "import \"unit.h\" ; import \"unit.h\" ; export import <unit.h> ; import choice . core ; int value = 9 ;" &&
+            result.region.tokens.front().has(lex::tok_flag::directive),
+        "all header spellings retain their directive and import macros without splicing declarations");
+}
+
+void header_unit_macros() {
+  MemHost host;
+  host.files["a.h"] =
+      "#ifdef IMPORTER\n#error importer macro leaked into header\n#endif\n"
+      "#if __COUNTER__ != 0\n#error importer counter leaked into header\n#endif\n"
+      "#define OBSERVED 10\n#define UNCONFIGURED 27\n#undef UNCONFIGURED\n"
+      "#if CONFIGURED == 7\n#define FROM_CONFIG 7\n#else\n#define FROM_CONFIG 8\n#endif\n";
+  host.files["b.h"] = "#define OBSERVED 20\n";
+  host.files["erase.h"] = "import \"a.h\";\n#undef OBSERVED\n";
+  constexpr std::string_view input =
+      "#define IMPORTER 1\n#undef CONFIGURED\nint first_counter = __COUNTER__;\n"
+      "import \"a.h\";\nimport \"b.h\";\nimport \"erase.h\";\n"
+      "import \"a.h\";\nint observed = OBSERVED;\n"
+      "int second_counter = __COUNTER__;\n#ifdef CONFIGURED\n#error imported a command-line macro\n#endif\n"
+      "int configured = FROM_CONFIG;\n#ifdef UNCONFIGURED\n#error imported an undefined macro\n#endif\n"
+      "#undef OBSERVED\nimport \"b.h\";\n#ifdef OBSERVED\n#error reactivated an undefined macro\n#endif\n";
+  pp::Config cfg;
+  cfg.macros = {{"CONFIGURED", "7"}};
+  pp::Session warm(host, cfg);
+  auto [first, diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  check(diagnostics.empty() && first.contains("int observed = 20;") && first.contains("int configured = 7;") &&
+            first.contains("int first_counter = 0;") && first.contains("int second_counter = 1;"),
+        "header preprocessing is independent and undefinitions follow individual imports");
+  const auto region = pp::preprocess(warm, input, "main.cpp").region;
+  check(std::ranges::contains(region.dependencies, std::string("a.h")) &&
+            std::ranges::contains(region.dependencies, std::string("b.h")) &&
+            std::ranges::contains(region.dependencies, std::string("erase.h")),
+        "the importer observes header contents as dependencies");
+
+  host.files["b.h"] = "#define OBSERVED 31\n";
+  warm.files.new_generation();
+  auto [edited, edited_diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  pp::Session cold(host, cfg);
+  auto [fresh, fresh_diagnostics] = pp::preprocess_to_text(cold, input, "main.cpp");
+  check(edited_diagnostics.empty() && fresh_diagnostics.empty() && edited == fresh &&
+            edited.contains("int observed = 31;"),
+        "a header edit produces identical resident and cold macro values");
+
+  cfg.macros = {{"CONFIGURED", "8"}};
+  pp::Session alternate(host, cfg);
+  auto [configured, configured_diagnostics] = pp::preprocess_to_text(alternate, input, "main.cpp");
+  check(configured_diagnostics.empty() && configured.contains("int configured = 8;"),
+        "header macros use the selected preprocessing configuration");
+
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    constexpr std::string_view imports = "import \"a.h\";\nimport \"b.h\";\n";
+    auto [unused, unused_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "#if !defined(OBSERVED)\n#error missing imported macro\n#endif\n", "main.cpp");
+    check(unused_diagnostics.empty(), "conflicting definitions can remain present and unused");
+    auto [used, used_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "int observed = OBSERVED;\n", "main.cpp");
+    const bool clang = mode == ast::Compatibility::clang;
+    check(used_diagnostics.size() == 1 && used_diagnostics.front().message.line == 3 &&
+              used_diagnostics.front().kind ==
+                  (clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict),
+          "a macro conflict is diagnosed at replacement");
+    check(used.contains(clang ? "int observed = 31;" : "int observed = OBSERVED;"),
+          "Clang mode warns and expands the most recently introduced definition");
+
+    auto [fragment, fragment_diagnostics] = pp::preprocess_to_text(session,
+        "module;\nimport \"b.h\";\nexport module sample;\nint observed = OBSERVED;\n", "fragment.cppm");
+    if (mode == ast::Compatibility::spec) {
+      check(fragment_diagnostics.size() == 1 && fragment_diagnostics.front().message.line == 2 &&
+                fragment_diagnostics.front().kind == lex::LexDiag::global_module_text,
+            "spec diagnoses a header import written in the global module fragment");
+    } else {
+      check(fragment_diagnostics.empty() && fragment.contains("int observed = 31;"),
+            "peer modes import the macros from a header written in the global module fragment");
+    }
+  }
+
+  host.files["cycle.h"] = "import \"cycle.h\";\n";
+  pp::Session cyclic(host);
+  auto [cycle, cycle_diagnostics] = pp::preprocess_to_text(cyclic, "import \"cycle.h\";\n", "main.cpp");
+  check(cycle_diagnostics.size() == 1 && cycle_diagnostics.front().kind == lex::LexDiag::header_unit_cycle &&
+            cycle_diagnostics.front().message.file == "cycle.h",
+        "recursive header imports diagnose the cycle in the independently preprocessed header");
+}
+
 void linux_system_includes() {
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
@@ -1007,6 +1106,8 @@ void target_versioning_and_environments() {
 
 int main() {
   includes();
+  module_import_operands();
+  header_unit_macros();
   linux_system_includes();
   linux_stddef();
   explicit_and_relocated_resources();
