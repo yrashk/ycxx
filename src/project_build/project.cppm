@@ -473,6 +473,7 @@ struct Demand {
   std::vector<std::string> advisories = {};
 };
 
+using pipeline::ModuleImportResolution;
 using pipeline::ModuleProviderSite;
 using pipeline::ModuleUnitDependencies;
 using pipeline::append_module_unit;
