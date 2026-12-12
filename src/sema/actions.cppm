@@ -626,6 +626,13 @@ EntityId bad_typeid_runtime(World& world) {
   return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_typeid"), type, lang});
 }
 
+// `void __cxa_bad_cast()` (Itanium C++ ABI §3.4): throws std::bad_cast.
+EntityId bad_cast_runtime(World& world) {
+  const auto lang = LangLinkage::c;
+  const auto type = world.types.function(world.types.builtin(Builtin::void_), {}, false, lang);
+  return world.entities.entity({EntityKind::function, world.ins.names.intern("__cxa_bad_cast"), type, lang});
+}
+
 EntityId dynamic_cast_runtime(World& world) {
   const QualType v = world.types.builtin(Builtin::void_);
   const QualType p = world.types.pointer(world.types.add_cv(v, Cv::const_));
@@ -7592,6 +7599,7 @@ public:
 
   // [expr.dynamic.cast]: the pointer must designate the source polymorphic subobject.
   Ex dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end);
+  std::int8_t dynamic_cast_hint(EntityId target, EntityId source);
 
   // [expr.typeid]: `typeid(type-id)` and `typeid(expression)`, lvalues of `const std::type_info`.
   Ex typeid_of_type(QualType t, u32 begin, u32 end);

@@ -562,6 +562,10 @@ and run. On those targets:
   `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
   Pointers to classes, enumerations, arrays, functions and pointers to members are not supported
   yet ([#3747](https://github.com/yrashk/ycxx/issues/3747)).
+- On Linux x86-64, `dynamic_cast` from a polymorphic class to a pointer or reference to another
+  class checks the object at run time: downcasts, cross-casts and casts from a secondary base. A
+  failed pointer cast gives null, and a failed reference cast throws `std::bad_cast`. The other
+  targets reject typed casts for now ([#2071](https://github.com/yrashk/ycxx/issues/2071)).
 
 Not supported yet:
 

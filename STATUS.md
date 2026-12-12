@@ -7055,8 +7055,23 @@ Statically determined `dynamic_cast` pointer and reference upcasts work for acce
 unambiguous nonvirtual bases. Reference results preserve the requested qualifiers and
 lvalue or xvalue category. [#2296](https://github.com/yrashk/ycxx/issues/2296)
 
-Keyless destinations, reference downcasts, `typeid`, non-null constant evaluation, and Darwin
-parity for the runtime casts are tracked in [#294](https://github.com/yrashk/ycxx/issues/294) and
+## Typed `dynamic_cast` of dynamic classes (#294)
+
+On Linux x86-64, `dynamic_cast` to a pointer or reference to a class, from a class of the general
+dynamic layout (or one with virtual bases), calls `__dynamic_cast` with both classes' descriptors,
+which the unit has where `typeid` would ([[expr.dynamic.cast]](https://eel.is/c++draft/expr.dynamic.cast) ·
+[Itanium ABI §2.9.7](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#dynamic_cast-algorithm)).
+That covers downcasts, cross-casts and casts from secondary bases, with peer-keyed classes too.
+- The `src2dst` hint is 0 when the source is a unique public base along primary bases, -2 when
+  it is not a base of the target, and -1 otherwise.
+- A cast to a reference casts the operand's address (`DynamicCastReference` around a
+  `DynamicCastPointer`) and calls `__cxa_bad_cast` (§3.4) on null, which throws `std::bad_cast`
+  (/9). Its frames are not proven nounwind.
+- AArch64 Linux and arm64 macOS reject typed casts (#2071); try/catch does not link on arm64
+  macOS yet (#1930), so the throwing test is Linux's.
+
+Non-null constant evaluation of the runtime casts is tracked in
+[#294](https://github.com/yrashk/ycxx/issues/294), and Darwin parity in
 [#659](https://github.com/yrashk/ycxx/issues/659).
 
 ## Deduced polymorphic lambda results (#569)

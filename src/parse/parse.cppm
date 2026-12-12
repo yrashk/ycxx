@@ -510,7 +510,8 @@ public:
   std::optional<EntityId> automatic_derived_vtable_key(EntityId cls) const;
   bool peer_pure_dispatch(EntityId cls) const;
   bool has_typed_dynamic_cast() const { return has_typed_dynamic_cast_; }
-  enum class TypedCastRtti { unsupported, imported, keyless_base };
+  // `described`: the unit's general dynamic-class emission supplies both descriptors.
+  enum class TypedCastRtti { unsupported, imported, keyless_base, described };
   TypedCastRtti peer_typed_dynamic_cast(EntityId source, EntityId target) const;
   // A fieldless virtual root whose destructor may be emitted against a peer's table (#136).
   bool peer_root_destructor_producer(EntityId cls) const;
