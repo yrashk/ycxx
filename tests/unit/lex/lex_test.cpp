@@ -121,11 +121,10 @@ void identifiers_and_keywords() {
   check(kinds(k.region) == std::vector{Tk::kw_int, Tk::kw_contract_assert, Tk::kw_co_await, Tk::kw_char8_t,
                                        Tk::identifier, Tk::identifier, Tk::identifier},
         "keywords; identifiers with special meaning stay identifiers");
-  for (std::size_t i = 0; i < lex::tk_count; ++i) {
+  for (auto i = std::to_underlying(Tk::kw_alignas); i <= std::to_underlying(Tk::kw___extension__); ++i) {
     Tk kind = Tk(i);
-    if (!lex::name(kind).starts_with("kw_")) continue;
     auto one = pp::preprocess(lex::spelling(kind));
-    check(kinds(one.region) == std::vector{kind}, "every keyword");
+    check(kinds(one.region) == std::vector{kind}, "every C++ keyword");
   }
   auto alt = pp::preprocess("and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq");
   check(kinds(alt.region) == std::vector{Tk::ampamp, Tk::ampequal, Tk::amp, Tk::pipe, Tk::tilde, Tk::exclaim,
@@ -133,6 +132,32 @@ void identifiers_and_keywords() {
         "alternative tokens");
   check(std::ranges::all_of(alt.region.tokens | std::views::take(11), [](Tok t) { return t.has(tok_flag::alt); }),
         "alternative tokens are flagged");
+}
+
+void c23_keywords() {
+  // N3220 §6.4.1: common keywords, C-only keywords, and alternate spellings.
+  check(lex::c_keyword("int") == Tk::kw_int && lex::c_keyword("constexpr") == Tk::kw_constexpr,
+        "shared C23 and C++ keywords");
+  check(lex::c_keyword("restrict") == Tk::kw_restrict && lex::c_keyword("typeof") == Tk::kw_typeof &&
+            lex::c_keyword("typeof_unqual") == Tk::kw_typeof_unqual &&
+            lex::c_keyword("_Atomic") == Tk::kw__Atomic && lex::c_keyword("_Generic") == Tk::kw__Generic &&
+            lex::c_keyword("_Imaginary") == Tk::kw__Imaginary,
+        "C23 keyword kinds");
+  check(lex::c_keyword("_Alignas") == Tk::kw_alignas && lex::c_keyword("_Alignof") == Tk::kw_alignof &&
+            lex::c_keyword("_Bool") == Tk::kw_bool && lex::c_keyword("_Static_assert") == Tk::kw_static_assert &&
+            lex::c_keyword("_Thread_local") == Tk::kw_thread_local,
+        "C23 alternate keyword spellings");
+  for (std::string_view identifier : {"and", "asm", "char8_t", "class", "import", "module", "template", "Typeof"})
+    check(!lex::c_keyword(identifier), "available C23 identifier");
+  check(lex::c_keyword("__asm__") == Tk::kw_asm && lex::c_keyword("__typeof__") == Tk::kw___typeof &&
+            lex::c_keyword("__restrict") == Tk::kw___restrict && lex::c_keyword("_Float32") == Tk::kw__Float32,
+        "documented GNU spellings in C23");
+  for (auto i = std::to_underlying(Tk::kw_restrict); i <= std::to_underlying(Tk::kw__Noreturn); ++i) {
+    const auto kind = Tk(i);
+    check(lex::is_keyword(kind) && lex::c_keyword(lex::spelling(kind)) == kind, "C-only keyword spelling and kind");
+    auto one = pp::preprocess(lex::spelling(kind));
+    check(clean(one) && kinds(one.region) == std::vector{Tk::identifier}, "C-only keywords stay C++ identifiers");
+  }
 }
 
 void punctuators() {
@@ -465,6 +490,7 @@ int main() {
   phases_1_and_2();
   comments();
   identifiers_and_keywords();
+  c23_keywords();
   punctuators();
   integer_literals();
   floating_literals();

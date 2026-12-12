@@ -184,10 +184,23 @@ enum class Tk : u8 {
   kw__Float64,
   // GNU `__typeof(e)` and `__typeof(type-id)`, also spelled `__typeof__` (docs/EXTENSIONS.md, #2117).
   kw___typeof,
-  // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last keyword.
+  // GNU declaration marker (docs/EXTENSIONS.md, #791). Keep it the last C++ keyword.
   kw___extension__,
   embed,  // a phase-4 resource, unpacked when materializing parser tokens
   omp_directive,  // a phase-6 marker carrying one expanded OpenMP directive
+  // C23-only keywords (N3220 §6.4.1). Keep existing token numbers intact.
+  kw_restrict,
+  kw_typeof,
+  kw_typeof_unqual,
+  kw__Atomic,
+  kw__BitInt,
+  kw__Complex,
+  kw__Decimal128,
+  kw__Decimal32,
+  kw__Decimal64,
+  kw__Generic,
+  kw__Imaginary,
+  kw__Noreturn,
 };
 
 // Token flags. `line_start` and `space_before` describe whitespace and are not part of an item's
@@ -250,29 +263,20 @@ inline constexpr std::array<std::string_view, tk_count> tk_names = [] {
 constexpr std::string_view spelling(Tk k) { return tk_spellings[std::to_underlying(k)]; }
 constexpr std::string_view name(Tk k) { return tk_names[std::to_underlying(k)]; }
 
-constexpr bool is_keyword(Tk k) { return k >= Tk::kw_alignas && k <= Tk::kw___extension__; }
+constexpr bool is_keyword(Tk k) {
+  return (k >= Tk::kw_alignas && k <= Tk::kw___extension__) || (k >= Tk::kw_restrict && k <= Tk::kw__Noreturn);
+}
 constexpr bool is_punctuator(Tk k) { return k >= Tk::l_brace && k <= Tk::hashhash; }
 constexpr bool is_literal(Tk k) { return k >= Tk::int_lit && k <= Tk::string_lit; }
 constexpr bool is_pp_only(Tk k) {
   return k == Tk::pp_number || k == Tk::header_name || k == Tk::pp_other || k == Tk::embed || k == Tk::hash || k == Tk::hashhash;
 }
 
-// The keyword spelled `s`, if any ([lex.key]).
-constexpr std::optional<Tk> keyword(std::string_view s) {
-  constexpr auto table = [] {
-    std::array<std::pair<std::string_view, Tk>, std::to_underlying(Tk::kw___extension__) - std::to_underlying(Tk::kw_alignas) + 1> t{};
-    for (std::size_t i = 0; i < t.size(); ++i) {
-      Tk k = Tk(std::to_underlying(Tk::kw_alignas) + i);
-      t[i] = {tk_spellings[std::to_underlying(k)], k};
-    }
-    std::ranges::sort(t);
-    return t;
-  }();
-  auto it = std::ranges::lower_bound(table, s, {}, &std::pair<std::string_view, Tk>::first);
-  if (it != table.end() && it->first == s) return it->second;
-  // GNU and C11 alternate spellings of standard keywords, which system C headers use (`static __inline`,
-  // `__asm__ __volatile__`, `_Static_assert`, `_Alignof`, `_Thread_local`). Each is the keyword it names.
-  constexpr std::array<std::pair<std::string_view, Tk>, 15> gnu{{
+namespace detail {
+
+// GNU and C11 alternate spellings accepted by both languages for system headers.
+constexpr std::optional<Tk> shared_keyword_alias(std::string_view s) {
+  constexpr std::array<std::pair<std::string_view, Tk>, 15> aliases{{
       {"_Alignas", Tk::kw_alignas},
       {"_Alignof", Tk::kw_alignof},
       {"_Static_assert", Tk::kw_static_assert},
@@ -289,9 +293,57 @@ constexpr std::optional<Tk> keyword(std::string_view s) {
       {"__volatile", Tk::kw_volatile},
       {"__volatile__", Tk::kw_volatile},
   }};
-  for (auto [spelling, k] : gnu)
+  for (auto [spelling, k] : aliases)
     if (spelling == s) return k;
   return std::nullopt;
+}
+
+}  // namespace detail
+
+// The C++ keyword spelled `s`, if any ([lex.key]).
+constexpr std::optional<Tk> keyword(std::string_view s) {
+  constexpr auto table = [] {
+    std::array<std::pair<std::string_view, Tk>, std::to_underlying(Tk::kw___extension__) - std::to_underlying(Tk::kw_alignas) + 1> t{};
+    for (std::size_t i = 0; i < t.size(); ++i) {
+      Tk k = Tk(std::to_underlying(Tk::kw_alignas) + i);
+      t[i] = {tk_spellings[std::to_underlying(k)], k};
+    }
+    std::ranges::sort(t);
+    return t;
+  }();
+  auto it = std::ranges::lower_bound(table, s, {}, &std::pair<std::string_view, Tk>::first);
+  if (it != table.end() && it->first == s) return it->second;
+  return detail::shared_keyword_alias(s);
+}
+
+// C23 keyword spellings for token promotion after macro expansion (N3220 §6.4.1).
+constexpr std::optional<Tk> c_keyword(std::string_view s) {
+  constexpr auto table = [] {
+    constexpr std::array kinds{
+        Tk::kw_alignas, Tk::kw_alignof, Tk::kw_auto, Tk::kw_bool, Tk::kw_break,
+        Tk::kw_case, Tk::kw_char, Tk::kw_const, Tk::kw_constexpr, Tk::kw_continue,
+        Tk::kw_default, Tk::kw_do, Tk::kw_double, Tk::kw_else, Tk::kw_enum,
+        Tk::kw_extern, Tk::kw_false, Tk::kw_float, Tk::kw_for, Tk::kw_goto,
+        Tk::kw_if, Tk::kw_inline, Tk::kw_int, Tk::kw_long, Tk::kw_nullptr,
+        Tk::kw_register, Tk::kw_restrict, Tk::kw_return, Tk::kw_short, Tk::kw_signed,
+        Tk::kw_sizeof, Tk::kw_static, Tk::kw_static_assert, Tk::kw_struct, Tk::kw_switch,
+        Tk::kw_thread_local, Tk::kw_true, Tk::kw_typedef, Tk::kw_typeof, Tk::kw_typeof_unqual,
+        Tk::kw_union, Tk::kw_unsigned, Tk::kw_void, Tk::kw_volatile, Tk::kw_while,
+        Tk::kw__Atomic, Tk::kw__BitInt, Tk::kw__Complex, Tk::kw__Decimal128, Tk::kw__Decimal32,
+        Tk::kw__Decimal64, Tk::kw__Generic, Tk::kw__Imaginary, Tk::kw__Noreturn,
+        // Documented GNU keywords with reserved spellings. Plain asm remains a C identifier.
+        Tk::kw___restrict, Tk::kw___restrict__, Tk::kw___int128, Tk::kw__Float32, Tk::kw__Float64,
+        Tk::kw___typeof, Tk::kw___extension__,
+    };
+    std::array<std::pair<std::string_view, Tk>, kinds.size() + 1> t{};
+    for (std::size_t i = 0; i < kinds.size(); ++i) t[i] = {spelling(kinds[i]), kinds[i]};
+    t.back() = {"_Bool", Tk::kw_bool};
+    std::ranges::sort(t);
+    return t;
+  }();
+  auto it = std::ranges::lower_bound(table, s, {}, &std::pair<std::string_view, Tk>::first);
+  if (it != table.end() && it->first == s) return it->second;
+  return detail::shared_keyword_alias(s);
 }
 
 // The alternative tokens spelled as identifiers ([lex.digraph]) and their primary kinds.
