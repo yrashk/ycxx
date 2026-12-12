@@ -4400,7 +4400,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
   template, checked) and a requires-clause, into `Program::deduction_guides_`.
-  `Program::deduction_guides` analyses the guide items before the point on demand.
+  `Program::deduction_guides` analyses the guide items before the point on demand. An atom of the
+  requires-clause or `explicit(cond)` is replayed with the guide's own template head, which no
+  entity of the item carries (`AtomAnalysis::run`, #3718,
+  `tests/own/deduction-guides/guide-constraints-name-parameters*`).
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
