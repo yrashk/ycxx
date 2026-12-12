@@ -401,6 +401,10 @@ public:
   // ([temp.deduct.guide]): function declarations, templates or not, whose return type names a
   // specialization of `t`.
   virtual std::vector<DeductionGuide> deduction_guides(EntityId /*t*/) { return {}; }
+  // The base-specifiers of the definition of class template pattern `cls`, dependent and
+  // pack-expanded ones included, in declaration order ([class.derived.general]); none when `cls`
+  // has no such definition here.
+  virtual std::optional<std::vector<ast::BaseSpec>> class_base_pattern(EntityId /*cls*/) { return std::nullopt; }
   virtual std::optional<ast::DeclSema> replay_function_decl(EntityId function) { return template_decl(function); }
   virtual bool value_dependent_member(EntityId /*v*/) { return false; }
   // False when its initializer was in error, which was reported: what uses it says nothing more.
@@ -5808,7 +5812,7 @@ public:
   // ------------------------------------------------------------ overload resolution ([over.match])
 
   enum class DefaultArgumentOrigin : u8 { interned, current_item };
-  enum class GuideKind : u8 { none, user, constructor, constructor_template, copy };
+  enum class GuideKind : u8 { none, user, constructor, constructor_template, copy, aggregate };
 
   // A candidate function: its entity (none for an implicit trivial special member), its type,
   // whether it takes no implicit object (a non-member or static function), and whether it is
@@ -6421,6 +6425,20 @@ public:
   // `Builtin::dependent` while an argument is type-dependent; none after a diagnosed failure at `at`.
   std::optional<QualType> deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced* list,
                                           Construction form, u32 at, u32 end);
+  // The aggregate deduction candidate of the class template whose definition is `pattern`, with
+  // base-specifiers `bases`, for the initializer elements `args`, designated by `designators`
+  // where written ([over.match.class.deduct]/1): its parameter types, a trailing pack element's
+  // one parameter pack, and the parameter packs of the pack elements that are not trailing, which
+  // correspond to no initializer. None when some initializer has no element.
+  struct AggregateGuide {
+    std::vector<QualType> params;
+    std::vector<QualType> skipped_packs;
+  };
+  std::optional<AggregateGuide> aggregate_deduction_parameters(const ClassRec& pattern,
+                                                               std::span<const ast::BaseSpec> bases,
+                                                               std::span<const Ex> args,
+                                                               std::span<const NameId> designators,
+                                                               bool parenthesized);
 
   // ------------------------------------------------------------ constructors and references
 

@@ -88,6 +88,11 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+An aggregate class template without deduction-guides deduces from the elements its initializers
+meet: `Agg a{4}` for `template <class T> struct Agg { T v; }`, with brace elision, designators,
+string literals for array members, and a trailing pack of bases, as in
+`overloaded{[](int) {…}, [](double) {…}}`. [#1707](https://github.com/yrashk/ycxx/issues/1707)
+
 A class template's argument list can expand a pack into parameters that are not packs, as in
 `cpv(Vs&&...) -> cpv<all_t<Vs>...>` for `template <class F, class... Vs> struct cpv`; the
 arguments are matched once the pack is known. [#2577](https://github.com/yrashk/ycxx/issues/2577)

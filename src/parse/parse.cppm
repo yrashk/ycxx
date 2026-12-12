@@ -1307,6 +1307,17 @@ public:
       return b.base.is_pack_expansion != 0 || w_->types.is_dependent(b.base.type);
     });
   }
+  // The base-specifiers of class template pattern `cls`'s definition, as written
+  // (`sema::Questions::class_base_pattern`).
+  std::optional<std::vector<ast::BaseSpec>> class_base_pattern(EntityId cls) const {
+    const auto item = class_items_.find(std::to_underlying(cls));
+    if (item == class_items_.end()) return std::nullopt;
+    const auto base = class_base_patterns_.find(item->second);
+    if (base == class_base_patterns_.end()) return std::nullopt;
+    std::vector<ast::BaseSpec> r;
+    for (const ClassBasePattern& b : base->second) r.push_back(b.base);
+    return r;
+  }
   std::optional<ItemId> class_definition_item(EntityId cls) const {
     const auto found = class_items_.find(std::to_underlying(cls));
     return found == class_items_.end() ? std::nullopt : std::optional(id(found->second));
@@ -3147,6 +3158,9 @@ public:
   }
   sema::FunctionTypeDeduction deduced_type(EntityId f) override { return p_->deduced_type(f, point()); }
   std::vector<sema::DeductionGuide> deduction_guides(EntityId t) override { return p_->deduction_guides(t, point()); }
+  std::optional<std::vector<ast::BaseSpec>> class_base_pattern(EntityId cls) override {
+    return p_->class_base_pattern(cls);
+  }
   sema::FunctionTypeDeduction generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
     return p_->generic_instance(spec, known, point());
   }
@@ -4660,6 +4674,9 @@ public:
   }
   sema::FunctionTypeDeduction deduced_type(EntityId f) override { return p_->deduced_type(f, p_->end()); }
   std::vector<sema::DeductionGuide> deduction_guides(EntityId t) override { return p_->deduction_guides(t, p_->end()); }
+  std::optional<std::vector<ast::BaseSpec>> class_base_pattern(EntityId cls) override {
+    return p_->class_base_pattern(cls);
+  }
   sema::FunctionTypeDeduction generic_instance(EntityId spec, const sema::GenericClosure* known, const sema::GenericBinding&) override {
     return p_->generic_instance(spec, known, p_->end());
   }
