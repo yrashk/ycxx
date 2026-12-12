@@ -1922,6 +1922,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     false.
   - Learned on #218.
 
+- **Closure records skip the class-completion path.** `publish_class` builds a closure's record
+  without `record_trivial_copyability`, and leaves `member_declarations_valid` false, so every
+  class trait that starts from `TrivialCopyability` said "not supported yet" for a lambda, and a
+  closure captured by another closure was unknown too. That stopped `<functional>` on #3714.
+  - Do: when a trait or fact is "not supported" for `(lambda)`, check `publish_class` and the
+    `!record->closure` exceptions to `member_declarations_valid` before the trait itself.
+  - Learned on #218.
+
 - **A property every definition has needs one decision, not an opt-in per kind.** Vague
   linkage was granted case by case over a dozen slices (scalar members, in-class functions,
   destructors, constructors, class-template members), each with its own gate. Every kind left

@@ -4636,6 +4636,9 @@ session's.*
   are ineligible: not trivially copyable and passed by address, as with Clang. Under
   `-fcompat=gcc` the member counts as if it were not volatile, as GCC 16 has it
   (docs/compatibility.toml, `volatile-member-call-abi`, #641).
+  A closure type gets the same facts from its captures: defaulted copy and move constructors, an
+  implicit destructor, and with a lambda-capture a deleted copy assignment and no move assignment
+  ([expr.prim.lambda.closure]/14, `tests/own/lambda/closure-trivially-copyable.run.cpp`, #218).
   A selection the facts do not settle stays unknown: a copy taking a non-const
   reference, a volatile member whose class writes a copy or move operation, a subobject whose
   class has several eligible declarations of one kind, a union variant member whose operations are not all trivial (#203), and unions needing
@@ -4647,7 +4650,8 @@ session's.*
   position when a constructor re-reads an initializer. It reports incomplete class elements
   separately from complete classes with unknown facts. A dependent operand can appear in the
   supported single base of a primary class template, including an alias template-id, or in a
-  namespace-scope variable template initializer. The selected definition replays the written
+  namespace-scope variable template initializer, or in a function template's body, which reads it
+  again for each specialization. The selected definition replays the written
   operand at the instantiation demand and retains trait errors at the source spelling. General
   dependent substitution and wider class classification remain in
   [#218](https://github.com/yrashk/ycxx/issues/218).
@@ -4823,7 +4827,9 @@ session's.*
   standard-layout or alignment facts (unapplied layout attributes) get hard diagnostics.
   `__has_builtin` answers 0 for all three (#218).
 - `__is_empty(T)` gives false for nonclass types and unions. For a complete nonunion class, it
-  checks polymorphism, non-static data members, and emptiness of the recorded bases. Missing base
+  checks polymorphism, virtual bases, non-static data members, and emptiness of the recorded bases.
+  A `[[no_unique_address]]` member of empty class type leaves the class empty, as in Itanium §1.1,
+  even when two of them of one type make it two bytes (`is_empty_overlapping_members`, #218). Missing base
   records and skipped layout attributes are diagnosed when they prevent a result. Dependent operands
   in supported class-template bases and variable-template initializers check completeness when
   instantiated. Concrete operands in those contexts check at the source point. A surviving use of a

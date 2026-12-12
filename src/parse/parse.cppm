@@ -1443,6 +1443,8 @@ public:
   // (docs/design/closures.md), with its implicit special members ([expr.prim.lambda.closure]/14).
   const sema::ClassRec& publish_class(EntityId c, sema::ClassRec r, u32 item, sema::Sema& context) {
     if (const sema::ClassRec* done = classes_.find(c)) return *done;
+    // Its special-member facts come from its captures, before implicit members are appended.
+    record_trivial_copyability(item, c, r, std::nullopt);
     special_members(item, c, r, nullptr, &context);
     return classes_.publish(c, std::move(r));
   }
