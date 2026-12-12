@@ -708,6 +708,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     (`weakly_incrementable`, `range`, ...) and then their parts, before filing per program.
   - Learned on #3714.
 
+- **A sweep diagnostic at a use can come from a header's member, and a line reducer finds it.**
+  The `<generator>` program failed with `'=' is not supported yet` at `co_yield a;`: the cause
+  was `__gen_promise_base* __root_ = this;`, a default member initializer of a class template
+  replayed by its implicit default constructor (#118). Its later `'iterator' is an incomplete
+  type` survived several hand-written reductions of the class's shape.
+  - Do: copy the header into a scratch include directory that `-I` puts first, copy the
+    compiler binary aside so a rebuild cannot change it mid-run, and delete line chunks while
+    the same single diagnostic remains. Then rewrite what is left without the library.
+  - Learned on #3714.
+
 - **Match the release flags when a module consumer reports a warning.** GCC 16 diagnosed
   an uninitialized result after inlining floating-literal type selection at `-O3`. The
   Dev build suppresses this warning class and passed the runtime cases.

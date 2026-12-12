@@ -3053,7 +3053,10 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
 - Unnamed enums in ordinary function bodies use the same enum analysis as namespace definitions.
   The initializer sees the surrounding block and earlier enumerators. The completed enumerators
   are visible through the end of the block. Distinct definitions keep distinct type identities.
-  Named and scoped local enums and local enums in templated functions remain in
+  Named unscoped and scoped enums in ordinary function bodies use the same analysis. The name is
+  a tag of the block, an unscoped enumeration's enumerators are block names, and a scoped one's
+  are found through its name (`E::a`). Each definition is its own entity with no linkage.
+  Local enums in templated functions remain in
   [#1442](https://github.com/yrashk/ycxx/issues/1442).
 - `TEnum{entity}` in `types`; sema's enumeration table (`Classes::enum_rec`: scoped or not, the
   underlying type, fixed or chosen to hold the values, the enumerators and their values).
