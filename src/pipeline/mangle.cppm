@@ -1619,6 +1619,18 @@ class Mangler {
         if (!e) return e;
         return "nt" + *e;
       }
+      // `a && b` over dependent variable-template-ids, kept as a conjunction (#3748): `aa`, as
+      // the operator `&&` is written (§5.1.6).
+      if (op.op == ast::DepOp::logical_and) {
+        std::string encoded = "aa";
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '&&'");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        return encoded;
+      }
       return std::unexpected("a dependent type-trait operation as a template argument");
     }
     return std::unexpected("a dependent operation as a template argument");

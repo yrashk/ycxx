@@ -843,6 +843,21 @@ limits = "arm64 Darwin leaves the macro undefined until its frames have landing 
 evidence = ["tests/own/pp/predefined-exceptions-linux.pp.cpp", "tests/own/pp/predefined-exceptions-aarch64-linux.pp.cpp", "tests/own/pp/predefined-exceptions-disabled.pp.cpp", "tests/own/pp/predefined-exceptions-darwin.accept.cpp", "tests/daemon/no_exceptions.py"]
 
 [[divergence]]
+id = "cpp-rtti-macros"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.predefined], SD-6, DECISIONS §1.5, docs/EXTENSIONS.md, #3748"
+prior = "Neither `__cpp_rtti` nor `__GXX_RTTI` was defined, so libycxx's headers took their no-RTTI paths (no `std::any::type`, out-of-line exception class destructors)."
+spec = "Defined as `199711L` and `1` on every target in a unit with RTTI; undefined with -fno-rtti. The pinned draft's feature-test table does not list either macro."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2.0 defines `__cpp_rtti` as `199711L` and `__GXX_RTTI` as `1` unless -fno-rtti."
+clang_observed = "Clang 23.1.6 defines `__cpp_rtti` as `199711L` and `__GXX_RTTI` as `1` unless -fno-rtti, for x86_64-linux-gnu, aarch64-linux-gnu and arm64-apple-darwin alike."
+probe = "echo __cpp_rtti __GXX_RTTI | clang++ --target=arm64-apple-darwin -std=c++2c -E -P -x c++ -"
+limits = "None known."
+evidence = ["tests/own/pp/predefined-rtti-linux.pp.cpp", "tests/own/pp/predefined-rtti-aarch64-linux.pp.cpp", "tests/own/pp/predefined-rtti-darwin.pp.cpp", "tests/own/pp/predefined-rtti-disabled.pp.cpp", "tests/own/pp/predefined-rtti-native.pp.cpp", "tests/daemon/no_rtti.py"]
+
+[[divergence]]
 id = "noexcept-try-terminate"
 status = "shared"
 mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
