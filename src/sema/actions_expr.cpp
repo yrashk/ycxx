@@ -308,16 +308,51 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
     diag(begin, Diag::rtti_disabled, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  if (!pointer || !w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
+  if (!w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  // The final unit checks the peer's ownership and layout before lowering a runtime cast.
-  // In a constant expression the null path can finish without consulting any RTTI.
+  if (reference && !check_enclosing_locals(e)) return fail;
+  // The final unit checks the classes' RTTI before lowering a runtime cast. In a constant
+  // expression the null path of a pointer cast can finish without consulting any RTTI.
   if (unevaluated == 0) q_->use_typed_dynamic_cast();
-  const ExprInfo info{target, ValueCategory::prvalue, 0};
-  return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
-                                      dynamic_cast_runtime(*w_), at(e, begin)}, begin, end, info);
+  const std::int8_t hint = dynamic_cast_hint(dst, src);
+  if (pointer) {
+    const ExprInfo info{target, ValueCategory::prvalue, 0};
+    return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                        dynamic_cast_runtime(*w_), hint, at(e, begin)}, begin, end, info);
+  }
+  // /9: the cast of the operand's address; a null result throws std::bad_cast.
+  const ExprInfo address{types().pointer(e.type()), ValueCategory::prvalue, 0};
+  const Ex operand = node(ast::Unary{address, ast::UnaryOp::address_of, at(e, begin)}, e.begin, e.end, address);
+  const ExprInfo cast_info{types().pointer(destination), ValueCategory::prvalue, 0};
+  const Ex cast = node(ast::DynamicCastPointer{cast_info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                               dynamic_cast_runtime(*w_), hint, at(operand, begin)},
+                       begin, end, cast_info);
+  const bool rvalue_reference = types().rec(target).rvalue_ref;
+  const ExprInfo info{destination, rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue, 0};
+  return node(ast::DynamicCastReference{info, bad_cast_runtime(*w_), at(cast, begin)}, begin, end, info);
+}
+
+// Itanium C++ ABI §2.9.7: the `src2dst` hint of `__dynamic_cast`. The offset of the source
+// subobject when it is a unique public nonvirtual base of the target along primary bases (offset
+// zero), -2 when it is not a base of the target, and -1 (no hint) otherwise. Any of them is a valid
+// argument when the hint is weaker than the facts, -1 always.
+std::int8_t Sema::dynamic_cast_hint(EntityId target, EntityId source) {
+  int paths = 0;
+  const auto path = base_path(target, source, paths);
+  if (!path) return -2;
+  bool primary = paths == 1;
+  EntityId cls = target;
+  for (EntityId step : *path) {
+    const ClassRec* record = class_rec(cls);
+    if (!record) return -1;
+    const auto base = std::ranges::find(record->bases, step, &BaseRec::cls);
+    if (base == record->bases.end()) return -1;
+    if (base->virtual_ || base->access != ast::Access::public_ || base != record->bases.begin()) primary = false;
+    cls = step;
+  }
+  return primary ? 0 : -1;
 }
 
 auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {

@@ -4484,7 +4484,8 @@ class Gen {
           op == ast::UnaryOp::post_dec)
         return 2;
     }
-    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) || is<ast::TypeidDynamic>(a) ? 1 : 0;
+    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) || is<ast::DynamicCastReference>(a) ||
+            is<ast::TypeidDynamic>(a) ? 1 : 0;
     if (is<ast::BitCast>(a) && is_lvalue(child(a, get<ast::BitCast>(a).source))) e = 1;
     if (is<ast::ImplicitConversion>(a)) {
       auto c = get<ast::ImplicitConversion>(a);
@@ -5407,6 +5408,25 @@ class Gen {
            known_null_pointer(child(a, c.operand));
   }
 
+  // `__dynamic_cast(object, source RTTI, target RTTI, hint)` (Itanium C++ ABI §2.9.7): the target
+  // object's address, or null.
+  ValueId dynamic_cast_call(const ast::DynamicCastPointer& cast, ValueId object) {
+    auto& in = facts_.interners();
+    const auto opaque = facts_.pointer_to(ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
+    const auto result_pointer = facts_.pointer_to(ast::builtin(in, ast::Builtin::void_));
+    const auto rtti_pointer = facts_.pointer_to(ast::builtin(in, ast::Builtin::unsigned_char));
+    const auto erase_type = [&](ValueId pointer) {
+      return pure(ir::Op::ptr_cast, opaque, {pointer}, {word(ty(opaque))});
+    };
+    const auto rtti = [&](ast::EntityId entity) {
+      return erase_type(pure(ir::Op::global, rtti_pointer, {}, {word(entity)}));
+    };
+    // The runtime takes the original subobject address, including secondary subobjects.
+    const ValueId args[] = {erase_type(object), rtti(cast.source_rtti), rtti(cast.target_rtti),
+                            int_constant(facts_.ptrdiff_type(), cast.hint)};
+    return *call_fn(cast.runtime, result_pointer, args);
+  }
+
   ValueId dynamic_cast_pointer(At a) {
     const auto cast = get<ast::DynamicCastPointer>(a);
     const At operand = child(a, cast.operand);
@@ -5419,25 +5439,30 @@ class Gen {
     const ir::BlockId runtime = new_block({info(operand).type}), join = new_block({result});
     cond_br(nonnull, edge(runtime, {object}), edge(join, {null}));
     enter(runtime);
-    auto& in = facts_.interners();
-    const auto opaque = facts_.pointer_to(ast::builtin(in, ast::Builtin::void_, ast::Cv::const_));
-    const auto result_pointer = facts_.pointer_to(ast::builtin(in, ast::Builtin::void_));
-    const auto rtti_pointer = facts_.pointer_to(ast::builtin(in, ast::Builtin::unsigned_char));
-    const auto erase_type = [&](ValueId pointer) {
-      return pure(ir::Op::ptr_cast, opaque, {pointer}, {word(ty(opaque))});
-    };
-    const auto rtti = [&](ast::EntityId entity) {
-      return erase_type(pure(ir::Op::global, rtti_pointer, {}, {word(entity)}));
-    };
-    // Itanium ABI §2.9.7: the source is a unique public nonvirtual base at offset zero.
-    // The runtime takes the original subobject address, including secondary subobjects.
-    const ValueId args[] = {erase_type(b_.param(runtime, 1)), rtti(cast.source_rtti), rtti(cast.target_rtti),
-                            int_constant(facts_.ptrdiff_type(), 0)};
-    const ValueId address = *call_fn(cast.runtime, result_pointer, args);
+    const ValueId address = dynamic_cast_call(cast, b_.param(runtime, 1));
     const ValueId adjusted = pure(ir::Op::ptr_cast, result, {address}, {word(ty(result))});
     br(join, {adjusted});
     enter(join);
     return b_.param(join, 1);
+  }
+
+  // [expr.dynamic.cast]/9: a cast to a reference that fails throws std::bad_cast through the
+  // runtime (`__cxa_bad_cast`, Itanium C++ ABI §3.4). The result is the target object's address.
+  ValueId dynamic_cast_reference(At a) {
+    const auto reference = get<ast::DynamicCastReference>(a);
+    const At inner = child(a, reference.cast);
+    const auto cast = get<ast::DynamicCastPointer>(inner);
+    // The operand's address is never null.
+    const ValueId address = dynamic_cast_call(cast, rvalue(child(inner, cast.operand)));
+    const ValueId nonnull = pure(ir::Op::tobool, facts_.bool_type(), {address});
+    const ir::BlockId failed = new_block(), found = new_block();
+    cond_br(nonnull, edge(found), edge(failed));
+    enter(failed);
+    call_fn(reference.bad_cast, ast::builtin(facts_.interners(), ast::Builtin::void_), {});
+    emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::not_constexpr));
+    enter(found);
+    const auto result = cast.info.type;
+    return pure(ir::Op::ptr_cast, result, {address}, {word(ty(result))});
   }
 
   ValueId string_length(ast::QualType size, ast::QualType pointer, ValueId start) {
@@ -7323,6 +7348,7 @@ class Gen {
     // [expr.typeid]: the type_info object, a namespace-scope object of the runtime or the unit.
     if (is<ast::TypeidStatic>(a)) return global_place(get<ast::TypeidStatic>(a).object, t);
     if (is<ast::TypeidDynamic>(a)) return {typeid_dynamic(a), t};
+    if (is<ast::DynamicCastReference>(a)) return {dynamic_cast_reference(a), t};
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
       ast::ConstId addr = facts_.string_address(get<ast::Literal>(a).value);
