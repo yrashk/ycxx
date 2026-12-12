@@ -89,8 +89,7 @@ cpp.executable "app" {{
         edit('leaf.cppm', SOURCES['leaf.cppm'].replace('witness.leaf;\n', 'witness.leaf;\nimport witness.root;\n'))
         for scope, env in scopes:
             cycle = run_client(ycxx, scope, env, 'build', 'app')
-            diagnostic = (r"leaf\.cppm:2:\d+: error: (?:loading named module 'witness\.root'|"
-                          r"import of 'witness\.root' forms a cyclic interface dependency)")
+            diagnostic = r"leaf\.cppm:2:\d+: error: import of 'witness\.root' forms a cyclic interface dependency"
             assert cycle.returncode == 1 and re.search(diagnostic, cycle.stderr), (mode, cycle.stderr)
         edit('leaf.cppm', SOURCES['leaf.cppm'])
         compare(42)
