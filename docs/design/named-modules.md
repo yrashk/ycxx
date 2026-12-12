@@ -53,3 +53,13 @@ object and reuse the importer's semantics when the exported declarations agree.
 Exported using-declarations, namespace aliases, and reachable default arguments need
 more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
 Imports in linkage specifications are part of the remaining import forms in #319.
+
+## Compiled primary interfaces
+
+`ycxx cxx --precompile example.cppm -o example.ycmi` writes the builtin-function
+projection of an import-free primary interface. The artifact starts with a format
+signature and version. It carries the module's name, canonical target with its
+environment and deployment version, compatibility mode, exceptions and RTTI settings,
+namespace bindings and complete supported function types. The payload identifies builtin
+types by name. Function bodies and source positions are absent from the payload, so edits
+to those alone preserve its bytes. Separate-invocation loading is tracked in #2878.
