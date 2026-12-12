@@ -5931,43 +5931,63 @@ public:
   }
 
   // An implicit conversion sequence's ranking ([over.ics.rank]): exact match, promotion,
-  // conversion, then a tie-break among exact matches (an added qualification, or a reference
-  // to a more cv-qualified type, is worse); `viable` false when there is none.
+  // conversion, then the tie-breaks `better_ics` applies; `viable` false when there is none.
   struct Ics {
     static constexpr int user_defined = 3;
     static constexpr int ellipsis = 4;
     bool viable = false;
     int rank = 0;
-    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.5)
+    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.1)
     bool ref = false;         // a reference binding: the tie-breaks of /3.2.3 and /3.2.6 apply
     bool rvalue_ref = false;  // binding an rvalue reference
     bool to_rvalue = false;   // to an rvalue
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
-    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
+    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.5)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
     bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    bool pointer_to_bool = false;   // a boolean conversion of a pointer ([over.ics.rank]/4.1)
+    bool to_void_pointer = false;   // a pointer conversion to cv void* ([over.ics.rank]/4.4)
     u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    // The canonical pointer type a standard conversion sequence yields, for a reference binding
+    // the cv-unqualified referenced type: the qualification tie-break ([over.ics.rank]/3.2.5)
+    // compares two of them. None when the sequence ends otherwise, or in a null pointer
+    // conversion, which no qualification conversion follows.
+    std::optional<QualType> yield = std::nullopt;
     EntityId conversion_function = EntityId::none;
     ast::SeqId<TemplateArg> conversion_arguments{};
     QualType conversion_result{};
-    bool operator<(const Ics& o) const {
-      if (rank != o.rank) return rank < o.rank;
-      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
-      // the same conversion function or template specialization.
-      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
-      if (result_rank != o.result_rank) return result_rank < o.result_rank;
-      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
-      if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
-      if (ref && o.ref) {
-        if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
-        if (to_rvalue && o.to_rvalue && rvalue_ref != o.rvalue_ref) return rvalue_ref;  // /3.2.3
-        if (function_ref && o.function_ref && rvalue_ref != o.rvalue_ref) return !rvalue_ref;  // /3.2.4
-        return ref_cv < o.ref_cv;                                                         // /3.2.6
-      }
-      if (!ref && !o.ref) return sub < o.sub;
-      return false;
-    }
   };
+  // Whether `s1` is a better conversion sequence than `s2` for the same argument ([over.ics.rank]).
+  bool better_ics(const Ics& s1, const Ics& s2) {
+    if (s1.rank != s2.rank) return s1.rank < s2.rank;
+    // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+    // the same conversion function or template specialization.
+    if (s1.conversion_function != s2.conversion_function || s1.conversion_arguments != s2.conversion_arguments)
+      return false;
+    if (s1.result_rank != s2.result_rank) return s1.result_rank < s2.result_rank;
+    // The tie-breaks of one rank ([over.ics.rank]/4), then those of /3.2.1 and /3.2.3 to /3.2.6.
+    if (s1.pointer_to_bool != s2.pointer_to_bool) return s2.pointer_to_bool;                  // /4.1
+    if (s1.equal_float_rank != s2.equal_float_rank) return s1.equal_float_rank;              // /4.3
+    if (s1.to_void_pointer != s2.to_void_pointer && (s1.base_depth || s2.base_depth))         // /4.4
+      return s2.to_void_pointer;
+    if (s1.base_depth && s2.base_depth && s1.base_depth != s2.base_depth) return s1.base_depth < s2.base_depth;  // /4.5
+    if (!s1.ref && !s2.ref && s1.sub != s2.sub) return s1.sub < s2.sub;                      // /3.2.1
+    if (s1.ref && s2.ref) {
+      if (s1.function_ref && s2.function_ref && s1.sub != s2.sub) return s1.sub < s2.sub;
+      if (s1.to_rvalue && s2.to_rvalue && s1.rvalue_ref != s2.rvalue_ref) return s1.rvalue_ref;     // /3.2.3
+      if (s1.function_ref && s2.function_ref && s1.rvalue_ref != s2.rvalue_ref) return !s1.rvalue_ref;  // /3.2.4
+    }
+    // /3.2.5: the sequences differ only in their qualification conversion when, from the same
+    // argument, they yield distinct similar types, one convertible to the other by it. Clang 23
+    // does not compare a reference binding with a sequence that binds none this way.
+    if (s1.yield && s2.yield && *s1.yield != *s2.yield &&
+        (s1.ref == s2.ref || compatibility() != ast::Compatibility::clang)) {
+      if (qualification_convertible(*s1.yield, *s2.yield)) return true;
+      if (qualification_convertible(*s2.yield, *s1.yield)) return false;
+    }
+    if (s1.ref && s2.ref) return s1.ref_cv < s2.ref_cv;                                      // /3.2.6
+    return false;
+  }
   static Ics binding(Ics v, bool rvalue_ref, bool to_rvalue, int cv) {
     v.ref = true;
     v.rvalue_ref = rvalue_ref;
@@ -6095,11 +6115,11 @@ public:
 
   // No answer when the conversion sequences are indistinguishable, so the caller
   // can apply candidate tie-breaks ([over.match.best.general]).
-  static std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
+  std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
     bool some = false;
     for (std::size_t i = 0; i < left.size(); ++i) {
-      if (right[i] < left[i]) return false;
-      some = some || left[i] < right[i];
+      if (better_ics(right[i], left[i])) return false;
+      some = some || better_ics(left[i], right[i]);
     }
     if (some) return true;
     return std::nullopt;

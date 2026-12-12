@@ -2738,6 +2738,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and assignment operators other than copy and move, in classes and class templates
   (`ItemAnalysis::member_function_or_static`). A sole static member named as `C::f` records its
   deletion too (#1716). Tests: `tests/own/classes/deleted-member-functions.{run,reject}.cpp`.
+  `Sema::better_ics` orders two sequences of one argument. Among conversions, one that converts no
+  pointer to `bool` wins ([over.ics.rank]/4.1), and `B*` to a base `A*` beats `B*` to `void*`
+  (/4.4). Two sequences that yield similar pointer types and differ only in their qualification
+  conversion prefer the less qualified type, so `int*` picks `void*` over `const void*` and
+  `const void*` over `const volatile void*` (/3.2.5, `Ics::yield`). A reference binding yields its
+  cv-unqualified referenced type. In `clang` mode, a binding and a non-binding sequence stay
+  unordered by this rule (docs/compatibility.toml, qualification-only-reference-binding). Implicit
+  conversions of pointers to members to a base's member or to `bool` are #411's.
+  Tests: `tests/own/pointer-conversion-ranking/` (#1852).
 - **Constructors and destructors**: declarations in the class, mem-initializers and default
   member initializers (analysed again in each constructor, a complete-class context),
   `CtorCall` for every initialization form (`T x(a)`, `T x{a}`, `T x = a`,
@@ -6013,8 +6022,11 @@ and checks the placement of exports. Native objects use module-scoped Itanium sy
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
 functions with builtin parameter and return types from a configured, import-free primary
 interface (#2852). Lookup begins at the import and an importer references the provider's
-module initializer. Further import forms, dynamic module initialization, and BMI production
-and loading remain in #319. Header units and the standard library modules remain in #320.
+module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
+across invocations, including when the provider source has been removed (#2878). The compiler
+tracks the artifact in the resident file table and in object dependency files. Further import
+forms and dynamic module initialization remain in #319. Header units and the standard library
+modules remain in #320.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and

@@ -103,6 +103,16 @@ Member defaults and exception specifications of classes and class templates (inc
 templates of ordinary classes, [#1607](https://github.com/yrashk/ycxx/issues/1607)) can refer to
 members declared later in the class.
 
+### Overload ranking
+
+Overload resolution ranks pointer conversions as the draft does. A conversion that does not turn a
+pointer into `bool` beats one that does, the nearest base class wins, and of two sequences that
+differ only in an added qualification the less qualified target wins. So `f(void*)` and
+`f(const void*)`, or `f(bool)` and `f(const void*)`, resolve for an `int*` argument, and
+`std::cout << &i` prints the address ([#1852](https://github.com/yrashk/ycxx/issues/1852)).
+Pointers to members do not convert implicitly to a base's member or to `bool` yet
+([#411](https://github.com/yrashk/ycxx/issues/411)).
+
 ### Argument-dependent lookup and operators
 
 - Unqualified calls can find and rank functions in associated namespaces, including those of
@@ -403,8 +413,10 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
-  for a supported import-free primary source. Compile the provider to an object
-  for linking. [#2878](https://github.com/yrashk/ycxx/issues/2878)
+  for a supported import-free primary source. Compile the provider to `example.o`, then
+  build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
+  The importer can use the artifact after the provider source has been removed.
+  [#2878](https://github.com/yrashk/ycxx/issues/2878)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).

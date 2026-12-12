@@ -62,4 +62,12 @@ signature and version. It carries the module's name, canonical target with its
 environment and deployment version, compatibility mode, exceptions and RTTI settings,
 namespace bindings and complete supported function types. The payload identifies builtin
 types by name. Function bodies and source positions are absent from the payload, so edits
-to those alone preserve its bytes. Separate-invocation loading is tracked in #2878.
+to those alone preserve its bytes.
+
+`-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
+module graph used for source imports. The reader checks the file format, module name,
+target, compatibility mode, exceptions and RTTI settings before recreating declarations
+in the importing world. It reads the artifact from the session file table, so replacing
+or removing the mapped file invalidates the relevant importer. Object dependency files
+include the artifacts used by their translation units. Matching a compiled interface to
+a known provider object is tracked in #2903. Project manifest support is tracked in #2904.
