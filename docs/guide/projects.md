@@ -231,6 +231,8 @@ ambiguity, and cycles for the selected target.
   links from imports to their provider declarations.
 - Use `ycxx show app --format=json` to read these dependencies and their physical source
   locations as a structured `module_graph`.
+- An ordinary implementation unit shows an implicit import at its `module example;` declaration.
+  Its provider is the configured primary interface for the named module.
 - Run `ycxx show app --against before.json --format=html > changes.html` to compare module
   dependencies with a saved JSON plan and follow links into the current graph.
 

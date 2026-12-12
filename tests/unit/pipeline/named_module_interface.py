@@ -93,8 +93,17 @@ def main():
         )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
-        (work / "provider.cppm").write_text('export module sample.source;\nexport int measure(int n) { return n + 1; }\n')
+        (work / "provider.cppm").write_text(
+            'export module sample.source;\n'
+            'export int measure(int n) { return n + 1; }\n'
+            'export int from_implementation();\n'
+            'namespace detail { int adjust(int n) { return n + 8; } }\n'
+            'static int private_to_file() { return 3; }\n'
+        )
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
+        (work / "implementation.cpp").write_text(
+            'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
+        )
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -133,8 +142,26 @@ def main():
                 for name in ("_ZGIW6sampleW6source", "_ZW6sampleW6source7measurei"):
                     assert consumer.get(prefix + name) is False, (target, mode, consumer)
                     assert provider.get(prefix + name) is True, (target, mode, provider)
+                implemented = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                              "-c", "provider.cppm", "implementation.cpp"], env=env, cwd=work,
+                                             capture_output=True, text=True, timeout=60)
+                assert implemented.returncode == 0, (target, mode, implemented.stderr)
+                implementation = dict(read_symbols((work / "implementation.o").read_bytes()))
+                assert implementation.get(prefix + "_ZGIW6sampleW6source") is False, implementation
+                assert implementation.get(prefix + "_ZN6detailW6sampleW6source6adjustEi") is False, implementation
+                assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
 
         for mode in ("spec", "gcc", "clang"):
+            for declaration, expression, diagnostic in (
+                ('module sample.source;', 'private_to_file()', "use of undeclared identifier 'private_to_file'"),
+                ('module sample.source:part;', 'measure(2)', "use of undeclared identifier 'measure'"),
+                ('import sample.source;', 'detail::adjust(2)', "'detail' is not a namespace or class"),
+            ):
+                (work / "unchecked.cpp").write_text(f'{declaration}\nint use() {{ return {expression}; }}\n')
+                checked = subprocess.run([ycxx, "cxx", "-std=c++26", f"-fcompat={mode}", "-fsyntax-only",
+                                          "provider.cppm", "unchecked.cpp"], env=env, cwd=work,
+                                         capture_output=True, text=True, timeout=60)
+                assert checked.returncode == 1 and diagnostic in checked.stderr, (mode, declaration, checked.stderr)
             for code, diagnostic in INVALID:
                 (work / "invalid.cppm").write_text(code)
                 result = compile_("invalid.cppm", targets[0][0], mode)

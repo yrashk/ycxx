@@ -549,7 +549,7 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_repeated_declaration);
       else if (facts.global_fragment == items::none && k_ != p_->items().unlogged().top.front())
         s_.diag(0, Diag::module_declaration_position);
-      else if (!directive->exported && facts.module_partition.empty())
+      else if (!directive->exported && facts.module_partition.empty() && !p_->has_source_import(k_))
         s_.diag(0, Diag::module_implicit_import_unsupported, s_.ins().names.intern(directive->name));
       else return;
       break;

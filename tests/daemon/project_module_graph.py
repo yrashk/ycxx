@@ -317,8 +317,13 @@ def index_graph(graph):
 
     for entry in graph['imports']:
         key = integer(entry['unit_id'], 0), integer(entry['directive_index'], 0)
-        assert key[0] in units and key not in declarations, entry
-        assert entry['kind'] in {'import', 'exported_import'}, entry
+        assert key[0] in units, entry
+        if entry['kind'] == 'implicit_import':
+            declaration = declarations[key]
+            assert declaration['kind'] == 'implementation_unit' and declaration['name'] == entry['name'], entry
+            assert declaration['location'] == entry['location'], entry
+        else:
+            assert key not in declarations and entry['kind'] in {'import', 'exported_import'}, entry
         site(entry['location'])
     for component in graph['cycles']:
         assert component and len(component) == len(set(component)) and set(component) <= units.keys(), component
@@ -361,7 +366,10 @@ def check_graph(scope, plan, triple, *, incomplete=None, reason=None):
         location = site(entry['location'])
         assert units[entry['unit_id']]['source'] == entry['location']['path'], entry
         old_import = previous_imports[entry['name'], location]
-        kind = 'exported_import' if ' · export import ' in old_import['name'] else 'import'
+        if ' · implicit import ' in old_import['name']:
+            kind = 'implicit_import'
+        else:
+            kind = 'exported_import' if ' · export import ' in old_import['name'] else 'import'
         assert entry['kind'] == kind, entry
         provider = previous_providers[old_import['name']]
         assert entry['status'] == STATUS[provider['value'].split(' · ', 1)[0]], entry

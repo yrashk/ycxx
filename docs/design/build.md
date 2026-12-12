@@ -840,7 +840,9 @@ indicates whether every unit scan is complete. The graph contains `units`,
   logical `source` path and ordered `include_dirs`.
 - A declaration has `directive_index`, `kind` (`interface_unit` or
   `implementation_unit`), `name`, and `location`. An import adds `unit_id`,
-  `status`, and `candidates` and has kind `import` or `exported_import`.
+  `status`, and `candidates` and has kind `import`, `exported_import`, or
+  `implicit_import`. An implicit import uses the index and location of the ordinary
+  implementation unit's module declaration.
 - Each import or conflict candidate identifies a declaration with
   `unit_id` and `directive_index`. Unit IDs are zero-based integers scoped to
   one snapshot. IDs and declaration indexes can be sparse. Look up declarations

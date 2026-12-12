@@ -594,7 +594,8 @@ struct ModuleProviderReport {
     for (const auto& import : resolution.imports) {
       const auto binding = module_binding(units, import, resolution.complete, at, cwd);
       const auto& directive = at(import.importer);
-      std::format_to(std::back_inserter(text), "{} {} · {} · {}\n", pipeline::module_directive_name(directive.kind),
+      std::format_to(std::back_inserter(text), "{} {} · {} · {}\n",
+                     import.implicit ? "implicit import" : pipeline::module_directive_name(directive.kind),
                      directive.name, binding.value, binding.origin);
     }
     for (const auto& conflict : resolution.conflicts) {
@@ -866,7 +867,15 @@ void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const 
       auto name = std::format("{} · {} {}", shown_source, pipeline::module_directive_name(directive.kind), directive.name);
       const auto ordinal = ++occurrences[{directive.kind, directive.name}];
       if (ordinal > 1) std::format_to(std::back_inserter(name), " #{}", ordinal);
-      names.push_back(name);
+      if (directive.kind == Kind::implementation_unit && !directive.name.contains(':')) {
+        auto import = std::format("{} · implicit import {}", shown_source, directive.name);
+        if (ordinal > 1) std::format_to(std::back_inserter(import), " #{}", ordinal);
+        names.push_back(import);
+        inspection.facts.push_back({"module-import", inspection.target, std::move(import), directive.name,
+                                    module_site(directive, cwd)});
+      } else {
+        names.push_back(name);
+      }
       inspection.facts.push_back({declaration ? "module-unit" : "module-import", inspection.target, std::move(name),
                                   directive.name, module_site(directive, cwd)});
     }
@@ -890,7 +899,9 @@ void inspect_modules(PlanInspection& inspection, const ProjectPlan& plan, const 
     if (!graph[unit].same_unit_as) {
       const auto& occurrence = at(import.importer);
       const auto status = module_import_status(import.providers.size(), resolution.complete, occurrence.name);
-      report.imports.push_back({unit, directive, std::string(module_directive_kind(occurrence.kind)), occurrence.name,
+      report.imports.push_back({unit, directive,
+                                import.implicit ? "implicit_import" : std::string(module_directive_kind(occurrence.kind)),
+                                occurrence.name,
                                 module_location(occurrence, cwd), std::string(status.code),
                                 module_candidate_ids(import.providers)});
     }
