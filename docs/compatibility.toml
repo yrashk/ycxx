@@ -360,6 +360,27 @@ limits = "This entry covers literal indices and bound packs. Named and operator 
 evidence = ["tests/daemon/compatibility.py", "tests/own/abi/pack-index-constant-symbols.run.cpp", "GCC 16.2 and upstream Clang 23.1.6 primary symbols, including repeated literal substitution and a class-bound pack on ELF and Mach-O; native mixed-object calls"]
 
 [[divergence]]
+id = "pack-indexed-qualified-destructor"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "pending", clang = "partial" }
+reference = "[expr.prim.id.unqual], [expr.prim.id.qual], [dcl.type.simple], [class.virtual], #3032"
+prior = "The parser read a pack-indexed destructor name as a simple identifier and expected `(` before its `...`."
+spec = "Take `~ pack-index-specifier` as a destructor name. In a qualified call, the computed type must be the qualifier's type, and the qualification suppresses a virtual call."
+gcc = "Same as spec."
+gcc_observed = "GCC 16.2 accepts the unqualified form but rejects the qualified one, looking up the pack's name in the qualifier's class."
+clang = "Same as spec."
+clang_observed = "Clang 23.1.6 accepts both forms, but calls a virtual destructor of the qualified form through the virtual call mechanism, running the derived class's destructor. It calls `p->Base::~Base()` directly."
+limits = "GCC mode does not reproduce GCC's rejection of the qualified form, and Clang mode does not reproduce Clang's virtual call; #3032 tracks both."
+evidence = ["tests/own/templates/pack-indexed-destructor.run.cpp", "tests/own/templates/pack-indexed-destructor-mismatch.reject.cpp", "tests/own/templates/pack-indexed-destructor-qualified.run.cpp"]
+example = '''
+struct Base { virtual ~Base() {} };
+struct Derived : Base {};
+template<class... T>
+void destroy(void* p) { static_cast<T...[0]*>(p)->Base::~T...[1](); }
+template void destroy<Derived, Base>(void*);
+'''
+
+[[divergence]]
 id = "forwarded-pack-size-symbol"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

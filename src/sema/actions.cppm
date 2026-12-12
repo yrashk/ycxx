@@ -2882,10 +2882,10 @@ public:
   };
   std::optional<QualType> qualified_destructor_type(QualType object, bool global,
                                                     std::span<const DestructorQualifier> qualifiers,
-                                                    NameId name, u32 name_at);
+                                                    NameId name, u32 name_at, std::optional<QualType> computed_type);
   // [class.dtor]: select the class destructor or the scalar pseudo-destructor.
   Ex explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
-                      bool global, std::span<const DestructorQualifier> qualifiers);
+                      bool global, std::span<const DestructorQualifier> qualifiers, std::optional<QualType> computed_type);
 
   // [over.ref]: the operand of the built-in `->` that `object->` goes through, after calling
   // `operator->` for as long as the object has class type. `object` unchanged otherwise.

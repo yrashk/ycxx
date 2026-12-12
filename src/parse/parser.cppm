@@ -6972,9 +6972,15 @@ public:
               return {NodeId::none, e.begin, pos()};
             }
             const NameId name = name_of(tok());
-            bump();
+            std::optional<QualType> computed_type;
+            if (kind(1) == Tk::ellipsis && kind(2) == Tk::l_square) {
+              computed_type = pack_index_specifier();
+              if (!computed_type) return {NodeId::none, e.begin, pos()};
+            } else {
+              bump();
+            }
             if (!expect(Tk::l_paren) || !expect(Tk::r_paren)) return {NodeId::none, e.begin, pos()};
-            e = s_->explicit_destroy(e, arrow, name, pos(), at, name_at, global, qualifiers);
+            e = s_->explicit_destroy(e, arrow, name, pos(), at, name_at, global, qualifiers, computed_type);
             break;
           }
           s_->diag(pos() + qualifier, Diag::not_supported, Tk::tilde);
