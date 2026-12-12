@@ -2256,6 +2256,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     default: return false;
     }
   };
+  // Whether a compound type names a class or enumeration local to the unit, whose descriptors are
+  // local too (Itanium C++ ABI §2.9.5, [basic.link]/4).
+  const auto internal_component = [&](this auto&& self, QualType t) -> bool {
+    const sema::TypeRec r = world.types.rec(t);
+    switch (r.kind) {
+    case sema::TypeKind::class_: return internal_class(r.entity);
+    case sema::TypeKind::enum_: return world.entities.rec(r.entity).linkage == ast::Linkage::internal;
+    case sema::TypeKind::pointer: case sema::TypeKind::reference: case sema::TypeKind::array: return self(r.inner);
+    case sema::TypeKind::member_pointer: return self(r.member_owner) || self(r.inner);
+    case sema::TypeKind::function: return self(r.inner) || std::ranges::any_of(r.params, self);
+    default: return false;
+    }
+  };
   // The linkage of the symbol of the entity `d` declares.
   auto symbol_linkage = [&](const ast::DeclSema& d) -> ast::Linkage {
     // A member of a class local to the unit is local too.
@@ -2277,6 +2290,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           return names_tu_local(program, arg, /*include_value_types=*/false);
         })) linkage = ast::Linkage::internal;
     if (linkage == ast::Linkage::external && fn && tu_local_class_friend(e)) linkage = ast::Linkage::internal;
+    if (linkage == ast::Linkage::external && r.kind == sema::EntityKind::type_info && !r.args.empty() &&
+        internal_component(r.args.front().type))
+      linkage = ast::Linkage::internal;
     // The table, VTT and descriptor of a class local to the unit are local too, as its
     // constructors are below: one per unit, never shared by name ([basic.link]/4, #1155).
     if (!fn && r.kind != sema::EntityKind::variable && linkage == ast::Linkage::external &&
@@ -2330,6 +2346,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const ast::Linkage linkage = symbol_linkage(d);
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
+    // A compound type's descriptor carries its type (`sema::compound_type_info_entity`).
+    if (special == Special::type_info && r.scope == EntityId::none) emitted.template_args = r.args;
     emitted.explicit_object = fn && d.explicit_object;
     emitted.non_static_member = world.target.is_wasm() && fn && (d.flags & sema::decl_flag::member) &&
                                 !(d.flags & sema::decl_flag::static_) && !d.explicit_object;
@@ -3391,7 +3409,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // A class `typeid` names has its descriptor where its table is, or a weak one here
   // ([expr.typeid], Itanium C++ ABI §2.9.5), on every target.
   for (EntityId e : program.type_info_uses())
-    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
+    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info && r.scope != EntityId::none)
+      describe(r.scope);
   if (describes_classes)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;

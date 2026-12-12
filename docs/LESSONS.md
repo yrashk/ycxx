@@ -1454,6 +1454,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **A data object the back end defines with a local symbol also needs a direct-access entry.** The
+  first #3747 build emitted the descriptor of `typeid(Hidden*)` (an enumeration in an unnamed
+  namespace) as a local symbol, and codegen failed with "symbol address needs a direct or
+  GOT-relative reference": the per-unit access query (`SymbolAccess`, back.cppm) lists local
+  definitions from `functions`, `variables` and `dynamic_tables` only, and gives everything else
+  external a GOT entry.
+  - Do: when a new kind of definition can bind locally, add it to that query's `direct` list, and
+    test it with a type from an unnamed namespace as well as a global one.
+  - Learned on #3747.
+
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
   used `sizeof('a')` as a control. C and C++ can see the same tokens and make no different
   lookups, yet compute different sizes. Include the effective standard in contextual selection
