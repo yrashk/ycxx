@@ -1,0 +1,199 @@
+# C23 corpus and clause inventory
+
+ISO/IEC 9899:2024, edition 5, is normative for C23. The two pinned public drafts
+provide clause locators for the initial cases.
+[ISO edition](https://www.iso.org/standard/82075.html) · [C23 design references](design/c23.md)
+
+| Public draft | Date | PDF SHA-256 |
+| --- | --- | --- |
+| [WG14 N3096](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3096.pdf) | 2023-04-01 | `a1262b7d5d2ab0e496e94cb0fe6fab7ec511f29e6aeee669b2d1b16020f30fe4` |
+| [WG14 N3220](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf) | 2024-02-22 | `bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113` |
+
+WG14 lists N3220 as an early C2y draft. Its numbering supplies public locators
+for the inventory. Both drafts give the same expected outcomes for the initial
+fixtures. The clause numbers differ, including those for hosted execution,
+function calls and declarators, statements, and predefined macros. The table
+gives both draft references. Confirm C23 requirements against the published
+edition and record applicable WG14 resolutions separately.
+The C23 issue list has no resolution that changes an initial fixture expectation.
+[WG14 project list](https://www.open-std.org/jtc1/sc22/wg14/www/projects) · [WG14 C23 issues](https://www.open-std.org/jtc1/sc22/wg14/issues/c23/summary.html)
+
+## Machine-readable clause inventory
+
+The [TOML inventory](c23-clauses.toml) lists all 146 N3220 chapter 6 leaf
+sections, the 21 chapter 5 leaves, and clause 4. It also records six parent
+sections with their own text, including lexical tokenization and the main macro
+replacement rules. A parent entry covers its own text only. The published
+edition reconciliation and the broader defect-resolution audit remain pending.
+
+- `id` is the section number in the pinned draft. The pair `WG14 N3220` and
+  `id` is stable. A published-edition mapping can be added alongside it.
+- `owner` and optional `related` give existing ycxx issue numbers. The
+  `owners` table names their scopes. The corpus issue is
+  [#3425](https://github.com/yrashk/ycxx/issues/3425), and its first single-TU
+  runner work is [#3434](https://github.com/yrashk/ycxx/issues/3434).
+- `tags` flag a known conditional provision, implementation-defined choice,
+  unspecified outcome, locale dependency, library-provider dependency, notation,
+  or future language direction. Tags may apply to only part of a clause. For
+  instance, the automatic-storage VLA provision is conditional and adjusted
+  array parameters are required. An omitted tag leaves the classification open.
+- `tests` lists independent fixture IDs relative to `tests/own/c23/`. A test
+  reference records a specific exercised requirement. Multiple references to
+  one fixture still count as one fixture. With no reference, the clause has
+  zero mapped fixtures in this inventory.
+- Coverage defaults to `pending` for each listed target and `-fcompat` mode.
+  The `observations` array is initially empty.
+  Oracle evidence and driver eligibility results do not establish YCXX clause
+  support. A rejection result also needs a positive control that reaches the
+  prerequisite language feature before it establishes clause coverage.
+
+Validate the IDs, headings, issue owners and fixture references using Python
+3.11+, `pdftotext`, and a local copy of the pinned N3220 PDF.
+
+```sh
+tools/check-c23-clause-inventory /path/to/n3220.pdf
+```
+
+The check reads the headings directly from the pinned PDF and reports missing,
+duplicate, or unexpected IDs. It verifies inventory completeness against that
+draft. Native fixture outcomes are recorded separately.
+
+## Standalone corpus
+
+The static inventory and its validator work before #3502. The existing runner
+discovers the C++ control while its C fixture selection remains pending #3502.
+The C23 results below use the separately reviewed runner revision.
+
+The inventory maps 55 C23 fixtures to 74 clause entries. The standalone runner
+from [#3502] discovers 55 standalone C23 cases and one C++26 control. One of the
+standalone cases covers the hosted atomic library and is listed separately below.
+The C-to-C link case is mapped in the core inventory, has two companion
+sources and awaits its ordered runner entry in [#3448].
+The standalone report covers 54 of the mapped cases. The hosted atomic
+library case is tracked separately, and a standalone report leaves the
+mapped C-to-C case unmeasured.
+The [preprocessing cases](../tests/own/c23/preprocess/README.md),
+[line-splicing cases](../tests/own/c23/preprocess/phase2/README.md),
+[identifier cases](../tests/own/c23/preprocess/identifiers/README.md), and
+[scalar declaration cases](../tests/own/c23/declarations/scalar-specifiers/README.md)
+describe the clauses and controls for each group.
+
+Run the standalone corpus with either pinned compiler or YCXX.
+
+```sh
+tools/test --cxx gcc --require-oracles core own/c23
+tools/test --cxx clang --require-oracles core own/c23
+tools/test --cxx ycxx --require-oracles core own/c23
+```
+
+On x86-64 Linux, a replay of the complete standalone set with runner
+`63f960ec81eb700e8f2a6d1bf92f19dfcb2cc197` gives GCC 16.2.0 and Clang 23.1.6
+54 C23 passes and one C++26 pass each. Both report one expected C23
+failure because they splice across a tab before the newline as an extension.
+In the earlier 26-case C23 subset, YCXX `336a85343` reported all C23 cases
+unsupported and passed the C++26 control. Native C23 results by target and
+compatibility mode remain pending in this inventory.
+
+[#3448]: https://github.com/yrashk/ycxx/issues/3448
+[#3502]: https://github.com/yrashk/ycxx/pull/3502
+
+## Atomic, initialization and advanced integer cases
+
+On x86-64 Linux with glibc 2.41, the #3434 runner at `037e59ce8` replayed
+all 29 added cases. Both peers used `-std=c23 -pedantic-errors`. Neither
+peer predefined `__STDC_NO_ATOMICS__` or `__STDC_NO_VLA__`.
+YCXX `27e36fa69` reported 19 syntax cases and 10 execution cases
+unsupported, leaving the native observations in the inventory empty.
+
+| Fixture group | Scope | GCC 16.2.0 | Clang 23.1.6 | YCXX |
+| --- | --- | --- | --- | --- |
+| [Atomic types and operations](../tests/own/c23/atomic/README.md) | Six core and one hosted-library case, conditional on atomic support | 7/7 passed | 7/7 passed | 7 unsupported |
+| [Initialization](../tests/own/c23/initialization/README.md) | Fixed-size objects, empty initializers and designators | 7/7 passed | 7/7 passed | 7 unsupported |
+| [Variably modified types](../tests/own/c23/variably-modified/README.md) | Six required cases and one conditional automatic-storage VLA run | 7/7 passed | 7/7 passed | 7 unsupported |
+| [Bit-precise integers](../tests/own/c23/bit-precise/README.md) | Required width and conversion rules, including two tests of the implementation-defined maximum | 8/8 passed | 8/8 passed | 8 unsupported |
+| Total | 3 acceptance cases, 16 rejections and 10 programs | 29/29 passed | 29/29 passed | 29 unsupported |
+
+The two maximum-width cases use `<limits.h>`. They derive the boundary
+from the selected implementation and retain the different maximum values
+reported by the peers. The automatic-storage VLA run explicitly requires
+that facility. The atomics and VLA group READMEs record which capabilities
+are conditional and describe the separate freestanding or comparison
+probes. Results for these 29 cases on other targets and native compatibility
+profiles remain unrecorded in this inventory.
+
+### Hosted atomic library evidence
+
+The core inventory ends before the library clauses. This library case is
+included once in the 29-case replay. The recorded peer runs cover returned
+and stored values in one thread.
+
+| Fixture | N3220 library clauses | x86-64 Linux result |
+| --- | --- | --- |
+| [`atomic/hosted-operations.run.c`](../tests/own/c23/atomic/hosted-operations.run.c) | §7.17.2.1p2 and §7.17.6p1 initialization and types, §§7.17.7.1–3 and §7.17.7.5 load, store, exchange and fetch-add, and §§7.17.8–7.17.8.2 flag operations | GCC 1/1 and Clang 1/1, YCXX unsupported |
+
+## Initial independently authored cases
+
+Test IDs are paths relative to `tests/own/c23/`. A run expects exit status zero
+and empty stdout. Its nonzero returns identify a failed assertion. A reject
+expects a diagnostic for the marked construct in syntax-only mode. Both drafts
+require a diagnostic for syntax or constraint violations in §5.1.1.3. The strict
+oracle invocations below also require a nonzero compiler status. Tests leave
+diagnostic wording to the implementation. The preprocessing fixture carries the
+hosted token expectation. The freestanding output is a separate oracle probe of
+the same source.
+
+| Test ID | Requirement and expected outcome | N3096 | N3220 |
+| --- | --- | --- | --- |
+| `first-native/scalar-call.run.c` | Unsigned subtraction wraps from zero to the maximum value, which compares greater than zero. Signed `-17 / 5` and `-17 % 5` produce `-3` and `-2`. The two arguments reach the helper, which returns `-11`. | §6.2.5 ¶11, §6.5.2.2, §6.5.3.3, §§6.5.5–6.5.6 | §6.2.5 ¶11, §6.5.3.3, §6.5.4.3, §§6.5.6–6.5.7 |
+| `first-native/control-flow.run.c` | `continue` skips 1 and `break` stops before adding 4. The `for` sum is 5, then `while` brings it to 8 and `switch` selects `case 8`. | §§6.8.4.1–6.8.4.2, §6.8.5.1, §6.8.5.3, §§6.8.6.2–6.8.6.3 | §§6.8.5.2–6.8.5.3, §6.8.6.2, §6.8.6.4, §§6.8.7.3–6.8.7.4 |
+| `first-native/boolean-short-circuit.run.c` | Conversion of zero to `bool` yields `false` and conversion of `-4` yields `true`. The first two logical operations skip the right operand. The second two each call the helper once. | §6.3.1.2, §6.4.1, §6.4.4.5, §§6.5.13–6.5.14 | §6.3.1.2, §6.4.1, §6.4.4.6, §§6.5.14–6.5.15 |
+| `first-native/pointer-roundtrip.run.c` | `int *` converts to `void *` and back implicitly, preserving pointer equality. An integer constant zero converts to a null pointer, which compares unequal to the object pointer. The called function reads and writes the original object, and a qualified pointer reads its new value. | §6.3.2.3, §6.5.3.2, §6.5.9, §6.5.16.1, §6.7.10 | §6.3.2.3, §6.5.4.2, §6.5.10, §6.5.17.2, §6.7.11 |
+| `first-native/cxx-keywords-as-identifiers.run.c` | `class`, `template`, and `and` are usable as ordinary C identifiers. The call yields 7. | §§6.4.1–6.4.2 | §§6.4.1–6.4.2 |
+| `first-native/cxx-reference-declarator.reject.c` | Diagnose the `&` in `int &alias`. A reference declarator is outside the C declarator grammar. | §6.7.6 | §6.7.7 |
+| `first-native/empty-parameter-list.reject.c` | Diagnose the argument at `no_arguments(3)`. The earlier `()` declaration supplies a prototype with zero parameters. | §6.5.2.2 ¶2, §6.7.6.3 ¶13 | §6.5.3.3 ¶2, §6.7.7.4 ¶13 |
+| `first-native/pointer-qualifier-loss.reject.c` | Diagnose `target = source`. Simple assignment from `const int *` to `int *` violates the pointed-to qualification constraint. | §6.5.16.1 ¶1 | §6.5.17.2 ¶1 |
+| `first-native/link/c-to-c` | Compile `main.c` and `increment.c` independently and link their objects. The externally linked function declared in one translation unit resolves to the definition in the other and yields 13. | §6.2.2, §6.9, §6.9.1 | §6.2.2, §6.9, §6.9.2 |
+| `preprocess/predefined-language.pp.c` | `__STDC__` equals `1`, `__STDC_VERSION__` equals `202311L` and `__cplusplus` is absent. The expected tokens are `int c23_hosted = 1;` under hosted preprocessing and `int c23_hosted = 0;` under freestanding preprocessing. | §6.10.1, §6.10.9 ¶3, §6.10.9.1 | §6.10.2, §6.10.10.1 ¶3, §6.10.10.2 |
+
+Hosted runs use the `int main(void)` entry point from the program startup and
+termination clauses (N3096 §§5.1.2.2.1 and 5.1.2.2.3, N3220 §§5.1.2.3.2 and
+5.1.2.3.4). Cases use no headers, small integer values, initialized objects and
+live pointers. They cover specified behavior and required diagnostics. The
+hosted/freestanding macro expectations depend on the selected environment. Raw
+object symbols have target-specific spellings.
+
+## Measurements for the initial ten cases
+
+On x86-64 Linux, GCC 16.2.0 and Clang 23.1.6 each matched all 10 logical
+cases using `-std=c23 -pedantic-errors` on 2026-12-08. Each oracle accepted,
+compiled, linked and ran the five run cases. Each rejected the three negative
+cases at the named constructs with `-fsyntax-only`. Both accepted single-change
+controls that removed the reference declarator, supplied an empty argument
+list, or matched the pointed-to qualifications. For the preprocess case,
+`-E -P` emitted the expected hosted tokens and `-E -P -ffreestanding` emitted
+the expected freestanding tokens. For the link case, each oracle compiled the
+two files with separate `-c` invocations. The x86-64 ELF object symbol table
+showed an undefined `c23_increment` in `main.o` and a global text definition
+in `increment.o`. Linking the two objects produced an executable that exited
+zero with empty stdout.
+
+An explicit `-x c++ -std=c++26 -pedantic-errors -fsyntax-only` check with both
+oracles rejects `cxx-keywords-as-identifiers.run.c` and
+`pointer-roundtrip.run.c`, and accepts `cxx-reference-declarator.reject.c`.
+These language controls verify the intended differences with the same input
+files. The two preprocessing configurations, object stages and C++ controls
+belong to their respective case IDs and do not add to the logical case count.
+
+| Target | YCXX `spec` | YCXX `gcc` | YCXX `clang` | Independent GCC and Clang observations |
+| --- | --- | --- | --- | --- |
+| x86-64 Linux | 10 pending | 10 pending | 10 pending | 10/10 matched per oracle |
+| AArch64 Linux | 10 pending | 10 pending | 10 pending | Unrecorded here |
+| arm64 macOS | 10 pending | 10 pending | 10 pending | Unrecorded here |
+
+Pending entries await recorded evidence for their target and profile in this
+inventory. Runner and CI integration, standard-example fixtures, and inventory
+expansion are tracked in [#3425](https://github.com/yrashk/ycxx/issues/3425).
+Native C and C/C++ mixed linking, peer objects and hosted target integration are
+tracked in [#3419](https://github.com/yrashk/ycxx/issues/3419) and
+[#3424](https://github.com/yrashk/ycxx/issues/3424). Resident edits, traces and
+cache isolation are tracked in [#3417](https://github.com/yrashk/ycxx/issues/3417).
