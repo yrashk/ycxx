@@ -2456,7 +2456,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
-  provider context. Learned on #2852.
+  provider context. Select that context from the same preprocessed tokens as sema.
+  The physical provider report's diagnostic dependencies caused a second diagnostic
+  projection to run on ordinary edits. Learned on #2852.
 
 - **Configured module edges are shared across output names.** A request ID also describes
   the output and compilation stage. Key the provider query by the ordered configured sources

@@ -4,8 +4,10 @@ export module ycxx.pipeline:module_providers;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.lex;
 import ycxx.pp;
 import :back;
+import :front;
 import :module_discovery;
 
 export namespace ycxx::pipeline {
@@ -279,6 +281,19 @@ engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engi
   auto result = units | std::views::transform([](ast::u32 unit) { return TuId{unit}; }) | std::ranges::to<Value>();
   auto* registry = universe().module_units;
   if (!registry || result.empty()) co_return result;
+  // Ordinary compilation needs no provider graph or source-location diagnostics
+  // from the project scanner. Read the same position-independent tokens as sema.
+  std::vector<pp::FileId> files;
+  for (const TuId unit : result)
+    if (const auto& input = cx.fetch<TuSourceIn>(unit); input.file) files.push_back(pp::FileId{*input.file});
+  const auto regions = co_await cx.par_map<PpTokens>(files);
+  const bool has_import = std::ranges::any_of(regions, [](const pp::Region& region) {
+    if (!std::ranges::any_of(region.names, [](std::string_view name) { return name == "import"; })) return false;
+    return std::ranges::any_of(region.tokens, [&](const lex::Tok& token) {
+      return token.kind == lex::Tk::identifier && token.has(lex::tok_flag::directive) && region.name(token) == "import";
+    });
+  });
+  if (!has_import) co_return result;
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   for (const auto& entry : providers.imports) {
     const auto index = entry.importer.unit;
