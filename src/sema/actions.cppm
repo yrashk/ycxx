@@ -5958,9 +5958,9 @@ public:
   Ics ics(const Ex& a, QualType p, bool constructor_conversion = false);
   Ics converting_constructor_ics(const Ex& a, QualType to);
 
-  // Whether the specialization of constructor template `td` for `args` is explicit, its
-  // value-dependent explicit-specifier substituted; none when that substitution fails
-  // ([temp.deduct.general]).
+  // Whether the specialization of constructor or conversion function template `td` for `args`
+  // is explicit, its value-dependent explicit-specifier substituted; none when that substitution
+  // fails ([temp.deduct.general]).
   std::optional<bool> explicit_specialization(const ast::DeclSema& td, std::span<const TemplateArg> args) {
     std::vector<ast::TemplateParamSema> ps = ins().seqs.elements(td.template_params);
     auto atom = templates().substitute_constraint(td.explicit_condition, Bindings::of(ps.empty() ? 0 : ps[0].depth, args));
