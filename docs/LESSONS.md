@@ -4914,3 +4914,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+
+- **Exported using-declarations need a binding scope and a declaration origin.** Deduplicating
+  by entity erases a second exported binding. Mangling from the binding invents a new symbol.
+  Test two visible scopes, one hidden origin namespace, and address equality with a textual
+  translation unit. (#2893)

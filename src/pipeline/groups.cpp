@@ -75,23 +75,22 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
          });
 }
 
-void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+void collect_module_binding(parse::Program& program, std::uint32_t item, ast::DeclSema declaration,
+                            EntityId scope, bool using_binding, GroupResult& out) {
   auto& world = program.world();
   const auto& entity = world.entities.rec(declaration.entity);
-  const auto kind = declaration.kind;
-  if (kind == ast::DeclKind::function) {
-    if (declaration.linkage != ast::Linkage::external || !entity.named_module) {
-      out.unsupported_export = true;
-      return;
-    }
-  } else if (kind != ast::DeclKind::namespace_ || program.items().items[item].kind != items::ItemKind::namespace_def ||
-             program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1)) {
-    out.unsupported_export = true;
-    return;
-  }
   declaration.flags &= ~sema::decl_flag::definition;
-  auto scope = entity.scope;
-  out.module_exports.push_back({program.namespace_path(scope), entity.name, declaration});
+  EntityId outermost_qualifying_namespace = EntityId::none;
+  if (using_binding) {
+    outermost_qualifying_namespace = entity.scope;
+    auto path = program.namespace_path(entity.scope);
+    while (program.is_inline_namespace(path, item + 1)) {
+      path = parse::Program::parent_of(path);
+      outermost_qualifying_namespace = program.namespace_entity(path);
+    }
+  }
+  out.module_exports.push_back({program.namespace_path(scope), entity.name, declaration, using_binding,
+                                outermost_qualifying_namespace});
   while (scope != EntityId::none) {
     const auto& enclosing = world.entities.rec(scope);
     if (enclosing.kind != sema::EntityKind::namespace_ ||
@@ -106,6 +105,38 @@ void collect_module_export(parse::Program& program, std::uint32_t item, ast::Dec
     out.module_exports.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns});
     scope = enclosing.scope;
   }
+}
+
+void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+  const auto& entity = program.world().entities.rec(declaration.entity);
+  const auto kind = declaration.kind;
+  if (kind == ast::DeclKind::function) {
+    if (declaration.linkage != ast::Linkage::external || !entity.named_module) {
+      out.unsupported_export = true;
+      return;
+    }
+  } else if (kind != ast::DeclKind::namespace_ || program.items().items[item].kind != items::ItemKind::namespace_def ||
+             program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1)) {
+    out.unsupported_export = true;
+    return;
+  }
+  collect_module_binding(program, item, declaration, entity.scope, /*using_binding=*/false, out);
+}
+
+bool collect_module_using(parse::Program& program, std::uint32_t item, std::uint32_t ordinal, GroupResult& out) {
+  const auto targets = program.using_targets(item, ordinal);
+  if (targets.empty()) return false;
+  const EntityId scope = program.namespace_entity(program.ns_of(item));
+  for (const ast::DeclId target : targets) {
+    const auto declaration = program.decl_sema(target);
+    if (!declaration || declaration->kind != ast::DeclKind::function || declaration->entity == EntityId::none ||
+        declaration->linkage != ast::Linkage::external || !projectable_module_function(program.world(), *declaration)) {
+      out.unsupported_export = true;
+      break;
+    }
+    collect_module_binding(program, item, *declaration, scope, /*using_binding=*/true, out);
+  }
+  return true;
 }
 // What a group's analysis read of its unit, checked before the analysis is reused (#947): its
 // own items; each item it read and that item's content; each by-name question and its answer;
@@ -499,11 +530,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const bool module_export = primary_purview && program.exported(k);
       const ast::ItemSema& is = *analysed;
       const std::vector<ast::DeclSema> decls = world.ins.seqs.elements(is.decls);
-      // Using-directives and using-declarations publish their bindings through
-      // the program, with no directly declared entity in the item.
-      if (module_export && it.kind == items::ItemKind::declaration &&
-          std::ranges::none_of(decls, [](const ast::DeclSema& d) { return d.entity != EntityId::none; }))
-        r.unsupported_export = true;
+      if (module_export && it.kind == items::ItemKind::declaration && decls.empty()) r.unsupported_export = true;
       std::vector<std::uint32_t> at(decls.size(), 0);
       if (is.tree != ast::NodeId::none && world.ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : world.ins.ast.children(world.ins.ast.get<ast::DeclGroup>(is.tree).declarators)) {
@@ -516,7 +543,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         if (decls[i].kind == ast::DeclKind::type_alias && program.in_global_scope(k))
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
-        if (decls[i].entity == EntityId::none) continue;
+        if (decls[i].entity == EntityId::none) {
+          if (module_export && it.kind == items::ItemKind::declaration &&
+              !collect_module_using(program, k, static_cast<std::uint32_t>(i), r)) r.unsupported_export = true;
+          continue;
+        }
         if (primary_purview && decls[i].kind == ast::DeclKind::function && !projectable_module_function(world, decls[i]))
           r.unprojectable_module_functions.insert(decls[i].entity);
         if (module_export) collect_module_export(program, k, decls[i], r);
@@ -707,6 +738,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
   std::set<EntityId> exported_entities;
+  std::set<std::tuple<std::string, ast::NameId, EntityId>> exported_bindings;
   std::set<EntityId> unprojectable_module_functions;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
@@ -736,8 +768,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     if (r.unsupported_export) out.primary_module_exports.reset();
     if (out.primary_module_exports)
       for (const auto& entry : r.module_exports)
-        if (exported_entities.insert(entry.declaration.entity).second)
+        if (exported_bindings.emplace(entry.scope, entry.name, entry.declaration.entity).second) {
+          exported_entities.insert(entry.declaration.entity);
           out.primary_module_exports->push_back(entry);
+        }
     for (const ClassShape& c : r.classes)
       if (shaped.insert(c.entity).second) out.shapes.classes.push_back(c);
     for (const EnumShape& e : r.enums)

@@ -98,11 +98,16 @@ def check(ycxx, root, resident, mode):
             'export int value();\nint value() __asm__("renamed_value");\nint value() { return 41; }\n',
             'export int value(int);\nint value(int n = 41) { return n; }\n',
             'namespace detail { export int value() { return 41; } }\nexport [[deprecated]] using namespace detail;\n',
-            'namespace detail { export int value() { return 41; } }\nexport using detail::value;\n',
         ):
             for path in (scope, independent):
                 replace_source(path, 'second.cppm', 'export module test.answer;\n' + declaration)
             compare('second', diagnostic="loading named module 'test.answer' is not supported")
+        for path in (scope, independent):
+            replace_source(path, 'second.cppm', 'export module test.answer;\n'
+                                                'namespace detail { export int value() { return 41; } }\n'
+                                                'export using detail::value;\n')
+            replace_source(path, 'main.cc', 'import test.answer;\nint main() { return value() + detail::value() - 41; }\n')
+        compare('second', 41)
         for path in (scope, independent):
             replace_source(path, 'second.cppm', 'export module test.answer;\nnamespace detail {}\n'
                                                 'export namespace api = detail;\n')

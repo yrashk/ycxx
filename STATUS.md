@@ -6040,6 +6040,11 @@ tracks the artifact in the resident file table and in object dependency files. F
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+Configured source imports preserve the original function identity of supported ordinary functions
+exported by a namespace-scope using-declaration, including targets from a global-fragment header.
+Lookup sees each exported binding in its own scope. Compiled transport continues in #2878, and
+function templates follow in #3162. [#2893](https://github.com/yrashk/ycxx/issues/2893)
+
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.

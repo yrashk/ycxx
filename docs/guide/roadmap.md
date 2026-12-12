@@ -45,6 +45,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   translation unit can import supported namespace functions from a configured primary interface.
   Separate-invocation interface loading and general reachability follow in [#319](https://github.com/yrashk/ycxx/issues/319).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Function templates exported through `using` follow in [#3162](https://github.com/yrashk/ycxx/issues/3162).
+  Compiled interface support for exported bindings follows in [#2878](https://github.com/yrashk/ycxx/issues/2878).
 
 - Native C23, beginning with per-source language selection, resident cache isolation and
   an independent conformance corpus. The first executable milestone uses the existing native
