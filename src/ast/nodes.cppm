@@ -415,6 +415,24 @@ struct DynamicCastPointer {
   [[=sequenced]] Child operand;
 };
 
+// `typeid` whose result is known without evaluating anything ([expr.typeid]/4, /5): an lvalue of
+// `const std::type_info` that designates `object`, the type's Itanium descriptor (Itanium C++ ABI
+// §2.9.2). The operand of `typeid(expression)` is unevaluated and is not kept.
+struct TypeidStatic {
+  ExprInfo info;
+  EntityId object;
+};
+
+// `typeid` of a glvalue of polymorphic class type ([expr.typeid]/3): the descriptor of the most
+// derived object, from the type_info slot of its virtual table (Itanium C++ ABI §2.5.2). When the
+// operand is `*p`, a null `p` calls `bad_typeid` (`__cxa_bad_typeid`, §3.4), which throws
+// `std::bad_typeid`.
+struct TypeidDynamic {
+  ExprInfo info;
+  EntityId bad_typeid;
+  [[=sequenced]] Child operand;
+};
+
 // Assignment notation calls a member function with the argument sequenced before its object
 // ([expr.assign], [over.match.oper]). `object` is the implicit pointer argument.
 struct AssignmentCall {
@@ -1115,7 +1133,8 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           DepName, CondDecl, Switch, Case, Default, Label, Goto, BuiltinCall, Lambda, DefaultArg,
                           StaticInit, StaticVar, NewObject, DeleteObject, VirtualDelete, VariadicBuiltin, AssignmentCall,
                           NewArray, DeleteArray, DelegatingInit, VirtualMemberCall, Throw, TryBlock, Handler,
-                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer, Asm,
+                          DefaultMemberInit, ExplicitDestroy, PeerRootInit, DynamicCastVoid, DynamicCastPointer,
+                          TypeidStatic, TypeidDynamic, Asm,
                           ConstantProbe, ThreeWay, SourceLine, DefaultSourceContext, SourceLocation,
                           ImmediateVirtualCall, BitCast, AtomicCall, AsmMemoryBarrier, EnclosingLocal, CoAwait,
                           CoReturn, CoroutineBody, CoroParam, CoroFrameSize, CoroFramePtr, OpenMpFor,

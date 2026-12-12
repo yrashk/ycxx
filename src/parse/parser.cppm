@@ -7544,11 +7544,28 @@ public:
       if (allocation_operator_ahead()) return allocation_function_id(begin, /*unqualified=*/true);
       [[fallthrough]];
     case Tk::tilde:
-    case Tk::kw_typeid:
-      s_->diag(begin, is(Tk::kw_typeid) && !s_->questions().rtti_enabled() ? Diag::rtti_disabled : Diag::not_supported,
-               kind());
+      s_->diag(begin, Diag::not_supported, kind());
       bump();
       return {NodeId::none, begin, pos()};
+    case Tk::kw_typeid: {
+      // `typeid ( type-id )` or `typeid ( expression )` ([expr.typeid]). As for sizeof, the
+      // parenthesized operand is a type-id when it can be one.
+      bump();
+      if (!expect(Tk::l_paren)) return {NodeId::none, begin, pos()};
+      if (starts_type_id()) {
+        const u32 back = i_;
+        const std::size_t n = s_->diag_count();
+        const auto t = type_id();
+        if (t && accept(Tk::r_paren)) return s_->typeid_of_type(*t, begin, pos());
+        s_->truncate_diags(n);
+        i_ = back;
+      }
+      const int saved = std::exchange(angle_, 0);
+      const Ex operand = expression();
+      angle_ = saved;
+      if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
+      return s_->typeid_of_expression(operand, begin, pos());
+    }
     default:
       if (simple_type_keyword(kind()) && (kind(1) == Tk::l_paren || kind(1) == Tk::l_brace)) {
         // `int(x)`, `unsigned{}` ([expr.type.conv]): one simple-type-specifier keyword.
