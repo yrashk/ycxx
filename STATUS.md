@@ -3827,6 +3827,9 @@ template's tokens again with the arguments bound.
   definitions supply the symbols used by a separate consumer.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
+  A dependent return alias such as `typename Identity<T>::type` uses a single qualified name.
+  Its class prefix can be reused by later parameters. The textual scalar and class return
+  cases link with GCC and Clang on Linux x86-64 and with Clang on Linux AArch64 (#3353).
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
   ([temp.deduct.type]/8) and mangled as `A T_ _`; the reference tie-break of
   [temp.deduct.partial]/9. Reference binding reads an array's cv-qualifiers from its elements

@@ -390,6 +390,51 @@ extern "C" {
   }
 }
 
+void dependent_result_mangling() {
+  const std::string source = R"cpp(
+namespace detail {
+template <class T> struct Identity { using type = T; };
+template <> struct Identity<char> {};
+template <class T> using Result = typename Identity<T>::type;
+template <class T> struct Pair { T first; T second; };
+template <class T> Result<T> probe(T value, int) { return value + 1; }
+template <class T> int probe(T, long) { return 7; }
+template <class T> Pair<Result<T>> pair_of(T value) { return {value, value + 1}; }
+template <class T> Result<T> reuse_prefix(Identity<T>, T value, Identity<T>) { return value; }
+}
+int check() {
+  auto pair = detail::pair_of(41);
+  return detail::probe(41, 0) + detail::probe('x', 0) + pair.second
+      + detail::reuse_prefix(detail::Identity<int>{}, 41, detail::Identity<int>{});
+}
+)cpp";
+  const std::string_view symbols[] = {
+      "_ZN6detail5probeIiEENS_8IdentityIT_E4typeES2_i",
+      "_ZN6detail7pair_ofIiEENS_4PairINS_8IdentityIT_E4typeEEES3_",
+      "_ZN6detail12reuse_prefixIiEENS_8IdentityIT_E4typeES3_S2_S3_",
+      "_ZN6detail5probeIcEEiT_l",
+  };
+  pl::Session session;
+  for (const ast::Target* target : {&ast::aarch64_darwin, &ast::aarch64_linux, &ast::x86_64_linux}) {
+    for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      ycxx::pp::Config config;
+      config.target = target;
+      config.compatibility = mode;
+      const pl::TuId unit{0};
+      session.set_source(unit, "dependent-result.cpp", source, "dependent-result.o", {}, config);
+      const pl::TuValue& result = session.get<pl::Tu>(pl::Tu::Key{unit});
+      check(result.object.has_value(), pl::Tu::errors(result));
+      if (!result.object) continue;
+      for (auto symbol : symbols) {
+        const auto expected = target == &ast::aarch64_darwin ? std::format("_{}", symbol) : std::string(symbol);
+        const auto found = std::ranges::find(result.object->symbols, std::string_view(expected),
+                                             &ycxx::obj::symbol::name_view);
+        check(found != result.object->symbols.end() && found->defined(), expected);
+      }
+    }
+  }
+}
+
 void unsupported_is_an_error() {
   // A variable of a type the α subset has no data for is an error, not a crash.
   World w;
@@ -456,6 +501,7 @@ int main(int argc, char** argv) {
   calls_and_globals();
   hello();
   address_constants();
+  dependent_result_mangling();
   unsupported_is_an_error();
   names_only_when_used();
   write_file_keeps_directories();

@@ -275,6 +275,12 @@ qualifier, or a member function of a class template specialization. An `extern t
 declaration leaves a non-inline function to the translation unit that defines its instantiation.
 [#2394](https://github.com/yrashk/ycxx/issues/2394)
 
+On Linux x86-64, ycxx objects link and run with GCC and Clang objects when one unit
+explicitly instantiates a function template returning `Result<T>` from textual declarations
+of `template <class T> using Result = typename Identity<T>::type;`. The tests also cover
+`Pair<Result<T>>` and later parameters that reuse `Identity<T>`. The same tests run with
+Clang on Linux AArch64. [#3353](https://github.com/yrashk/ycxx/issues/3353)
+
 An explicit instantiation definition such as `template class Box<int>;` instantiates the
 ordinary member functions defined at that point. An ordinary variable template can also be
 explicitly instantiated. The written type must match the specialization's type. The outermost

@@ -3046,6 +3046,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
 
+- **A dependent member type shares its qualifier's nested-name delimiters.** Mangling
+  `typename detail::Identity<T>::type` encoded the class qualifier as a complete type and
+  added a second `N ... E` pair around it. Emit the class qualifier as a prefix and check both
+  the resulting symbol and substitutions used by later parameters.
+  - Learned on #3353.
+
 - **A measured feature map already records the applicable draft cases.** On #2330 the
   site could show a measured inventory while the draft page waited for its own archive.
   - Do: reuse the validated same-revision cases for draft outcomes and report generated
