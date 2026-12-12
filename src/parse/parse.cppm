@@ -9314,7 +9314,7 @@ private:
   // `MemberInit` of field `~0u`); then every member in declaration order, from its
   // mem-initializer, its default member initializer, or default-initialized; then the compound
   // statement.
-  Ex constructor_body(ConstructorInitializers inits, Ex body, bool nonthrowing);
+  Ex constructor_body(ConstructorInitializers inits, Ex body);
 
   // A default member initializer, analysed in this constructor (a complete-class context with
   // `this`, [class.mem.general]); the function's parameters are not in its scope.

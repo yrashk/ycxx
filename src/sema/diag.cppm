@@ -55,7 +55,6 @@ enum class Diag : std::uint32_t {
   anonymous_union_declaration [[=message{Severity::error, "an anonymous union can declare only non-static data members"}]],
   anonymous_union_namespace_static [[=message{Severity::error, "a namespace-scope anonymous union requires 'static'"}]],
   anonymous_union_empty [[=message{Severity::error, "an anonymous union must declare a data member"}]],
-  union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],
   operator_member_only [[=message{Severity::error, "'{0:n}' must be a member function"}]],

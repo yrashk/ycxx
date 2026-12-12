@@ -30,3 +30,4 @@ tests/unit/pipeline/aarch64_linux/unwind_refused.cpp #1932 It checked the refusa
 tests/unit/pipeline/aarch64_linux/unwind_refused_destructor.cpp #2162 The AArch64 frame check now compiles the shared throwing_destructor.cpp case and checks its landing pads.
 tests/own/classes/defaulted-special-members/implicit-move.reject.cpp #244 It checked that ycxx refused an implicit move it could not define yet; the move is now defined, and implicit-move.run.cpp beside it passes.
 tests/own/coroutines/co-return.run.cpp #2712 Its initial promise, return value and final suspension checks now run and report separately in co-await.run.cpp, which also tests the await lifecycle.
+tests/own/unions/throwing-active-construction.reject.cpp #203 the gate it checked is gone; throwing-construction-cleanup.run.cpp runs the shape on macOS
