@@ -6051,13 +6051,15 @@ Native compilation accepts import-free named interfaces and partitions with ordi
 functions and statically initialized objects (#319). The front end tracks their module attachment
 and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
-functions with builtin parameter and return types from a configured, import-free primary
+functions with builtin parameter and return types from a configured source primary
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
 tracks the artifact in the resident file table and in object dependency files. An ordinary
-implementation unit implicitly imports a configured source primary interface and sees the
-supported namespace functions with module linkage (#2892). Further import
+implementation unit implicitly imports a configured source primary interface and sees
+supported namespace functions with module linkage and bindings from the primary's
+ordinary imports. A configured primary can re-export supported functions from other
+source primaries. Their names retain the originating interface's attachment (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
