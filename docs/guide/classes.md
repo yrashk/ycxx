@@ -132,7 +132,7 @@ ordinary unpacked, non-template classes without bases.
   and Clang lay them out on each target. They are not members: aggregate initialization and
   defaulted comparison skip them.
 
-Class-head `alignas` requests up to 16 bytes are supported on:
+Class-head `alignas` requests up to 128 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
 - namespace-scope class templates and their partial specializations, with dependent requests
@@ -140,14 +140,19 @@ Class-head `alignas` requests up to 16 bytes are supported on:
 - named member classes and local classes, including those of class templates and function
   templates, with dependent requests evaluated when the member or local class is instantiated.
 
-Non-static object members support leading `alignas` in the same range, including dependent
+Non-static object members support leading `alignas` up to 16 bytes, including dependent
 requests evaluated during class instantiation. Any of these can be a pack expansion,
 `alignas(T...)`, one request per element. The alignment applies to layout and storage on
 both targets. Variables (`alignas(16) char buffer[64];`) do not accept `alignas` yet.
-[#303](https://github.com/yrashk/ycxx/issues/303)
+[#303](https://github.com/yrashk/ycxx/issues/303) · [#3905](https://github.com/yrashk/ycxx/issues/3905)
+
+A class aligned above 16 bytes lays out, and objects of it with static storage duration or from
+`new` are placed, at its alignment. An automatic object of it, or one passed or returned by value,
+is diagnosed on x86-64 and AArch64, except an x86-64 result returned straight into the caller's
+storage. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#2026](https://github.com/yrashk/ycxx/issues/2026)
 
 A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
-writes it, raises the class's alignment to N and never lowers it.
+writes it, raises the class's alignment to N, up to 128 bytes, and never lowers it.
 [#1830](https://github.com/yrashk/ycxx/issues/1830)
 
 ## Special member functions

@@ -156,27 +156,29 @@ struct Call {
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
 // there is none: without a new-placement, the usual function, which takes the size after the
-// storage when `deallocation_sized`; with one, the matching placement function (#1135). Both can
-// be the class's own ([class.free]).
+// storage and `deallocation_arguments - 1` more: the size, and for a new-extended alignment the
+// allocation call's alignment argument ([expr.delete]/11); with one, the matching placement
+// function (#1135). Both can be the class's own ([class.free]).
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
-  bool deallocation_sized = true;
+  u8 deallocation_arguments = 2;
   EntityId deallocation = EntityId::none;
 };
 
 // Single-object delete of a complete scalar or class object ([expr.delete]): the operand is
 // the typed pointer prvalue. When it is non-null, the destructor (none when trivial) ends the
 // object, and the usual deallocation function `function`, global or the class's own
-// ([class.free]), releases its storage: with `size` after it, none when the function takes none.
+// ([class.free]), releases its storage. `arguments` follow the storage: none, the size, or for a
+// new-extended alignment the size and the `std::align_val_t` alignment ([expr.delete]/11).
 struct DeleteObject {
   ExprInfo info;
   EntityId function;
   [[=sequenced(0)]] Child address;
-  [[=sequenced(1)]] Child size;
+  [[=sequenced(1)]] ChildList arguments;
   EntityId destructor = EntityId::none;
 };
 

@@ -5913,9 +5913,15 @@ class Gen {
       Obligation allocated(*this);
       // The usual function takes the size; a placement form's takes the placement arguments (#1135).
       if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
-        const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
-        const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
-        allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
+        const At call = child(a, n.allocation);
+        const auto call_args = ast_.children(get<ast::Call>(call).args);
+        const At size = child(call, call_args.front());
+        // A new-extended alignment: the aligned function also takes the allocation's alignment.
+        const bool aligned = n.deallocation_arguments == 3;
+        if (aligned && call_args.size() != 2) unsupported(call, "as an aligned allocation");
+        const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(call))),
+                                aligned ? rvalue(child(call, call_args[1])) : storage};
+        allocated.release(n.deallocation, std::span(args, n.deallocation_arguments));
       } else if (placement_release && placement_args.values.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.values.front() = storage;
@@ -6074,10 +6080,10 @@ class Gen {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       ast::QualType void_pointer = facts_.pointer_to(d.info.type);
       ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      // A class's own `operator delete(void*)` takes the storage alone ([class.free]).
-      const bool sized = d.size.id != ast::NodeId::none;
-      ValueId sized_args[] = {address, sized ? rvalue(child(a, d.size)) : address};
-      const std::span<const ValueId> args(sized_args, sized ? 2 : 1);
+      // A class's own `operator delete(void*)` takes the storage alone ([class.free]); the global
+      // one the size too, and for a new-extended alignment the alignment ([expr.delete]/11).
+      std::vector<ValueId> args{address};
+      for (const ast::Child& argument : ast_.children(d.arguments)) args.push_back(rvalue(child(a, argument)));
       if (d.destructor != ast::EntityId::none) {
         // The storage is released even if the destructor throws ([expr.delete]/7).
         Obligation released(*this);

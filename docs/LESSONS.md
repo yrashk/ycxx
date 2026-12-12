@@ -1524,6 +1524,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
     child, and keep `bool` fields together.
   - Learned on #293.
+  - On #2149 both nodes were full at 32 bytes, and two rebuilds hit the assertion again. A
+    `ChildList` (8 bytes, like a `Child`) replaced `DeleteObject`'s size child and holds the size
+    and the alignment. A `u8` count of the release's arguments replaced `NewObject`'s
+    `deallocation_sized`. Before editing a file, grep this file for its name.
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial

@@ -2327,8 +2327,15 @@ static AlignmentOperand read_alignment_operand(Parser& ps, sema::Sema& s, u32 at
   return out;
 }
 
-// A validated alignment value: zero or a power of two up to the 16 bytes the native frame
-// layouts on both targets support. None after a diagnostic.
+// The strictest class alignment ycxx represents: the largest power of two its `u8` alignment
+// records hold. A member's alignment stays within the 16 bytes the native frame layouts on both
+// targets support (#2149). An automatic object of a more strictly aligned class is diagnosed when
+// its frame is laid out.
+constexpr u64 max_class_alignment = 128;
+constexpr u64 max_field_alignment = 16;
+
+// A validated alignment value: zero or a power of two up to `max_class_alignment`, or for a
+// member `max_field_alignment`. None after a diagnostic.
 static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, const Ex& e, u32 at, bool field) {
   const auto value = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
   if (!value || !s.ins().values.is<ast::VInt>(*value)) {
@@ -2340,7 +2347,7 @@ static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, cons
     s.diag(at, field ? Diag::field_alignment_invalid : Diag::class_alignment_invalid);
     return std::nullopt;
   }
-  if (bits.lo > 16) {
+  if (bits.lo > (field ? max_field_alignment : max_class_alignment)) {
     s.diag(at, field ? Diag::field_alignment_unsupported : Diag::class_alignment_unsupported);
     return std::nullopt;
   }
@@ -2429,8 +2436,7 @@ auto ItemAnalysis::trailing_gnu_alignment(std::optional<Program::ClassAlignment>
     s_.diag(at, Diag::gnu_alignment_invalid);
     return restore(false);
   }
-  // The native frame layouts on both targets support object alignment up to 16 bytes.
-  if (bits.lo > 16) {
+  if (bits.lo > max_class_alignment) {
     s_.diag(at, Diag::class_alignment_unsupported);
     return restore(false);
   }
@@ -2626,7 +2632,7 @@ auto ItemAnalysis::class_definition() -> void {
             s_.diag(attr_at, Diag::gnu_alignment_invalid);
             return bad();
           }
-          if (bits.lo > 16) {
+          if (bits.lo > max_class_alignment) {
             s_.diag(attr_at, Diag::class_alignment_unsupported);
             return bad();
           }
