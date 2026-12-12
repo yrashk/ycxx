@@ -4933,3 +4933,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+
+- **A compiled interface and its object can outlive different dependency edits.** Both
+  pinned peers load an old facade after the leaf function body changes. After a signature
+  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
+  mapped leaf, while the old facade object still references the old symbol. Test artifact
+  admission and the provider object link independently. (#3874)

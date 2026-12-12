@@ -358,7 +358,84 @@ struct ResolvedSourceImport {
   const std::vector<parse::Program::ModuleExport>* exports;
   std::string artifact_path{};
   std::string error{};
+  std::optional<Fp128> fingerprint{};
+  std::vector<std::string> dependency_paths{};
 };
+
+engine::query_task<ResolvedSourceImport> artifact_import(
+    engine::Ctx& cx, ast::SeqId<ast::NameId> mappings, const ModuleResolution& providers, std::size_t source_count,
+    std::size_t provider, pp::FileId importer, const pp::Config& config) {
+  auto& in = *universe().in;
+  const auto artifacts = in.seqs.elements(mappings);
+  const auto& source = cx.fetch<pp::SourceOf>(importer);
+  const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
+  const auto key_for = [&](std::size_t unit) {
+    const auto index = (unit - source_count) * 2;
+    const auto path = in.names.spelling(artifacts[index + 1]);
+    return std::pair{path, ArtifactExportKey{artifacts[index], pp::path_id(path), target, config.compatibility,
+        world_id(*config.target), config.exceptions_enabled, config.rtti_enabled, pp::is_generated_path(source, path)}};
+  };
+  const auto [path, key] = key_for(provider);
+  const auto& root = co_await cx.fetch<ModuleArtifactExports>(key);
+  ResolvedSourceImport result{std::string(in.names.spelling(key.module)), nullptr, std::string(path), root.error};
+  if (!root.exports) co_return result;
+  result.exports = &*root.exports;
+  result.fingerprint = root.fingerprint;
+  if (root.dependencies.empty()) co_return result;
+
+  struct Frame {
+    std::string_view name;
+    const ModuleArtifactExports::Value* artifact;
+    std::size_t next = 0;
+  };
+  std::vector<Frame> stack{{result.name, &root}};
+  std::set<std::string_view> active{result.name};
+  std::map<std::string_view, Fp128> complete;
+  const auto fail = [&](std::string error) {
+    result.exports = nullptr;
+    result.error = std::move(error);
+    return std::move(result);
+  };
+  const auto fingerprint_matches = [&](const ModuleArtifactDependency& expected, Fp128 actual) {
+    return config.compatibility == ast::Compatibility::clang || expected.declaration_fingerprint == actual;
+  };
+
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.next == frame.artifact->dependencies.size()) {
+      complete.emplace(frame.name, *frame.artifact->fingerprint);
+      active.erase(frame.name);
+      stack.pop_back();
+      continue;
+    }
+    const auto& dependency = frame.artifact->dependencies[frame.next++];
+    if (active.contains(dependency.module))
+      co_return fail(std::format("compiled module dependency '{}' forms a cyclic interface dependency", dependency.module));
+    if (const auto done = complete.find(dependency.module); done != complete.end()) {
+      if (!fingerprint_matches(dependency, done->second))
+        co_return fail(std::format("compiled module dependency '{}' has a different declaration fingerprint", dependency.module));
+      continue;
+    }
+    const auto choice = providers.declarations.find(dependency.module);
+    if (choice == providers.declarations.end())
+      co_return fail(std::format("no configured compiled module dependency '{}'", dependency.module));
+    if (choice->second.size() != 1)
+      co_return fail(std::format("ambiguous configured providers for module '{}'", dependency.module));
+    const auto unit = choice->second.front().unit;
+    if (unit < source_count)
+      co_return fail(std::format("module dependency '{}' requires a compiled interface", dependency.module));
+    const auto [dependency_path, dependency_key] = key_for(unit);
+    const auto& loaded = co_await cx.fetch<ModuleArtifactExports>(dependency_key);
+    if (!loaded.exports)
+      co_return fail(std::format("compiled module dependency '{}': {}: {}", dependency.module, dependency_path, loaded.error));
+    if (!fingerprint_matches(dependency, *loaded.fingerprint))
+      co_return fail(std::format("compiled module dependency '{}' has a different declaration fingerprint", dependency.module));
+    result.dependency_paths.emplace_back(dependency_path);
+    active.insert(dependency.module);
+    stack.push_back({dependency.module, &loaded});
+  }
+  co_return result;
+}
 
 using NamedImportEdges = std::set<std::pair<ModuleDirectiveKind, std::string>>;
 
@@ -388,10 +465,9 @@ engine::query_task<NamedImportEdges> cyclic_named_imports(engine::Ctx& cx, const
 }
 
 engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
-                                                                   pp::FileId importer, const pp::Config& config) {
-  auto& in = *universe().in;
-  const auto units = in.seqs.elements(sources.sources);
-  const auto artifacts = in.seqs.elements(sources.artifacts);
+                                                                   pp::FileId importer, const pp::Config& config,
+                                                                   bool primary) {
+  const auto units = universe().in->seqs.elements(sources.sources);
   const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   std::vector<ResolvedSourceImport> resolved;
@@ -408,16 +484,10 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
     }
     const auto provider = edge.providers.front().unit;
     if (provider >= units.size()) {
-      const auto artifact = (provider - units.size()) * 2;
-      const auto path = in.names.spelling(artifacts[artifact + 1]);
-      const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
-      const bool generated = pp::is_generated_path(cx.fetch<pp::SourceOf>(importer), path);
-      const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifacts[artifact], pp::path_id(path),
-          target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled,
-          generated});
-      resolved.push_back({name, value.exports ? &*value.exports : nullptr, std::string(path), value.error});
+      resolved.push_back(co_await artifact_import(cx, sources.artifacts, providers, units.size(), provider, importer, config));
       continue;
     }
+    if (primary) continue;
     const auto& provider_graph = graph[provider];
     // Only an import-free primary interface can be read here. Checking the
     // graph before asking sema also rules out a query cycle.
@@ -453,13 +523,15 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::set<std::uint32_t> declared_seen;
   std::set<EntityId> shaped, enumerated;
   const auto index = parse::Program::make_index(world, region, items);
+  const bool primary = index->interface_unit && index->module_partition.empty();
+  const bool ordinary = index->module_declaration == items::none && index->global_fragment == items::none;
   std::vector<parse::Program::SourceImport> imports;
   std::vector<SourceModuleInitializer> initializers;
   if (src.module_inputs) {
     const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
     std::vector<ResolvedSourceImport> resolved;
-    if (index->module_declaration == items::none && index->global_fragment == items::none)
-      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config);
+    if (primary || ordinary)
+      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, primary);
     std::set<std::string> seen;
     for (const auto k : items.top) {
       if (items.items[k].kind != items::ItemKind::module_directive) continue;
@@ -470,14 +542,21 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         imports.push_back({k, {}, true});
         continue;
       }
-      if (directive->exported) continue;
+      if (directive->exported ||
+          (primary && (k <= index->module_declaration || k > index->first_non_import ||
+                       directive->name == index->module_name)))
+        continue;
       const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
       if (found == resolved.end()) continue;
       const bool first = seen.insert(directive->name).second;
       if (first && found->exports) {
         imports.push_back({k, *found->exports});
         initializers.push_back({directive->name, index->ids[k]});
-        if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
+        if (!found->artifact_path.empty()) {
+          out.module_dependencies.push_back(found->artifact_path);
+          out.module_dependencies.append_range(found->dependency_paths);
+          if (primary) out.primary_module_artifact_imports.push_back({found->name, *found->fingerprint});
+        }
       } else {
         imports.push_back({k, {}});
         if (first)
@@ -487,7 +566,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       }
     }
   }
-  if (index->interface_unit && index->module_partition.empty()) out.primary_module_exports.emplace();
+  if (primary) out.primary_module_exports.emplace();
   // Classes whose layout keeps the unit's virtual tables from being emitted, applied to the unit
   // once it is made.
   auto collect = [&](parse::Program& program, std::uint32_t first, std::uint32_t end, const std::set<EntityId>& uncertain) {

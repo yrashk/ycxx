@@ -1,9 +1,10 @@
-// The process-independent representation of an import-free primary module interface (#2878).
+// The process-independent representation of a primary module interface (#2878, #3874).
 module ycxx.pipeline:module_interface;
 
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.hash;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -13,10 +14,10 @@ import :module_discovery;
 
 namespace ycxx::pipeline {
 
-// Version 1 serves the ordinary-function projection. It contains no session handles,
-// source locations or bodies. The integer fields use the engine serializer's fixed
-// widths and little-endian encoding.
+// Version 1 serves the ordinary-function projection. Version 2 appends direct dependencies.
+// Neither version records session handles, source locations or bodies.
 constexpr std::array<std::uint8_t, 8> module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I', 1};
+constexpr std::array<std::uint8_t, 8> dependent_module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I', 2};
 
 constexpr auto interface_builtin_names = [] consteval {
   std::array<std::string_view, ast::builtin_count> names{};
@@ -37,6 +38,7 @@ constexpr std::string_view interface_compatibility(ast::Compatibility mode) {
 struct InterfaceType {
   std::string fundamental;
   ast::Cv cv;
+  auto operator<=>(const InterfaceType&) const = default;
 };
 
 struct InterfaceFunction {
@@ -59,12 +61,35 @@ struct ModuleInterface {
   std::vector<InterfaceFunction> functions;
 };
 
-std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interface) {
+struct DecodedModuleInterface {
+  ModuleInterface interface;
+  std::vector<ModuleArtifactDependency> dependencies;
+};
+
+std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interface,
+                                                  const std::vector<ModuleArtifactDependency>& dependencies) {
   engine::Sink sink;
-  sink.raw(std::as_bytes(std::span(module_interface_signature)));
+  sink.raw(std::as_bytes(std::span(dependencies.empty() ? module_interface_signature
+                                                       : dependent_module_interface_signature)));
   engine::serialize(sink, interface);
+  if (!dependencies.empty()) engine::serialize(sink, dependencies);
   return sink.bytes() | std::views::transform([](std::byte byte) { return std::to_integer<std::uint8_t>(byte); }) |
          std::ranges::to<std::vector>();
+}
+
+Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
+  auto namespaces = interface.namespaces;
+  auto functions = interface.functions;
+  std::ranges::sort(namespaces);
+  std::ranges::sort(functions, [](const InterfaceFunction& lhs, const InterfaceFunction& rhs) {
+    return std::tie(lhs.scope, lhs.name, lhs.parameters, lhs.variadic) <
+           std::tie(rhs.scope, rhs.name, rhs.parameters, rhs.variadic);
+  });
+  engine::Sink sink;
+  sink.raw(std::as_bytes(std::span(module_interface_signature)));
+  engine::serialize(sink, namespaces);
+  engine::serialize(sink, functions);
+  return fingerprint128(sink.bytes());
 }
 
 bool valid_interface_type(const InterfaceType& type, bool parameter) {
@@ -79,14 +104,24 @@ bool interface_function_name(std::string_view name) {
   return lex::identifier_spelling(name);
 }
 
-std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
+std::optional<DecodedModuleInterface> decode_module_interface(std::string_view bytes) {
   engine::Source source(std::as_bytes(std::span(bytes)));
-  if (!std::ranges::equal(source.raw(module_interface_signature.size()),
-                          std::as_bytes(std::span(module_interface_signature))))
+  const auto signature = source.raw(module_interface_signature.size());
+  const bool dependent = std::ranges::equal(signature, std::as_bytes(std::span(dependent_module_interface_signature)));
+  if (!dependent && !std::ranges::equal(signature, std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty())
+  auto dependencies = dependent ? engine::deserialize<std::vector<ModuleArtifactDependency>>(source)
+                                : std::vector<ModuleArtifactDependency>{};
+  if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty() ||
+      (dependent && dependencies.empty()))
     return std::nullopt;
+
+  std::set<std::string_view> dependency_names;
+  for (const auto& dependency : dependencies)
+    if (!lex::primary_module_spelling(dependency.module) || dependency.module == interface.name ||
+        !dependency_names.insert(dependency.module).second)
+      return std::nullopt;
 
   std::set<std::string_view> namespaces;
   for (const auto& name : interface.namespaces)
@@ -111,7 +146,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
     if (!signatures.emplace(function.scope, function.name, std::move(parameters), function.variadic).second)
       return std::nullopt;
   }
-  return interface;
+  return DecodedModuleInterface{std::move(interface), std::move(dependencies)};
 }
 
 struct ReadModuleInterface {
@@ -123,13 +158,15 @@ struct ReadModuleInterface {
   struct Value {
     std::optional<ModuleInterface> interface;
     std::string error;
+    std::vector<ModuleArtifactDependency> dependencies{};
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& bytes = key.generated ? cx.fetch<pp::GeneratedFile>(key.path)
                                       : cx.fetch<pp::FileContent>(key.path);
     if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
-    if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
+    if (auto decoded = decode_module_interface(*bytes))
+      co_return Value{std::move(decoded->interface), {}, std::move(decoded->dependencies)};
     co_return Value{std::nullopt, "invalid compiled module interface"};
   }
 };
@@ -214,6 +251,8 @@ struct ModuleArtifactExports {
   struct Value {
     std::optional<std::vector<parse::Program::ModuleExport>> exports;
     std::string error;
+    std::optional<Fp128> fingerprint{};
+    std::vector<ModuleArtifactDependency> dependencies{};
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
@@ -232,7 +271,8 @@ struct ModuleArtifactExports {
       co_return Value{std::nullopt, "compiled module interface has a different exceptions setting"};
     if (interface.rtti != key.rtti)
       co_return Value{std::nullopt, "compiled module interface has a different RTTI setting"};
-    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {}};
+    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {},
+                    module_declaration_fingerprint(interface), loaded.dependencies};
   }
 };
 
@@ -243,8 +283,19 @@ struct CompiledModuleInterface {
   static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
     const auto file = tu_file(cx, tu);
     const auto& scan = co_await cx.fetch<ModuleDirectives>(file);
-    if (!scan.complete || scan.directives.size() != 1 ||
+    if (!scan.complete || scan.directives.empty() ||
         scan.directives.front().kind != ModuleDirectiveKind::interface_unit || scan.directives.front().name.contains(':'))
+      co_return std::nullopt;
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    const auto& dependencies = sema.primary_module_artifact_imports;
+    std::set<std::string_view> written;
+    for (const auto& directive : scan.directives | std::views::drop(1)) {
+      if (directive.kind != ModuleDirectiveKind::import || !lex::primary_module_spelling(directive.name))
+        co_return std::nullopt;
+      written.insert(directive.name);
+    }
+    if (written.size() != dependencies.size() ||
+        !std::ranges::all_of(dependencies, [&](const auto& dependency) { return written.contains(dependency.module); }))
       co_return std::nullopt;
     const auto& exports = co_await cx.fetch<PrimaryModuleExports>(tu);
     if (!exports) co_return std::nullopt;
@@ -271,7 +322,7 @@ struct CompiledModuleInterface {
             function.variadic, function.fn_noexcept, entry.declaration.has_written_noexcept});
       }
     }
-    co_return encode_module_interface(interface);
+    co_return encode_module_interface(interface, dependencies);
   }
 };
 

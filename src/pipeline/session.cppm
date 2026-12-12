@@ -673,7 +673,7 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       unit.interface_bytes = co_await cx.fetch<CompiledModuleInterface>(units[i]);
       if (!unit.interface_bytes)
         unit.errors.push_back({std::nullopt, true,
-            "precompiling requires an import-free primary module interface with supported exports", {}});
+            "precompiling requires a primary module interface with supported exports and compiled dependencies", {}});
     }
     co_return out;
   }
