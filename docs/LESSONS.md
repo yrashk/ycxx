@@ -1412,16 +1412,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   positions, then add the lower bound and materialize the private index inside the body.
   Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
 
-- **On macOS, link Clang oracle programs against the toolchain's own libc++.** The LLVM release
-  driver takes libc++ headers from the toolchain but links the SDK's older `libc++.dylib`. On
-  #3742, a `std::visit` run test failed only on the macOS Clang oracle, at the link, with undefined
-  `std::__bad_variant_access_with_msg`, a symbol the 23.1 headers name and the system library
-  lacks.
-  - Do: the test driver adds `-L<toolchain>/lib -Wl,-rpath,<toolchain>/lib -lc++abi` to the
-    Darwin Clang oracle's links (`own_libcxx_flags` in `tests/driver/toolchain.py`). Look there
-    first when a standard-library symbol is undefined only on macOS.
-  - Do: name `-lc++abi` too. The SDK's libc++ re-exports libc++abi and the release's does not;
-    without it every program missed `__cxa_throw`, `operator new` and the RTTI vtables.
+- **On macOS, link Clang oracle programs against the toolchain's own libc++, statically.** The
+  LLVM release driver takes libc++ headers from the toolchain but links the SDK's older
+  `libc++.dylib`. On #3742, a `std::visit` run test failed only on the macOS Clang oracle, at the
+  link, with undefined `std::__bad_variant_access_with_msg`, a symbol the 23.1 headers name and
+  the system library lacks.
+  - Do: the test driver links `-nostdlib++ <toolchain>/lib/libc++.a <toolchain>/lib/libc++abi.a`
+    into the Darwin Clang oracle's programs (`own_libcxx_flags` in `tests/driver/toolchain.py`).
+    Look there first when a standard-library symbol is undefined only on macOS.
+  - Don't: link the release's dylibs (`-L<lib> -rpath -lc++abi`). The release's libc++ does not
+    re-export libc++abi, and with its dylibs loaded beside the SDK's, every throw aborted and
+    `std::cout` crashed. Two CI rounds went to that.
   - Learned on #3742.
 
 ## Data the front end needs
