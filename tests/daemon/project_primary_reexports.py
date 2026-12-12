@@ -1,6 +1,7 @@
 """Configured primary re-exports follow source and graph edits in an existing daemon (#2892)."""
 
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -72,6 +73,8 @@ cpp.executable "app" {{
         edit('main.cpp', SOURCES['main.cpp'])
         edit('leaf.cppm', SOURCES['leaf.cppm'].replace('20', '21'))
         compare(44)
+        edit('leaf.cppm', SOURCES['leaf.cppm'].replace('leaf()', 'leaf(int)'))
+        compare(diagnostic=('no matching function', 'too few arguments'))
         edit('leaf.cppm', SOURCES['leaf.cppm'])
         edit('right.cppm', SOURCES['right.cppm'].replace('export import', 'import'))
         compare(42)
@@ -80,8 +83,16 @@ cpp.executable "app" {{
         edit('left.cppm', SOURCES['left.cppm'])
         edit('leaf.cppm', SOURCES['leaf.cppm'].replace('witness.leaf', 'witness.replaced'))
         compare(diagnostic="loading named module 'witness.leaf'")
-        edit('leaf.cppm', SOURCES['leaf.cppm'])
         edit('right.cppm', SOURCES['right.cppm'])
+        edit('leaf.cppm', SOURCES['leaf.cppm'])
+        compare(42)
+        edit('leaf.cppm', SOURCES['leaf.cppm'].replace('witness.leaf;\n', 'witness.leaf;\nimport witness.root;\n'))
+        for scope, env in scopes:
+            cycle = run_client(ycxx, scope, env, 'build', 'app')
+            diagnostic = (r"leaf\.cppm:2:\d+: error: (?:loading named module 'witness\.root'|"
+                          r"import of 'witness\.root' forms a cyclic interface dependency)")
+            assert cycle.returncode == 1 and re.search(diagnostic, cycle.stderr), (mode, cycle.stderr)
+        edit('leaf.cppm', SOURCES['leaf.cppm'])
         compare(42)
         assert daemon_identity(ycxx, resident_scope, resident) == daemon
     finally:
