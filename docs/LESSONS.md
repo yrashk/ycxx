@@ -2517,6 +2517,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: ask `Program::synthesized_class` for a `Synthesized`'s class.
   - Learned on #1196.
 
+- **Read the error's own words before reducing the library around it.** `views::split(s, ',')`
+  reported "called object of type 'unsigned int' is not a function": the template template
+  parameter `_View` in `_View(e, f)` was read as an expression, not as a deduced class type, which
+  pointed straight at `deducible_template` refusing template parameters. The same gap failed
+  `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
+  callee's requires-clause, with GCC and Clang, found both in one step (#3718).
+
 ## Evidence and tests
 
 - **An included region's diagnostics can depend on the enclosing module group.** Moving
