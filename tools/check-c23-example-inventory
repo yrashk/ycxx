@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Check the C23 example catalogue against a local copy of pinned WG14 N3096."""
+
+import argparse
+from collections import Counter
+import csv
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+CATALOGUE = Path(__file__).resolve().parents[1] / "docs/c23-wg14-examples.tsv"
+PDF_SHA256 = "a1262b7d5d2ab0e496e94cb0fe6fab7ec511f29e6aeee669b2d1b16020f30fe4"
+TEXT_SHA256 = "87afd2c2d1b4b97640ab649ea035cc16e536128487a47f23326be3fa4485bd49"
+SCOPES = (
+    ("5.1", "    5.1 Conceptual models", "     5.2 Environmental considerations", 8),
+    ("6", "    6. Language", "    7. Library", 174),
+)
+
+# N3096's interior headings are indented. The lowercase titles below
+# distinguish the remaining headings from clause citations in prose.
+HEADING = re.compile(
+    r"^ {4,6}(5\.1(?:\.\d+)*|6\.\d+(?:\.\d+)*) +"
+    r"([A-Z#_].*|nullptr_t|(?:limit|suffix|prefix|if_empty) parameter)$"
+)
+EXAMPLE = re.compile(r"^(\d+) {2,}EXAMPLE(?: (\d+)(?=\s|$))?(?=\s|$)")
+ANCHORS = (
+    "id", "heading", "pdf_page", "start_line", "end_line_exclusive",
+    "marker_sha256", "interval_sha256",
+)
+EDITORIAL = ("form", "check", "applicability", "historical", "note")
+TAG = re.compile(r"[a-z]+(?:-[a-z]+)*")
+FORMS = {
+    "standalone-translation-unit", "standalone-program", "contextual-fragment",
+    "multiple-variants", "prose-or-type-table", "translation-unit-and-link-context",
+    "preprocessor-fragment", "resource-dependent-fragment",
+}
+CHECKS = {
+    "mandatory-diagnostic", "illustrative-or-no-single-verdict", "accept-and-inspect",
+    "preprocessing-or-tokens", "separate-mixed-checks", "defined-behavior-observation",
+    "recommended-diagnostic-policy", "conditional-verdict-unresolved",
+}
+HISTORY = {
+    "unmeasured", "historical-adapted-example", "historical-partial-example",
+    "historical-blocked-before-diagnostic",
+}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_pdf(path):
+    if digest(path.read_bytes()) != PDF_SHA256:
+        raise ValueError("N3096 PDF SHA-256 differs from the pin")
+    text = subprocess.run(
+        ["pdftotext", "-layout", "-enc", "UTF-8", str(path.resolve()), "-"],
+        check=True, capture_output=True,
+    ).stdout
+    if digest(text) != TEXT_SHA256:
+        raise ValueError("N3096 layout text SHA-256 differs from the pin (see Poppler version in the guide)")
+    return text
+
+
+def extract(text):
+    raw_lines = text.split(b"\n")
+    lines = [line.decode("UTF-8") for line in raw_lines]
+    offsets, pages = [], []
+    offset, page = 0, 1
+    for line in raw_lines:
+        page += line.count(b"\f")
+        offsets.append(offset)
+        pages.append(page)
+        offset += len(line) + 1
+
+    rows = []
+    for scope, start_heading, stop_heading, count in SCOPES:
+        start = lines.index(start_heading)
+        stop = lines.index(stop_heading, start)
+        boundaries = []
+        current = None
+        for index in range(start, stop):
+            heading = HEADING.fullmatch(lines[index].rstrip())
+            if heading:
+                current = heading.groups()
+                boundaries.append((index, None))
+            if "EXAMPLE" not in lines[index]:
+                continue
+            marker = EXAMPLE.match(lines[index])
+            if marker is None or current is None:
+                raise ValueError(f"unrecognized N3096 example marker at line {index + 1}")
+            section, title = current
+            paragraph, number = marker.groups()
+            identity = f"N3096:{section}p{paragraph}:EXAMPLE"
+            if number:
+                identity += f"-{number}"
+            boundaries.append((index, (identity, title)))
+
+        before = len(rows)
+        for (index, example), (end, _) in zip(boundaries, boundaries[1:] + [(stop, None)]):
+            if example is None:
+                continue
+            identity, title = example
+            rows.append(dict(zip(ANCHORS, (
+                identity, title, str(pages[index]), str(index + 1), str(end + 1),
+                digest(text[offsets[index]:offsets[index + 1]]),
+                digest(text[offsets[index]:offsets[end]]),
+            ))))
+        if len(rows) - before != count:
+            raise ValueError(f"N3096 section {scope} does not have the expected {count} examples")
+    if len({row["id"] for row in rows}) != len(rows):
+        raise ValueError("duplicate extracted N3096 example identity")
+    return rows
+
+
+def read_catalogue(path):
+    with path.open(encoding="UTF-8", newline="") as source:
+        reader = csv.DictReader(source, delimiter="\t", strict=True)
+        if reader.fieldnames != list(ANCHORS + EDITORIAL):
+            raise ValueError("unexpected catalogue columns")
+        rows = list(reader)
+    seen = set()
+    for row in rows:
+        identity = row["id"]
+        if None in row or any(value is None for value in row.values()) or not identity:
+            raise ValueError("incomplete catalogue row")
+        if identity in seen:
+            raise ValueError(f"duplicate catalogue entry: {identity}")
+        seen.add(identity)
+        if (row["form"] not in FORMS or row["check"] not in CHECKS or row["historical"] not in HISTORY
+                or not row["note"].strip()):
+            raise ValueError(f"invalid disposition: {identity}")
+        tags = row["applicability"].split(",") if row["applicability"] else []
+        if len(tags) != len(set(tags)) or any(not TAG.fullmatch(tag) for tag in tags):
+            raise ValueError(f"invalid applicability tags: {identity}")
+    return rows
+
+
+def refresh(extracted, catalogue):
+    by_id = {row["id"]: row for row in catalogue}
+    expected = {row["id"] for row in extracted}
+    problems = [f"missing: {identity}" for identity in sorted(expected - by_id.keys())]
+    problems += [f"unexpected: {identity}" for identity in sorted(by_id.keys() - expected)]
+    if problems:
+        raise ValueError(", ".join(problems))
+    return [row | {field: by_id[row["id"]][field] for field in EDITORIAL} for row in extracted]
+
+
+def check_anchors(catalogue, regenerated):
+    for old, new in zip(catalogue, regenerated):
+        if old["id"] != new["id"]:
+            raise ValueError(f"catalogue order differs at {old['id']}, expected {new['id']}")
+        different = [field for field in ANCHORS if old[field] != new[field]]
+        if different:
+            raise ValueError(f"{old['id']}: mismatched provenance fields {', '.join(different)}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf", type=Path, help="local copy of the pinned N3096 PDF")
+    parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
+    parser.add_argument("--emit", action="store_true", help="regenerate anchors to stdout, keeping editorial fields")
+    args = parser.parse_args()
+    try:
+        catalogue = read_catalogue(args.catalogue)
+        regenerated = refresh(extract(read_pdf(args.pdf)), catalogue)
+        if args.emit:
+            writer = csv.DictWriter(sys.stdout, ANCHORS + EDITORIAL, delimiter="\t", lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(regenerated)
+        else:
+            check_anchors(catalogue, regenerated)
+            histories = Counter(row["historical"] for row in catalogue)
+            print(f"C23 example inventory: {len(catalogue)} groups checked (5.1: 8, 6: 174)")
+            for history, count in sorted(histories.items()):
+                print(f"  {history}: {count}")
+    except (OSError, ValueError, csv.Error, subprocess.CalledProcessError) as error:
+        print(f"C23 example inventory: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
