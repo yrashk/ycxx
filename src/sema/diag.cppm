@@ -278,6 +278,10 @@ enum class Diag : std::uint32_t {
   auto_deduction_failed [[=message{Severity::error, "cannot deduce '{0:t}' from an initializer of type '{1:t}'"}]],
   auto_inconsistent [[=message{Severity::error, "'{0:t}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   auto_list [[=message{Severity::error, "cannot deduce a placeholder type from a braced list of {0} elements"}]],
+  // [dcl.type.auto.deduct]/2.1, [temp.deduct.call]/1, [dcl.init.list]/2
+  initializer_list_element_undeduced [[=message{Severity::error, "cannot deduce the element type of 'std::initializer_list' from this braced list"}]],
+  initializer_list_element_conflict [[=message{Severity::error, "this element deduces '{0:t}' for 'std::initializer_list', conflicting with '{1:t}'"}]],
+  initializer_list_undeclared [[=message{Severity::error, "a braced list deduces 'std::initializer_list', which is not declared; include <initializer_list>"}]],
   auto_used_in_initializer [[=message{Severity::error, "'{0:n}' is used in its own initializer, which deduces its type"}]],
   // [dcl.type.class.deduct], [over.match.class.deduct], [temp.deduct.guide]
   class_deduction_uninitialized [[=message{Severity::error, "'{0:n}' has a deduced class type and no initializer to deduce it from"}]],

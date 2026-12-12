@@ -3422,7 +3422,7 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   }
   // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
   if (initializer_list_element(t))
-    if (auto backed = initializer_list_argument(t, b)) return *backed;
+    if (auto backed = initializer_list_argument(t, b)) return extend_reference ? extended_aggregate(*backed) : *backed;
   // [dcl.init.list]/3.5, /3.7: a class with constructors: `{}` value-initializes it, else an
   // initializer-list constructor takes the list ([over.match.list]/1.1), else the clauses are a
   // constructor's arguments, without narrowing.
@@ -3431,8 +3431,12 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (b.clauses.empty() && form == Construction::direct_list) return value_init(t, b.begin, b.end);
     return construct_from_list(t, b, form);
   }
-  // A reference from one element ([dcl.init.list]/3.10).
-  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
+  // A reference from one element ([dcl.init.list]/3.10). A reference to an array binds the
+  // element only when it is reference-related; `{e}` otherwise initializes a temporary array
+  // (/3.11), as `const T (&)[N]` from `{4}` does.
+  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
+      (!types().is_array(types().referee(t)) || !b.clauses[0].expr.ok() ||
+       reference_related(types().referee(t), b.clauses[0].expr.type())))
     return list_element(t, b.clauses[0].expr, extend_reference);
   // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
   // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).

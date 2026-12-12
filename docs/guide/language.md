@@ -174,8 +174,12 @@ concepts. [#3215](https://github.com/yrashk/ycxx/issues/3215)
   [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
-  `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
-  [#231](https://github.com/yrashk/ycxx/issues/231)
+  `const T&`. A `const T (&)[N]` or `T (&&)[N]` parameter deduces `T` and `N`, so
+  `std::to_array({1, 2, 3})` works. Other parameters do not deduce from a list, as in GCC and
+  Clang. [#231](https://github.com/yrashk/ycxx/issues/231),
+  [#3717](https://github.com/yrashk/ycxx/issues/3717)
+- `for (int x : {1, 2, 3})` and `auto il = {5, 6};` deduce `std::initializer_list<int>`; the
+  elements must have one type. [#3717](https://github.com/yrashk/ycxx/issues/3717)
 - A reference initialized from `{}` or from several elements binds a temporary of its referenced
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference

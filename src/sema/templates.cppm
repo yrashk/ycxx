@@ -2392,8 +2392,23 @@ public:
       if (!p0) return std::nullopt;
       if (!mentions(*p0, depth)) continue;  // checked by overload resolution as a conversion
       if (args[i].list) {
-        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> from each
-        // element; for any other P it is a non-deduced context.
+        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> or of
+        // P'[N] from each element, and a constant parameter N from a non-empty list's length;
+        // for any other P it is a non-deduced context.
+        if (const auto array = array_list_pattern(*p0); array && !args[i].elements.empty()) {
+          const TypeRec r = types().rec(*array);
+          for (const ArgShape& e : args[i].elements)
+            if (e.deducible && mentions(r.inner, depth) && !deduce_fixed_call_argument(r.inner, e, depth, out))
+              return argument_failure(i);
+          if (r.bound_value != ConstId::none && ins().values.is<ast::VDepParam>(r.bound_value)) {
+            const auto n = ins().values.get<ast::VDepParam>(r.bound_value);
+            const QualType size = types().canonical(types().builtin(w_->target.size_type));
+            const ConstId length = w_->values.integer(size, args[i].elements.size());
+            if (n.depth == depth && !deduce_array_bound(out, depth, n.index, value_arg(size, length)))
+              return argument_failure(i);
+          }
+          continue;
+        }
         const auto element = initializer_list_pattern(*p0);
         if (!element || !mentions(*element, depth)) continue;
         for (const ArgShape& e : args[i].elements)
@@ -2518,6 +2533,13 @@ public:
       allow.function_conversion = types().is_pointer(p) && types().is_function(types().pointee(p));
     }
     return {p, a, allow};
+  }
+  // The array type P'[N] when `p`, without its reference, is one ([temp.deduct.call]/1).
+  std::optional<QualType> array_list_pattern(QualType p) {
+    if (types().is_reference(p)) p = types().rec(p).inner;
+    p = types().canonical(p);
+    if (types().kind(p) != TypeKind::array) return std::nullopt;
+    return p;
   }
   // P' when `p`, without its reference and cv-qualifiers, is std::initializer_list<P'>
   // ([temp.deduct.call]/1).
