@@ -4447,17 +4447,68 @@ public:
     return ast::TemplateArg{ast::TemplateArgKind::value, type, address};
   }
 
+  // [temp.arg.nontype]/1, [expr.const]/12: a template argument of class type for a parameter of
+  // a non-class type is a converted constant expression through one of the class's conversion
+  // functions ([over.match.conv]), which need not read the object ([expr.const]/10): `get<i>()`
+  // with `i` a `std::integral_constant` parameter. The parameter is not known while a function
+  // template-id's arguments are read, so the conversion is evaluated here when the class has
+  // exactly one non-explicit, non-template conversion function to a scalar type. Its value, of
+  // that type, is the argument's conversion alternative (`Templates::converted_value`).
+  std::optional<ast::TemplateArg> class_conversion_alternative(Ex e) {
+    sema::Types& types = s_->types();
+    if (!e.ok() || s_->dependent(e) || !types.is_class(e.type()) || types.is_dependent(e.type()) ||
+        !s_->is_complete(e.type()))
+      return std::nullopt;
+    const NameId name = s_->ins().names.intern(lex::conversion_function_name);
+    std::optional<QualType> result;
+    std::vector<EntityId> pending{types.class_of(e.type())};
+    std::set<EntityId> visited;
+    while (!pending.empty()) {
+      const EntityId current = pending.back();
+      pending.pop_back();
+      if (!visited.insert(current).second) continue;
+      const sema::ClassRec* record = s_->class_rec(current);
+      if (!record) return std::nullopt;
+      for (const auto& member : record->members) {
+        if (member.name != name) continue;
+        if (member.is_template) return std::nullopt;
+        if (member.is_explicit) continue;
+        const QualType r = types.canonical(sema::Types::unqualified(types.referee(types.rec(member.type).inner)));
+        if (!types.is_scalar(r) || types.is_dependent(r)) continue;
+        if (result && *result != r) return std::nullopt;
+        result = r;
+      }
+      for (const auto& edge : record->bases) pending.push_back(edge.cls);
+    }
+    if (!result) return std::nullopt;
+    const auto before = s_->diag_count();
+    const auto diagnosed_calls = s_->diagnosed_constant_calls;
+    Ex c = s_->convert(e, *result, e.begin);
+    std::optional<ConstId> value;
+    if (c.ok()) value = sema::Evaluator(*s_, questions()).evaluate(c).value;
+    s_->truncate_diags(before);
+    s_->diagnosed_constant_calls = diagnosed_calls;
+    if (!value) return std::nullopt;
+    return ast::TemplateArg{ast::TemplateArgKind::value, *result, *value};
+  }
+
   std::optional<ast::TemplateArg> written_value_argument(Ex e, std::optional<ConstId> v = std::nullopt) {
     const auto reference = template_reference_argument(e);
+    const auto conversion = v ? std::nullopt : class_conversion_alternative(e);
     const auto before_value = s_->diag_count();
     const auto diagnosed_calls = s_->diagnosed_constant_calls;
     QualType t = s_->builtin(Builtin::bool_);
     if (!v) t = reference ? ast::adjust_parameter(s_->ins(), e.type()) : sema::Types::unqualified(s_->rvalue(e).type());
     if (!v) v = template_value(e, t);
-    if (!v && (!reference || diagnosed_calls != s_->diagnosed_constant_calls)) return std::nullopt;
-    if (!v) s_->truncate_diags(before_value);
+    if (!v && !conversion && (!reference || diagnosed_calls != s_->diagnosed_constant_calls)) return std::nullopt;
+    if (!v) {
+      s_->truncate_diags(before_value);
+      s_->diagnosed_constant_calls = diagnosed_calls;
+    }
     ast::TemplateArg result{ast::TemplateArgKind::value, s_->types().canonical(t), v.value_or(ConstId::none)};
-    if (reference) result.elems = s_->ins().intern_seq({*reference});
+    // The alternatives: the reference (or the value itself), then the class conversion's value.
+    if (conversion) result.elems = s_->ins().intern_seq({reference.value_or(result), *conversion});
+    else if (reference) result.elems = s_->ins().intern_seq({*reference});
     return result;
   }
 
@@ -7446,6 +7497,7 @@ public:
           // A call of it is a dependent call ([temp.dep.candidate]): its instantiation adds
           // argument-dependent lookup.
           if (is(Tk::l_paren)) s_->dependent_calls.push_back(begin);
+          s_->capture_this_for_dependent_name(n, begin, pos());
           Ex result = s_->dependent_node({}, begin, pos());
           if (is(Tk::l_paren)) record_written_callee(result, n, begin, /*template_id=*/true, *args);
           return result;

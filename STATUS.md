@@ -4166,6 +4166,21 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   a function template's signature is mangled as `T_`, not `DtT_E` (#1406), and an alias template
   passes `I<'a'>` on as a `char` where its pattern's parameter is `int` (#1405).
 
+## Class arguments for non-class constant template parameters (#3742)
+
+- A template argument of class type for a parameter of a non-class type converts through the
+  class's conversion function ([temp.arg.nontype]/1, [expr.const]/12), so `get<i>()` works with
+  `i` a `std::integral_constant` object, a function or generic-lambda parameter included: the
+  conversion need not read the object ([expr.const]/10). The parameter is unknown while a function
+  template-id's arguments are read, so `Parser::class_conversion_alternative` evaluates the
+  conversion when the class has exactly one non-explicit, non-template conversion function to a
+  scalar type, and `Templates::converted_value` uses that value (the argument's second
+  alternative in `TemplateArg::elems`). This unblocks `std::visit` with a generic visitor.
+- Tests: `tests/own/templates/class-conversion-argument*`, `tests/own/headers/variant-visit-generic.run.cpp`.
+- Not yet (#3744): a class with several such conversion functions, a class-type parameter from a
+  non-constant object (`template <One x>` with `cls<i>()`), and a conversion that reads a
+  variable through a captured reference (`get<i + j>()` in a nested generic lambda).
+
 ## Deduction of dependent constant template parameter types (#1407)
 
 - In a pattern with `template<class T, T N>`, deduction through a class template argument
@@ -7579,6 +7594,10 @@ values, end to end; results match Clang's bit for bit.
   element, deduce each field's type, and bind the introduced pack to those fields. An empty
   expansion still binds a pack of length zero. See `temp.variadic-3`,
   `expr.prim.lambda.capture-13`, and the init-capture pack feature-map test.
+- A lambda with a capture-default captures `this` where it is defined for a dependent call of a
+  non-static member function template, `construct<i>(x)` ([expr.prim.lambda.capture]/8,
+  [class.mfct.non.static]/2): a specialization cannot add captures (#3742,
+  `tests/own/lambda/generic-dependent-member-this*`).
 - Not yet: requires-clauses, static and consteval lambdas (#350).
 
 ## Throw expressions (#551)

@@ -1422,6 +1422,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Delete them, and turn the profile's "unsupported" checks into positive runs.
   - Learned on #203 (slice for #3714).
 
+- **The macOS Clang oracle links the SDK's libc++, older than the release's headers.** On #3742,
+  a `std::visit` run test failed only on `macos-arm64 oracles`, at the link, with undefined
+  `std::__bad_variant_access_with_msg`. Three pushes then went to guessed link flags, each tested
+  in a 10-minute macOS CI round. The release's dylibs (`-L<lib> -rpath`, `-lc++abi`) aborted every
+  throw and crashed `std::cout`. Its static archives crashed `std::cout` and, through
+  `Compiler.build()`, also reached compile-only steps and broke the module tests.
+  - Do: when a symbol is undefined only on the macOS Clang oracle and no macOS host is at hand,
+    mark the test `XFAIL: clang@darwin-arm64` with `PARITY: #3752` and add it to #3752. Don't
+    iterate on link flags through CI.
+  - Learned on #3742.
+
 ## Data the front end needs
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)

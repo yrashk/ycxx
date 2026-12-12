@@ -182,6 +182,11 @@ Functional conversions can construct namespace-qualified class-template speciali
 parentheses or braces, including through namespace aliases.
 [#697](https://github.com/yrashk/ycxx/issues/697)
 
+A class object can be the argument of an integer or other non-class parameter when its class has
+one implicit conversion function to such a type. For example, `get<i>()` works with `i` a
+`std::integral_constant` parameter of a generic lambda, so `std::visit` takes a generic visitor.
+[#3742](https://github.com/yrashk/ycxx/issues/3742)
+
 ## Dependent expressions in template arguments
 
 On macOS, programs can use these dependent forms in template arguments:
