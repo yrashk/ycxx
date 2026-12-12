@@ -269,11 +269,12 @@ def own_libcxx_flags(exe, platform=sys.platform):
     """On macOS, the link flags that make a Clang release link the libc++ beside it. Its driver
     takes libc++'s headers from the toolchain but links the SDK's older libc++.dylib, which lacks
     symbols the newer headers name (`std::__bad_variant_access_with_msg` of Clang 23.1's
-    `<variant>`). Elsewhere, or without a libc++ in the toolchain's lib directory, none."""
+    `<variant>`). Elsewhere, or without libc++ and libc++abi in the toolchain's lib directory, none."""
     if platform != 'darwin':
         return []
     root = Path(os.path.realpath(exe)).parent.parent / 'lib'
     for lib in (root, *sorted(root.glob('*-apple-darwin*'))):
-        if (lib / 'libc++.dylib').exists():
-            return [f'-L{lib}', f'-Wl,-rpath,{lib}']
+        # The SDK's libc++ re-exports libc++abi; the release's does not, so name it too.
+        if (lib / 'libc++.dylib').exists() and (lib / 'libc++abi.dylib').exists():
+            return [f'-L{lib}', f'-Wl,-rpath,{lib}', '-lc++abi']
     return []

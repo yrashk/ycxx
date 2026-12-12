@@ -1417,9 +1417,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   #3742, a `std::visit` run test failed only on the macOS Clang oracle, at the link, with undefined
   `std::__bad_variant_access_with_msg`, a symbol the 23.1 headers name and the system library
   lacks.
-  - Do: the test driver adds `-L<toolchain>/lib -Wl,-rpath,<toolchain>/lib` to the Darwin Clang
-    oracle's links (`own_libcxx_flags` in `tests/driver/toolchain.py`). Look there first when a
-    standard-library symbol is undefined only on macOS.
+  - Do: the test driver adds `-L<toolchain>/lib -Wl,-rpath,<toolchain>/lib -lc++abi` to the
+    Darwin Clang oracle's links (`own_libcxx_flags` in `tests/driver/toolchain.py`). Look there
+    first when a standard-library symbol is undefined only on macOS.
+  - Do: name `-lc++abi` too. The SDK's libc++ re-exports libc++abi and the release's does not;
+    without it every program missed `__cxa_throw`, `operator new` and the RTTI vtables.
   - Learned on #3742.
 
 ## Data the front end needs
