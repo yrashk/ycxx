@@ -361,6 +361,94 @@ auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   return node(ast::DynamicCastVoid{info, at(e, begin)}, begin, end, info);
 }
 
+auto Sema::typeid_result(u32 at_) -> std::optional<QualType> {
+  const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
+  const auto found = std_scope && std_scope->ns ? scope_member(*std_scope, ins().names.intern("type_info"), false)
+                                                : std::nullopt;
+  if (!found || !found->type || !types().is_class(*found->type)) {
+    diag(at_, Diag::typeid_requires_typeinfo);
+    return std::nullopt;
+  }
+  return types().add_cv(Types::unqualified(types().canonical(*found->type)), Cv::const_);
+}
+
+EntityId Sema::type_info_object(QualType t) {
+  t = Types::unqualified(types().canonical(t));
+  if (types().is_class(t)) return type_info_entity(*w_, types().class_of(t));
+  // Itanium C++ ABI §2.9.2: the runtime defines the descriptors of the fundamental types and of
+  // pointers to them and to their const versions.
+  std::string name = "_ZTI";
+  if (types().is_pointer(t)) {
+    const QualType pointee = types().canonical(types().pointee(t));
+    const Cv cv = object_cv(pointee);
+    if (cv != Cv::none && cv != Cv::const_) return EntityId::none;
+    name += cv == Cv::const_ ? "PK" : "P";
+    t = Types::unqualified(pointee);
+  }
+  const auto fundamental = types().builtin_of(t);
+  const auto code = fundamental ? ast::itanium_builtin_code(*fundamental) : std::nullopt;
+  if (!code) return EntityId::none;
+  name += *code;
+  return w_->entities.entity({EntityKind::variable, ins().names.intern(name), builtin(Builtin::unsigned_char),
+                              LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
+}
+
+auto Sema::typeid_static(QualType t, QualType result, u32 begin, u32 end) -> Ex {
+  const EntityId object = type_info_object(t);
+  if (object == EntityId::none) {
+    diag(begin, Diag::typeid_type_not_supported, t);
+    return {NodeId::none, begin, end};
+  }
+  q_->use_type_info(object, Types::unqualified(result));
+  const ExprInfo info{result, ValueCategory::lvalue, 0};
+  return node(ast::TypeidStatic{info, object}, begin, end, info);
+}
+
+auto Sema::typeid_of_type(QualType t, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (types().is_dependent(t)) return dependent_node({}, begin, end, *result, ValueCategory::lvalue);
+  // /5: the type a reference refers to, without its top-level cv-qualifiers. /6 (via /5): a
+  // class type, or a reference to one, is completely defined.
+  t = Types::unqualified(types().canonical(types().referee(t)));
+  if (types().is_class(t) && !require_complete(t, begin)) return fail;
+  return typeid_static(t, *result, begin, end);
+}
+
+auto Sema::typeid_of_expression(Ex e, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!e.ok()) return fail;
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (dependent(e)) return dependent_node({e}, begin, end, *result, ValueCategory::lvalue);
+  const QualType type = Types::unqualified(types().canonical(types().referee(e.type())));
+  if (types().is_class(type)) {
+    // /4: a class type is completely defined.
+    if (!require_complete(type, begin)) return fail;
+    // /3: a glvalue of polymorphic class type designates its most derived object, whose
+    // descriptor its virtual table holds. Only this operand is evaluated.
+    const ClassRec* record = class_rec(types().class_of(type));
+    if (record && record->polymorphic && e.glvalue()) {
+      const EntityId bad_typeid = bad_typeid_runtime(*w_);
+      if (unevaluated == 0) q_->use_type_info(bad_typeid, Types::unqualified(*result));
+      const ExprInfo info{*result, ValueCategory::lvalue, 0};
+      return node(ast::TypeidDynamic{info, bad_typeid, at(e, begin)}, begin, end, info);
+    }
+  }
+  // /4: otherwise the expression is an unevaluated operand, and the result designates the
+  // descriptor of its static type, without top-level cv-qualifiers (/5).
+  return typeid_static(type, *result, begin, end);
+}
+
 auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   if (!e.ok()) return e;
   const Ex fail{NodeId::none, e.begin, e.end};
