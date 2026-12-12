@@ -37,3 +37,11 @@ A configured importer has an identity for each ordered provider set while its
 preprocessing file stays the same. Units without named imports keep their ordinary
 identity. The declaration-group cache uses a source-only key, so configured importers
 currently bypass that cache until the key can account for imported declarations.
+
+An ordinary translation unit can import a configured, import-free primary interface
+that exports ordinary namespace functions with builtin parameter and return types.
+Lookup reads the provider's exported declarations after the written import. The
+consumer uses the provider's original module-attached entity and emits a startup call
+to its module initializer. Repeated imports of the same interface share that call.
+The interface projection is a separate query, so provider body edits can rebuild the
+object and reuse the importer's semantics when the exported declarations agree.

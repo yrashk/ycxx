@@ -2453,6 +2453,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A configured interface can publish a provider-owned declaration at a local import point.**
+  Keep the provider's entity for lookup, type information and native mangling. Use an importer
+  item for its lookup position so the parser never tries to index the provider's source items
+  in the consumer. Learned on #2852.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the

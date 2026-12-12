@@ -87,6 +87,7 @@ struct SemaResult {
   // Policy origins are item-relative tokens. CheckPolicies places them using current source.
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
+  std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
   }
@@ -114,6 +115,18 @@ struct TuSema {
   using Value = SemaResult;
   static engine::query_task<Value> run(engine::Ctx& cx, TuId tu);
   static engine::SourceSpan trace_span(const engine::Db& db, TuId tu) { return tu_span(db, tu); }
+};
+
+// An importer needs the provider's interface. Body edits with the same interface
+// can leave this projection green while the provider's own object is rebuilt.
+struct PrimaryModuleExports {
+  using Key = TuId;
+  using Value = std::optional<std::vector<parse::Program::ModuleExport>>;
+  static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    if (sema.has_errors()) co_return std::nullopt;
+    co_return sema.primary_module_exports;
+  }
 };
 
 // Groups' analyses kept between a unit's revisions (#947), the stand-in for #16's selection cells
@@ -638,24 +651,61 @@ void static_locals(sema::World& world, TranslationUnit& tu, std::size_t fn_index
 void init_function_def(sema::World& world, TranslationUnit& tu, EntityId fn, QualType fn_type, ast::NodeId root,
                        ast::ItemId item);
 
+struct SourceModuleInitializer {
+  std::string module;
+  ast::ItemId item;
+};
+
+ast::DeclSema module_initializer(sema::World& world, QualType type, std::string_view name, std::string_view partition) {
+  ast::DeclSema declaration{};
+  declaration.kind = ast::DeclKind::function;
+  declaration.type = type;
+  declaration.entity = world.entities.entity({sema::EntityKind::function,
+      world.ins.names.intern(module_initializer_name(name, partition)), type, ast::LangLinkage::c});
+  return declaration;
+}
+
 // Both peer ABIs call this entry from importers. A module with no dynamic
 // initialization and no imports has no work to perform at the entry.
 template <class Declare>
 void empty_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
                               Declare& declare) {
-  ast::Interners& in = world.ins;
-  const auto name = in.names.intern(module_initializer_name(index.module_name, index.module_partition));
   const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
-  const auto entity = world.entities.entity({sema::EntityKind::function, name, type, ast::LangLinkage::c});
-  ast::DeclSema declaration{};
-  declaration.kind = ast::DeclKind::function;
-  declaration.entity = entity;
-  declaration.type = type;
+  const auto declaration = module_initializer(world, type, index.module_name, index.module_partition);
   const ast::ItemId item = index.ids[index.module_declaration];
   declare(declaration, ast::Loc{item, 0});
-  ast::Builder builder(in);
+  ast::Builder builder(world.ins);
   const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list({})}, 0), 0});
-  init_function_def(world, tu, entity, type, root.id, item);
+  init_function_def(world, tu, declaration.entity, type, root.id, item);
+}
+
+template <class Declare>
+void imported_module_initializers(sema::World& world, TranslationUnit& tu,
+                                  std::span<const SourceModuleInitializer> imports, Declare& declare) {
+  if (imports.empty()) return;
+  const auto void_type = world.types.builtin(sema::Builtin::void_);
+  const auto type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
+  ast::Builder builder(world.ins);
+  std::vector<ast::Child> statements;
+  for (const auto& entry : imports) {
+    const auto callee = module_initializer(world, type, entry.module, {});
+    declare(callee, ast::Loc{entry.item, 0});
+    const ast::Child callee_ref{builder.add(ast::DeclRef{{type, ast::ValueCategory::lvalue, 0}, callee.entity}, 0), 0};
+    const ast::Child call{builder.add(ast::Call{{void_type, ast::ValueCategory::prvalue, 0}, callee.entity, callee_ref,
+                                              builder.list({})}, 0), 0};
+    statements.push_back({builder.add(ast::ExprStmt{call}, 0), 0});
+  }
+  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+  ast::DeclSema wrapper{};
+  wrapper.kind = ast::DeclKind::function;
+  wrapper.type = type;
+  wrapper.entity = world.entities.entity({sema::EntityKind::function, world.ins.names.intern("__ycxx_init_imports"),
+      type, ast::LangLinkage::c, ast::Linkage::internal});
+  declare(wrapper, ast::Loc{imports.front().item, 0});
+  init_function_def(world, tu, wrapper.entity, type, root.id, imports.front().item);
+  const auto slot = world.entities.entity({sema::EntityKind::variable, world.ins.names.intern("__ycxx_init_imports.ptr"),
+      world.types.pointer(void_type), ast::LangLinkage::c, ast::Linkage::internal});
+  tu.init_functions.push_back({wrapper.entity, slot, 65535u});
 }
 
 template <class Declare, class R>
@@ -3135,6 +3185,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
       more = true;
     }
   }
+  for (const auto& source_import : program.source_imports())
+    for (const auto& entry : source_import.exports)
+      if (entry.declaration.kind == ast::DeclKind::function && used.contains(entry.declaration.entity))
+        declare(entry.declaration, ast::Loc{program.id(source_import.item), 0});
   // The tables of the dynamic classes this unit defines: strong where the key function is
   // defined here and not inline; weak where it has none (or an inline one) and a constructor or
   // destructor emitted here installs it (Itanium C++ ABI §5.2.3). A derived descriptor names
@@ -3644,7 +3698,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
 // The unit's definitions from its groups' parts, in order (#947): each entity, function and
 // variable as the first part has it, and the decisions `unit_of` leaves to the whole unit.
 TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, std::string name, std::string_view source,
-                            const std::set<EntityId>& uncertain_layouts, const parse::Program::Index& index) {
+                            const std::set<EntityId>& uncertain_layouts, const parse::Program::Index& index,
+                            std::span<const SourceModuleInitializer> imports) {
   ast::Interners& ins = world.ins;
   TranslationUnit tu;
   tu.name = std::move(name);
@@ -3864,6 +3919,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     }
   }
   if (index.module_declaration == items::none) {
+    imported_module_initializers(world, tu, imports, declare);
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
   } else if (dynamic.empty()) {
     empty_module_initializer(world, tu, index, declare);

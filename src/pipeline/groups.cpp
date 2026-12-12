@@ -14,6 +14,7 @@ import ycxx.pp;
 import ycxx.sema;
 import :back;
 import :front;
+import :module_providers;
 import :policy_registry;
 
 namespace ycxx::pipeline {
@@ -53,9 +54,53 @@ struct GroupResult {
   std::set<EntityId> uncertain_layouts;  // includes entities with no shape in this group
   std::map<EntityId, DynamicLayout> dynamic_layouts;
   std::vector<PeerLayout> peer_layouts;
+  std::vector<parse::Program::ModuleExport> module_exports;
+  bool unsupported_export = false;
   bool depth_at_end = false;  // its depth-limit message, if any, came from its END worklist
   std::optional<UnitPart> part;
 };
+
+void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+  auto& world = program.world();
+  const auto& entity = world.entities.rec(declaration.entity);
+  const auto kind = declaration.kind;
+  if (kind == ast::DeclKind::function) {
+    const auto type = world.types.rec(declaration.type);
+    auto builtin = [&](ast::QualType t) { return world.types.builtin_of(t).has_value(); };
+    constexpr auto unavailable = sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_ |
+                                 sema::decl_flag::template_ | sema::decl_flag::specialization | sema::decl_flag::member |
+                                 sema::decl_flag::deleted | sema::decl_flag::lang_c;
+    if (declaration.linkage != ast::Linkage::external || !entity.named_module ||
+        (declaration.flags & unavailable) || type.kind != sema::TypeKind::function || !builtin(type.inner) ||
+        !std::ranges::all_of(type.params, builtin) || world.ins.seqs.size(declaration.attributes) ||
+        std::ranges::any_of(world.ins.seqs.elements(declaration.params), [](const ast::ParamSema& parameter) {
+          return parameter.default_arg != ast::NodeId::none;
+        })) {
+      out.unsupported_export = true;
+      return;
+    }
+  } else if (kind != ast::DeclKind::namespace_ || program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1)) {
+    out.unsupported_export = true;
+    return;
+  }
+  declaration.flags &= ~sema::decl_flag::definition;
+  auto scope = entity.scope;
+  out.module_exports.push_back({program.namespace_path(scope), entity.name, declaration});
+  while (scope != EntityId::none) {
+    const auto& enclosing = world.entities.rec(scope);
+    if (enclosing.kind != sema::EntityKind::namespace_ ||
+        program.is_inline_namespace(program.namespace_path(scope), item + 1)) {
+      out.unsupported_export = true;
+      return;
+    }
+    ast::DeclSema ns{};
+    ns.entity = scope;
+    ns.kind = ast::DeclKind::namespace_;
+    ns.linkage = ast::Linkage::external;
+    out.module_exports.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns});
+    scope = enclosing.scope;
+  }
+}
 // What a group's analysis read of its unit, checked before the analysis is reused (#947): its
 // own items; each item it read and that item's content; each by-name question and its answer;
 // the order of every item it read or was answered; and the facts every group reads (namespaces,
@@ -302,6 +347,41 @@ class GroupFacts {
   std::map<std::uint32_t, Fp128> contents_;
 };
 
+struct ResolvedSourceImport {
+  std::string name;
+  std::reference_wrapper<const std::vector<parse::Program::ModuleExport>> exports;
+};
+
+engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, ModuleSources sources,
+                                                                   pp::FileId importer, const pp::Config& config) {
+  const auto units = universe().in->seqs.elements(sources);
+  const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
+  const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
+  std::vector<ResolvedSourceImport> resolved;
+  std::set<std::string_view> seen;
+  for (const auto& edge : providers.imports) {
+    const auto [unit, directive] = edge.importer;
+    if (cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer) || edge.providers.size() != 1)
+      continue;
+    const auto& [kind, name] = graph[unit].directives[directive];
+    if (kind != ModuleDirectiveKind::import || name.contains(':') || !seen.insert(name).second) continue;
+    const auto provider = edge.providers.front().unit;
+    const auto& provider_graph = graph[provider];
+    // Only an import-free primary interface can be read here. Checking the
+    // graph before asking sema also rules out a query cycle.
+    if (!provider_graph.complete || provider_graph.directives.size() != 1 ||
+        provider_graph.directives.front().first != ModuleDirectiveKind::interface_unit)
+      continue;
+    const TuId id{units[provider]};
+    const auto& provider_config = cx.fetch<pp::SourceOf>(tu_file(cx, id)).config;
+    if (provider_config.target->triple != config.target->triple || provider_config.compatibility != config.compatibility)
+      continue;
+    const auto& exports = co_await cx.fetch<PrimaryModuleExports>(id);
+    if (exports) resolved.push_back({name, std::cref(*exports)});
+  }
+  co_return resolved;
+}
+
 engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
   contract_assert(src.file.has_value());  // a unit given as definitions has no front end
@@ -321,6 +401,26 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::set<std::uint32_t> declared_seen;
   std::set<EntityId> shaped, enumerated;
   const auto index = parse::Program::make_index(world, region, items);
+  std::vector<parse::Program::SourceImport> imports;
+  std::vector<SourceModuleInitializer> initializers;
+  if (src.module_sources && index->module_declaration == items::none && index->global_fragment == items::none) {
+    const auto resolved = co_await source_imports(cx, *src.module_sources, file, unit_source.config);
+    std::set<std::string> seen;
+    for (const auto k : items.top) {
+      if (items.items[k].kind != items::ItemKind::module_directive) continue;
+      const auto directive = items::module_directive(region, items.items[k].declaration_begin());
+      if (!directive || directive->kind != items::ModuleDirectiveKind::import || directive->exported) continue;
+      const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
+      if (found == resolved.end()) continue;
+      if (seen.insert(directive->name).second) {
+        imports.push_back({k, found->exports.get()});
+        initializers.push_back({directive->name, index->ids[k]});
+      } else {
+        imports.push_back({k, {}});
+      }
+    }
+  }
+  if (index->interface_unit && index->module_partition.empty()) out.primary_module_exports.emplace();
   // Classes whose layout keeps the unit's virtual tables from being emitted, applied to the unit
   // once it is made.
   auto collect = [&](parse::Program& program, std::uint32_t first, std::uint32_t end, const std::set<EntityId>& uncertain) {
@@ -330,6 +430,12 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const items::Item& it = items.items[k];
       const ast::ItemSema* analysed = program.analysed_item(k);
       if (!analysed) continue;
+      const bool module_export = index->module_partition.empty() && program.is_module_interface(k) && program.exported(k);
+      if (module_export && it.kind == items::ItemKind::declaration) {
+        const auto start = it.declaration_begin();
+        const auto keyword = start + (region.tokens[start].kind == lex::Tk::kw_export ? 1 : 0);
+        if (region.tokens[keyword].kind == lex::Tk::kw_using) r.unsupported_export = true;
+      }
       const ast::ItemSema& is = *analysed;
       const std::vector<ast::DeclSema> decls = world.ins.seqs.elements(is.decls);
       std::vector<std::uint32_t> at(decls.size(), 0);
@@ -345,6 +451,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
         if (decls[i].entity == EntityId::none) continue;
+        if (module_export) collect_module_export(program, k, decls[i], r);
         for (const auto& annotation : world.ins.seqs.elements(decls[i].annotations)) {
           const ast::Loc location{program.id(k), annotation.offset};
           if (const auto policy = policy_alias(world, annotation.type); policy && policy->active)
@@ -531,6 +638,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
   using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
+  std::set<EntityId> exported_entities;
   auto merge = [&](const GroupResult& r, bool keep_depth = true) {
     std::map<MessageKey, PriorMessage> here;
     for (const GroupMessage& m : r.messages) {
@@ -555,6 +663,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     out.bodies.insert(out.bodies.end(), r.bodies.begin(), r.bodies.end());
     out.policy_aliases.append_range(r.policy_aliases);
     out.policy_annotations.append_range(r.policy_annotations);
+    if (r.unsupported_export) out.primary_module_exports.reset();
+    if (out.primary_module_exports)
+      for (const auto& entry : r.module_exports)
+        if (exported_entities.insert(entry.declaration.entity).second)
+          out.primary_module_exports->push_back(entry);
     for (const ClassShape& c : r.classes)
       if (shaped.insert(c.entity).second) out.shapes.classes.push_back(c);
     for (const EnumShape& e : r.enums)
@@ -628,7 +741,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   co_await cx.parallel_for(misses.size(), [&](std::size_t miss) {
     const std::size_t i = misses[miss];
     const auto [first, end] = groups[i];
-    parse::Program program(world, region, items, unit_source.config, index);
+    parse::Program program(world, region, items, unit_source.config, index, imports);
     std::vector<std::uint8_t> reads;
     std::set<parse::Program::NameProbe> probes;
     if (traceable) {
@@ -697,7 +810,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   if (!out.has_errors()) {
     std::vector<UnitPart> parts;
     for (GroupResult& r : results) parts.push_back(std::move(*r.part));
-    out.unit = finish_unit(parts, world, src.name, region.files.at(0), uncertain_layouts, *index);
+    out.unit = finish_unit(parts, world, src.name, region.files.at(0), uncertain_layouts, *index, initializers);
     if (!out.unit.virtual_emission_blocked && blocked_peer) {
       out.unit.virtual_emission_blocked = true;
       out.unit.virtual_declaration = blocked_peer->layout.virtual_declaration;

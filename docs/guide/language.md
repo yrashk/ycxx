@@ -396,8 +396,12 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`.
   namespace objects can use `export`, including inside an export block.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
+- Put the source of an import-free primary interface and an ordinary importer in the same
+  project target or compiler invocation. `import example;` makes supported exported namespace
+  functions visible after the import. This covers ordinary functions with builtin parameter and
+  return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
 
-Native imports and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ## Attributes and GNU extensions

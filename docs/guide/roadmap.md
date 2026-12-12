@@ -39,8 +39,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
-- Named modules. Import-free interfaces and partitions can emit native objects. Interface
-  loading, importer lookup and reachability follow in [#319](https://github.com/yrashk/ycxx/issues/319).
+- Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
+  translation unit can import supported namespace functions from a configured primary interface.
+  Separate-invocation interface loading and general reachability follow in [#319](https://github.com/yrashk/ycxx/issues/319).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 - Native C23, beginning with per-source language selection, resident cache isolation and

@@ -5990,8 +5990,11 @@ locations and mark scans that probe declared generated outputs as pending
 Native compilation accepts import-free named interfaces and partitions with ordinary namespace
 functions and statically initialized objects (#319). The front end tracks their module attachment
 and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
-provide an initializer entry. Native imports, dynamic module initialization, and BMI support
-remain in #319. Header units and the standard library modules remain in #320.
+provide an initializer entry. An ordinary translation unit can import ordinary namespace
+functions with builtin parameter and return types from a configured, import-free primary
+interface (#2852). Lookup begins at the import and an importer references the provider's
+module initializer. Further import forms, dynamic module initialization, and BMI production
+and loading remain in #319. Header units and the standard library modules remain in #320.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
