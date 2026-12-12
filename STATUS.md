@@ -1089,7 +1089,9 @@ one result per draft example from the macOS shards for the per-example dashboard
     (other pragmas pass through to `-E`), and the null directive. Compiler diagnostics report the
     text of `#error` and `#warning` in the main file and included headers (#172);
   - module and import lines go on to phase 7, their keywords flagged `tok_flag::directive`.
-    Header-unit imports are diagnosed as unsupported.
+    Explicit header-unit imports run an independent phase 4 and relay macro definitions and
+    undefinitions by identity (#2877). The include search and file observations are dependencies
+    of the importing unit. Semantic loading of header-unit declarations remains in #320.
   - `#embed` and `__has_embed` with `limit`, `prefix`, `suffix` and `if_empty` (#125).
     The offset spelling follows the mode, using `offset` in spec, `gnu::offset` in GCC, and
     `clang::offset` in Clang. GCC mode also accepts double underscores around either identifier.
@@ -6850,8 +6852,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   receives the same diagnostic after the definition, including after a later bare declaration.
   `final` remains an identifier in class names and object declarators. Class templates, explicit
   specializations and partial specializations take `final` too, and their specializations are
-  final ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified names in
-  specialization heads remain there).
+  final. An explicit specialization of a class template can name it with a nested-name-specifier
+  (`template <> struct std::formatter<Point>`), declared or defined from a namespace that encloses
+  the template's ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified
+  names in partial specialization heads remain there).
   [[class.pre]](https://eel.is/c++draft/class.pre) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - A derived constructor can name that base in an unqualified parenthesized or flat braced
   initializer. Syntax checking uses ordinary constructor overload resolution, defaults, access,

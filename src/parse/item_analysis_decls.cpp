@@ -332,8 +332,10 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
     auto back = substitute_partial_args(p.item, point, params, pattern, args);
     if (!back || !std::ranges::equal(*back, rec.args)) continue;
     // [temp.spec.partial.match]/2: the deduced arguments satisfy its associated constraints.
+    // Their mappings are substituted where the specialization is named, so a mapping that names
+    // a member (`C<typename rr<T>::type>`) finds it ([temp.constr.normal], [temp.res.general]).
     if (decl.constraints != ConstId::none) {
-      auto nf = t.substitute_constraint(decl.constraints, args);
+      auto nf = substitute_constraint_at(decl.constraints, args, point);
       if (!nf || satisfied(*nf, point) != true) continue;
     }
     matches.push_back({&p, std::move(params), std::move(pattern), std::move(args), decl.constraints});
@@ -764,6 +766,31 @@ auto ItemAnalysis::declaration() -> void {
     // `template<> class-key X<args>;` declares the specialization; it is incomplete until defined.
     const Tk key = ps_.kind();
     if (class_head_alignment_ahead()) return unsupported_class_alignment();
+    // `template<> class-key ns::X<args>;`, from a namespace enclosing `ns` ([temp.expl.spec]/2,
+    // [dcl.meaning.general]/2.3).
+    if (Parser::is_class_key(key) && (ps_.kind(1) == Tk::coloncolon ||
+                                      (ps_.kind(1) == Tk::identifier && ps_.kind(2) == Tk::coloncolon))) {
+      ps_.bump();
+      u32 next = 0;
+      const auto diags = s_.diag_count();
+      bool alias_failed = false;
+      const auto scope = ps_.committed_nested_name(0, next, &alias_failed);
+      if (!scope || !scope->ns || scope->type || ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) != Tk::less) {
+        if (!alias_failed && !s_.has_error_since(diags)) s_.diag(ps_.pos(), Diag::not_supported, Tk::coloncolon);
+        return bad();
+      }
+      for (u32 j = 0; j < next; ++j) ps_.bump();
+      const NameId name = ps_.name_of(ps_.tok());
+      const u32 name_at = ps_.pos();
+      ps_.bump();
+      auto spec = explicit_class(name, name_at, *scope->ns);
+      if (!spec) return bad();
+      if (!ps_.expect(Tk::semi)) return bad();
+      ast::DeclSema sem = class_decl(*spec, false);
+      sem.flags |= sema::decl_flag::specialization;
+      if (!class_declared(sem, key, name_at)) return bad();
+      return;
+    }
     if (Parser::is_class_key(key) && ps_.kind(1) == Tk::identifier && ps_.kind(2) != Tk::less) {
       s_.diag(ps_.pos() + 1, Diag::specialization_needs_arguments, ps_.name_of(ps_.tok(1)));
       return bad();
@@ -1727,8 +1754,8 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   }
 }
 
-auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at) -> void {
-  auto spec = explicit_class(name, name_at);
+auto ItemAnalysis::explicit_class_definition(Tk key, NameId name, u32 name_at, std::optional<EntityId> ns) -> void {
+  auto spec = explicit_class(name, name_at, ns);
   if (!spec) return bad();
   std::optional<bool> is_final = class_virt_specifier(ps_, *p_, s_);
   if (!is_final) return bad();
@@ -2656,6 +2683,26 @@ auto ItemAnalysis::class_definition() -> void {
     if (qualified_owner == EntityId::none) return bad();
     s_.current_class = qualified_owner;  // names after the class-head-name ([basic.lookup.unqual])
   }
+  // `template<> struct ns::X<args> { … }`: an explicit specialization of a class template of the
+  // namespace the nested-name-specifier nominates, from a namespace enclosing it
+  // ([temp.expl.spec]/2, [dcl.meaning.general]/2.3).
+  std::optional<EntityId> explicit_namespace;
+  if (qualified_head && explicit_ && !nested && !local && !td && !alignment) {
+    ps_.seek(head_index);
+    u32 next = 0;
+    const auto diags = s_.diag_count();
+    bool alias_failed = false;
+    const auto scope = ps_.committed_nested_name(0, next, &alias_failed);
+    if (!scope || !scope->ns || scope->type || ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) != Tk::less) {
+      if (!alias_failed && !s_.has_error_since(diags)) s_.diag(name_at, Diag::not_supported, Tk::coloncolon);
+      return bad();
+    }
+    for (u32 j = 0; j < next; ++j) ps_.bump();
+    name = ps_.name_of(ps_.tok());
+    name_at = ps_.pos();
+    ps_.bump();
+    explicit_namespace = *scope->ns;
+  }
   const bool member_class = nested || qualified_owner != EntityId::none;
   // [temp.local]/6 prohibits declaring the template under one of its parameter names.
   if (template_ && !member_class && s_.declared_template_param(name)) {
@@ -2681,7 +2728,7 @@ auto ItemAnalysis::class_definition() -> void {
     }
     return member_class ? nested_class_entity(name, nested ? owner : qualified_owner) : class_entity(name);
   };
-  if (explicit_) return explicit_class_definition(key, name, name_at);
+  if (explicit_) return explicit_class_definition(key, name, name_at, explicit_namespace);
   if (template_ && ps_.is(Tk::less)) return partial_class_definition(key, name, name_at);
   if (key == Tk::kw_union && ps_.is(Tk::identifier) && p_->region().name(ps_.tok()) == "final") {
     ps_.unsupported(ps_.pos());

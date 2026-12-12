@@ -5383,11 +5383,17 @@ private:
     return base_clause(key, name, bases, pattern, self);
   }
   // `X<args>` after `template<> class-key X` ([temp.expl.spec]/1): the specialization of class
-  // template X it declares; none, diagnosed, if X is no class template.
-  std::optional<EntityId> explicit_class(NameId name, u32 name_at) {
-    auto tmpl = s_.class_template(name);
+  // template X it declares; none, diagnosed, if X is no class template. With `ns`, X is named
+  // `ns::X`: a member of that namespace, which the declaration's namespace encloses
+  // ([temp.expl.spec]/2, [dcl.meaning.general]/2.3).
+  std::optional<EntityId> explicit_class(NameId name, u32 name_at, std::optional<EntityId> ns = std::nullopt) {
+    auto tmpl = ns ? s_.namespace_class_template(*ns, name) : s_.class_template(name);
     if (!tmpl) {
       s_.diag(name_at, Diag::not_a_template, name);
+      return std::nullopt;
+    }
+    if (ns && !Program::encloses(p_->ns_of(k_), p_->namespace_path(*ns))) {
+      s_.diag(name_at, Diag::specialization_namespace, name);
       return std::nullopt;
     }
     if (!ps_.is(Tk::less)) {
@@ -5403,7 +5409,7 @@ private:
   }
   // `template<> class-key X<args> { … }`: the definition of a class template specialization
   // ([temp.expl.spec]), a class like any other, whose entity is the specialization's.
-  void explicit_class_definition(Tk key, NameId name, u32 name_at);
+  void explicit_class_definition(Tk key, NameId name, u32 name_at, std::optional<EntityId> ns = std::nullopt);
 
   // An alias template ([temp.alias]): its entity is (scope, name, head); a use of it is the type it
   // stands for with the arguments substituted (`Sema::class_template_id`). It is the only
