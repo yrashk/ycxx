@@ -246,7 +246,8 @@ auto Sema::deduce_return(const Ex* e, u32 at_) -> std::optional<QualType> {
       diag(at_, Diag::auto_deduction_failed, declared_return_, builtin(Builtin::void_));
       return std::nullopt;
     }
-    t = types().add_cv(builtin(Builtin::void_), Types::cv(declared_return_));
+    replaced = builtin(Builtin::void_);
+    t = types().add_cv(replaced, Types::cv(declared_return_));
   } else {
     Ex operand = *e;
     // Give decltype the operand's category without losing the written form of the name.
@@ -258,6 +259,9 @@ auto Sema::deduce_return(const Ex* e, u32 at_) -> std::optional<QualType> {
   if (no_return_deduction > 0) return !t || types().is_dependent(*t) || !return_deduced_ ? t : std::optional(return_type_);
   return_seen_ = true;
   if (!t || types().is_dependent(*t)) return t;
+  if (const auto placeholder = types().placeholder_in(declared_return_);
+      placeholder && types().rec(*placeholder).entity != EntityId::none &&
+      !check_placeholder_constraint(*placeholder, replaced, at_)) return std::nullopt;
   if (return_deduced_ && types().canonical(*t) != types().canonical(return_type_)) {
     diag(at_, Diag::auto_inconsistent, declared_return_, *t, return_type_);
     return std::nullopt;
