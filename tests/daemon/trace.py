@@ -524,11 +524,37 @@ def main(ycxx):
         subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=base, capture_output=True, timeout=60)
         shutil.rmtree(scope, ignore_errors=True)
         shutil.rmtree(runtime, ignore_errors=True)
+    source_configuration_trace(ycxx)
     if failures:
         print(f'daemon.trace: {len(failures)} failed', file=sys.stderr)
         return 1
     print('daemon.trace: all passed')
     return 0
+
+
+def source_configuration_trace(ycxx):
+    world = Env(ycxx)
+    try:
+        filename = 'configuration.cpp'
+        (world.scope / filename).write_text('int sample(void) { return 3; }\n')
+        for profile in ('spec', 'gcc', 'clang'):
+            for language, standard, selection in (('C++', 'c++26', []), ('C', 'c23', ['-x', 'c'])):
+                expected = f'language {language}\nstandard {standard}\ncompatibility {profile}'
+                flags = ['--trace-engine=json', '-ffreestanding', f'-fcompat={profile}',
+                         '-fsyntax-only', *selection, filename]
+                for lifecycle, environment in (('cold', world.cold), ('resident', world.daemon)):
+                    status, stdout, stderr = world.cxx(flags, world.scope, environment)
+                    assert status == 0 and not stdout, (lifecycle, language, profile, status, stdout, stderr)
+                    records = [json.loads(line) for line in stderr.splitlines()]
+                    sources = [record for record in records if record.get('kind') == 'SourceOf' and
+                               record.get('span', {}).get('file', '').endswith(filename)]
+                    context = f'{lifecycle} {language} {profile} for {filename}'
+                    check(sources and all(source.get('value') == expected for source in sources),
+                          f'{context} source events show the selected configuration: {sources}')
+                    check({'input', 'reused'} <= {source['outcome'] for source in sources},
+                          f'{context} trace observes the initial and reused configuration')
+    finally:
+        world.close()
 
 
 if __name__ == '__main__':

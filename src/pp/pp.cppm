@@ -287,6 +287,7 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
 struct [[=engine::input{engine::Durability::low}]] SourceOf {
   using Key = FileId;
   using Value = Source;
+  static std::string show(const Value& source);
   static engine::SourceSpan trace_span(const engine::Db& db, FileId f);
 };
 // For traces (#638): a file's cells are the whole file, named by its path.
@@ -474,6 +475,24 @@ engine::SourceSpan file_span(const engine::Db& db, FileId f) {
   if (const Source* s = db.peek<SourceOf>(f)) return {s->path};
   return {};
 }
+
+std::string SourceOf::show(const Value& source) {
+  const auto& config = source.config;
+  const auto language = lex::source_language(config.standard) == lex::SourceLanguage::c ? "C" : "C++";
+  std::string_view standard;
+  switch (config.standard) {
+    case lex::SourceStandard::cxx26: standard = "c++26"; break;
+    case lex::SourceStandard::c23: standard = "c23"; break;
+  }
+  std::string_view compatibility;
+  switch (config.compatibility) {
+    case ast::Compatibility::spec: compatibility = "spec"; break;
+    case ast::Compatibility::gcc: compatibility = "gcc"; break;
+    case ast::Compatibility::clang: compatibility = "clang"; break;
+  }
+  return std::format("language {}\nstandard {}\ncompatibility {}", language, standard, compatibility);
+}
+
 engine::SourceSpan SourceOf::trace_span(const engine::Db& db, FileId f) { return file_span(db, f); }
 engine::SourceSpan FileText::trace_span(const engine::Db& db, FileId f) { return file_span(db, f); }
 
