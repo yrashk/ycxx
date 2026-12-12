@@ -14,6 +14,7 @@ import ycxx.pp;
 import ycxx.sema;
 import :back;
 import :front;
+import :module_interface;
 import :module_providers;
 import :policy_registry;
 
@@ -354,12 +355,14 @@ class GroupFacts {
 
 struct ResolvedSourceImport {
   std::string name;
-  std::reference_wrapper<const std::vector<parse::Program::ModuleExport>> exports;
+  const std::vector<parse::Program::ModuleExport>* exports;
+  std::string artifact_path{};
+  std::string error{};
 };
 
-engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, ModuleSources sources,
+engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
                                                                    pp::FileId importer, const pp::Config& config) {
-  const auto units = universe().in->seqs.elements(sources);
+  const auto units = universe().in->seqs.elements(sources.sources);
   const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   std::vector<ResolvedSourceImport> resolved;
@@ -371,6 +374,14 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
     const auto& [kind, name] = graph[unit].directives[directive];
     if (kind != ModuleDirectiveKind::import || name.contains(':') || !seen.insert(name).second) continue;
     const auto provider = edge.providers.front().unit;
+    if (provider >= units.size()) {
+      const auto& artifact = sources.artifacts[provider - units.size()];
+      const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifact.module, artifact.path,
+          ast::format_target_spec(config.target_spec()), config.compatibility, world_id(*config.target),
+          config.exceptions_enabled, config.rtti_enabled});
+      resolved.push_back({name, value.exports ? &*value.exports : nullptr, artifact.path, value.error});
+      continue;
+    }
     const auto& provider_graph = graph[provider];
     // Only an import-free primary interface can be read here. Checking the
     // graph before asking sema also rules out a query cycle.
@@ -382,7 +393,7 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
     if (provider_config.target->triple != config.target->triple || provider_config.compatibility != config.compatibility)
       continue;
     const auto& exports = co_await cx.fetch<PrimaryModuleExports>(id);
-    if (exports) resolved.push_back({name, std::cref(*exports)});
+    if (exports) resolved.push_back({name, &*exports});
   }
   co_return resolved;
 }
@@ -408,8 +419,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const auto index = parse::Program::make_index(world, region, items);
   std::vector<parse::Program::SourceImport> imports;
   std::vector<SourceModuleInitializer> initializers;
-  if (src.module_sources && index->module_declaration == items::none && index->global_fragment == items::none) {
-    const auto resolved = co_await source_imports(cx, *src.module_sources, file, unit_source.config);
+  if (src.module_inputs && index->module_declaration == items::none && index->global_fragment == items::none) {
+    const auto resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config);
     std::set<std::string> seen;
     for (const auto k : items.top) {
       if (items.items[k].kind != items::ItemKind::module_directive) continue;
@@ -417,11 +428,16 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       if (!directive || directive->kind != items::ModuleDirectiveKind::import || directive->exported) continue;
       const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
       if (found == resolved.end()) continue;
-      if (seen.insert(directive->name).second) {
-        imports.push_back({k, found->exports.get()});
+      const bool first = seen.insert(directive->name).second;
+      if (first && found->exports) {
+        imports.push_back({k, *found->exports});
         initializers.push_back({directive->name, index->ids[k]});
+        if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
       } else {
         imports.push_back({k, {}});
+        if (first)
+          out.messages.push_back({true, std::format("{}: {}", found->artifact_path, found->error),
+                                  items.items[k].declaration_begin()});
       }
     }
   }
@@ -723,7 +739,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // A group's analysis is reused when what it read gives the same answers (`GroupTrace`). Token
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
-  const bool traceable = cache && !src.module_sources && region.possibly_packed.empty() && !region.first_visibility_pragma &&
+  const bool traceable = cache && !src.module_inputs && region.possibly_packed.empty() && !region.first_visibility_pragma &&
                          !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
                          index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())

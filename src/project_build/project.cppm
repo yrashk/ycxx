@@ -577,7 +577,7 @@ struct ModuleProviderReport {
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key request) {
     const auto& build = cx.fetch<pipeline::BuildIn>(request);
-    const auto sources = pipeline::module_sources(build.units);
+    const auto sources = pipeline::module_inputs(build.units);
     const auto& resolution = co_await cx.fetch<pipeline::ModuleProviders>(sources);
     if (resolution.imports.empty() && resolution.conflicts.empty())
       co_return resolution.complete ? "no named imports or provider conflicts" : "partial graph";
