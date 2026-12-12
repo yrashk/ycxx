@@ -227,6 +227,7 @@ target_sources(ycxxc_pipeline PUBLIC FILE_SET CXX_MODULES
   lines.cppm
   diagnostic.cppm
   module_discovery.cppm
+  module_interface.cppm
   module_providers.cppm
   mangle.cppm
   tuning.cppm

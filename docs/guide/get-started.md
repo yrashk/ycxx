@@ -193,6 +193,11 @@ arm64 macOS it stays undefined for now, and the headers take their no-exceptions
 and use a zero typeinfo word. `-frtti` restores the default mode, and the last RTTI flag takes
 effect. [#982](https://github.com/yrashk/ycxx/issues/982)
 
+With RTTI on, ycxx defines `__cpp_rtti` as `199711L` and `__GXX_RTTI` as `1` on every target, as
+GCC and Clang do, so the C++ library's headers take their RTTI paths (`std::any::type`,
+`std::function::target_type`). `-fno-rtti` leaves both undefined.
+[#3748](https://github.com/yrashk/ycxx/issues/3748)
+
 ### Variadic functions
 
 Variadic functions can be defined with `<cstdarg>` or `<stdarg.h>` on both macOS and Linux

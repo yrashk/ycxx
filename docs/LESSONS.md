@@ -2471,6 +2471,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A compiled interface needs names and types that survive the producing process.**
+  Project declaration and type handles to builtin kinds and qualified names before serializing.
+  Check stable bytes after body edits and different bytes after a header changes the signature.
+  Learned on #2878.
+
 - **A configured interface can publish a provider-owned declaration at a local import point.**
   Keep the provider's entity for lookup, type information and native mangling. Use an importer
   item for its lookup position so the parser never tries to index the provider's source items

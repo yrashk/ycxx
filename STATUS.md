@@ -191,6 +191,23 @@ What is true of the code today. Work in progress and its owners are tracked in
   arguments. `handle-peer-wide.run.cpp`, a promise aligned to 32, waits for #303.
 - Slice 4 above compiles coroutines themselves.
 
+## `__cpp_rtti` and `__GXX_RTTI` (#3748, 2026-12-12)
+
+- A unit with RTTI predefines `__cpp_rtti` as `199711L` and `__GXX_RTTI` as `1` on every target and
+  in every `-fcompat` mode, as GCC and Clang do (`pp::rtti_macros`). libycxx's headers then take
+  their RTTI paths: `std::any::type`, `function::target_type`, `exception_ptr`'s `typeid`
+  comparisons, and inline destructors for the exception classes. `-fno-rtti` leaves both
+  undefined. The draft's feature-test table does not list them (SD-6); the flip rule is the one of
+  #2050 (DECISIONS §1.5).
+- A conjunction of dependent variable-template-ids in a mangled template argument
+  (`enable_if_t<!is_same_v<VT, any> && !in_place<VT>, int>`) is encoded `aa <expression>
+  <expression>` (Itanium §5.1.6), as GCC and Clang write it; `any(T&&)` needed it.
+- Measured before the flip on x86-64 Linux: `header-sweep used multi` passes 79 of 91 with the
+  macros and 78 without (`any` is the difference); `alone --gate object` passes 88 of 90 either
+  way, with the same rows.
+- Tests: `tests/own/pp/predefined-rtti-*`, `tests/own/dependent-operators/conjunction-signature.run.cpp`
+  (a Clang peer), and `tests/daemon/no_rtti.py` resident and cold.
+
 ## Linux: `__cpp_exceptions` (#2050, 2026-12-04)
 
 - On x86-64 and AArch64 Linux, a unit with exceptions predefines `__cpp_exceptions` as `199711L`,
@@ -7030,8 +7047,7 @@ they are the ones GCC and Clang objects name, on every target.
 - `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
   object outside the evaluation, whose address is constant and whose value is not read.
 - Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
-  functions and pointers to members, #3747), and `__cpp_rtti` (#3748), which libycxx's `any`,
-  `function::target_type` and `exception_ptr` need.
+  functions and pointers to members, #3747).
 - Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
