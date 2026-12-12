@@ -8510,8 +8510,13 @@ the body. A non-generic lambda body uses its own evaluation context.
   candidate wins, and preserves errors from using the selected nonmember. Comparison ranking
   continues in
   [#1223](https://github.com/yrashk/ycxx/issues/1223).
-- Remaining: the `==` a defaulted `<=>` declares implicitly
-  ([#1196](https://github.com/yrashk/ycxx/issues/1196)); the synthesized three-way comparison from
+- A member-specification with a defaulted `<=>`, member or friend, and no member or friend named
+  `operator==` declares the implicit `==` of [class.compare.default]/5 when its class completes
+  (`declare_implicit_equalities`): the `<=>`'s parameters, qualifiers, access, constraints and
+  friendship, `bool`, defined as defaulted. Completion forms its body, deletion and implicit
+  exception specification as for a written defaulted `==`; it is emitted where used and
+  constant-evaluated like an implicit copy assignment (#1196).
+- Remaining: the synthesized three-way comparison from
   `==` and `<` ([#1197](https://github.com/yrashk/ycxx/issues/1197)); conversions between
   comparison categories, which need conversion functions between classes, so a defaulted `<=>`
   over mixed categories fails ([#339](https://github.com/yrashk/ycxx/issues/339)); defaulted

@@ -80,11 +80,11 @@ On macOS:
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
 - `!=`, reversed `==`, `<`, `<=`, `>` and `>=` are rewritten from `==` and `<=>`.
+- A class that defaults `operator<=>` and declares no `operator==` gets one implicitly, so
+  `a == b` and `a != b` work too.
 
-The `==` a defaulted `<=>` declares implicitly, and conversions between comparison categories,
-are not done yet.
-[#295](https://github.com/yrashk/ycxx/issues/295) · [#1196](https://github.com/yrashk/ycxx/issues/1196) ·
-[#339](https://github.com/yrashk/ycxx/issues/339)
+Conversions between comparison categories are not done yet.
+[#295](https://github.com/yrashk/ycxx/issues/295) · [#339](https://github.com/yrashk/ycxx/issues/339)
 
 ## Unions
 
