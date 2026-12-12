@@ -30,6 +30,8 @@ draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supp
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
+draft/class/class.cdtor-5.accept.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+draft/class/class.cdtor-5.accept.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 draft/class/class.compare.default-2.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
