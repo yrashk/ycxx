@@ -789,13 +789,30 @@ struct TuId {
 
 using ModuleSources = ast::SeqId<ast::u32>;
 
+struct ModuleArtifactInput {
+  std::string module;
+  std::string path;  // absolute path in the session's file table
+  bool operator==(const ModuleArtifactInput&) const = default;
+};
+
+struct ModuleInputs {
+  ModuleSources sources;
+  ast::SeqId<ast::NameId> artifacts{};  // ordered pairs of module name and absolute path
+  bool operator==(const ModuleInputs&) const = default;
+};
+
+void trace_describe(std::string& out, const ModuleInputs& inputs) {
+  std::format_to(std::back_inserter(out), "{}", inputs.sources.index);
+  if (inputs.artifacts.index) std::format_to(std::back_inserter(out), ", artifact set {}", inputs.artifacts.index);
+}
+
 // Where a unit comes from: a source file (the driver's `pp::FileText` number), or definitions
 // given as they are (tests, and units built without a front end).
 struct TuSource {
   std::string name;                   // the object's name
   std::optional<std::uint32_t> file;  // a `pp::FileId`
   TranslationUnit given;              // when there is no file
-  std::optional<ModuleSources> module_sources = std::nullopt;
+  std::optional<ModuleInputs> module_inputs = std::nullopt;
 };
 struct [[=engine::input{engine::Durability::low}]] TuSourceIn {
   using Key = TuId;

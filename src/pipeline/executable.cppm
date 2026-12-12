@@ -120,6 +120,7 @@ struct ProgramInputs {
   std::optional<HostedLinuxInputs> hosted_linux = std::nullopt;
   std::optional<link::wasm::options> wasm_options = std::nullopt;
   TuningId tuning{};
+  std::vector<ModuleArtifactInput> module_artifacts{};
 };
 
 EffectVerification effect_link_verification(const ProgramInputs& in);
@@ -796,7 +797,7 @@ engine::query_task<Linked> Link::run(engine::Ctx& cx, ProgramId p) {
     out.diagnostics.push_back(unsupported_policy_link_diagnostic(in));
     co_return out;
   }
-  const auto& units = co_await cx.fetch<ConfiguredModuleUnits>(module_sources(in.tus));
+  const auto& units = co_await cx.fetch<ConfiguredModuleUnits>(module_inputs(in.tus, in.module_artifacts));
   const auto compile_keys = units | std::views::transform([&](TuId tu) {
     return Tu::Key{tu, in.check_policies, in.optimization, in.tuning};
   });

@@ -426,12 +426,12 @@ void configured_importer_inputs() {
         "build and link share the configured importer analysis");
 
   const std::array ids{importer.n, provider.n};
-  const auto sources = session.interners().intern_seq<ast::u32>(ids);
+  const pl::ModuleInputs sources{session.interners().intern_seq<ast::u32>(ids)};
   const auto configured = session.get<pl::ConfiguredModuleUnits>(sources).front();
   check(configured != importer, "the configured importer has a distinct semantic ID");
   session.set_source(importer, "/renamed-importer.cpp", consumer_text, "renamed.o", {}, config);
   const auto& rebound = session.get<pl::TuSourceIn>(configured);
-  check(rebound.name == "renamed.o" && rebound.file == importer.n && rebound.module_sources == sources,
+  check(rebound.name == "renamed.o" && rebound.file == importer.n && rebound.module_inputs == sources,
         "rebinding an explicit source updates existing configured inputs");
 }
 
