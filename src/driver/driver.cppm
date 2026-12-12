@@ -8,12 +8,14 @@ import ycxx.build.rule_worker;
 import ycxx.version;
 import ycxx.daemon;
 import ycxx.client;
+import ycxx.compile;
 import ycxx.driver.archive;
 import ycxx.driver.rewrite;
+import ycxx.driver.runtime;
 
 namespace ycxx::driver {
 
-enum class front { daemon, cxx, build, show, lsp, ctl, archive, rewrite };
+enum class front { daemon, cxx, build, show, lsp, ctl, archive, rewrite, tuning, runtime };
 
 int run_front(front f, std::span<const std::string_view> args) {
   switch (f) {
@@ -25,6 +27,8 @@ int run_front(front f, std::span<const std::string_view> args) {
     case front::ctl: return client::control(args);
     case front::archive: return run_archive(args);
     case front::rewrite: return run_rewrite(args);
+    case front::tuning: return compile::tuning_command(args);
+    case front::runtime: return run_runtime(args);
   }
   std::unreachable();
 }

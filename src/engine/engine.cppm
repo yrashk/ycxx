@@ -12,6 +12,7 @@
 export module ycxx.engine;
 
 export import ycxx.hash;
+export import ycxx.annotations;
 export import :serial;
 export import :pool;
 export import :arena;
@@ -204,10 +205,18 @@ DiagArg diag_arg(const A& a) {
   else return {static_cast<std::uint64_t>(a), fingerprint(a)};
 }
 
+// A range in the spelling of a compound token, indexed by its constituent tokens.
+struct DiagnosticTokenSlice {
+  std::uint32_t first;
+  std::uint32_t count;
+  bool operator==(const DiagnosticTokenSlice&) const = default;
+};
+
 // The inclusive first and last tokens of a source range. Both belong to the same item.
 struct DiagnosticRange {
   Loc first;
   std::uint32_t tokens = 1;
+  std::optional<DiagnosticTokenSlice> subtokens = std::nullopt;
   bool operator==(const DiagnosticRange&) const = default;
 };
 
@@ -402,6 +411,9 @@ struct TraceEvent {
   std::int32_t worker = -1;
   std::int32_t end_worker = -1;
   std::string value;  // the kind's `show(value)`, when the tracer asks for values
+  std::vector<std::string> value_files{};
+  std::vector<std::string> value_strings{};
+  std::vector<annotations::SpanAnnotation> value_annotations{};
   std::string errors;  // the errors its value holds (`errors(value)`), or its diagnostics; empty: none
   std::uint64_t cell = 0;  // the cell's identity (its key's fingerprint), the same in every event of it
   // Memory (#274), host-specific like times: what the frame that ended here allocated while it ran
@@ -412,6 +424,7 @@ struct TraceEvent {
   std::int64_t peak_bytes = 0;
   std::int64_t retained_bytes = 0;
   SourceSpan span;  // where in the source the cell is, when its kind can say (#638)
+  std::string warnings{};  // unpromoted diagnostics enabled for this request
 };
 
 // Receives a request's events, on any worker, concurrently. A frame reports before it publishes,
@@ -429,6 +442,7 @@ public:
   // A request's trace may display a warning as an error. Its category comes from the
   // diagnostic producer and does not affect the cached value.
   virtual bool promotes_warning(std::uint32_t) const noexcept { return false; }
+  virtual bool shows_warning(std::uint32_t) const noexcept { return false; }
   // A frame began its run (#939): the event `event` will report when it ends, with its id, parent,
   // kind, key, cell and start, and the worker it started on; `end` is `start`, and the rest is
   // left out. Called on the frame's worker, before the frame does any work.
@@ -439,8 +453,10 @@ protected:
 };
 
 // A kind may render its key for traces, `static std::string describe(const Key&)`, with names the
-// key's handles stand for; and its value, `static std::string show(const Value&)`. Both run on the
-// worker that traces, with whatever the pool's scope binds.
+// key's handles stand for; and its value, `static std::string show(const Value&)` or
+// `static annotations::AnnotatedText show_annotated(const Db&, const Key&, const Value&)` (#3712).
+// Both run on the worker that traces, with whatever the pool's scope binds; `show_annotated` reads
+// other cells only via `Db::peek`, never fetching.
 template <class Q>
 concept DescribedKey = requires(const typename Q::Key& k) {
   { Q::describe(k) } -> std::convertible_to<std::string>;
@@ -448,6 +464,10 @@ concept DescribedKey = requires(const typename Q::Key& k) {
 template <class Q>
 concept ShownValue = requires(const typename Q::Value& v) {
   { Q::show(v) } -> std::convertible_to<std::string>;
+};
+template <class Q>
+concept AnnotatedShownValue = requires(const Db& db, const typename Q::Key& k, const typename Q::Value& v) {
+  { Q::show_annotated(db, k, v) } -> std::same_as<annotations::AnnotatedText>;
 };
 // A kind whose values can hold errors (a compile error is a value, not a failed execution) says
 // which, `static std::string errors(const Value&)`, empty for none: traces mark the cell.
@@ -459,6 +479,10 @@ concept ErrorsInValue = requires(const typename Q::Value& v) {
 template <class Q>
 concept PolicyErrorsInValue = requires(const typename Q::Value& v, const Tracer& tracer) {
   { Q::errors(v, tracer) } -> std::convertible_to<std::string>;
+};
+template <class Q>
+concept WarningsInValue = requires(const typename Q::Value& v, const Tracer& tracer) {
+  { Q::warnings(v, tracer) } -> std::convertible_to<std::string>;
 };
 // A kind whose cells correspond to source says where (#638): `static SourceSpan trace_span(const
 // Db&, const Key&)`. It runs only for a tracer, and reads other cells' values with `Db::peek`,
@@ -865,9 +889,10 @@ struct KindTableBase {
   virtual memory::Snapshot provide(Db& db, CellId c) = 0;
   // For traces (#245): the key in a slot, and the value in it, if any.
   virtual std::string describe(std::uint32_t slot) = 0;
-  virtual std::string show(std::uint32_t slot) = 0;
+  virtual annotations::AnnotatedText show(const Db& db, std::uint32_t slot) = 0;
   virtual SourceSpan span(const Db& db, std::uint32_t slot) = 0;
   virtual std::string errors(std::uint32_t slot, std::span<const Diagnostic> diags, const Tracer& tracer) = 0;
+  virtual std::string warnings(std::uint32_t slot, const Tracer& tracer) = 0;
   std::string_view name;
   Fp128 seed;
   Counters counters;
@@ -921,9 +946,11 @@ struct KindTable final : KindTableBase {
     if constexpr (SpannedKey<Q>) return Q::trace_span(db, slots[slot].key);
     else return {};
   }
-  std::string show(std::uint32_t slot) override {
-    if constexpr (ShownValue<Q>) {
-      if (const auto& v = slots[slot].value) return std::string(Q::show(*v));
+  annotations::AnnotatedText show(const Db& db, std::uint32_t slot) override {
+    if constexpr (AnnotatedShownValue<Q>) {
+      if (const auto& v = slots[slot].value) return Q::show_annotated(db, slots[slot].key, *v);
+    } else if constexpr (ShownValue<Q>) {
+      if (const auto& v = slots[slot].value) return {std::string(Q::show(*v))};
     }
     return {};
   }
@@ -936,6 +963,12 @@ struct KindTable final : KindTableBase {
     }
     if constexpr (ErrorsInDiagnostics<Q>) out += Q::diagnostic_errors(diags);
     return out;
+  }
+  std::string warnings(std::uint32_t slot, const Tracer& tracer) override {
+    if constexpr (WarningsInValue<Q>) {
+      if (const auto& value = slots[slot].value) return Q::warnings(*value, tracer);
+    }
+    return {};
   }
   // Set at quiescence, called by any worker (daemon design §5.1).
   [[no_unique_address]] std::conditional_t<InputKind<Q>, std::function<provided<Value>(const Key&)>, std::monostate> provider;
@@ -2805,8 +2838,15 @@ void Db::trace(Tracer* t, const Frame* by, CellId c, Outcome o, const Span* span
     ev.cell = e.key_fp.lo ^ e.key_fp.hi;
     ev.span = table.span(*this, e.slot);
     if (settled) {
-      if (t->values()) ev.value = table.show(e.slot);
+      if (t->values()) {
+        annotations::AnnotatedText shown = table.show(*this, e.slot);
+        ev.value = std::move(shown.text);
+        ev.value_files = std::move(shown.files);
+        ev.value_strings = std::move(shown.strings);
+        ev.value_annotations = std::move(shown.annotations);
+      }
       ev.errors = table.errors(e.slot, e.diags, *t);
+      ev.warnings = table.warnings(e.slot, *t);
     }
   } catch (...) {
     ev.key = "?";  // a describer that throws loses its text, never the event

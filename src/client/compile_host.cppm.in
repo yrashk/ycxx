@@ -1,0 +1,9 @@
+export module ycxx.compile:host;
+
+export namespace ycxx::compile::detail {
+
+// A process's executable alone cannot identify separately loaded compiler components.
+inline constexpr bool tuning_image_is_compiler = @YCXXC_TUNING_IMAGE_IS_COMPILER@;
+inline constexpr bool tuning_use_procfs = @YCXXC_TUNING_USE_PROCFS@;
+
+}

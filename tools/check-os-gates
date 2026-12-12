@@ -68,6 +68,7 @@ def xfail_gates(root):
     path = root / 'tests' / 'features' / 'ycxx.xfail'
     problems = []
     for n, line in enumerate(path.read_text().splitlines() if path.is_file() else (), 1):
+        line = line.partition('\tfirst-error: ')[0]
         entry = line.split('#', 1)[0].strip()
         if not entry:
             continue

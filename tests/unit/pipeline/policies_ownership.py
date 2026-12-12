@@ -312,7 +312,9 @@ with tempfile.TemporaryDirectory() as directory:
           commit(static_cast<Transaction&&>(group.first));
         }
     """, header="transaction.hpp")
-    run(unwind_fields, "-fcheck-policies", "-fsyntax-only", error="may unwind while linear resource 'group.first' is live")
+    stderr = run(unwind_fields, "-fcheck-policies", "-fsyntax-only",
+                 error="this operation can throw while linear resource 'group.first' is still live")
+    assert "note: linear resource 'group.first' is initialized here" in stderr, stderr
 
     nested_parameter = source("nested_owner_parameter", """\
         struct Inner { Transaction owned; };
@@ -320,13 +322,13 @@ with tempfile.TemporaryDirectory() as directory:
         void receive(Outer value) {}
     """, header="transaction.hpp")
     run(nested_parameter, "-fsyntax-only")
-    run(nested_parameter, "-fcheck-policies", "-fsyntax-only", error="ownership checking requires by-value resource parameters")
+    run(nested_parameter, "-fcheck-policies", "-fsyntax-only", error="ownership checking cannot accept parameter 'value'")
 
     for case, body, diagnostic in (
-        ("temporary", "const Permit& view = issue();", "a shared borrow must bind directly to a named owner"),
-        ("self", "const Permit& view = view;", "a shared reborrow must resolve to a named owner"),
+        ("temporary", "const Permit& view = issue();", "this temporary cannot be the source of shared borrow 'view'"),
+        ("self", "const Permit& view = view;", "shared borrow 'view' names itself in its initializer"),
         ("self_shadow", "const Permit& view = p; { const Permit& view = view; inspect(view); }",
-         "a shared reborrow must resolve to a named owner"),
+         "shared borrow 'view' names itself in its initializer"),
         ("pointer", "const auto& view = p; const auto& alias = view; const void* address = &alias;",
          "outside the checked protocol"),
         ("capture", "const auto& view = p; auto closure = [&view] { inspect(view); };",
@@ -352,7 +354,7 @@ with tempfile.TemporaryDirectory() as directory:
         }
     """)
     run(returned, "-fsyntax-only")
-    run(returned, "-fcheck-policies", "-fsyntax-only", error="disallows resource returns")
+    run(returned, "-fcheck-policies", "-fsyntax-only", error="ownership checking cannot return a resource through result type")
 
     overload = source("overload", """\
         namespace ycxx_affine { void inspect(Permit&) noexcept; }
@@ -457,13 +459,13 @@ with tempfile.TemporaryDirectory() as directory:
               safe(unrelated());
               commit(static_cast<Transaction&&>(tx));
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "this operation can throw while linear resource 'tx' is still live"),
         ("explicit_throw", """\
             void explicit_throw() {
               auto tx = begin();
               throw 1;
             }
-        """, "operation may unwind while linear resource 'tx' is live"),
+        """, "throwing here can leave linear resource 'tx' live"),
         ("transferred_from", """\
             void transferred_from() {
               auto tx = begin();
@@ -483,3 +485,8 @@ with tempfile.TemporaryDirectory() as directory:
         case = source(name, body, "transaction.hpp")
         run(case, "-fsyntax-only")
         run(case, "-fcheck-policies", "-fsyntax-only", error=diagnostic)
+
+    parameter = source("parameter_exit", "void unfinished(Transaction tx) { return; }\n", "transaction.hpp")
+    stderr = run(parameter, "-fcheck-policies", "-fsyntax-only", error=unclosed.format("tx"))
+    assert "parameter_exit.cpp:3:1: note: linear resource 'tx' enters this function as a live parameter\n" in stderr, stderr
+    assert "| void unfinished(Transaction tx) { return; }\n" in stderr, stderr

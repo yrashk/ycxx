@@ -2,6 +2,16 @@
 fingerprint = "d4a71d0c96f1e33b"
 skip = 'Directive classification needs prepared <string> and "squee" header units and an oracle for the phase-four keyword tokens. Clang exposes processed keywords in -E output, while GCC prints the same spellings for directive and ordinary tokens (#320).'
 
+["cpp.pre-2"]
+fingerprint = "db036a4e26663c04"
+reason = "Use the draft prose's rejection and check the resulting undeclared name with modules enabled."
+translation_units = [
+    { blocks = [1], module = 'i', replace = [
+        { from = '// not a text-line and not a control-line', to = '//! error: cannot introduce a module here' },
+        { from = 'return i;', to = 'return i; //! error: i is undeclared' },
+    ] },
+]
+
 ["cpp.pre-3"]
 fingerprint = "a514603604dd5a8d"
 kind = "pp"

@@ -24,6 +24,16 @@ struct RuntimeAssetOutput {
 std::filesystem::path project_state_path(const std::filesystem::path& workspace,
                                          std::string_view native_triple = {});
 
+struct BuildDirectoryFailure {
+  std::filesystem::path path;
+  std::filesystem::file_type type;
+  std::error_code system_error;
+};
+
+std::expected<std::filesystem::path, BuildDirectoryFailure> prepare_build_directory(
+    const std::filesystem::path& workspace, std::string_view name, std::string_view child = {},
+    std::string_view native_triple = {});
+
 std::expected<std::filesystem::path, std::string> build_directory(
     const std::filesystem::path& workspace, std::string_view name, std::string_view child = {},
     std::string_view native_triple = {});
@@ -471,8 +481,8 @@ fs::path project_state_path(const fs::path& workspace, std::string_view native_t
   return state;
 }
 
-std::expected<fs::path, std::string> build_directory(const fs::path& workspace, std::string_view name,
-                                                   std::string_view child, std::string_view native_triple) {
+std::expected<fs::path, BuildDirectoryFailure> prepare_build_directory(
+    const fs::path& workspace, std::string_view name, std::string_view child, std::string_view native_triple) {
   fs::path path = workspace;
   const auto targets = native_triple.empty() ? std::string_view{} : std::string_view("targets");
   for (const auto part : {std::string_view(".ycxx"), targets, native_triple, name, child}) {
@@ -485,9 +495,17 @@ std::expected<fs::path, std::string> build_directory(const fs::path& workspace, 
       if (!ec) status = fs::symlink_status(path, ec);
     }
     if (ec || !fs::is_directory(status))
-      return std::unexpected(std::format("expected a build directory at '{}'", display(path)));
+      return std::unexpected(BuildDirectoryFailure{std::move(path), status.type(), ec});
   }
   return path;
+}
+
+std::expected<fs::path, std::string> build_directory(const fs::path& workspace, std::string_view name,
+                                                   std::string_view child, std::string_view native_triple) {
+  auto directory = prepare_build_directory(workspace, name, child, native_triple);
+  if (!directory)
+    return std::unexpected(std::format("expected a build directory at '{}'", display(directory.error().path)));
+  return std::move(*directory);
 }
 
 struct PreparedPublication::State {

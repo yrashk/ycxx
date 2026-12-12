@@ -105,6 +105,11 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
     when touching daemon, compatibility, or project-build code. CI confirms; it does not debug.
   - Never run two builds in one build directory. They broke modules and cost 15–37 minutes four
     times (LESSONS, #659, #218, #259, #309).
+- **Supervise daemon tests.** Use the repository's test supervisor for runs that start
+  private daemons. Give each run its own runtime directory. Request graceful shutdown
+  and wait for owned processes on success, failure, timeout, and interruption. Preserve
+  the test's exit status and leave processes outside its tree alone. On Linux, use a
+  child subreaper when testing detached daemon startup.
 - Prefer placing non-template function definitions in C++26 module implementation units (`.cpp`
   files with `module ycxx.<area>;`, like `src/parse/layout_attrs.cpp` and `src/pipeline/groups.cpp`)
   rather than inline inside large `.cppm` module interfaces (`actions.cppm`, `parse.cppm`), so
@@ -167,9 +172,12 @@ that path becomes the final error. Keep the report short in the default view and
 compiler's existing accept/reject behavior and warning controls.
 
 Offer a fix-it for an exact, verified edit and optional help for choices that depend on intent.
-Use a stable diagnostic code and cite the pinned draft by clause name when helpful. Check the
-location, cause and help on a reduced example. For data that is cached or shown by LSP, check
-that edits move all the ranges and that cold and resident compilation agree.
+Use a stable diagnostic code. Cite the pinned draft by clause name for a language rule or link
+to the relevant guide section for a YCXX rule when it helps the reader. Check the location,
+cause and help on a reduced example. For data that is cached or shown by LSP, check that edits
+move all the ranges and that cold and resident compilation agree. When a report reaches the
+interactive trace, check the selected error in a real ANSI terminal and verify that the JSON
+trace retains the complete diagnostic.
 
 ## File references in shared artifacts
 
