@@ -6528,17 +6528,7 @@ public:
   // ------------------------------------------------------------ constructors and references
 
   Ex construct_from_list(QualType t, const Braced& b, Construction form,
-                         ConstructorDestination destination = ConstructorDestination::object) {
-    std::vector<Ex> args;
-    for (const Braced::Clause& c : b.clauses) {
-      if (c.list || c.designated) {
-        diag(c.begin, Diag::not_supported, lex::Tk::l_brace);  // nested lists as constructor arguments
-        return {NodeId::none, b.begin, b.end};
-      }
-      args.push_back(c.expr);
-    }
-    return construct(t, std::move(args), b.begin, b.end, form, destination);
-  }
+                         ConstructorDestination destination = ConstructorDestination::object);
 
   // Initializes a `t` by a constructor from `args` ([over.match.ctor], [dcl.init.general]/17.6):
   // the class's constructors and, where they are implicit, its default and copy constructors.

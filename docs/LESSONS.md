@@ -4946,3 +4946,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
   compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
   slow to reduce. (#3853, #3861, #3862, #3865, #3869)
+- **Before building support for a form, look for the path that already handles it elsewhere.**
+  A nested list as a constructor argument (`It{*this, last, {}}`) was refused in
+  `construct_from_list`, while calls and class template argument deduction already ranked list
+  arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
+  same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
