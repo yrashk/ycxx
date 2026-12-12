@@ -874,8 +874,11 @@ coverage_tests = [
   'own/rtti/dynamic-reference-upcast.reject.cpp',
   'own/rtti/runtime-downcast.run.cpp',
   'own/rtti/polymorphic-typeid.run.cpp',
+  'own/rtti/typeid-types.run.cpp',
+  'own/rtti/typeid-compound.run.cpp',
+  'own/rtti/typeid-compound-interop.run.cpp',
 ]
-note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported.'
+note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported. typeid works for classes, fundamental, enumeration, array and function types, pointers and pointers to data members, with Itanium descriptors GCC and Clang objects share; pointers to incomplete classes, to arrays of unknown bound and to member functions are not supported yet (#3846).'
 probe = '''
 struct B { virtual ~B() {} }; struct D : B {};
 int main() { D d; B* b = &d; return dynamic_cast<D*>(b) == &d ? 0 : 1; }
@@ -2611,7 +2614,7 @@ template<class T> Agg(T) -> Agg<T>;
 int main() { Box b(3); Agg a{4}; return b.v + a.v - 7; }
 '''
 issues = [316]
-note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316). Aggregate and alias template deduction and member deduction-guides remain.'
+note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316); list-initialization tries the initializer-list guides first (#1708), and the guides take default template arguments from every declaration (#3849). Aggregate and alias template deduction and member deduction-guides remain.'
 
 [[feature]]
 id = 'temp-auto-nttp'
