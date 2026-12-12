@@ -2323,10 +2323,14 @@ public:
   // explicitly specified `explicit_args` ([temp.arg.explicit]); none when deduction fails
   // ([temp.deduct.general]).
   // `defaults` are its parameters' default arguments, by position ([dcl.fct.default]).
+  // With `aggregate`, `tmpl` is an aggregate deduction candidate: its trailing pack takes its
+  // length from the remaining arguments only if no other parameter deduces it
+  // ([over.match.class.deduct]/5).
   std::optional<std::vector<TemplateArg>> deduce_call(const ast::DeclSema& tmpl, std::span<const ArgShape> args,
                                                        std::span<const TemplateArg> explicit_args,
                                                        std::span<const ast::NodeId> defaults = {},
-                                                       CallDeductionFailure* failure = nullptr) {
+                                                       CallDeductionFailure* failure = nullptr,
+                                                       bool aggregate = false) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
@@ -2436,12 +2440,40 @@ public:
       std::vector<TemplateArg> as;
       QualType p = *p0;
       Allowance allow;
-      for (std::size_t i = fixed; i < args.size(); ++i) {
-        if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
-        auto [pi, a, al] = call_pair(*p0, args[i], depth);
-        p = pi;
-        allow = al;
-        as.push_back(type_arg(a));
+      // The aggregate candidate's pack already deduced from an earlier parameter: each remaining
+      // argument deduces its element, and an element without a deducible argument is the one
+      // deduced, so that it agrees.
+      std::optional<std::size_t> known;
+      std::vector<std::pair<u16, u16>> refs;
+      if (aggregate) refs = own_packs(type_arg(*p0));
+      for (auto [d, k] : refs)
+        if (d == depth && k < out.arguments.size() && out.arguments[k] &&
+            out.arguments[k]->kind == TemplateArgKind::pack)
+          known = ins().seqs.size(out.arguments[k]->elems);
+      if (known) {
+        const CallPair pattern = call_pair(*p0, ArgShape{*p0}, depth);
+        p = pattern.p;
+        allow = pattern.allow;
+        const Bindings deduced = bindings(depth, out.arguments);
+        const std::size_t remaining = args.size() > fixed ? args.size() - fixed : 0;
+        for (std::size_t j = 0; j < std::max(*known, remaining); ++j) {
+          if (j < remaining && args[fixed + j].deducible) {
+            as.push_back(type_arg(call_pair(*p0, args[fixed + j], depth).a));
+            continue;
+          }
+          if (j >= *known) return argument_failure(fixed + j);
+          auto e = substitute(p, element(deduced, j, refs));
+          if (!e) return std::nullopt;
+          as.push_back(type_arg(*e));
+        }
+      } else {
+        for (std::size_t i = fixed; i < args.size(); ++i) {
+          if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
+          auto [pi, a, al] = call_pair(*p0, args[i], depth);
+          p = pi;
+          allow = al;
+          as.push_back(type_arg(a));
+        }
       }
       out.type_conflict.reset();
       std::optional<std::size_t> element;

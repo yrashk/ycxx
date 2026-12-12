@@ -4342,7 +4342,19 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   deduction-guides declared before the point. Overload resolution is `resolve` with the
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
-  type-dependent the type is dependent.
+  type-dependent the type is dependent. A nested braced-init-list is a list argument
+  (`Sema::braced_argument`).
+- **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
+  or parenthesized initializer, a class template without deduction-guides whose pattern is an
+  aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
+  `C(T1, …, Tn)` from the elements the initializers meet (`Sema::aggregate_deduction_parameters`):
+  brace elision into non-dependent subaggregates and arrays with a non-dependent bound,
+  designators, a reference for an array element meeting a list or string literal, a trailing pack
+  element as one parameter pack (`template <class... Ts> struct overloaded : Ts... {…}`), and a
+  pack that is not trailing matching nothing, so its pack must be empty. Deducing a trailing pack
+  takes its length from an earlier parameter when one deduces it
+  (`Templates::deduce_call(…, aggregate)`), and the elements past the initializers count as
+  omitted.
 - **Deduction-guides** ([temp.deduct.guide]) at namespace scope: the splitter marks the item
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
@@ -4351,10 +4363,11 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (14), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
-  class template's qualified name (#1706); aggregate deduction candidates and alias
-  template deduction (C++20, #1707); the initializer-list phase of [over.match.list] for
+  class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
+  through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
+  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
   guides (#1708); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
