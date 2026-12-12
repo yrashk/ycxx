@@ -1091,7 +1091,9 @@ one result per draft example from the macOS shards for the per-example dashboard
   - module and import lines go on to phase 7, their keywords flagged `tok_flag::directive`.
     Explicit header-unit imports run an independent phase 4 and relay macro definitions and
     undefinitions by identity (#2877). The include search and file observations are dependencies
-    of the importing unit. Semantic loading of header-unit declarations remains in #320.
+    of the importing unit. Spec mode diagnoses imports from textual inclusion in the named
+    module group. GCC mode diagnoses them during compilation and Clang mode permits them (#3130).
+    Semantic loading of header-unit declarations remains in #320.
   - `#embed` and `__has_embed` with `limit`, `prefix`, `suffix` and `if_empty` (#125).
     The offset spelling follows the mode, using `offset` in spec, `gnu::offset` in GCC, and
     `clang::offset` in Clang. GCC mode also accepts double underscores around either identifier.
@@ -4374,8 +4376,13 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
   type-dependent the type is dependent. A nested braced-init-list is a list argument
-  (`Sema::braced_argument`). A non-empty braced list is first the one argument of the
-  initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
+  (`Sema::braced_argument`). A type template template parameter is a deducible template
+  ([dcl.type.simple]/3): `TT(args)`, `TT{…}` and `TT x(args);` deduce the class template it is
+  bound to, and give a dependent type while it is not (`Sema::deducible_template`,
+  `Sema::dependent_deducible_param`, #3718,
+  `tests/own/deduction-guides/template-template-parameter*`); one bound to an alias template is
+  not deduced yet (alias template deduction, #1707). A non-empty braced list is first the one
+  argument of the initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
   none of them is viable. The template parameters carry the default arguments of every
   declaration of the template (`with_template_defaults`, [temp.param]/12, #3849).
 - **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
@@ -4393,7 +4400,10 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
   template, checked) and a requires-clause, into `Program::deduction_guides_`.
-  `Program::deduction_guides` analyses the guide items before the point on demand.
+  `Program::deduction_guides` analyses the guide items before the point on demand. An atom of the
+  requires-clause or `explicit(cond)` is replayed with the guide's own template head, which no
+  entity of the item carries (`AtomAnalysis::run`, #3718,
+  `tests/own/deduction-guides/guide-constraints-name-parameters*`).
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
@@ -5329,10 +5339,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   the earlier clause, docs/compatibility.toml). An explicit specialization names the member its
   specialization satisfies. The clause is mangled after the parameters (`Q`), as Clang and GCC
   do; a concept-id clause matches them exactly, other expressions use the vendor form templates use
-  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and substitutes its arguments into
-  the atoms' mappings ([temp.constr.normal]); nothing in it is checked before the member is a
-  candidate ([temp.inst]), and a mapping that cannot be formed is unsatisfied
-  ([temp.constr.atomic]/3). `MemberDeclRec::constraints` keeps the specialization's normal form.
+  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and keeps it with its arguments unsubstituted
+  (`ast::VBoundConstraint`, #2178): nothing in it is substituted or checked before the member is a
+  candidate ([temp.inst]/17), so a CRTP base's members are not checked while the derived class is
+  incomplete. A use substitutes its mappings in order for satisfaction ([temp.constr.op]) and as
+  #2170 does for subsumption (`Program::bound_form`), and a mapping that cannot be formed is
+  unsatisfied ([temp.constr.atomic]/3). Tests: `tests/own/member-requires/*-at-use.*`.
 - Member calls, constructor selection, qualified calls and addresses of static members skip a
   candidate whose constraints are not satisfied ([over.match.viable]/3, [over.over]/5) and prefer
   the more constrained of non-template functions with the same parameters
@@ -6037,6 +6049,13 @@ across invocations, including when the provider source has been removed (#2878).
 tracks the artifact in the resident file table and in object dependency files. Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+Native project targets configure disk and generated interfaces with `module_files` (#2904).
+The selected target and its reachable libraries share those bindings in `ModuleProviders`.
+Project inspection reports the manifest location, and graph comparisons distinguish configured
+module names even when they share a path. Provider objects travel through the normal archive
+link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
+and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and

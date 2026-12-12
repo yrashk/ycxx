@@ -692,6 +692,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Toolchain
 
+- **Keep shared lexical checks at the lexer boundary.** Importing the full pipeline into the
+  project planner for module-name validation made bootstrap GCC fail while instantiating
+  `basic_ifstream`. Share the spelling check through the existing lexer import and use the
+  same check for the manifest and compiled-interface reader. Learned on #2904.
+
 - **Run oracle programs against the pinned GNU library.** On #3714, Clang 23 compiled the
   header-used programs against the system GCC 13 library and rejected `<print>`, `<flat_map>` and
   `std::ranges::to`; GCC 16.2's programs then failed to start, because the loader found the older
@@ -1453,6 +1458,26 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Learned on #3742.
 
 ## Data the front end needs
+
+- **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
+  substituted a class template member's requires-clause when the class was instantiated, in
+  conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
+  base (`view_interface<ref_view<R>>`) still had its atoms checked while the derived class was
+  incomplete, which cached `range<ref_view<R>>` as false, and mappings such as `iterator_t<D>`
+  still called into the incomplete class. Skipping the check for an incomplete argument then
+  failed in the substitution itself (#2178). Keeping the pattern's normal form and the
+  specialization's arguments as one value (`ast::VBoundConstraint`, as `VConceptParameter` defers
+  a concept-id) needed changes only where a form is consumed: substitution, dependence,
+  satisfaction, failure notes and subsumption.
+  - Do: for a deferred step ([temp.inst]/17), store what it needs and resolve it in the consumers;
+    do not make the eager step more careful.
+  - Learned on #2178.
+- **Test a new kind of constrained declaration with an atom, not only a concept-id.** A
+  deduction-guide declares no entity, and replaying an atomic constraint took the template head
+  from the item's first declared entity, so `requires (sizeof(W) == 4)` on a guide never found W,
+  while `requires C<W>` passed: a concept-id's atoms live in the concept's own item. Every
+  constrained guide in `<ranges>` (`iota_view(W, B)`) failed through this one gap. Probe each
+  constrained form with a plain expression, a trait and a concept-id (#3718).
 
 - **A data object the back end defines with a local symbol also needs a direct-access entry.** The
   first #3747 build emitted the descriptor of `typeid(Hidden*)` (an enumeration in an unnamed
@@ -2498,7 +2523,19 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: ask `Program::synthesized_class` for a `Synthesized`'s class.
   - Learned on #1196.
 
+- **Read the error's own words before reducing the library around it.** `views::split(s, ',')`
+  reported "called object of type 'unsigned int' is not a function": the template template
+  parameter `_View` in `_View(e, f)` was read as an expression, not as a deduced class type, which
+  pointed straight at `deducible_template` refusing template parameters. The same gap failed
+  `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
+  callee's requires-clause, with GCC and Clang, found both in one step (#3718).
+
 ## Evidence and tests
+
+- **An included region's diagnostics can depend on the enclosing module group.** Moving
+  the same include across a module declaration changes whether its import is permitted.
+  Include the enclosing group in the included region's cache identity, even for nested
+  headers with identical file contents and macro inputs. Learned on #3130.
 
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
