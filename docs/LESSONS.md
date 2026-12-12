@@ -3503,6 +3503,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: when a decision names other compilers' behaviour, write the test first and run it with
     `tools/test --cxx clang` and `--cxx gcc`, then implement what they do.
   - Learned on #229.
+- **Read a clause's list item numbers from the pinned draft, not from an issue.** #1852 cited
+  [over.ics.rank]/3.2.6 for the qualification-only tie-break; in the pinned draft it is /3.2.5,
+  and /3.2.6 is the reference-binding rule ycxx's comments and docs/compatibility.toml already
+  cited by that number. Mixing the two would have made the comments contradict each other.
+  - Do: before citing a numbered item, find it in the pinned draft's `source/*.tex`
+    (`tests/draft/PINS`; `tools/draft-examples` downloads it into `build/spec-cache/`).
+  - Learned on #1852.
 - **`ycxx cxx` runs through a resident daemon, which outlives a rebuild.** After #139 made the daemon
   the default, a hand-run `ycxx cxx` after `cmake --build` could be answered by a daemon started
   from the previous binary, and a debug print went to the daemon's stderr, not the terminal: a
