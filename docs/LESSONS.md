@@ -1412,6 +1412,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   positions, then add the lower bound and materialize the private index inside the body.
   Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
 
+- **Retire a narrow profile's gate when the general mechanism lands.** The hosted union-constructor
+  profile (#738) came with a parse diagnostic for every other potentially throwing union
+  constructor. Irgen's general landing pads (#1929, #1932) later covered those constructors, but
+  the gate stayed. It blocked libycxx's `optional` and `expected` storage unions in #3714. The
+  same irgen code skipped anonymous-union variants with a destructor rule ([class.dtor]/13) that
+  does not apply to construction ([except.ctor]/3), which was silent wrong code.
+  - Do: when a general mechanism lands, grep for the profile's diagnostics and pipeline fields.
+    Delete them, and turn the profile's "unsupported" checks into positive runs.
+  - Learned on #203 (slice for #3714).
+
 ## Data the front end needs
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
