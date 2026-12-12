@@ -167,8 +167,10 @@ int darwin_default;
 
         auto wire = std::ranges::to<std::vector>(bytes.bytes());
         if (source.config.standard == lex::SourceStandard::c23) {
-          wire[wire.size() - 5] ^= std::byte{2};  // Bit 33, followed by the statics byte.
-          check(std::ranges::equal(wire, cpp_bytes.bytes()), "C23 adds only its standard bit to the existing target record");
+          auto without_standard = wire;
+          without_standard[without_standard.size() - 5] ^= std::byte{2};  // Bit 33, followed by the statics byte.
+          check(std::ranges::equal(without_standard, cpp_bytes.bytes()),
+                "C23 adds only its standard bit to the existing target record");
         }
         const auto target_bytes = std::as_bytes(std::span(canonical.data(), canonical.size()));
         const auto encoded_target = std::ranges::search(wire, target_bytes);
