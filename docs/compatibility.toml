@@ -385,6 +385,17 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "constrained-trailing-return-symbol"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[dcl.spec.auto.general], [dcl.type.auto.deduct], Itanium C++ ABI §5.1.5.2, #3039"
+prior = "Reject a qualified constrained placeholder in a trailing return type."
+spec = "Check the type-constraint on the deduced replacement type and encode a function template's auto placeholder as Da."
+gcc = "Same as spec for the tested value and reference returns."
+clang = "Check the same constraint and encode the placeholder as Dk followed by the concept's name and arguments."
+evidence = ["tests/own/templates/constrained-trailing-return.run.cpp", "tests/own/templates/constrained-trailing-return.reject.cpp", "GCC 16.2.0 and Clang 23.1.6 primary ELF symbols for qualified value and reference placeholders"]
+
+[[divergence]]
 id = "function-template-placeholder-argument-prefix"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
