@@ -143,15 +143,16 @@ int main() { return 0; }
 
 [[divergence]]
 id = "named-module-private-fragment"
-status = "recorded"
-mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
-reference = "[module.private.frag], #319"
+status = "partial"
+mode_status = { spec = "partial", gcc = "supported", clang = "partial" }
+reference = "[module.private.frag], [module.import]/1, [dcl.inline], #2895"
 prior = "Named module declarations failed before semantic analysis."
-spec = "A primary interface unit may end with a private module fragment."
-gcc = "GCC 16.2 reports the private fragment as unimplemented."
-clang = "Clang 23.1 accepts the private fragment."
-limits = "The native interface slice diagnoses a private fragment as unsupported in every mode. Exported declarations, importer reachability, and definition rules for private fragments are tracked in #319."
-evidence = ["https://github.com/yrashk/ycxx/issues/319"]
+spec = "A primary interface may end with a private fragment. It starts its own import sequence and keeps private declarations out of the interface. An attached inline function or variable must be defined in each domain where it is declared."
+gcc = "Diagnose a private fragment as unsupported, matching pinned GCC 16.2."
+clang = "Accept a private fragment, count earlier public non-import declarations for import ordering, and require a definition in a domain with an inline function declaration."
+clang_observed = "Clang 23.1.6 accepts a private fragment with an exported ordinary function defined inside it. It diagnoses the split inline function case and accepts the unmarked redeclaration and inline variable controls."
+limits = "Covers the boundary for supported declarations, including ordinary function source and compiled interfaces. Actual private named imports, class and template reachability, and exported placeholder-return definitions remain in #2892, #2895 and #2894. The additional-module-unit constraint requires no diagnostic."
+evidence = ["tests/daemon/module_private_fragment.py", "https://github.com/yrashk/ycxx/issues/2895"]
 example = '''
 export module example;
 export int value();

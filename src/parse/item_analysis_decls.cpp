@@ -558,12 +558,16 @@ void ItemAnalysis::analyse_module_directive() {
       s_.diag(0, Diag::module_fragment_position);
       break;
     case Kind::private_fragment:
-      s_.diag(0, Diag::module_private_fragment_unsupported);
+      if (facts.private_fragment != k_)
+        s_.diag(0, Diag::module_private_fragment_position);
+      else if (p_->compatibility() == ast::Compatibility::gcc)
+        s_.diag(0, Diag::module_private_fragment_unsupported);
+      else return;
       break;
     case Kind::import:
       if (directive->exported && !p_->is_module_interface(k_))
         s_.diag(0, Diag::module_export_position);
-      else if (it_->parent != items::none || (p_->in_module_purview(k_) && k_ > facts.first_non_import))
+      else if (it_->parent != items::none || p_->module_import_is_late(k_))
         s_.diag(0, Diag::module_import_position);
       else if (directive->name.starts_with(':') && !p_->in_module_purview(k_))
         s_.diag(0, Diag::module_partition_import_position);

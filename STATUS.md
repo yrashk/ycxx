@@ -6031,6 +6031,14 @@ tracks the artifact in the resident file table and in object dependency files. F
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+Primary interfaces in spec and Clang modes can define an ordinary exported function in a private
+fragment (#2895). Source and compiled interface importers use the earlier public declaration.
+Private helper names stay outside importer lookup, and changing the body preserves the compiled
+interface bytes. The private marker is limited to one occurrence at the top level of the primary
+interface. Spec mode checks the definition domain of attached inline functions and variables.
+GCC mode follows GCC 16.2's unsupported-fragment diagnostic. Private imports and class and template
+reachability remain tracked in #2895 and #2894.
+
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.

@@ -417,6 +417,11 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- In spec and Clang modes, a primary interface can declare an ordinary exported function before
+  `module :private;` and define it after the marker. Importers can call the exported function through
+  source and compiled interfaces. Helper declarations in the private fragment stay out of importer
+  lookup. GCC mode diagnoses the fragment as unsupported, matching GCC 16.2.
+  [#2895](https://github.com/yrashk/ycxx/issues/2895)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).

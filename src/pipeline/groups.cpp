@@ -44,6 +44,13 @@ struct PeerLayout {
   EntityId cls = EntityId::none;
   DynamicLayout layout;
 };
+struct ModuleInlineDeclaration {
+  EntityId entity;
+  std::uint32_t token;
+  bool private_fragment;
+  bool inline_;
+  bool definition;
+};
 struct GroupResult {
   std::vector<GroupMessage> messages;
   std::vector<std::pair<EntityId, ast::Loc>> declared;
@@ -57,10 +64,42 @@ struct GroupResult {
   std::vector<PeerLayout> peer_layouts;
   std::vector<parse::Program::ModuleExport> module_exports;
   std::set<EntityId> unprojectable_module_functions;
+  std::vector<ModuleInlineDeclaration> module_inline_declarations;
   bool unsupported_export = false;
   bool depth_at_end = false;  // its depth-limit message, if any, came from its END worklist
   std::optional<UnitPart> part;
 };
+
+void check_private_inline_domains(std::span<const GroupResult> groups, sema::World& world,
+                                  ast::Compatibility mode, std::vector<SemaMessage>& messages) {
+  struct Domain {
+    std::optional<std::uint32_t> declaration;
+    std::optional<std::uint32_t> inline_declaration;
+    bool definition = false;
+  };
+  std::map<EntityId, std::array<Domain, 2>> entities;
+  for (const auto& group : groups) {
+    for (const auto& decl : group.module_inline_declarations) {
+      auto& domain = entities[decl.entity][decl.private_fragment];
+      if (!domain.declaration) domain.declaration = decl.token;
+      if (decl.inline_ && !domain.inline_declaration) domain.inline_declaration = decl.token;
+      domain.definition |= decl.definition;
+    }
+  }
+  for (const auto& [entity, domains] : entities) {
+    if (!domains[0].inline_declaration && !domains[1].inline_declaration) continue;
+    for (const auto& domain : domains) {
+      const auto at = mode == ast::Compatibility::clang ? domain.inline_declaration : domain.declaration;
+      if (!at || domain.definition) continue;
+      const auto name = world.ins.names.spelling(world.entities.rec(entity).name);
+      SemaDiagnosticDetails details;
+      details.code = "module.inline_definition_domain";
+      details.clause = "dcl.inline";
+      messages.push_back({true, std::format("inline '{}' must be defined in the same definition domain", name),
+                          *at, lex::Warning::uncontrolled, std::move(details)});
+    }
+  }
+}
 
 bool projectable_module_function(sema::World& world, const ast::DeclSema& declaration) {
   const auto type = world.types.rec(declaration.type);
@@ -517,6 +556,14 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
         if (decls[i].entity == EntityId::none) continue;
+        // Clang checks a written inline function declaration in each domain. Spec mode also
+        // checks unmarked redeclarations of inline entities and inline variables ([dcl.inline]).
+        if (index->private_fragment != items::none && world.entities.rec(decls[i].entity).named_module &&
+            (decls[i].kind == ast::DeclKind::function || (decls[i].kind == ast::DeclKind::variable &&
+                                                       unit_source.config.compatibility == ast::Compatibility::spec)))
+          r.module_inline_declarations.push_back({decls[i].entity, it.begin + at[i],
+              program.in_private_module_fragment(k), (decls[i].flags & sema::decl_flag::inline_) != 0,
+              (decls[i].flags & sema::decl_flag::definition) != 0});
         if (primary_purview && decls[i].kind == ast::DeclKind::function && !projectable_module_function(world, decls[i]))
           r.unprojectable_module_functions.insert(decls[i].entity);
         if (module_export) collect_module_export(program, k, decls[i], r);
@@ -876,6 +923,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       }
     }
   }
+  if (index->private_fragment != items::none && !out.has_errors())
+    check_private_inline_domains(results, world, unit_source.config.compatibility, out.messages);
   std::ranges::stable_sort(out.messages, {}, &SemaMessage::token);
   if (!out.has_errors()) {
     std::vector<UnitPart> parts;

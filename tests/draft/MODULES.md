@@ -78,9 +78,9 @@ The remaining native import coverage is tracked in #2852 and #2892.
 
 | Paragraph | Evidence or tracking issue | Coverage to verify |
 | --- | --- | --- |
-| 1 | `daemon.module_private_fragment` on #2895, `module.private.frag-1` | Focused controls check an accepted single-unit private fragment and reject a fragment in a partition, an implementation unit or a nested context. The additional-unit constraint is ill-formed with no diagnostic required. |
-| 2 | `daemon.module_private_fragment` on #2895 | The private definitions of previously exported functions and variables link, while private names and ordinary dependencies stay out of importer lookup. Cold and resident tests cover a private-body edit. Native and Clang objects interoperate in both directions on Linux x86-64. The pinned example needs class declarations in #2893 and reachability in #2894. |
-| 3 | `daemon.module_private_fragment` on #2895 | Spec rejects missing inline function and variable definitions and checks redeclarations on either side of the boundary. The compatibility catalog records GCC's unsupported fragment and Clang's omissions in the measured definition-domain cases. |
+| 1 | `daemon.module_private_fragment`, `module.private.frag-1` | The focused fixture accepts a single-unit private fragment in spec and Clang modes. It rejects a fragment in a partition, implementation unit or nested context and rejects a repeated marker. The additional-unit constraint is ill-formed with no diagnostic required. |
+| 2 | `daemon.module_private_fragment`, #2895 | A private definition of an ordinary exported function links for configured source and detached BMI importers. The helper stays out of lookup. Cold and resident checks cover moving the marker and editing and restoring the private body. Private imports and class and template reachability remain tracked. |
+| 3 | `daemon.module_private_fragment`, `module.private.frag-1` | Spec rejects missing inline function and variable definitions and checks redeclarations on either side of the boundary. The compatibility catalog records GCC's unsupported fragment and the measured Clang domain choices. The full pinned example still requires class reachability. |
 
 ### [module.context]
 
