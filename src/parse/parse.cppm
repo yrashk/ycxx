@@ -114,6 +114,7 @@ public:
   struct SourceImport {
     u32 item;
     std::span<const ModuleExport> exports;
+    bool cyclic = false;
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
@@ -134,8 +135,9 @@ public:
       }
   }
 
-  bool has_source_import(u32 item) const {
-    return std::ranges::contains(source_imports_, item, &SourceImport::item);
+  const SourceImport* source_import(u32 item) const {
+    const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
+    return found == source_imports_.end() ? nullptr : &*found;
   }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
