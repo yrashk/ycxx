@@ -2635,6 +2635,16 @@ auto Sema::extended_aggregate(Ex e) -> Ex {
   return e;
 }
 
+auto Sema::capture_this_for_dependent_name(NameId name, u32 begin, u32 end) -> void {
+  if (lambdas_.empty() || !this_type || lambdas_.back().static_ || unevaluated != 0) return;
+  // Only when every enclosing lambda captures `this` already or may capture it implicitly.
+  if (!std::ranges::all_of(lambdas_, [](const LambdaFrame& f) { return f.this_field || f.default_capture != 0; }))
+    return;
+  const auto before = diag_count();
+  (void)name_expr(name, begin, end, /*callee=*/true);
+  truncate_diags(before);
+}
+
 auto Sema::name_expr(NameId name, u32 begin, u32 end, bool callee, bool immediate_default_call) -> Ex {
   if (ins().names.spelling(name) == "__PRETTY_FUNCTION__" && in_function_or_lambda_body())
     return pretty_function(begin, end);

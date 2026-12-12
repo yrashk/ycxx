@@ -5281,6 +5281,12 @@ public:
     return path(naming);
   }
 
+  // [expr.prim.lambda.capture]/8, [class.mfct.non.static]/2: an unqualified name of a
+  // non-static member in a lambda is `(*this).name` even in a dependent call such as
+  // `construct<i>(x)`, so a lambda with a capture-default captures `this` at its definition: a
+  // generic lambda's specializations cannot add captures. Lookup decides; it says nothing here.
+  void capture_this_for_dependent_name(NameId name, u32 begin, u32 end);
+
   Ex this_expr(u32 begin, u32 end) {
     if (!this_type || (!lambdas_.empty() && lambdas_.back().static_)) {
       diag(begin, Diag::this_outside_member);
