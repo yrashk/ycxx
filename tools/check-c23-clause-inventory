@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import tomllib
 
 
@@ -55,13 +56,17 @@ def canonical_fixture_id(test_id):
     return bool(path.parts) and not path.is_absolute() and ".." not in path.parts and path.as_posix() == test_id
 
 
-def fixture_exists(test_id):
-    path = (CORPUS / test_id).resolve()
-    if not path.is_relative_to(CORPUS):
+def fixture_exists(test_id, corpus):
+    path = corpus / test_id
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if resolved != path or not resolved.is_relative_to(corpus):
         return False
     if path.is_file():
         return path.suffix == ".c"
-    return path.is_dir() and any(source.is_file() for source in path.glob("*.c"))
+    return path.is_dir() and any(not source.is_symlink() and source.is_file() for source in path.glob("*.c"))
 
 
 def check_coverage(inventory):
@@ -83,7 +88,7 @@ def check_coverage(inventory):
     return errors
 
 
-def check(inventory, expected):
+def check(inventory, expected, corpus=CORPUS):
     entries = inventory["clauses"]
     ids = Counter(entry["id"] for entry in entries)
     issues = inventory["owners"]
@@ -109,7 +114,7 @@ def check(inventory, expected):
         for test in tests:
             if not canonical_fixture_id(test):
                 errors.append(f"{number}: noncanonical fixture ID {test!r}")
-            elif not fixture_exists(test):
+            elif not fixture_exists(test, corpus):
                 errors.append(f"{number}: missing fixture {test}")
     return sorted(errors)
 
@@ -128,8 +133,8 @@ def selftest():
     }
     inventory = {"schema_version": 1, "owners": {"3419": "Program structure"}, "coverage": coverage}
 
-    def expect(candidate, tests, errors):
-        actual = check(candidate | {"clauses": [clause | {"tests": tests}]}, expected)
+    def expect(candidate, tests, errors, corpus=CORPUS):
+        actual = check(candidate | {"clauses": [clause | {"tests": tests}]}, expected, corpus)
         if actual != sorted(errors):
             raise AssertionError(f"expected {errors!r}, got {actual!r}")
 
@@ -142,6 +147,20 @@ def selftest():
         str(CORPUS / fixture), fixture.replace("/", "\\"), "C:" + fixture,
     ):
         expect(inventory, [fixture, alias], [f"{number}: noncanonical fixture ID {alias!r}"])
+
+    with TemporaryDirectory() as folder:
+        corpus = Path(folder).resolve()
+        (corpus / "actual.c").touch()
+        (corpus / "alias.c").symlink_to("actual.c")
+        group = corpus / "link"
+        group.mkdir()
+        (group / "reference.c").symlink_to("../actual.c")
+        (corpus / "alias-link").symlink_to("link", target_is_directory=True)
+        expect(inventory, ["actual.c", "alias.c"], [f"{number}: missing fixture alias.c"], corpus)
+        expect(inventory, ["link"], [f"{number}: missing fixture link"], corpus)
+        (group / "real.c").touch()
+        expect(inventory, ["link"], [], corpus)
+        expect(inventory, ["link", "alias-link"], [f"{number}: missing fixture alias-link"], corpus)
 
     expect(inventory | {"coverage": []}, [fixture], ["coverage must be a table"])
     for version in (9999, True, "1", None):

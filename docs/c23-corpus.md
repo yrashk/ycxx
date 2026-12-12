@@ -38,8 +38,10 @@ edition reconciliation and the broader defect-resolution audit remain pending.
   instance, the automatic-storage VLA provision is conditional and adjusted
   array parameters are required. An omitted tag leaves the classification open.
 - `tests` lists canonical fixture IDs relative to `tests/own/c23/` using
-  forward slashes and no dot or parent components. A test reference records
-  a specific exercised requirement. Multiple references to
+  forward slashes and no dot or parent components. Fixture IDs resolve
+  directly to corpus files or multi-source case directories with at least one
+  regular C source. A test reference records a specific exercised requirement.
+  Multiple references to
   one fixture still count as one fixture. With no reference, the clause has
   zero mapped fixtures in this inventory.
 - Schema version 1 lists the three native targets and the `spec`, `gcc`, and

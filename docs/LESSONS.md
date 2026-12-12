@@ -2522,8 +2522,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 - **Check inventory identity before resolving a fixture.** A parent-path component
   can turn a second reference into the same fixture. Validate canonical IDs before
-  filesystem lookup, and enforce a passive schema's empty observations so its
-  configured matrix cannot acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
+  filesystem lookup and reject symbolic aliases that the fixture runner skips.
+  Enforce a passive schema's empty observations so its configured matrix cannot
+  acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
