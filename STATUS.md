@@ -2738,6 +2738,15 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   and assignment operators other than copy and move, in classes and class templates
   (`ItemAnalysis::member_function_or_static`). A sole static member named as `C::f` records its
   deletion too (#1716). Tests: `tests/own/classes/deleted-member-functions.{run,reject}.cpp`.
+  `Sema::better_ics` orders two sequences of one argument. Among conversions, one that converts no
+  pointer to `bool` wins ([over.ics.rank]/4.1), and `B*` to a base `A*` beats `B*` to `void*`
+  (/4.4). Two sequences that yield similar pointer types and differ only in their qualification
+  conversion prefer the less qualified type, so `int*` picks `void*` over `const void*` and
+  `const void*` over `const volatile void*` (/3.2.5, `Ics::yield`). A reference binding yields its
+  cv-unqualified referenced type. In `clang` mode, a binding and a non-binding sequence stay
+  unordered by this rule (docs/compatibility.toml, qualification-only-reference-binding). Implicit
+  conversions of pointers to members to a base's member or to `bool` are #411's.
+  Tests: `tests/own/pointer-conversion-ranking/` (#1852).
 - **Constructors and destructors**: declarations in the class, mem-initializers and default
   member initializers (analysed again in each constructor, a complete-class context),
   `CtorCall` for every initialization form (`T x(a)`, `T x{a}`, `T x = a`,
@@ -4603,6 +4612,9 @@ session's.*
   An operand that begins with a named cast, `sizeof`, `alignof`, `typeid`, `new`, `noexcept`,
   `this` or `!` selects the initializer too, since no declarator begins with one, as in
   `md v(month(static_cast<unsigned>(m)), day(static_cast<unsigned>(d)));` (#2598).
+  A comma after a name that is no type ends no grouped declarator either, so
+  `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
+  a function declaration (#3820).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).
