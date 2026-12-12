@@ -6845,8 +6845,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   receives the same diagnostic after the definition, including after a later bare declaration.
   `final` remains an identifier in class names and object declarators. Class templates, explicit
   specializations and partial specializations take `final` too, and their specializations are
-  final ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified names in
-  specialization heads remain there).
+  final. An explicit specialization of a class template can name it with a nested-name-specifier
+  (`template <> struct std::formatter<Point>`), declared or defined from a namespace that encloses
+  the template's ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified
+  names in partial specialization heads remain there).
   [[class.pre]](https://eel.is/c++draft/class.pre) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - A derived constructor can name that base in an unqualified parenthesized or flat braced
   initializer. Syntax checking uses ordinary constructor overload resolution, defaults, access,

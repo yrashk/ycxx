@@ -271,6 +271,10 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+An explicit specialization of a class template can name it with a nested-name-specifier from a
+namespace that encloses the template's, as in `template <> struct std::formatter<Point> { ... };`.
+[#1143](https://github.com/yrashk/ycxx/issues/1143)
+
 ## Explicit instantiation
 
 An explicit instantiation can name a function template, including with its namespace
