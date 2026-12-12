@@ -149,6 +149,9 @@ add_test(NAME daemon.project_module_providers
 add_test(NAME daemon.project_module_graph
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_graph.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.project_configured_module_import
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_configured_module_import.py $<TARGET_FILE:ycxxc>)
+
 add_test(NAME daemon.project_link_inputs
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
