@@ -97,10 +97,17 @@ def check(ycxx, root, resident, mode):
         for declaration in (
             'export int value();\nint value() __asm__("renamed_value");\nint value() { return 41; }\n',
             'export int value(int);\nint value(int n = 41) { return n; }\n',
+            'namespace detail { export int value() { return 41; } }\nexport [[deprecated]] using namespace detail;\n',
+            'namespace detail { export int value() { return 41; } }\nexport using detail::value;\n',
         ):
             for path in (scope, independent):
                 replace_source(path, 'second.cppm', 'export module test.answer;\n' + declaration)
             compare('second', diagnostic="loading named module 'test.answer' is not supported")
+        for path in (scope, independent):
+            replace_source(path, 'second.cppm', 'export module test.answer;\nnamespace detail {}\n'
+                                                'export namespace api = detail;\n')
+            replace_source(path, 'main.cc', 'import test.answer;\nusing namespace detail;\nint main() { return 0; }\n')
+        compare('second', diagnostic="loading named module 'test.answer' is not supported")
         assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')

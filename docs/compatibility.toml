@@ -85,6 +85,47 @@ int main() { return value() != 42; }
 '''
 
 [[divergence]]
+id = "module-import-default-from-redeclaration"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "[module.interface]/6, [dcl.fct.default], #2893"
+spec = "A redeclaration of the exported function is implicitly exported. A reachable default argument from the same host scope is available at the call."
+gcc = "GCC 16.2 supplies the default argument from the definition and the consumer runs."
+clang = "Clang 23.1.6 rejects the consumer call with no matching function."
+limits = "Configured source import diagnoses an interface with default arguments on a projected function as unsupported. Declaration projection for this case is tracked in #2893."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2893"]
+example = '''
+// Provider
+export module sample;
+export int measure(int);
+int measure(int value = 41) { return value + 1; }
+// Consumer
+import sample;
+int main() { return measure() != 42; }
+'''
+
+[[divergence]]
+id = "module-import-asm-label-on-redeclaration"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "GNU asm labels, [module.interface]/6, #2896"
+spec = "The GNU asm-label extension controls the function's object symbol. A consumer needs the same symbol recorded by the interface."
+gcc = "GCC 16.2 honours the label on a later redeclaration and the consumer runs."
+clang = "Clang 23.1.6 rejects the label on the later redeclaration. Both peers run the control with the label on the first declaration."
+limits = "Configured source import diagnoses a provider with a custom exported symbol name as unsupported. Provider-side object emission remains available."
+evidence = ["tests/daemon/project_configured_module_import.py", "https://github.com/yrashk/ycxx/issues/2896"]
+example = '''
+// Provider
+export module sample;
+export int value();
+int value() __asm__("renamed_value");
+int value() { return 42; }
+// Consumer
+import sample;
+int main() { return value() != 42; }
+'''
+
+[[divergence]]
 id = "named-module-private-fragment"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

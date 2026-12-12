@@ -397,8 +397,8 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
 - Put the source of an import-free primary interface and an ordinary importer in the same
-  project target or compiler invocation. `import example;` makes supported exported namespace
-  functions visible after the import. This covers ordinary functions with builtin parameter and
+  project target or compiler invocation. A top-level `import example;` makes supported exported
+  namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).

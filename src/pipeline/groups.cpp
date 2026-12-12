@@ -83,7 +83,8 @@ void collect_module_export(parse::Program& program, std::uint32_t item, ast::Dec
       out.unsupported_export = true;
       return;
     }
-  } else if (kind != ast::DeclKind::namespace_ || program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1)) {
+  } else if (kind != ast::DeclKind::namespace_ || program.items().items[item].kind != items::ItemKind::namespace_def ||
+             program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1)) {
     out.unsupported_export = true;
     return;
   }
@@ -436,13 +437,13 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       if (!analysed) continue;
       const bool primary_purview = index->module_partition.empty() && program.is_module_interface(k);
       const bool module_export = primary_purview && program.exported(k);
-      if (module_export && it.kind == items::ItemKind::declaration) {
-        const auto start = it.declaration_begin();
-        const auto keyword = start + (region.tokens[start].kind == lex::Tk::kw_export ? 1 : 0);
-        if (region.tokens[keyword].kind == lex::Tk::kw_using) r.unsupported_export = true;
-      }
       const ast::ItemSema& is = *analysed;
       const std::vector<ast::DeclSema> decls = world.ins.seqs.elements(is.decls);
+      // Using-directives and using-declarations publish their bindings through
+      // the program, with no directly declared entity in the item.
+      if (module_export && it.kind == items::ItemKind::declaration &&
+          std::ranges::none_of(decls, [](const ast::DeclSema& d) { return d.entity != EntityId::none; }))
+        r.unsupported_export = true;
       std::vector<std::uint32_t> at(decls.size(), 0);
       if (is.tree != ast::NodeId::none && world.ins.ast.is<ast::DeclGroup>(is.tree))
         for (ast::Child c : world.ins.ast.children(world.ins.ast.get<ast::DeclGroup>(is.tree).declarators)) {
