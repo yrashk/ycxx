@@ -1355,13 +1355,51 @@ public:
   std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::both);
   }
-  // A non-template member's requires-clause when its class template is instantiated: substituted
-  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
-  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
-  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
-  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  // A non-template member's requires-clause in a class template specialization, as subsumption
+  // compares it: substituted whole, except after a conjunct that is not satisfied, which then
+  // stands for its conjunction (#2170). The member is not viable, so nothing compares that form,
+  // and a later conjunct's mapping is not instantiated ([temp.constr.op]/2). A form that can still
+  // be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
   std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  // A non-template member's requires-clause `form` in the specialization whose arguments `b`
+  // binds, unsubstituted until the member is used ([temp.inst]/17, #2178): satisfaction
+  // substitutes it in order (`substitute_for_satisfaction`), subsumption by
+  // `substitute_member_constraint` (`comparable_constraint`).
+  ConstId bound_constraint(ConstId form, const Bindings& b) {
+    if (form == ConstId::none) return form;
+    std::vector<TemplateArg> args;
+    std::vector<u32> slots;
+    for (std::size_t depth = 0; depth < b.levels.size(); ++depth)
+      for (std::size_t index = 0; index < b.levels[depth].size(); ++index)
+        if (const auto& a = b.levels[depth][index]) {
+          args.push_back(*a);
+          slots.push_back(u32(depth) << 16 | u32(index));
+        }
+    if (args.empty()) return form;
+    return ins().intern_value(ast::VBoundConstraint{form, ins().intern_seq(std::span<const TemplateArg>(args)),
+                                                    ins().intern_seq(std::span<const u32>(slots))});
+  }
+  Bindings bound_bindings(const ast::VBoundConstraint& c) {
+    Bindings b;
+    const auto args = ins().seqs.elements(c.args);
+    const auto slots = ins().seqs.elements(c.slots);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      const u16 depth = u16(slots[i] >> 16);
+      const u16 index = u16(slots[i]);
+      if (b.levels.size() <= depth) b.levels.resize(depth + 1);
+      if (b.levels[depth].size() <= index) b.levels[depth].resize(index + 1);
+      b.levels[depth][index] = args[i];
+    }
+    return b;
+  }
+  // `c` as subsumption compares it: a member's bound requires-clause substituted
+  // (`substitute_member_constraint`); a mapping that cannot be formed leaves it unsatisfiable.
+  ConstId comparable_constraint(ConstId c) {
+    if (c == ConstId::none || !ins().values.is<ast::VBoundConstraint>(c) || constraint_dependent(c)) return c;
+    return substitute_member_constraint(c, Bindings{}).value_or(
+        ins().intern_value(ast::VConstraint{1, ins().intern_seq(std::span<const ConstId>{})}));
   }
   std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
     auto saved_memo = std::exchange(constraint_memo_, {});
@@ -1375,6 +1413,20 @@ public:
   }
   // The substitution itself, of one subformula.
   std::optional<ConstId> substitute_constraint_once(ConstId c, const Bindings& b) {
+    if (ins().values.is<ast::VBoundConstraint>(c)) {
+      auto bound = ins().values.get<ast::VBoundConstraint>(c);
+      const auto args = ins().seqs.elements(bound.args);
+      // Still dependent (a specialization named in a template): `b` substitutes its arguments.
+      if (std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) {
+        if (b.levels.empty()) return c;
+        const auto mapped = substitute_args(args, b);
+        if (!mapped) return std::nullopt;
+        bound.args = ins().intern_seq(std::span<const TemplateArg>(*mapped));
+        return ins().intern_value(bound);
+      }
+      // The member is used: its own arguments substitute the clause, in the current order.
+      return substitute_constraint(bound.form, bound_bindings(bound));
+    }
     if (ins().values.is<ast::VConceptParameter>(c)) {
       auto ref = ins().values.get<ast::VConceptParameter>(c);
       const auto parameter = substitute_arg(ref.parameter, b);
@@ -1532,6 +1584,9 @@ public:
   // Whether an atom's mapping still names a template parameter: its satisfaction waits for them.
   bool constraint_dependent(ConstId c) {
     if (c == ConstId::none) return false;
+    if (ins().values.is<ast::VBoundConstraint>(c))
+      return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VBoundConstraint>(c).args),
+                                 [&](const TemplateArg& a) { return w_->arg_dependent(a); });
     if (ins().values.is<ast::VConceptParameter>(c)) {
       const auto ref = ins().values.get<ast::VConceptParameter>(c);
       return w_->arg_dependent(ref.parameter) ||
@@ -1554,6 +1609,8 @@ public:
   // clause subsuming another when they share an atom. Past a fixed number of clauses neither
   // subsumes, deterministically.
   bool subsumes(ConstId p, ConstId q) {
+    p = comparable_constraint(p);
+    q = comparable_constraint(q);
     if (q == ConstId::none) return true;
     if (p == ConstId::none) return false;
     auto dnf = clauses(p, 1);
@@ -1584,7 +1641,7 @@ private:
   std::optional<std::vector<std::vector<ConstId>>> clauses(ConstId c, u8 outer) {
     constexpr std::size_t budget = 65536;
     if (ins().values.is<ast::VAtom>(c) || ins().values.is<ast::VFoldConstraint>(c) ||
-        ins().values.is<ast::VConceptParameter>(c))
+        ins().values.is<ast::VConceptParameter>(c) || ins().values.is<ast::VBoundConstraint>(c))
       return std::vector<std::vector<ConstId>>{{c}};
     auto v = ins().values.get<ast::VConstraint>(c);
     // No operands (an atom whose mapping was invalid, false): no clause beside the others, or one

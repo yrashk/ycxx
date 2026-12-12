@@ -5331,10 +5331,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   the earlier clause, docs/compatibility.toml). An explicit specialization names the member its
   specialization satisfies. The clause is mangled after the parameters (`Q`), as Clang and GCC
   do; a concept-id clause matches them exactly, other expressions use the vendor form templates use
-  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and substitutes its arguments into
-  the atoms' mappings ([temp.constr.normal]); nothing in it is checked before the member is a
-  candidate ([temp.inst]), and a mapping that cannot be formed is unsatisfied
-  ([temp.constr.atomic]/3). `MemberDeclRec::constraints` keeps the specialization's normal form.
+  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and keeps it with its arguments unsubstituted
+  (`ast::VBoundConstraint`, #2178): nothing in it is substituted or checked before the member is a
+  candidate ([temp.inst]/17), so a CRTP base's members are not checked while the derived class is
+  incomplete. A use substitutes its mappings in order for satisfaction ([temp.constr.op]) and as
+  #2170 does for subsumption (`Program::bound_form`), and a mapping that cannot be formed is
+  unsatisfied ([temp.constr.atomic]/3). Tests: `tests/own/member-requires/*-at-use.*`.
 - Member calls, constructor selection, qualified calls and addresses of static members skip a
   candidate whose constraints are not satisfied ([over.match.viable]/3, [over.over]/5) and prefer
   the more constrained of non-template functions with the same parameters
@@ -6039,6 +6041,13 @@ across invocations, including when the provider source has been removed (#2878).
 tracks the artifact in the resident file table and in object dependency files. Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+Native project targets configure disk and generated interfaces with `module_files` (#2904).
+The selected target and its reachable libraries share those bindings in `ModuleProviders`.
+Project inspection reports the manifest location, and graph comparisons distinguish configured
+module names even when they share a path. Provider objects travel through the normal archive
+link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
+and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
 Named interfaces and partitions check ordinary inline namespace function bodies for exposure of
 internal-linkage functions (#3372). Spec mode checks at lookup, including the overload set.

@@ -352,6 +352,11 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
 
 auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
   if (c == ConstId::none) return true;
+  if (w_->ins.values.is<ast::VBoundConstraint>(c)) {
+    if (templates().constraint_dependent(c)) return std::nullopt;
+    auto resolved = bound_form(c, point, true);
+    return resolved ? satisfied(*resolved, point) : std::optional(false);
+  }
   if (w_->ins.values.is<ast::VConceptParameter>(c)) {
     auto t = templates();
     if (t.constraint_dependent(c)) return std::nullopt;
@@ -388,6 +393,27 @@ auto Program::substitute_type_at(QualType type, const sema::Bindings& args, u32 
   ast::Builder builder(w_->ins, &arena_);
   sema::Sema sema(*w_, builder, questions, diagnostics, id(item), 0);
   return sema.templates().substitute(type, args);
+}
+
+auto Program::bound_form(ConstId c, u32 point, bool satisfaction) -> std::optional<ConstId> {
+  auto& forms = satisfaction ? bound_satisfaction_ : bound_comparison_;
+  if (const auto saved = forms.find(c); saved != forms.end()) return saved->second;
+  const u32 item = end() == 0 ? 0 : point < end() ? point : end() - 1;
+  std::optional<ConstId> r;
+  if (end() == 0) {
+    auto t = templates();
+    r = satisfaction ? t.substitute_for_satisfaction(c, {}) : t.substitute_member_constraint(c, {});
+  } else {
+    AtItem questions(*this, item, false);
+    questions.at_point = point;
+    std::vector<engine::Diagnostic> diagnostics;
+    ast::Builder builder(w_->ins, &arena_);
+    sema::Sema sema(*w_, builder, questions, diagnostics, id(item), 0);
+    auto t = sema.templates();
+    r = satisfaction ? t.substitute_for_satisfaction(c, {}) : t.substitute_member_constraint(c, {});
+  }
+  forms.insert_or_assign(c, r);
+  return r;
 }
 
 auto Program::substitute_constraint_at(ConstId c, const sema::Bindings& args, u32 point) -> std::optional<ConstId> {
@@ -2115,10 +2141,10 @@ auto ItemAnalysis::member_requires_clause(const std::vector<parse::Param>& param
   }
   if (substitute) {
     s_.template_args = bound;
-    const auto normal = s_.templates().substitute_member_constraint(trailing_requires_, bound);
-    // An empty disjunction: never satisfied.
-    trailing_requires_ = normal ? *normal
-                                : s_.ins().intern_value(ast::VConstraint{1, s_.ins().intern_seq(std::span<const ConstId>{})});
+    // Nothing in it is substituted or checked with the class ([temp.inst]/17): the class may still
+    // be incomplete, as a CRTP base's derived class is, and an atom checked now would keep that
+    // result (#2178). Its uses substitute it (`sema::Templates::bound_constraint`).
+    trailing_requires_ = s_.templates().bound_constraint(trailing_requires_, bound);
   }
   if (nontemplated) {
     trailing_requires_ = ConstId::none;
