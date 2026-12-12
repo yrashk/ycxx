@@ -3393,6 +3393,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     // Any definition that can reach native emission needs its RTTI checked here. The object
     // stage can omit an unreferenced immediate definition after these checks.
     std::map<std::pair<EntityId, EntityId>, parse::Program::TypedCastRtti> checked;
+    bool bad_cast_declared = false;
     auto scan_casts = [&](ast::ItemId item, ast::NodeId tree, std::uint32_t offset) {
       if (tree == ast::NodeId::none) return;
       auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
@@ -3408,6 +3409,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             check->second = program.peer_typed_dynamic_cast(source, target);
             if (check->second == parse::Program::TypedCastRtti::keyless_base)
               tu.keyless_type_info.insert(cast.source_rtti);
+            // Outside the peer profiles, a polymorphic source of the general dynamic layout
+            // has its descriptor with its table, as `typeid` does; so has a dynamic target, and a
+            // nonpolymorphic one has a weak descriptor here (Itanium C++ ABI §2.9.5). A written
+            // attribute (visibility, say) can change a descriptor's ABI, as for a thrown class.
+            if (check->second == parse::Program::TypedCastRtti::unsupported &&
+                (classes.rec(source).dynamic || virtual_base_classes.contains(source)) &&
+                !classes_with_unapplied_rtti_abi.contains(source) && !classes_with_unapplied_rtti_abi.contains(target) &&
+                program.class_rtti_default_visible(source) && program.class_rtti_default_visible(target)) {
+              describe(source);
+              describe(target);
+              if (part.described_exception_classes.contains(source) && part.described_exception_classes.contains(target))
+                check->second = parse::Program::TypedCastRtti::described;
+            }
             for (EntityId id : {cast.source_rtti, cast.target_rtti, cast.runtime}) {
               ast::DeclSema d{};
               d.kind = id == cast.runtime ? ast::DeclKind::function : ast::DeclKind::variable;
@@ -3417,6 +3431,15 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
             }
           }
           part.typed_casts.push_back({at, source, target, check->second});
+        }
+        if (node.is<ast::DynamicCastReference>() && !bad_cast_declared) {
+          const EntityId bad_cast = node.get<ast::DynamicCastReference>().bad_cast;
+          ast::DeclSema d{};
+          d.kind = ast::DeclKind::function;
+          d.entity = bad_cast;
+          d.type = world.entities.rec(bad_cast).type;
+          declare(d, ast::Loc{item, node.offset()});
+          bad_cast_declared = true;
         }
         node.for_each_child(visit);
       };
