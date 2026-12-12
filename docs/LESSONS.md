@@ -4963,3 +4963,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `construct_from_list`, while calls and class template argument deduction already ranked list
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
+
+- **Cross-check printed paragraph markers by PDF position.** A layout text scan
+  can mistake left-margin footer numbers for paragraphs and skip a lowercase
+  heading such as `void`. Compare marker sequences page by page against PDF
+  coordinates and preserve each draft's own raw anchors. (#3913)
