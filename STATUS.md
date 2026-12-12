@@ -202,7 +202,9 @@ What is true of the code today. Work in progress and its owners are tracked in
 - A conjunction of dependent variable-template-ids in a mangled template argument
   (`enable_if_t<!is_same_v<VT, any> && !in_place<VT>, int>`) is encoded `aa <expression>
   <expression>` (Itanium §5.1.6), as GCC and Clang write it; `any(T&&)` needed it.
-- Measured before the flip on x86-64 Linux: SWEEP_SUMMARY
+- Measured before the flip on x86-64 Linux: `header-sweep used multi` passes 79 of 91 with the
+  macros and 78 without (`any` is the difference); `alone --gate object` passes 88 of 90 either
+  way, with the same rows.
 - Tests: `tests/own/pp/predefined-rtti-*`, `tests/own/dependent-operators/conjunction-signature.run.cpp`
   (a Clang peer), and `tests/daemon/no_rtti.py` resident and cold.
 
