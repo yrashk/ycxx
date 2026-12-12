@@ -12819,7 +12819,13 @@ sema::FunctionTypeDeduction Program::deduced_type(EntityId f, u32 item) {
   if (EntityId templ = w_->entities.rec(f).templ; templ != EntityId::none && !explicitly_specialized(f, item)) {
     ensure_declared(templ, item);
     auto def = definitions_.find(std::to_underlying(templ));
-    if (def == definitions_.end() || def->second >= item) return {};
+    std::optional<u32> defined = def != definitions_.end() ? std::optional(def->second) : std::nullopt;
+    // A member template of a class template specialization defined outside the class: the
+    // definition of the current instantiation's member template ([temp.mem]/1).
+    if (!defined)
+      if (auto mt = member_patterns_.find(std::to_underlying(templ)); mt != member_patterns_.end())
+        defined = out_of_class_definition(templ, mt->second);
+    if (!defined || *defined >= item) return {};
     const Instance* in = instance(f, item);
     if (!in) return {};
     if (in->failed || !in->body.value.deduced) return {std::nullopt, !sema::no_errors(in->body.diags)};
