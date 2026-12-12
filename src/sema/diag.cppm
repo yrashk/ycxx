@@ -777,6 +777,8 @@ enum class Diag : std::uint32_t {
   annotation_mixed_list [[=message{Severity::error, "annotations and ordinary attributes require separate attribute-specifiers"}]],
   exceptions_disabled [[=message{Severity::error, "cannot use '{0:k}' with exceptions disabled by '-fno-exceptions'"}]],
   rtti_disabled [[=message{Severity::error, "cannot use '{0:k}' with RTTI disabled by '-fno-rtti'"}]],
+  typeid_requires_typeinfo [[=message{Severity::error, "'typeid' yields 'std::type_info', which is not declared; include <typeinfo>"}]],
+  typeid_type_not_supported [[=message{Severity::error, "'typeid' of '{0:t}' is not supported yet"}]],
   namespace_asm_directive [[=message{Severity::error, "namespace-scope constant asm requires one '.hidden SYMBOL' directive"}]],
   // A trait operand uses the ordinary incomplete-type message and stays an error in substitution.
   virtual_class_trait_incomplete [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],

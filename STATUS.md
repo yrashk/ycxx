@@ -6942,7 +6942,7 @@ Construction and destruction phases and broader receiver layouts remain tracked 
 - Not yet: TU-local specializations with virtual bases (#1155), classes nested
   in class templates (#1187), local and internal-linkage classes, non-polymorphic, non-public
   or multiple bases, `::delete` through a virtual destructor (#293), covariant returns,
-  `typeid` (#294), broader constant evaluation of polymorphic objects (#322, #25),
+  broader constant evaluation of polymorphic objects (#322, #25),
   virtual bases (#310); follow-ups are listed in #309.
   [Design](docs/design/ordinary-virtual-declarations.md#general-single-inheritance-dynamic-classes-both-targets)
 
@@ -6952,6 +6952,26 @@ and function slots and have a zero typeinfo word. The parser diagnoses
 `typeid` and typed casts that require RTTI. Pointer identity and accessible unambiguous base
 casts use ordinary conversions in either mode.
 [#982](https://github.com/yrashk/ycxx/issues/982) · [Design](docs/design/freestanding-no-rtti.md)
+
+## `typeid` (#294, 2026-12-12)
+
+`typeid(type-id)` and `typeid(expression)` are lvalues of `const std::type_info`, which
+`<typeinfo>` must declare first ([expr.typeid]). The objects are the Itanium C++ ABI's (§2.9), so
+they are the ones GCC and Clang objects name, on every target.
+- A type, or an expression that is not a glvalue of polymorphic class type, gives the descriptor of
+  its type without references and top-level cv-qualifiers, and the expression is not evaluated.
+  A class's descriptor comes with its table where it has a key function, and otherwise is weak in
+  each unit that names it (COMDAT on ELF, weak hidden on Mach-O). The runtime defines the
+  fundamental types' and those of pointers to them and to their const versions (§2.9.2).
+- A polymorphic glvalue is evaluated, and its table's type_info word gives the most derived
+  object's descriptor. In `typeid(*p)` a null `p` calls `__cxa_bad_typeid`, which throws
+  `std::bad_typeid`.
+- `&typeid(T)` and `typeid(T) == typeid(U)` are constant expressions: the object is one specific
+  object outside the evaluation, whose address is constant and whose value is not read.
+- Not yet: the descriptors of other compound types (pointers to classes, enumerations, arrays,
+  functions and pointers to members, #3747), and `__cpp_rtti` (#3748), which libycxx's `any`,
+  `function::target_type` and `exception_ptr` need.
+- Tests: `tests/own/rtti/typeid-*`; `typeid-interop.run.cpp` links a Clang peer.
 
 ## Borrowed `dynamic_cast` to `cv void*` (#294)
 

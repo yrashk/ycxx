@@ -3399,22 +3399,28 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // and their descriptors' shapes. A dynamic class's comes with its table; a polymorphic class
   // outside those, or one with a virtual base, has none yet (#1780). arm64 Darwin throws and
   // catches them as well (#1930).
-  if (world.target.triple == ast::x86_64_linux.triple || world.target.triple == ast::aarch64_linux.triple ||
-      world.target.triple == ast::aarch64_darwin.triple)
+  const bool describes_classes = world.target.triple == ast::x86_64_linux.triple ||
+                                 world.target.triple == ast::aarch64_linux.triple ||
+                                 world.target.triple == ast::aarch64_darwin.triple;
+  auto describe = [&](EntityId cls) {
+    if (part.described_exception_classes.contains(cls)) return;
+    const auto& record = classes.rec(cls);
+    if (record.dynamic || virtual_base_classes.contains(cls)) {
+      part.described_exception_classes.insert(cls);
+    } else if (!record.polymorphic && !record.vbase_layout) {
+      if (auto shape = rtti_shape(cls); shape && plain_bases(*shape)) {
+        if (plain_seen.insert(cls).second) plain_rtti.push_back(std::move(*shape));
+        part.described_exception_classes.insert(cls);
+      }
+    }
+  };
+  // A class `typeid` names has its descriptor where its table is, or a weak one here
+  // ([expr.typeid], Itanium C++ ABI §2.9.5), on every target.
+  for (EntityId e : program.type_info_uses())
+      if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
+  if (describes_classes)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;
-      auto describe = [&](EntityId cls) {
-        if (part.described_exception_classes.contains(cls)) return;
-        const auto& record = classes.rec(cls);
-        if (record.dynamic || virtual_base_classes.contains(cls)) {
-          part.described_exception_classes.insert(cls);
-        } else if (!record.polymorphic && !record.vbase_layout) {
-          if (auto shape = rtti_shape(cls); shape && plain_bases(*shape)) {
-            if (plain_seen.insert(cls).second) plain_rtti.push_back(std::move(*shape));
-            part.described_exception_classes.insert(cls);
-          }
-        }
-      };
       auto collect = [&](this auto&& visit, const ast::Red& node) -> void {
         if (node.is<ast::Throw>()) {
           const auto thrown = node.get<ast::Throw>();
@@ -3519,6 +3525,16 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     d.type = world.entities.rec(e).type;
     d.kind = ast::DeclKind::function;
     d.has_written_noexcept = world.types.rec(d.type).fn_noexcept;
+    declare(d, std::nullopt);
+  }
+  // The type_info objects and the runtime function `typeid` expressions name ([expr.typeid]):
+  // a class's descriptor is emitted with the dynamic tables; the runtime defines the others.
+  for (EntityId e : program.type_info_uses()) {
+    const auto& r = world.entities.rec(e);
+    ast::DeclSema d{};
+    d.entity = e;
+    d.type = r.type;
+    d.kind = r.kind == sema::EntityKind::function ? ast::DeclKind::function : ast::DeclKind::variable;
     declare(d, std::nullopt);
   }
   for (EntityId e : program.template_parameter_objects()) {

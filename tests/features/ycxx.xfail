@@ -30,7 +30,6 @@ draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supp
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
-draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.default-2.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
@@ -126,7 +125,6 @@ draft/expr/expr.prim.id.general-4.accept.cpp 'struct' not supported yet
 draft/expr/expr.prim.id.qual-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.unqual-1.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.id.unqual-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.capture-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not supported yet
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -232,7 +230,6 @@ own/block-try-catch/function-try-coroutine.run.cpp a try block in a coroutine bo
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
 own/unions/anonymous-trivial-default.accept.cpp C++26 default construction of anonymous unions remains unsupported (#203)
 own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
-own/rtti/polymorphic-typeid.run.cpp polymorphic typeid is unsupported (#294)
 own/rtti/runtime-downcast.run.cpp standalone runtime downcasts outside the borrowed-pointer profiles are unsupported (#294)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)

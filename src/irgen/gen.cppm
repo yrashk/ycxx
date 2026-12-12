@@ -4487,7 +4487,7 @@ class Gen {
           op == ast::UnaryOp::post_dec)
         return 2;
     }
-    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) ? 1 : 0;
+    int e = is<ast::DynamicCastVoid>(a) || is<ast::DynamicCastPointer>(a) || is<ast::TypeidDynamic>(a) ? 1 : 0;
     if (is<ast::BitCast>(a) && is_lvalue(child(a, get<ast::BitCast>(a).source))) e = 1;
     if (is<ast::ImplicitConversion>(a)) {
       auto c = get<ast::ImplicitConversion>(a);
@@ -5372,6 +5372,29 @@ class Gen {
     br(join, {most_derived});
     enter(join);
     return b_.param(join, 1);
+  }
+
+  // [expr.typeid]/3: the descriptor of the most derived object of a polymorphic glvalue, from its
+  // virtual table. In `typeid(*p)`, a null `p` throws std::bad_typeid through the runtime.
+  ValueId typeid_dynamic(At a) {
+    const auto node = get<ast::TypeidDynamic>(a);
+    const At operand = strip_parens(child(a, node.operand));
+    ValueId object;
+    if (is<ast::Unary>(operand) && get<ast::Unary>(operand).op == ast::UnaryOp::deref) {
+      object = rvalue(child(operand, get<ast::Unary>(operand).operand));
+      const ValueId nonnull = pure(ir::Op::tobool, facts_.bool_type(), {object});
+      const ir::BlockId null = new_block(), valid = new_block();
+      cond_br(nonnull, edge(valid), edge(null));
+      enter(null);
+      call_fn(node.bad_typeid, ast::builtin(facts_.interners(), ast::Builtin::void_), {});
+      emit(ir::Op::unreachable, {}, {}, {}, ir::bit(ir::Flag::not_constexpr));
+      enter(valid);
+    } else {
+      object = lvalue(child(a, node.operand)).ptr;
+    }
+    const ir::Ty results[] = {vty(facts_.pointer_to(node.info.type))};
+    const ValueId operands[] = {state_, object};
+    return b_.result(emit(ir::Op::rtti__typeid, results, operands));
   }
 
   // These expressions produce null in both evaluation modes. Their operands still
@@ -7304,6 +7327,9 @@ class Gen {
       // A namespace-scope variable: its address is a constant of the entity ([basic.stc.static]).
       return global_place(d.entity, t);
     }
+    // [expr.typeid]: the type_info object, a namespace-scope object of the runtime or the unit.
+    if (is<ast::TypeidStatic>(a)) return global_place(get<ast::TypeidStatic>(a).object, t);
+    if (is<ast::TypeidDynamic>(a)) return {typeid_dynamic(a), t};
     if (is<ast::Literal>(a)) {
       // A string literal names a static array object ([lex.string]).
       ast::ConstId addr = facts_.string_address(get<ast::Literal>(a).value);

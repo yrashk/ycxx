@@ -558,13 +558,16 @@ and run. On those targets:
   virtual members are weak, instantiated where the table is used.
 - A specialization for a closure type or a class in an unnamed namespace has its own table and
   RTTI in each unit, local to it.
+- `typeid` gives the type_info object of a type, or of a polymorphic object's dynamic type, and
+  `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
+  Pointers to classes, enumerations, arrays, functions and pointers to members are not supported
+  yet ([#3747](https://github.com/yrashk/ycxx/issues/3747)).
 
 Not supported yet:
 
 - internal-linkage and local classes;
 - specializations for them with virtual bases;
-- `delete` through a virtual destructor;
-- `typeid`.
+- `delete` through a virtual destructor.
 
 [#309](https://github.com/yrashk/ycxx/issues/309) · [#1153](https://github.com/yrashk/ycxx/issues/1153) ·
 [#1154](https://github.com/yrashk/ycxx/issues/1154) · [#1155](https://github.com/yrashk/ycxx/issues/1155)
