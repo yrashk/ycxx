@@ -1396,8 +1396,18 @@ private:
         header.tok.kind = Tk::header_name;
         header.tok.payload = s_->spellings.name(spelling);
         if (spelling.size() < 3) report(f, header, lex::LexDiag::include_expected);
-        else if (arguments.back().tok.kind == Tk::semi) header_import(f, header, spelling);
-        else report(f, header, lex::LexDiag::header_import_semicolon);
+        else if (arguments.back().tok.kind == Tk::semi) {
+          header_import(f, header, spelling);
+          if (s_->config.compatibility == ast::Compatibility::clang && !fatal_ &&
+              header_tokens + 1 < arguments.size()) {
+            // Clang 23 rescans the suffix after introducing the header's macros. Tokens replaced
+            // before the import keep their expanded spelling.
+            const auto suffix = arguments.begin() + std::ptrdiff_t(header_tokens);
+            auto rescanned = expand_line(f, std::vector<PTok>(suffix, arguments.end()));
+            arguments.erase(suffix, arguments.end());
+            arguments.append_range(rescanned);
+          }
+        } else report(f, header, lex::LexDiag::header_import_semicolon);
         arguments.front() = header;
         arguments.erase(arguments.begin() + 1, arguments.begin() + std::ptrdiff_t(header_tokens));
       }

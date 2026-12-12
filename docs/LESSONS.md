@@ -2437,6 +2437,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ClosureDef`), never rebuild it by name, and test an init-capture that shadows the constant.
   - Learned on #2783.
 
+- **An import's suffix can distinguish the point where macros become visible.** Compare a
+  use on the control line with a use immediately after it. Clang rescans the header import
+  suffix using newly introduced definitions and preserves an earlier replacement. Include a
+  macro-produced header name and a named import in the probe. (#3912)
+
 - **Macro recovery follows the rejected token through argument substitution.** Distinct tokens
   in one expansion can share an outer source location. Matching that location can miss the
   recovered name or suppress an independent error.

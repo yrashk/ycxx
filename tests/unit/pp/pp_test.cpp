@@ -166,6 +166,28 @@ void header_unit_macros() {
     check(used.contains(clang ? "int observed = 31;" : "int observed = OBSERVED;"),
           "Clang mode warns and expands the most recently introduced definition");
 
+    constexpr std::string_view control_line = R"cpp(
+#define CONTROL 7
+#define OPERANDS(h, value) h [[witness(value, CONTROL)]]
+import ordinary [[named_witness(OBSERVED, CONTROL)]];
+int before_import = OBSERVED;
+import OPERANDS("b.h", OBSERVED);
+int after_import = OBSERVED;
+)cpp";
+    auto [boundary, boundary_diagnostics] = pp::preprocess_to_text(session, control_line, "control-line.cpp");
+    check(boundary_diagnostics.empty() && boundary.contains("named_witness(OBSERVED, 7)") &&
+              boundary.contains("int before_import = OBSERVED;") && boundary.contains("int after_import = 31;") &&
+              boundary.contains(clang ? "[[witness(31, 7)]]" : "[[witness(OBSERVED, 7)]]"),
+          "the imported macro is visible after the control line and Clang rescans the header import suffix");
+
+    auto [previous, previous_diagnostics] = pp::preprocess_to_text(session,
+        "#define OBSERVED 9\nimport \"b.h\" [[previous_value(OBSERVED)]];\n"
+        "int after_import = OBSERVED;\n", "previous-value.cpp");
+    check(previous.contains("previous_value(9)") && previous_diagnostics.size() == 1 &&
+              previous_diagnostics.front().message.line == 3 &&
+              previous.contains(clang ? "int after_import = 31;" : "int after_import = OBSERVED;"),
+          "the import suffix keeps a macro value expanded before the header loaded");
+
     auto [fragment, fragment_diagnostics] = pp::preprocess_to_text(session,
         "module;\nimport \"b.h\";\nexport module sample;\nint observed = OBSERVED;\n", "fragment.cppm");
     if (mode == ast::Compatibility::spec) {
