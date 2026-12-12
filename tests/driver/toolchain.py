@@ -40,6 +40,7 @@ class Compiler:
     version: str = ''
     why_missing: str = ''
     target_flags: list = field(default_factory=list)  # --target= and --sysroot= of a cross run
+    link_flags: list = field(default_factory=list)  # appended when building an executable
     why_lacking: dict = field(default_factory=dict)  # feature -> why this run cannot use it
 
     @property
@@ -60,7 +61,7 @@ class Compiler:
 
     def build(self, src, out, flags=()):
         # ycxx: the same c++-compatible command line; its interpreter will sit behind it (§4.6).
-        return [self.exe, '-std=c++26', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out]
+        return [self.exe, '-std=c++26', *self.target_flags, *self._diag_flags(), *flags, src, '-o', out, *self.link_flags]
 
     def lacks(self, feature):
         """Why this compiler cannot do `feature`, or '' when it can."""
@@ -256,7 +257,23 @@ def discover(repo, target=None, sysroot=None, emulator=()):
     elif cross and not emulator:
         for c in out.values():
             c.why_lacking['run'] = f'{target} programs do not run on {HOST} without an emulator (--emulator)'
+    if not cross and out['clang'].available:
+        out['clang'].link_flags = own_libcxx_flags(out['clang'].exe)
     for c in out.values():
         if c.available:
             c.version = _version(c.exe) or '(no --version)'
     return out
+
+
+def own_libcxx_flags(exe, platform=sys.platform):
+    """On macOS, the link flags that make a Clang release link the libc++ beside it. Its driver
+    takes libc++'s headers from the toolchain but links the SDK's older libc++.dylib, which lacks
+    symbols the newer headers name (`std::__bad_variant_access_with_msg` of Clang 23.1's
+    `<variant>`). Elsewhere, or without a libc++ in the toolchain's lib directory, none."""
+    if platform != 'darwin':
+        return []
+    root = Path(os.path.realpath(exe)).parent.parent / 'lib'
+    for lib in (root, *sorted(root.glob('*-apple-darwin*'))):
+        if (lib / 'libc++.dylib').exists():
+            return [f'-L{lib}', f'-Wl,-rpath,{lib}']
+    return []

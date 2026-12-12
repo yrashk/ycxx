@@ -1412,6 +1412,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   positions, then add the lower bound and materialize the private index inside the body.
   Exercise an empty interval and a one-element inclusive interval. Learned on #2771.
 
+- **On macOS, link Clang oracle programs against the toolchain's own libc++.** The LLVM release
+  driver takes libc++ headers from the toolchain but links the SDK's older `libc++.dylib`. On
+  #3742, a `std::visit` run test failed only on the macOS Clang oracle, at the link, with undefined
+  `std::__bad_variant_access_with_msg`, a symbol the 23.1 headers name and the system library
+  lacks.
+  - Do: the test driver adds `-L<toolchain>/lib -Wl,-rpath,<toolchain>/lib` to the Darwin Clang
+    oracle's links (`own_libcxx_flags` in `tests/driver/toolchain.py`). Look there first when a
+    standard-library symbol is undefined only on macOS.
+  - Learned on #3742.
+
 ## Data the front end needs
 
 - **Identical tokens can need different semantic reuse keys.** The C23 design review (#3415)
