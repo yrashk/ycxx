@@ -5460,6 +5460,10 @@ and `typename A<U>::type`, in the class and in out-of-class member definitions. 
 converting-constructor pattern of `allocator`, `pair` and `optional`. The class's constructors
 share its name but are not found by lookup ([class.ctor]/1). They no longer hide it
 (`Sema::injected_class_template`). Plain `A` is still the current specialization.
+- Plain `A` as an argument of a dependent class's member alias template
+  (`typename traits<T>::template rebind<A>`) is substituted with the rest of the type, so the
+  member function templates of a specialization see `rebind<A<int>>` (#3733,
+  `Templates::substitute_arg`). Test: `tests/own/temp-local/injected-name-dependent-alias-argument.run.cpp`.
 - A namespace qualifier names the class template. A pointer data member uses
   `::A<T>*` or `N::A<T>*` with explicit arguments ([temp.local]/5, #2252).
 - Tests: `tests/own/temp-local/injected-template-name.run.cpp`, `injected-template-name-args.reject.cpp`,
