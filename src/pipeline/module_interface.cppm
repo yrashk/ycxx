@@ -39,6 +39,7 @@ constexpr std::string_view interface_compatibility(ast::Compatibility mode) {
 struct InterfaceType {
   std::string fundamental;
   ast::Cv cv;
+  auto operator<=>(const InterfaceType&) const = default;
 };
 
 struct InterfaceFunction {
@@ -70,10 +71,17 @@ std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interfa
 }
 
 Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
+  auto namespaces = interface.namespaces;
+  auto functions = interface.functions;
+  std::ranges::sort(namespaces);
+  std::ranges::sort(functions, [](const InterfaceFunction& lhs, const InterfaceFunction& rhs) {
+    return std::tie(lhs.scope, lhs.name, lhs.parameters, lhs.variadic) <
+           std::tie(rhs.scope, rhs.name, rhs.parameters, rhs.variadic);
+  });
   engine::Sink sink;
   sink.raw(std::as_bytes(std::span(module_interface_signature)));
-  engine::serialize(sink, interface.namespaces);
-  engine::serialize(sink, interface.functions);
+  engine::serialize(sink, namespaces);
+  engine::serialize(sink, functions);
   return fingerprint128(sink.bytes());
 }
 
