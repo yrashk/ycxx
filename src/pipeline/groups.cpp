@@ -360,6 +360,33 @@ struct ResolvedSourceImport {
   std::string error{};
 };
 
+using NamedImportEdges = std::set<std::pair<ModuleDirectiveKind, std::string>>;
+
+engine::query_task<NamedImportEdges> cyclic_named_imports(engine::Ctx& cx, const ModuleInputs& sources,
+                                                         pp::FileId importer) {
+  const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
+  if (providers.cycles.empty()) co_return NamedImportEdges{};
+  const auto& graph = co_await cx.fetch<ModuleGraph>(sources);
+  const auto units = universe().in->seqs.elements(sources.sources);
+  NamedImportEdges result;
+  for (const auto& edge : providers.imports) {
+    const auto [unit, directive] = edge.importer;
+    if (edge.providers.size() != 1 ||
+        cx.fetch<TuSourceIn>(TuId{units[unit]}).file != std::to_underlying(importer))
+      continue;
+    const auto& dependency = graph[unit].directives[directive];
+    if (dependency.second.contains(':')) continue;
+    const auto canonical_unit = graph[unit].same_unit_as.value_or(unit);
+    const auto provider = edge.providers.front().unit;
+    if (std::ranges::any_of(providers.cycles, [&](const auto& component) {
+          return std::ranges::binary_search(component, canonical_unit) &&
+                 std::ranges::binary_search(component, provider);
+        }))
+      result.insert(dependency);
+  }
+  co_return result;
+}
+
 engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx& cx, const ModuleInputs& sources,
                                                                    pp::FileId importer, const pp::Config& config) {
   auto& in = *universe().in;
@@ -426,13 +453,22 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const auto index = parse::Program::make_index(world, region, items);
   std::vector<parse::Program::SourceImport> imports;
   std::vector<SourceModuleInitializer> initializers;
-  if (src.module_inputs && index->module_declaration == items::none && index->global_fragment == items::none) {
-    const auto resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config);
+  if (src.module_inputs) {
+    const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
+    std::vector<ResolvedSourceImport> resolved;
+    if (index->module_declaration == items::none && index->global_fragment == items::none)
+      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config);
     std::set<std::string> seen;
     for (const auto k : items.top) {
       if (items.items[k].kind != items::ItemKind::module_directive) continue;
       const auto directive = items::module_directive(region, items.items[k].declaration_begin());
-      if (!directive || directive->kind != items::ModuleDirectiveKind::import || directive->exported) continue;
+      if (!directive || directive->kind != items::ModuleDirectiveKind::import) continue;
+      const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
+      if (cyclic.contains({kind, directive->name})) {
+        imports.push_back({k, {}, true});
+        continue;
+      }
+      if (directive->exported) continue;
       const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
       if (found == resolved.end()) continue;
       const bool first = seen.insert(directive->name).second;

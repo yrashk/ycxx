@@ -569,9 +569,10 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_partition_import_position);
       else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
         s_.diag(0, Diag::module_self_import);
-      else if (p_->has_source_import(k_))
-        return;
-      else
+      else if (const auto* source = p_->source_import(k_)) {
+        if (!source->cyclic) return;
+        s_.diag(0, Diag::module_import_cycle, s_.ins().names.intern(directive->name));
+      } else
         s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
       break;
   }
