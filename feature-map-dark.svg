@@ -4,7 +4,7 @@
 <defs><pattern id="unmeasured" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#4a4a46"/><line x1="0" y1="0" x2="0" y2="6" stroke="#76746d" stroke-width="2"/></pattern></defs>
 <rect width="1280" height="860" rx="8" fill="#0d1117"/>
 <text x="16" y="30" font-size="20" font-weight="600" fill="#f0f6fc">Impact-weighted coverage: 82%</text>
-<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 98 partial, 13 missing · unmeasured partial rows (hatched) count as ½: 81.6% to 81.6% if all 0 or all 1 · numbers are the table's #</text>
+<text x="16" y="50" font-size="12" fill="#9198a1">181 features: 70 done, 98 partial, 13 missing · unmeasured partial rows (hatched) count as ½: 81.7% to 81.7% if all 0 or all 1 · numbers are the table's #</text>
 <rect x="830" y="20" width="4.5" height="10" fill="#e66767"/>
 <rect x="834" y="20" width="4.5" height="10" fill="#de6665"/>
 <rect x="838" y="20" width="4.5" height="10" fill="#d66564"/>
@@ -889,7 +889,7 @@
 <rect x="824.6" y="527.4" width="13.2" height="22.0" rx="2" fill="#e66767"/>
 <text x="831.3" y="540.5" font-size="6.0" font-weight="600" text-anchor="middle" fill="#ffffff">180</text>
 </g>
-<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#f0f6fc">Expressions<tspan dx="5" font-weight="400" fill="#9198a1">76%</tspan></text>
+<text x="656.9" y="566.3" font-size="11" font-weight="600" fill="#f0f6fc">Expressions<tspan dx="5" font-weight="400" fill="#9198a1">78%</tspan></text>
 <g><title>#10 Operators, calls, member access, `sizeof`, the conditional and comma operators: done, coverage 100% (draft examples 15/24), core</title>
 <rect x="656.9" y="571.3" width="89.5" height="87.6" rx="2" fill="#3987e5"/>
 <text x="659.9" y="586.3" font-size="13.0" font-weight="600" fill="#ffffff">10</text>
@@ -939,8 +939,8 @@
 <text x="788.5" y="675.9" font-size="13.0" font-weight="600" fill="#ffffff">92</text>
 <text x="788.5" y="687.9" font-size="10" fill="#ffffff">alignof</text>
 </g>
-<g><title>#86 `dynamic_cast`, `typeid` and `std::type_info`: partial, coverage 33% (draft examples 1/3), usage 2.38</title>
-<rect x="729.0" y="732.4" width="65.0" height="49.8" rx="2" fill="#7e5651"/>
+<g><title>#86 `dynamic_cast`, `typeid` and `std::type_info`: partial, coverage 67% (draft examples 2/3), usage 2.38</title>
+<rect x="729.0" y="732.4" width="65.0" height="49.8" rx="2" fill="#495f79"/>
 <text x="732.0" y="747.4" font-size="13.0" font-weight="600" fill="#ffffff">86</text>
 <text x="732.0" y="759.4" font-size="10" fill="#ffffff">dynamic_c…</text>
 <text x="732.0" y="770.4" font-size="10" fill="#ffffff">typeid and</text>
