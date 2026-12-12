@@ -4852,9 +4852,16 @@ class Gen {
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
-    const auto integer = pointer ? facts_.ptrdiff_type() : element;
-    const auto as_integer = [&](ValueId v) { return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : v; };
-    const auto as_element = [&](ValueId v) { return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : v; };
+    // A boolean value occupies one bit in IR and a byte in memory.
+    const bool boolean = !pointer && facts_.integer(element).width == 1;
+    const auto integer = pointer ? facts_.ptrdiff_type()
+                         : boolean ? ast::builtin(facts_.interners(), ast::Builtin::unsigned_char) : element;
+    const auto as_integer = [&](ValueId v) {
+      return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : arithmetic(element, integer, v);
+    };
+    const auto as_element = [&](ValueId v) {
+      return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : arithmetic(integer, element, v);
+    };
     const bool offset = pointer && operation.op == ast::AtomicOp::rmw && ir::Rmw(operation.update) != ir::Rmw::xchg;
     if (operation.op != ast::AtomicOp::load && !offset) {
       ValueId& desired = values[operation.op == ast::AtomicOp::compare_exchange ? 2 : 1];
@@ -7490,8 +7497,9 @@ class Gen {
   }
 
   // Assignment of a class object by its trivial copy assignment operator ([class.copy.assign]):
-  // from a glvalue, a copy of its object; from a braced list or a call's result, a copy of the
-  // temporary it initializes ([expr.assign]/9), which ends with the full-expression
+  // from a glvalue, a copy of its object; from a braced list (a constructor call, for a class
+  // with constructors) or a call's result, a copy of the temporary it initializes
+  // ([expr.assign]/9), which ends with the full-expression
   // ([class.temporary]).
   Place assign_class(At a) {
     auto s = get<ast::Assign>(a);
@@ -7503,7 +7511,8 @@ class Gen {
     // A call's result is an object of its own, the temporary it initializes ([stmt.return]).
     if (is_lvalue(rhs)) {
       src = lvalue(rhs);
-    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || selects_class_initializer(rhs)) {
+    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || is<ast::CtorCall>(rhs) ||
+               selects_class_initializer(rhs)) {
       bool zeroed = value_initializes(rhs);
       temp = begin_object(t, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
       {

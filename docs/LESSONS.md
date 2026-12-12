@@ -2532,6 +2532,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **A codegen error at a function's opening brace names no expression: bisect the body.**
+  `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements
+  from a library-free copy found `next = {a, b}`, a trivial class assignment from a constructor
+  call that `Gen::assign_class` did not materialize, unrelated to the change that exposed it.
+  Reproduce such an error on main's binary before blaming the branch (#3718).
+
 - **An included region's diagnostics can depend on the enclosing module group.** Moving
   the same include across a module declaration changes whether its import is permitted.
   Include the enclosing group in the included region's cache identity, even for nested
@@ -3153,6 +3159,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reduce each wall to a header-free example and check it with Clang and GCC before filing.
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
+
+- **A dependent member type shares its qualifier's nested-name delimiters.** Mangling
+  `typename detail::Identity<T>::type` encoded the class qualifier as a complete type and
+  added a second `N ... E` pair around it. Emit the class qualifier as a prefix and check both
+  the resulting symbol and substitutions used by later parameters.
+  - Learned on #3353.
 
 - **A measured feature map already records the applicable draft cases.** On #2330 the
   site could show a measured inventory while the draft page waited for its own archive.
