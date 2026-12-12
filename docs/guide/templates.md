@@ -512,7 +512,8 @@ dependent operands, as libycxx's `<type_traits>` uses them.
 
 `__is_empty`, `__is_standard_layout`, and `__is_final` accept dependent operands in supported
 class-template bases and variable-template initializers. The emptiness query accounts for
-inherited data members. Finality queries require complete class operands, including unions and
+inherited data members and `[[no_unique_address]]` members of empty class type.
+`__is_trivially_copyable` answers for closure types too, and in function template bodies. Finality queries require complete class operands, including unions and
 class template specializations.
 [Extension guide](../EXTENSIONS.md) · [#218](https://github.com/yrashk/ycxx/issues/218)
 
