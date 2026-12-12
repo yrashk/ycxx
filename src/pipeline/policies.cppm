@@ -2803,7 +2803,7 @@ engine::query_task<CheckPolicies::Value> CheckPolicies::run(engine::Ctx& cx, Key
   }
   std::map<ast::u32, SourceLocations> related_locations;
   for (const auto unit : related_units) {
-    const pp::FileId other{unit};
+    const pp::FileId other = tu_file(cx, TuId{unit});
     const auto& other_source = cx.fetch<pp::SourceOf>(other);
     const auto& other_region = co_await cx.fetch<pp::Pp>(other);
     const auto& other_items = co_await cx.fetch<items::RegionItems>(other);

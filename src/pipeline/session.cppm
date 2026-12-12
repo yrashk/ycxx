@@ -253,10 +253,14 @@ class Session {
     const pp::FileId file{tu.n};
     const bool disk = config.view == pp::View::disk;
     if (const auto* overlay = pp::host_overlay_content(config, cwd, path)) text = overlay->value_or(std::string{});
-    pp::name_file(file, std::filesystem::path(path).filename().native());
+    const auto filename = std::filesystem::path(path).filename().generic_string<char>();
+    pp::name_file(file, filename);
     db_.set<pp::SourceOf>(file, {std::move(path), std::move(cwd), std::move(config)});
     if (disk) db_.set<pp::FileText>(file, std::move(text));
-    db_.set<TuSourceIn>(tu, {std::move(object), tu.n, {}});
+    TuSource input{std::move(object), tu.n, {}};
+    for (auto& [configured, source] : module_units_.replace_source(tu, input, filename))
+      db_.set<TuSourceIn>(configured, std::move(source));
+    db_.set<TuSourceIn>(tu, std::move(input));
   }
   void set_program(ProgramId p, ProgramInputs in) {
     Bind bind(universe_);

@@ -120,6 +120,7 @@ class ModuleUnitRegistry {
 
   TuId add(TuId unit, ModuleSources sources, const TuSource& input, std::string_view path);
   std::optional<TuSource> find(TuId unit);
+  std::vector<std::pair<TuId, TuSource>> replace_source(TuId unit, const TuSource& input, const std::string& filename);
 
  private:
   std::mutex mutex_;
@@ -255,6 +256,22 @@ std::optional<TuSource> ModuleUnitRegistry::find(TuId unit) {
   if (unit.n < first) return std::nullopt;
   std::lock_guard lock(mutex_);
   return sources_.at(unit.n - first);
+}
+
+std::vector<std::pair<TuId, TuSource>> ModuleUnitRegistry::replace_source(
+    TuId unit, const TuSource& input, const std::string& filename) {
+  std::lock_guard lock(mutex_);
+  std::vector<std::pair<TuId, TuSource>> updates;
+  for (auto it = ids_.lower_bound({unit.n, 0}); it != ids_.end() && it->first.first == unit.n; ++it) {
+    const auto id = it->second;
+    auto& source = sources_.at(id.n - first);
+    auto configured = input;
+    configured.module_sources = source.module_sources;
+    source = std::move(configured);
+    pp::name_file(pp::FileId{id.n}, filename);
+    updates.emplace_back(id, source);
+  }
+  return updates;
 }
 
 engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engine::Ctx& cx, Key sources) {
