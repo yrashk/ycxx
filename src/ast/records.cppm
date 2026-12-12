@@ -31,12 +31,15 @@ enum class GnuVisibility : u8 { none, default_, hidden };
 // `type` ([temp.arg.template]).
 enum class TemplateArgKind : u8 { type, value, pack, template_ };
 // A non-type template parameter's placeholder type, if it has one ([dcl.spec.auto.general]).
-enum class Placeholder : u8 { none, auto_, decltype_auto };
+enum class Placeholder : u8 { none, auto_, decltype_auto, lvalue_auto, const_lvalue_auto };
+constexpr bool lvalue_placeholder(Placeholder p) { return p == Placeholder::lvalue_auto || p == Placeholder::const_lvalue_auto; }
 struct TemplateArg {
   TemplateArgKind kind;
   QualType type;
   ConstId value;              // none for a type
-  SeqId<TemplateArg> elems{};  // a pack's elements; the empty list (index 0) otherwise
+  // A pack's elements, or the single reference alternative of an unmatched written value.
+  // Other arguments have the empty list (index 0).
+  SeqId<TemplateArg> elems{};
   EntityId templ = EntityId::none;  // a template_ argument's template; none while dependent
   bool concept_template = false;
   constexpr bool operator==(const TemplateArg&) const = default;
@@ -66,8 +69,8 @@ struct TemplateParamSema {
   SeqId<TemplateParamSema> params{};
   u8 rank_type_default = 0;  // substituting the written type default can check a dependent rank
   // A non-type parameter declared with a placeholder ([temp.param]/7, [dcl.type.auto.deduct]):
-  // `auto` or `decltype(auto)`. Its `type` is then its own position's `TTemplateParam`, the type
-  // each argument deduces, which substitution reads from the bound value.
+  // Its `type` is then its own position's `TTemplateParam`, the full type each argument deduces,
+  // which substitution reads from the bound value.
   Placeholder placeholder = Placeholder::none;
   // The written type constraint or the requires-clause of a template template parameter.
   ConstId type_constraint = ConstId::none;
@@ -98,12 +101,13 @@ struct AtomLambdaScope {
 };
 
 // [dcl.attr.annotation]: the type deduced by reflect_constant's by-value parameter, the
-// evaluated constant, and the item-relative position of the annotation's '='. Enum constants
-// use their underlying representation in the value interner, paired here with the enum type.
+// evaluated constant, and the item-relative range from the annotation's '=' through its expression.
+// Enum constants use their underlying representation in the value interner, paired with the enum type.
 struct AnnotationSema {
   QualType type;
   ConstId value;
   u32 offset;
+  u32 width = 1;
   constexpr bool operator==(const AnnotationSema&) const = default;
 };
 
@@ -212,6 +216,16 @@ namespace local_flag {
 inline constexpr u16 requires_parameter = 2;  // notation without storage ([expr.prim.req.general])
 inline constexpr u16 structured_binding = 4;  // a local reference slot for a structured binding ([dcl.struct.bind])
 inline constexpr u16 binding_reference_member = 32;  // the slot type is also the binding's referenced type
+inline constexpr u16 align_shift = 8;         // bits 8..13 store (align_log2 + 1), 0 = natural alignment
+inline constexpr u16 align_mask = u16{0x3fu} << align_shift;
+constexpr u16 encode_align(u32 align_bytes) {
+  if (align_bytes == 0) return 0;
+  return u16((u32(std::countr_zero(align_bytes)) + 1u) << align_shift);
+}
+constexpr u32 decode_align(u16 flags) {
+  const u32 enc = (flags & align_mask) >> align_shift;
+  return enc == 0 ? 0u : (u32{1} << (enc - 1u));
+}
 }
 
 // A block-scope declaration: plain data of the body tree (§4.4). `entity` is set for those that
@@ -274,6 +288,10 @@ struct ClosureDef {
   // position: its specializations read those fields as the values.
   SeqId<u32> const_fields{};
   SeqId<ConstId> const_field_values{};
+  // The elements of each pack in `pack_extents`, `count` entries per pack in order: their
+  // declared types, and the fields that capture them, `~0u` for one it does not capture.
+  SeqId<QualType> pack_types{};
+  SeqId<u32> pack_fields{};
   constexpr bool operator==(const ClosureDef&) const = default;
 };
 
@@ -294,6 +312,7 @@ struct ItemSema {
   NameId asm_hidden_symbol{~u32{0}};
   u32 asm_directive_at = 0;
   SeqId<TemplateTypeSpelling> template_type_spellings{};
+  SeqId<u32> dependent_calls{};
   constexpr bool operator==(const ItemSema&) const = default;
 };
 
@@ -330,7 +349,7 @@ using SeqElements = closed_list<NodeId, EntityId, QualType, NameId, ParamSema, D
                                 MemberRec, LocalRec, u8, u32, ConstId, TemplateArg, TemplateParamSema, PackRefRec,
                                 ExpansionRec, ClosureDef, AnnotationSema, VirtualMemberSelection, WrittenRequirement,
                                 TemplateTypeSpelling, FoldPackBinding, AtomLambdaScope, UsingEnumRec,
-                                PackExtentRec>;
+                                PackExtentRec, OpenMpDependence, OpenMpLoopSizes, OpenMpScopeReduction>;
 
 static_assert(std::ranges::all_of(SeqElements::infos, [](std::meta::info t) {
   if (std::meta::is_class_type(t)) return check_record(t);

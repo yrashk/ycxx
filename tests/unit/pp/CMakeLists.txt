@@ -4,6 +4,10 @@ add_test(NAME unit.pp_relocated_prefix
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/relocated_prefix.py
           $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/resources
           "${CMAKE_INSTALL_BINDIR}" "${CMAKE_INSTALL_DATADIR}")
+add_test(NAME unit.pp_cross_headers
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/cross_headers.py
+          $<TARGET_FILE:ycxxc> ${PROJECT_SOURCE_DIR}/resources)
+set_tests_properties(unit.pp_cross_headers PROPERTIES LABELS "unit;area:pp")
 
 # Exercise the same constructor-registrar OBJECT pattern used by cmake/ycxxConfig.cmake.in
 # for relocated static SDKs (#1510).

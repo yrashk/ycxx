@@ -20,7 +20,7 @@ enum class Severity : u8 { error, warning };
 // Diagnostic categories the driver can select. A diagnostic without a category is always shown.
 enum class Warning : u8 {
   uncontrolled, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, bit_field_width,
-  overflow, literal_range, unused_variable, unused_label
+  overflow, literal_range, unused_variable, unused_label, global_module
 };
 
 struct message {
@@ -76,7 +76,7 @@ enum class LexDiag : u32 {
   extra_tokens [[=message{Severity::warning, "extra tokens at end of preprocessing directive"}]],
   // [cpp.include]
   include_expected [[=message{Severity::error, "expected \"FILENAME\" or <FILENAME>"}]],
-  include_not_found [[=message{Severity::error, "file not found"}]],
+  include_not_found [[=message{Severity::error, "no readable header was found in the include search path"}]],
   include_too_deep [[=message{Severity::error, "#include nested too deeply"}]],
   // [cpp.replace]
   macro_name_missing [[=message{Severity::error, "macro name missing"}]],
@@ -120,6 +120,7 @@ enum class LexDiag : u32 {
   header_unit_unsupported [[=message{Severity::error, "importing a header unit is not supported yet"}]],
   module_name_macro [[=message{Severity::error, "a module name cannot be an object-like macro"}]],
   module_name_end [[=message{Severity::error, "a module name must be followed by ';' or '['"}]],
+  global_module_text [[=message{Severity::error, "a global module fragment may contain only preprocessing directives other than imports"}]],
   // [cpp.pragma]
   pragma_once_in_main [[=message{Severity::warning, "'#pragma once' is ignored in the primary source file"}]],
   // [cpp.embed]
@@ -133,6 +134,8 @@ enum class LexDiag : u32 {
   embed_not_found [[=message{Severity::error, "embed resource not found"}]],
   macro_defined_here [[=message{Severity::error, "macro defined here"}]],
   cond_float_out_of_range [[=message{Severity::warning, "'{0:k}' literal overflows and cannot be used in an integer preprocessor expression"}]],
+  include_absolute_not_readable [[=message{Severity::error, "cannot open the header at the absolute path"}]],
+  include_next_not_found [[=message{Severity::error, "#include_next found no readable header later in the include search"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

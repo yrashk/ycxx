@@ -101,17 +101,15 @@ def main():
         run(peer, '-pie', '-fno-lto', 'hosted.o', 'authored.o', 'bridge.o', '-o', 'hosted')
         run('./hosted')
 
-        # Linux and arm64 Darwin lower the same throws, rethrows and handlers (#1930). Landing
-        # pads destroy the pending object and resume (#2162); unit.linux_local_unwind and
-        # unit.darwin_local_unwind run such throws. `throw;` lowers to `__cxa_rethrow` (#2184).
-        lowered = {'active-cleanup': '__cxa_throw', 'rethrow': '__cxa_rethrow'}
-        rejected = {
-            'enum': LOWER_THROW,
-            'pointer': LOWER_THROW,
-            # A try block with one catch (...) lowers (#2184); typed handlers are #89.
-            'retained-handler': 'of a type other than a class object, class reference or catch (...)',
-            'unsigned': LOWER_THROW,
+        # Linux and arm64 Darwin lower the same throws, rethrows and handlers (#1930).
+        # Landing pads destroy the pending object and resume (#2162).
+        lowered = {
+            'active-cleanup': ('__cxa_throw',),
+            'pointer': ('__cxa_throw', '_ZTIPi'),
+            'retained-handler': ('__cxa_throw', '__cxa_begin_catch', '__cxa_end_catch', '_ZTIi'),
+            'rethrow': ('__cxa_rethrow',),
         }
+        rejected = {'enum': LOWER_THROW, 'unsigned': LOWER_THROW}
         assert {source.stem for source in (fixtures / 'scope').glob('*.cpp')} == {*lowered, *rejected, 'normal-only'}
         exception_table = {LINUX: '.gcc_except_table', DARWIN: '__gcc_except_tab'}
         prefix = {LINUX: '', DARWIN: '_'}  # Mach-O symbols carry a leading underscore
@@ -124,10 +122,11 @@ def main():
         for target in (LINUX, DARWIN):
             for name in [*lowered, *rejected]:
                 compile('-fsyntax-only', fixtures / 'scope' / f'{name}.cpp', target=target)
-            for name, runtime in lowered.items():
+            for name, names in lowered.items():
                 compile_object(fixtures / 'scope' / f'{name}.cpp', 'scope.o', target=target)
                 metadata = metadata_of(target, scope / 'scope.o')
-                assert prefix[target] + runtime in metadata, (target, name)
+                for symbol in names:
+                    assert prefix[target] + symbol in metadata, (target, name, symbol)
                 if name == 'active-cleanup':
                     assert exception_table[target] in metadata, (target, name)
             for name, reason in rejected.items():

@@ -17,7 +17,7 @@ static_assert(YCXX_EXPLICIT_HEADER == 42);
 #endif
 ''')
     target = (LINUX, '-std=c++26')
-    missing = b'cli.cpp:1:10: error: file not found'
+    missing = b'cli.cpp:1:10: error: no readable header was found in the include search path: <stddef.h>'
     check(world, scope, *target, 'cli.cpp')
     pid = world.pid()
     check(world, scope, *target, '-nostdinc', 'cli.cpp', error=missing)
@@ -32,7 +32,8 @@ static_assert(YCXX_EXPLICIT_HEADER == 42);
     (sdk / 'ycxx_nostdinc_sdk.h').write_text('#define YCXX_SDK_HEADER 42\n')
     (scope / 'sdk.cpp').write_text('#include <ycxx_nostdinc_sdk.h>\nstatic_assert(YCXX_SDK_HEADER == 42);\n')
     check(world, scope, DARWIN, 'sdk.cpp')
-    check(world, scope, DARWIN, '-nostdinc', 'sdk.cpp', error=b'sdk.cpp:1:10: error: file not found')
+    check(world, scope, DARWIN, '-nostdinc', 'sdk.cpp',
+          error=b'sdk.cpp:1:10: error: no readable header was found in the include search path: <ycxx_nostdinc_sdk.h>')
     return pid
 
 
@@ -50,7 +51,8 @@ static_assert(YCXX_EXPLICIT_HEADER == 42);
     unit.write_text(text)
     database = scope / 'compile_commands.json'
     editor = Editor(world, scope)
-    missing = [(4, 9, 1, 'file not found')]
+    missing = [(4, 9, 1, 'no readable header was found in the include search path: <ycxx/pal.h>\n'
+                'help: check the header name and file permissions. If the build omits its directory, add it with -I')]
     for version, (flags, expected) in enumerate((
         ([], []),
         (['-nostdinc'], missing),

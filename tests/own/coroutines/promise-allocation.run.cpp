@@ -3,7 +3,6 @@
 // gets the size, then the coroutine's arguments (the originals, not the frame's copies); a sized
 // operator delete gets the same size back. The frame's address is what operator new returned, and
 // the promise is 16 bytes into it (#318).
-// XFAIL: ycxx class-specific allocation functions (#293)
 // STDOUT: new(n, 3, 'x')
 // STDOUT: frame is the allocation 1, promise at 16
 // STDOUT: delete(p, n) same size 1

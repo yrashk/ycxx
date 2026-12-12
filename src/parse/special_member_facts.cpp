@@ -86,7 +86,8 @@ CopyOperation Program::resolved_subobject_operation(const SubobjectContext& at, 
   if (!result.ok() || sm.has_error_since(0)) {
     constexpr std::array language{
         sema::Diag::no_viable_constructor, sema::Diag::ambiguous_constructor, sema::Diag::deleted_constructor,
-        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::deleted_function,
+        sema::Diag::no_viable_function, sema::Diag::ambiguous_call, sema::Diag::class_deduction_ambiguous,
+        sema::Diag::deleted_function,
         sema::Diag::private_member, sema::Diag::protected_member, sema::Diag::inaccessible_base,
         sema::Diag::const_member_assign, sema::Diag::const_member_call, sema::Diag::not_assignable,
         sema::Diag::bind_drops_qualifiers, sema::Diag::bind_to_rvalue, sema::Diag::no_conversion};
@@ -134,7 +135,8 @@ sema::TrivialCopyability Program::subobject_operations(const SubobjectContext& a
   const bool volatile_object = sema::Types::is_volatile(t);
   const EntityId cls = types.class_of(t);
   const sema::ClassRec* sub = classes_.find(cls);
-  if (!sub || !sub->defined || !sub->member_declarations_valid) return {};
+  // A closure type declares no member an error could have lost ([expr.prim.lambda.closure]).
+  if (!sub || !sub->defined || (!sub->member_declarations_valid && !sub->closure)) return {};
   const sema::TrivialCopyability& facts = at.draft ? sub->gcc_copyability : sub->trivial_copyability;
   const QualType type = types.class_type(cls);
   const bool is_const = sema::Types::is_const(t);
@@ -374,6 +376,16 @@ sema::TrivialCopyability Program::class_trivial_copyability(const SubobjectConte
       combine(*o, eligible_nontrivial);
   // [class.dtor]/7: for a union, a variant member's default member initializer.
   if (rec.union_ && std::ranges::any_of(rec.fields, &sema::FieldRec::dmi)) implicit.destructor = ineligible;
+  // A closure type declares no special member in its lambda's source. Its copy and move
+  // constructors are defaulted, and so are its copy and move assignment operators unless the
+  // lambda has a lambda-capture, which deletes the copy assignment and so leaves no move
+  // assignment declared ([expr.prim.lambda.closure]/14, [class.copy.assign]/4). Its destructor
+  // is implicit (/15).
+  if (rec.closure) {
+    const bool capture = rec.default_deleted;  // a lambda-capture, even an empty capture-default
+    return {implicit.copy_constructor, implicit.move_constructor, capture ? ineligible : implicit.copy_assignment,
+            capture ? ineligible : implicit.move_assignment, implicit.destructor, false};
+  }
 
   enum Kind : u8 { copy_constructor, move_constructor, copy_assignment, move_assignment, destructor };
   sema::TrivialCopyability facts;

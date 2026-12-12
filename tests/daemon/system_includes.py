@@ -74,7 +74,8 @@ static_assert(YCXX_TARGET_SDK_PROBE == 42);
     check(world, first, DARWIN, probe)
     pid = world.pid()
     check(world, first, LINUX, probe)
-    check(world, second, DARWIN, probe, error=b'provider.cpp:2:10: error: file not found')
+    check(world, second, DARWIN, probe,
+          error=b'provider.cpp:2:10: error: no readable header was found in the include search path: <ycxx_target_sdk_probe.h>')
     check(world, first, DARWIN, probe)
     assert world.number('last_executed') == 0, 'the repeated Darwin request missed its engine cache'
     install_sdk(second)

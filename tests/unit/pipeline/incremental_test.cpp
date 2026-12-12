@@ -900,11 +900,22 @@ int main() {
            "struct S { constinit struct { int x; } m{1}; };",
            "struct S { alignas(16) typedef struct { int x; } *P; };",
            "struct S { struct { int x; } alignas(16) m; };",
-           "struct S { struct { int x; } typedef T; };",
-           "struct S { typedef struct { int x; } *P, T; };"}) {
+           "struct S { struct { int x; } typedef T; };"}) {
     build(s, source);
     check(s.get<pl::TuFront>(tu).has_errors(), source);
   }
+
+  const std::string named_for_linkage = R"cpp(
+struct S { typedef struct { int x; } *P, T; };
+int read(S::P pointer) { return pointer->x; }
+int main() { S::T value{37}; return read(&value) - 37; }
+)cpp";
+  build(s, named_for_linkage);
+  const auto& front = s.get<pl::TuFront>(tu);
+  check(!front.has_errors(), pl::TuFront::errors(front));
+  const pl::Linked& linked = s.get<pl::Link>(program);
+  check(linked.errors.empty() && linked.image == cold(named_for_linkage),
+        "a member typedef that supplies the class linkage name compiles after an edit and cold");
 }
 
 // Nesting too deep for the stack (#187): on workers with 1 MiB stacks, 20,000 nested parentheses,

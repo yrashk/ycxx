@@ -233,6 +233,7 @@ export enum class Form : std::uint16_t {
   ADDfi [[=pseudo({D(), F(), I(none)})]],            // the address of a frame object plus an offset
   LDRfi [[=pseudo({D(), F(), I(none)})]],            // a load from a frame object plus an offset
   STRfi [[=pseudo({U(none), F(), I(none)})]],        // a store to it
+  ZEROp [[=pseudo({U(none), I(none), I(none)})]],    // address, byte count, store alignment
   RETp [[=branch(pseudo({}))]],                      // the epilogue and RET
   TAILp [[=branch(pseudo({}))]],                     // the epilogue and BR x17: a tail call
 };

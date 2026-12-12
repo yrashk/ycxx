@@ -13,6 +13,7 @@ from project_inspection import (
     check_dependency_changes_html, check_dependency_graph, check_dependency_html, check_location,
     check_target_dependencies_html, dependency_edge, fact, scope_state,
 )
+from project_library_cycle import check_terminal_and_trace
 from project_native_host_tool import GENERATED_HEADER, NOTE, REFERENCE, SCANNER, prepare as prepare_tool
 from project_shader_bundle import check_external_actions
 from project_targets import (
@@ -180,7 +181,7 @@ def check_watch(ycxx, scope, env, journal, host, other):
 
         replace_source(scope, VALUE_HEADER, '#include "repair_score.hh"\n')
         summary, events, watched = watch.build('host library discovers a missing include', succeeds=False)
-        assert any("host executable 'scanner'" in item and 'file not found' in item
+        assert any("host executable 'scanner'" in item and 'include search path: "repair_score.hh"' in item
                    for item in summary['diagnostics']), summary
         assert str(scope / VALUE_HEADER) in watched, watched
         check_external_actions(events)
@@ -264,7 +265,22 @@ def check_cycle(ycxx, scope, journal, env, other):
     try:
         summary, events = traced_build(ycxx, scope, env, 'reject a cycle in a host library',
                                        *target_args(other), succeeds=False)
-        assert any("dependency cycle at 'left'" in item for item in summary['diagnostics']), summary
+        [report] = summary['diagnostics']
+        assert "error: 'common' depends on 'left', closing a C++ library dependency cycle" in report, report
+        assert "note: 'left' depends on 'common' here" in report, report
+        assert "note: while planning host executable 'scanner'" in report, report
+        [origin] = [event for event in events if event.get('error_here')]
+        assert origin['kind'] == 'ProjectPlan' and origin['outcome'] == 'failed' and origin['errors'] == report, origin
+        colored = []
+        for line in report.splitlines():
+            if ': error: ' in line:
+                colored.append(('31', line))
+            elif ': note: ' in line or line.startswith('note: '):
+                colored.append(('36', line))
+            elif line.startswith('help: '):
+                colored.append(('32', line))
+        assert [style for style, _ in colored] == ['31', '36', '36', '32'], report
+        check_terminal_and_trace(ycxx, scope, env, report, colored, *target_args(other))
         check_external_actions(events)
         assert not action_keys(events, 'Link') and not RAN & tu_outcomes(events, SCANNER), events
         assert not journal.exists() and not (scope / executable(other)).exists()

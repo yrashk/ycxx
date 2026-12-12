@@ -179,11 +179,10 @@ def main():
         try:
             assert build(resident) == first
             pid = daemon_pid()
-            # A short handler is refused as a typed handler (#89), since Linux lowers only a try
-            # block with one catch (...) itself (#2184); a same-unit callee leaves the hosted
-            # handler's shape.
+            # A same-unit callee leaves the bounded hosted-handler path. A short handler has
+            # no registered runtime type information (#89).
             refusals = {
-                'short': 'of a type other than a class object, class reference or catch (...)',
+                'short': 'of a type without native handler support',
                 'same-unit': 'with a retained try block',
             }
             for edit, shape in ((catch_all, 'catch-all'), (short, 'short'), (typed, 'typed'),

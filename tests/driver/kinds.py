@@ -264,23 +264,27 @@ def draft_units(test):
     return units
 
 
-def defer_draft_errors(test, errors_by_path):
+def defer_draft_errors(test, errors_by_path, compiler):
     order = {path: i for i, path in enumerate(errors_by_path)}
     assigned = set()
+    deferred = {}
     for spec in test.directives['DRAFT-DIAGNOSTICS']:
         fields = spec.split()
-        if len(fields) != 2:
-            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit and an earlier source: {spec!r}')
-        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields)
+        if len(fields) not in (2, 3) or (len(fields) == 3 and fields[2] not in toolchain.ORACLES):
+            raise Unresolved(f'DRAFT-DIAGNOSTICS expects a reporting unit, earlier source, and optional oracle: {spec!r}')
+        step, source = (draft_companion(test, name, 'DRAFT-DIAGNOSTICS').resolve() for name in fields[:2])
         if step not in order or source not in order or order[source] >= order[step]:
             raise Unresolved(f'DRAFT-DIAGNOSTICS needs a DRAFT-UNIT and an earlier DRAFT-UNIT: {spec!r}')
-        if source in assigned:
+        oracle = fields[2] if len(fields) == 3 else None
+        if (source, oracle) in assigned:
             raise Unresolved(f'DRAFT-DIAGNOSTICS assigns {source.name} to more than one step')
-        assigned.add(source)
-        source_errors = errors_by_path[source]
-        own_errors = {error for error in source_errors if error[0] == str(source)}
-        source_errors.difference_update(own_errors)
+        assigned.add((source, oracle))
+        if oracle is not None and oracle != compiler:
+            continue
+        own_errors = deferred.setdefault(source, {error for error in errors_by_path[source] if error[0] == str(source)})
         errors_by_path[step].update(own_errors)
+    for source, own_errors in deferred.items():
+        errors_by_path[source].difference_update(own_errors)
 
 
 def run_draft_units(test, ctx, tr, flags, timeout, work):
@@ -298,7 +302,7 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
     if not any(module != '@header' for _, module, _, _ in units):
         raise Unresolved('DRAFT-UNIT needs a source translation unit')
     if 'DRAFT-DIAGNOSTICS' in test.directives:
-        defer_draft_errors(test, {path: errors for path, _, errors, _ in units})
+        defer_draft_errors(test, {path: errors for path, _, errors, _ in units}, ctx.cut.name)
     has_error_marker = any(errors for _, _, errors, _ in units)
     if test.kind == 'reject' and not has_error_marker:
         has_error_marker = any(expected_errors(source_files, compiler=name)
@@ -701,6 +705,12 @@ def check_requirements(test, host, lacks):
         elif req in ('darwin', 'linux'):
             if req != host.split('-', 1)[0]:
                 raise Unsupported(f'requires {req}')
+        elif req == 'wasm':
+            if not host.startswith('wasm'):
+                raise Unsupported('requires wasm')
+        elif req == 'wasi':
+            if not host.endswith('-wasip1'):
+                raise Unsupported('requires wasi')
         elif req in toolchain.TARGETS.values():
             if req != host:
                 raise Unsupported(f'requires {req}')
@@ -708,12 +718,14 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
-def execute(test, ctx, *, named_results=None):
-    tr = Transcript()
+def execute(test, ctx, *, named_results=None, report_details=None):
+    tr = Transcript(ctx.cut.exe if ctx.cut.name == 'ycxx' else None)
     work = ctx.work / test.id
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     flags = ' '.join(test.directives.get('FLAGS', [])).split()
+    if ctx.cut.name != 'ycxx':
+        flags = [f for f in flags if f != f'-fcompat={ctx.cut.name}']
     timeout = int(test.one('TIMEOUT', ctx.timeout))
     tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
     try:
@@ -763,12 +775,21 @@ def execute(test, ctx, *, named_results=None):
     except (OSError, ValueError) as e:
         code = 'UNRESOLVED'
         tr.note(f'UNRESOLVED: {type(e).__name__}: {e}')
-    why = (xfail_reason(test, ctx.cut.name, ctx.host) or ctx.cut.xfail.get(test.id)) if code in ('PASS', 'FAIL') else None
     if code == 'CRASH':
         code = 'FAIL'
-    if why:
-        code = 'XFAIL' if code == 'FAIL' else 'XPASS'
-        tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    elif code in ('PASS', 'FAIL'):
+        why = xfail_reason(test, ctx.cut.name, ctx.host)
+        expected = ''
+        if not why:
+            why, _, expected = ctx.cut.xfail.get(test.id, '').partition(toolchain.XFAIL_DIAGNOSTIC)
+        if code == 'FAIL' and expected and tr.first_error != expected:
+            found = repr(tr.first_error) if tr.first_error is not None else 'no compiler error'
+            tr.note(f'FAIL: failed for another reason: expected first error {expected!r}, found {found}')
+        elif why:
+            code = 'XFAIL' if code == 'FAIL' else 'XPASS'
+            tr.note(f'{"expected to fail" if code == "XFAIL" else "XPASS: passed but marked XFAIL"}: {why}')
+    if report_details is not None and tr.first_error is not None:
+        report_details['first_error'] = tr.first_error
     if named_results:
         for check, verdict in named_results.items():
             if verdict == 'NOTRUN':

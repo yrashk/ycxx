@@ -120,6 +120,7 @@ struct ProjectBuildDone {
   std::string preview = {};
   // Indices of successful tool stderr in the legacy diagnostics array.
   std::vector<std::size_t> tool_stderr_entries = {};
+  std::vector<pipeline::Message> link_diagnostics = {};
 };
 struct StatusRequest {};
 struct ShutdownRequest {};

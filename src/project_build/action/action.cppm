@@ -62,9 +62,11 @@ struct NamedArtifact {
 enum class ActionCompletion { exited, signalled, cancelled, timed_out, setup_failed, output_failed };
 
 struct RequiredOutputFailure {
+  enum class Cause { missing, wrong_file_type, read_error, alias };
   ActionOutput output;
-  bool missing;
+  Cause cause;
   std::size_t explanation_offset;  // where the filesystem explanation starts in ActionResult::err
+  std::optional<ActionOutput> aliases = std::nullopt;
 };
 
 struct ActionResult {
@@ -285,20 +287,25 @@ struct File {
 
 struct FileReadError {
   std::string message;
-  bool missing = false;
+  RequiredOutputFailure::Cause cause = RequiredOutputFailure::Cause::read_error;
 };
 
 std::expected<File, FileReadError> read_file(int dir, const std::string& name,
                                             std::optional<std::size_t> limit = std::nullopt) {
   const Fd fd{::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+  using enum RequiredOutputFailure::Cause;
   if (fd.value < 0) {
     const int reason = errno;
-    return std::unexpected(FileReadError{os_error("cannot read action output " + name, reason), reason == ENOENT});
+    auto cause = read_error;
+    if (reason == ENOENT) cause = missing;
+    if (reason == ELOOP) cause = wrong_file_type;
+    return std::unexpected(FileReadError{os_error("cannot read action output " + name, reason), cause});
   }
   struct stat entry{};
   if (::fstat(fd.value, &entry) < 0)
     return std::unexpected(FileReadError{os_error("cannot stat action output " + name, errno)});
-  if (!S_ISREG(entry.st_mode)) return std::unexpected(FileReadError{"action output is not a regular file: " + name});
+  if (!S_ISREG(entry.st_mode))
+    return std::unexpected(FileReadError{"action output is not a regular file: " + name, wrong_file_type});
   File result{{{}, (entry.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0}, {entry.st_dev, entry.st_ino}};
   std::array<std::uint8_t, 16384> buffer;
   for (;;) {
@@ -361,16 +368,24 @@ ActionResult execute(const Action& action, std::span<const ActionInput> inputs,
   if (code != 0) return result;
 
   std::vector<NamedArtifact> artifacts;
-  std::set<FileIdentity> seen;
+  std::map<FileIdentity, const ActionOutput*> seen;
   for (const auto& output : action.outputs) {
     auto file = read_file(outputs.value, output.filename);
-    if (file && !seen.insert(file->identity).second)
-      file = std::unexpected(FileReadError{"action output aliases another declared output: " + output.filename});
+    const ActionOutput* aliases = nullptr;
+    if (file) {
+      const auto [previous, inserted] = seen.emplace(file->identity, &output);
+      if (!inserted) {
+        aliases = previous->second;
+        file = std::unexpected(FileReadError{"action output aliases another declared output: " + output.filename,
+                                             RequiredOutputFailure::Cause::alias});
+      }
+    }
     if (!file) {
       result.exit_status = 1;
       result.completion = ActionCompletion::output_failed;
       if (!result.err.empty() && result.err.back() != '\n') result.err.push_back('\n');
-      result.required_output = RequiredOutputFailure{output, file.error().missing, result.err.size()};
+      result.required_output = RequiredOutputFailure{output, file.error().cause, result.err.size()};
+      if (aliases) result.required_output->aliases = *aliases;
       result.err += file.error().message;
       return result;
     }

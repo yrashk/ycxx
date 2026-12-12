@@ -84,14 +84,13 @@ def main():
             check_authored_frames(*read_unwind(output))
             run_hosted(output)
 
-        # Outside the hosted handler's shape, Linux and arm64 Darwin lower try blocks with
-        # catch (...) (#2184, #1930) and class reference handlers (#2454) through landing pads,
-        # and refuse the other handlers (#89).
+        # Outside the hosted handler's shape, Linux and arm64 Darwin lower catch (...)
+        # and supported typed handlers through landing pads (#1930, #2665).
         scope = sorted((fixtures / 'scope').glob('*.cpp'))
         reasons = {
             'call-in-handler': None,
-            'multiple-handlers': 'of a type other than a class object, class reference or catch (...)',
-            'short-handler': 'of a type other than a class object, class reference or catch (...)',
+            'multiple-handlers': None,
+            'short-handler': 'of a type without native handler support',
             'static-inline-callee': None,
         }
         assert {source.stem for source in scope} == reasons.keys(), scope
@@ -111,6 +110,9 @@ def main():
                         metadata = (work / 'lowered.o').read_bytes().decode('latin-1')
                     for expected in names:
                         assert expected in metadata, (target, source, expected)
+                    if source.stem == 'multiple-handlers':
+                        type_info = '_ZTIi' if target == linux else '__ZTIi'
+                        assert type_info in metadata, (target, source, type_info)
                     continue
                 blocked = run(*flags, '-c', source, '-o', 'retained.o', status=1)
                 assert reason in blocked.stderr, (target, source, blocked.stderr)

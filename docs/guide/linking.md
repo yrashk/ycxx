@@ -43,6 +43,10 @@ unresolved weak symbol contains zero. [#979](https://github.com/yrashk/ycxx/issu
   [#484](https://github.com/yrashk/ycxx/issues/484)
 - For mixed Linux objects, the pinned libycxx `<cstddef>` byte operator uses the same Itanium
   linkage name in ycxx, GCC and Clang. [#64](https://github.com/yrashk/ycxx/issues/64)
+- A duplicate-symbol report identifies both defining objects or archive members, including
+  freestanding ELF links with `-nostdlib`. Check for a repeated link input or for a non-inline
+  function defined in both translation units.
+  [C++ one-definition rule](https://eel.is/c++draft/basic.def.odr)
 - Namespace-scope objects with destructors, and block-scope statics, work in freestanding
   (`-nostdlib`) x86-64 and AArch64 Linux executables. The startup supplies `__cxa_atexit`, a
   hidden `__dso_handle` and single-threaded `__cxa_guard_*` functions when the objects reference
@@ -63,6 +67,32 @@ from system `ar`.
 
 [#389](https://github.com/yrashk/ycxx/issues/389), [#388](https://github.com/yrashk/ycxx/issues/388),
 [#951](https://github.com/yrashk/ycxx/issues/951)
+
+## WebAssembly objects, archives and static links
+
+`ycxx` emits standard WebAssembly 3.0 relocatable `.o` objects (`linking` v2, `reloc.CODE`,
+`reloc.DATA`, `target_features`, with 64-bit `memory64` / `table64` limits on `wasm64`), packages
+them into deterministic indexed GNU archives via `ycxx archive -o libmod.a mod.o`, and links
+standalone `.wasm` modules with its native static WebAssembly linker (`src/link/wasm`)
+([#2548](https://github.com/yrashk/ycxx/issues/2548),
+[#2604](https://github.com/yrashk/ycxx/issues/2604),
+[#2816](https://github.com/yrashk/ycxx/issues/2816)):
+
+- **Memory layout and synthetic symbols:** `--stack-first` with a 16-byte-aligned 64 KiB default
+  shadow stack (`-Wl,-z,stack-size=N` overrides), synthesizing `__stack_pointer`, `__stack_low`,
+  `__stack_high`, `__global_base`, `__data_end`, `__heap_base`, `__dso_handle`,
+  `__indirect_function_table` (`--table-base=1`), and `__wasm_call_ctors` (ascending priority).
+- **Archive rescanning and interoperability:** `ycxx` rescans archives across all inputs to a
+  global fixed point (matching `wasm-ld`), deduplicates COMDAT groups, and interoperates both ways
+  with Clang 23 objects and `wasm-ld` on `wasm32` and `wasm64`.
+- **Hosted WASI link order:**
+  - `wasm32-wasip1`: `crt1-command.o` (or `crt1-reactor.o` under `-mexec-model=reactor`), user
+    operands, `libycxx.a`, `libycxx-abi.a` (omitted by `-nostdlib++`),
+    `libc-printscan-long-double.a`, `libm.a`, `libc.a`, and `libclang_rt.builtins.a`.
+  - `wasm64-wasip1`: synthesized guarded `_initialize` (under `-mexec-model=reactor`), user
+    operands, `libycxx.a`, `libycxx-abi.a`, and `libycxx-wasi-crt.a` (no C sysroot required).
+  - `-nostdlib` omits all startup objects and default libraries for freestanding `.wasm` links;
+    `-nostartfiles` and `-nodefaultlibs` control startup and default libraries independently.
 
 ## Position-independent code, dynamic links and shared libraries
 
@@ -357,8 +387,11 @@ instantiations and lambdas. A `noexcept` function stops it and calls `std::termi
 
 ### Throwing and catching
 
-On x86-64 and AArch64 Linux, an eligible ycxx function can also throw an `int` to a hosted
-peer's handler. A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
+On x86-64 and AArch64 Linux, an eligible ycxx function can throw an `int` or a pointer to
+optionally const-qualified `char`, `int`, or `void` to a hosted peer's handler.
+[#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+A hosted GCC or Clang handler can also catch by const reference a named trivial record thrown by a
 ycxx ELF object when the record is initialized explicitly and has one public `int` field. This
 works with either producer RTTI flag. [#1237](https://github.com/yrashk/ycxx/issues/1237)
 
@@ -377,15 +410,20 @@ exception still current. A by-value parameter is copied from the matched excepti
 base subobject. An exception from the copy calls `std::terminate` before the handler's body starts.
 [#2454](https://github.com/yrashk/ycxx/issues/2454) · [#2555](https://github.com/yrashk/ycxx/issues/2555)
 
-General pointer and scalar handlers and function `try` blocks are tracked in [#89](https://github.com/yrashk/ycxx/issues/89).
+A handler can also catch these integer and pointer types by value. The matching integer or
+converted pointer initializes a separate parameter. Reassigning that parameter leaves the
+original exception intact when `throw;` rethrows it. [#2665](https://github.com/yrashk/ycxx/issues/2665)
+
+Further handler support and function `try` blocks are tracked in
+[#89](https://github.com/yrashk/ycxx/issues/89).
 
 A host-linked ycxx function can use one `catch (...)` to return an integer literal when a direct
 call on its parameter to an externally defined `int(int)` function throws. It can also use one
 `catch (int value)` to return the caught integer and let exceptions of other types reach the
 hosted caller.
 
-A supported union constructor can destroy its active member when its body call throws and
-propagate an exception from its initializer before the member's lifetime begins.
+A union constructor destroys its active member when its body throws, and propagates an
+exception from the member's initializer without destroying it.
 [#578](https://github.com/yrashk/ycxx/issues/578) · [#583](https://github.com/yrashk/ycxx/issues/583) ·
 [#919](https://github.com/yrashk/ycxx/issues/919) · [#738](https://github.com/yrashk/ycxx/issues/738)
 

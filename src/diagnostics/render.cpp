@@ -91,8 +91,19 @@ std::optional<DiagnosticSource> DiagnosticFile::range(std::uint32_t first, std::
     std::vector<lex::LexDiagnostic> ignored;
     const lex::Source source(text_, ignored);
     lex::Lexer lexer(source, tables, ignored);
-    for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof; token = lexer.next())
+    bool directive = false;
+    bool header_operand = false;
+    for (auto token = lexer.next(); token.tok.kind != lex::Tk::eof;
+         token = header_operand ? lexer.next_header_name() : lexer.next()) {
       ends.emplace(source.physical(token.begin), source.physical(token.end - 1) + 1);
+      const bool starts_line = token.tok.has(lex::tok_flag::line_start);
+      header_operand = false;
+      if (directive && !starts_line && token.tok.kind == lex::Tk::identifier) {
+        const auto& name = tables.names[token.tok.payload];
+        header_operand = name == "include" || name == "include_next";
+      }
+      directive = starts_line && token.tok.kind == lex::Tk::hash;
+    }
   }
   const auto begin = token_ends_->find(first);
   const auto end = token_ends_->find(last);
@@ -127,6 +138,20 @@ void describe_lexical_diagnostic(Message& m, lex::LexDiag kind) {
   } else if (kind == lex::LexDiag::cond_float_out_of_range) {
     m.code = "pp.float_operand_overflow";
     m.help = "use an integer expression in this directive";
+  } else if (kind == lex::LexDiag::global_module_text) {
+    m.code = "pp.global_module_text";
+    m.clause = "cpp.pre";
+  } else if (kind == lex::LexDiag::include_not_found) {
+    m.code = "pp.include_not_found";
+    m.clause = "cpp.include";
+    m.help = "check the header name and file permissions. If the build omits its directory, add it with -I";
+  } else if (kind == lex::LexDiag::include_absolute_not_readable) {
+    m.code = "pp.include_absolute_not_readable";
+    m.clause = "cpp.include";
+    m.help = "check that this absolute path names a readable file";
+  } else if (kind == lex::LexDiag::include_next_not_found) {
+    m.code = "pp.include_next_not_found";
+    m.help = "check the include directory order and make the next copy of the header available";
   } else if (kind == lex::LexDiag::pragma_once_in_main) {
     m.code = "pp.pragma_once_in_main";
     m.help = "remove it if this file is never included. It takes effect when another file includes it";
@@ -193,6 +218,8 @@ void render_diagnostic(std::string& out, const Message& m, std::string_view fall
   }
   if (!m.clause.empty())
     std::format_to(std::back_inserter(out), "see: C++ working draft [{}] (https://eel.is/c++draft/{})\n", m.clause, m.clause);
+  if (!m.documentation_url.empty())
+    std::format_to(std::back_inserter(out), "see: {}\n", m.documentation_url);
 }
 
 void Message::append_trace_error(std::string& out, const engine::Tracer* tracer) const {
@@ -200,14 +227,28 @@ void Message::append_trace_error(std::string& out, const engine::Tracer* tracer)
     render_diagnostic(out, *this, "ycxx", true, false, false);
 }
 
-std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
-  const bool macho = format == CxxSymbolFormat::macho;
-  if (!symbol.starts_with(macho ? "__Z" : "_Z") || symbol.contains('\0')) return std::nullopt;
-  const std::string name(macho ? symbol.substr(1) : symbol);
+void Message::append_trace_warning(std::string& out, const engine::Tracer& tracer) const {
+  if (!error && tracer.shows_warning(std::to_underlying(warning)))
+    render_diagnostic(out, *this, "ycxx", false, false, false);
+}
+
+static std::optional<std::string> demangle_itanium(std::string_view encoding) {
+  if (encoding.empty() || encoding.contains('\0')) return std::nullopt;
+  const std::string name(encoding);
   std::unique_ptr<char, decltype(&std::free)> decoded(
       __cxa_demangle(name.c_str(), nullptr, nullptr, nullptr), &std::free);
   if (!decoded) return std::nullopt;
   return std::string(decoded.get());
+}
+
+std::optional<std::string> demangle_cxx_symbol(std::string_view symbol, CxxSymbolFormat format) {
+  const bool macho = format == CxxSymbolFormat::macho;
+  if (!symbol.starts_with(macho ? "__Z" : "_Z")) return std::nullopt;
+  return demangle_itanium(macho ? symbol.substr(1) : symbol);
+}
+
+std::optional<std::string> demangle_cxx_type(std::string_view encoded_type) {
+  return demangle_itanium(encoded_type);
 }
 
 std::string linker_symbol_text(std::string_view symbol, CxxSymbolFormat format) {
