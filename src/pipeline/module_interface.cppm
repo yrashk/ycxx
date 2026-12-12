@@ -4,6 +4,7 @@ module ycxx.pipeline:module_interface;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
@@ -65,6 +66,184 @@ std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interfa
   return sink.bytes() | std::views::transform([](std::byte byte) { return std::to_integer<std::uint8_t>(byte); }) |
          std::ranges::to<std::vector>();
 }
+
+bool valid_interface_type(const InterfaceType& type, bool parameter) {
+  const auto builtin = std::ranges::find(interface_builtin_names, type.fundamental);
+  return builtin < interface_builtin_names.begin() + std::to_underlying(ast::Builtin::dependent) &&
+         type.cv <= ast::Cv::const_volatile &&
+         (!parameter || (builtin != interface_builtin_names.begin() && type.cv == ast::Cv::none));
+}
+
+bool interface_identifier(std::string_view text) {
+  const auto first = lex::unicode::decode_utf8(text);
+  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
+  text.remove_prefix(first->length);
+  while (!text.empty()) {
+    const auto next = lex::unicode::decode_utf8(text);
+    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
+    text.remove_prefix(next->length);
+  }
+  return true;
+}
+
+bool interface_function_name(std::string_view name) {
+  if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
+  return interface_identifier(name);
+}
+
+std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
+  engine::Source source(std::as_bytes(std::span(bytes)));
+  if (!std::ranges::equal(source.raw(module_interface_signature.size()),
+                          std::as_bytes(std::span(module_interface_signature))))
+    return std::nullopt;
+  auto interface = engine::deserialize<ModuleInterface>(source);
+  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty() ||
+      !std::ranges::all_of(std::views::split(interface.name, '.'), [](auto part) {
+        return interface_identifier(std::string_view(part.begin(), part.end()));
+      }))
+    return std::nullopt;
+
+  std::set<std::string_view> namespaces;
+  for (const auto& name : interface.namespaces)
+    if (!namespaces.insert(name).second) return std::nullopt;
+  for (const auto path : namespaces) {
+    const auto split = path.rfind("::");
+    if (split == std::string_view::npos) {
+      if (!interface_identifier(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !interface_identifier(path.substr(split + 2))) {
+      return std::nullopt;
+    }
+  }
+  std::set<std::tuple<std::string_view, std::string_view, std::vector<std::string_view>, bool>> signatures;
+  for (const auto& function : interface.functions) {
+    if (!interface_function_name(function.name) ||
+        (!function.scope.empty() && !namespaces.contains(function.scope)) || !valid_interface_type(function.result, false) ||
+        !std::ranges::all_of(function.parameters, [](const InterfaceType& type) { return valid_interface_type(type, true); }))
+      return std::nullopt;
+    auto parameters = function.parameters | std::views::transform([](const InterfaceType& type) {
+      return std::string_view(type.fundamental);
+    }) | std::ranges::to<std::vector>();
+    if (!signatures.emplace(function.scope, function.name, std::move(parameters), function.variadic).second)
+      return std::nullopt;
+  }
+  return interface;
+}
+
+struct ReadModuleInterface {
+  using Key = pp::PathId;
+  struct Value {
+    std::optional<ModuleInterface> interface;
+    std::string error;
+  };
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key path) {
+    const auto& bytes = cx.fetch<pp::FileContent>(path);
+    if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
+    if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
+    co_return Value{std::nullopt, "invalid compiled module interface"};
+  }
+};
+
+struct ArtifactExportKey {
+  ast::NameId module;
+  pp::PathId path;
+  ast::NameId target;
+  ast::Compatibility compatibility;
+  WorldId world;
+  bool exceptions;
+  bool rtti;
+  bool operator==(const ArtifactExportKey&) const = default;
+};
+
+std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface,
+                                                                sema::World& world) {
+  auto& in = world.ins;
+  const auto module = in.names.intern(interface.name);
+  const auto no_name = in.names.intern("");
+  std::map<std::string_view, EntityId> scopes{{"", EntityId::none}};
+  const auto type = [&](const InterfaceType& record) {
+    const auto builtin = std::ranges::find(interface_builtin_names, record.fundamental);
+    return ast::with_cv(world.types.builtin(static_cast<ast::Builtin>(builtin - interface_builtin_names.begin())),
+                        record.cv);
+  };
+  const auto declaration = [&](EntityId entity, ast::QualType type, ast::DeclKind kind) {
+    ast::DeclSema result{};
+    result.entity = entity;
+    result.type = type;
+    result.kind = kind;
+    result.linkage = ast::Linkage::external;
+    result.access = ast::Access::public_;
+    result.attributes = in.intern_seq(std::span<const ast::NodeId>{});
+    result.constraint = ast::NodeId::none;
+    result.constraints = ast::ConstId::none;
+    result.contracts = ast::NodeId::none;
+    result.params = in.intern_seq(std::span<const ast::ParamSema>{});
+    result.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
+    result.annotations = in.intern_seq(std::span<const ast::AnnotationSema>{});
+    return result;
+  };
+
+  std::vector<parse::Program::ModuleExport> exports;
+  const auto namespaces = interface.namespaces | std::views::transform([](const std::string& path) {
+    return std::string_view(path);
+  }) | std::ranges::to<std::set>();
+  // Every recorded parent sorts before its children. Restore without recursing on file input.
+  for (const auto path : namespaces) {
+    const auto split = path.rfind("::");
+    const auto parent = split == std::string_view::npos ? std::string_view{} : path.substr(0, split);
+    const auto name = in.names.intern(split == std::string_view::npos ? path : path.substr(split + 2));
+    const auto entity = world.entities.entity({sema::EntityKind::namespace_, name, {}, ast::LangLinkage::cxx,
+                                                ast::Linkage::external, {}, scopes.at(parent)});
+    scopes.emplace(path, entity);
+    exports.push_back({std::string(parent), name,
+                       declaration(entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_)});
+  }
+  for (const auto& function : interface.functions) {
+    const auto params = function.parameters | std::views::transform(type) | std::ranges::to<std::vector>();
+    const auto function_type = world.types.function(type(function.result), params, function.variadic,
+        ast::LangLinkage::cxx, ast::Cv::none, ast::RefQual::none, function.nonthrowing);
+    const auto name = in.names.intern(function.name);
+    const auto entity = world.entities.entity({.kind = sema::EntityKind::function, .name = name,
+        .type = function_type, .linkage = ast::Linkage::external, .scope = scopes.at(function.scope),
+        .named_module = module});
+    auto imported = declaration(entity, function_type, ast::DeclKind::function);
+    if (function.variadic) imported.flags |= sema::decl_flag::variadic;
+    imported.has_written_noexcept = function.written_exception_specifier;
+    const auto parameters = params | std::views::transform([&](ast::QualType parameter) {
+      return ast::ParamSema{EntityId::none, parameter, no_name, ast::NodeId::none, 0};
+    }) | std::ranges::to<std::vector>();
+    imported.params = in.intern_seq<ast::ParamSema>(parameters);
+    exports.push_back({function.scope, name, imported});
+  }
+  return exports;
+}
+
+struct ModuleArtifactExports {
+  using Key = ArtifactExportKey;
+  struct Value {
+    std::optional<std::vector<parse::Program::ModuleExport>> exports;
+    std::string error;
+  };
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(key.path);
+    if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
+    const auto& interface = *loaded.interface;
+    auto& names = universe().in->names;
+    const auto target = names.spelling(key.target);
+    if (interface.name != names.spelling(key.module))
+      co_return Value{std::nullopt, std::format("compiled module interface declares '{}'", interface.name)};
+    if (interface.target != target)
+      co_return Value{std::nullopt, std::format("compiled module interface target is '{}', expected '{}'", interface.target, target)};
+    if (interface.compatibility != interface_compatibility(key.compatibility))
+      co_return Value{std::nullopt, "compiled module interface has a different compatibility mode"};
+    if (interface.exceptions != key.exceptions)
+      co_return Value{std::nullopt, "compiled module interface has a different exceptions setting"};
+    if (interface.rtti != key.rtti)
+      co_return Value{std::nullopt, "compiled module interface has a different RTTI setting"};
+    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {}};
+  }
+};
 
 struct CompiledModuleInterface {
   using Key = TuId;

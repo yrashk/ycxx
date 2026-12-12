@@ -2474,6 +2474,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
+  Load by the configured path through the session file table so edits at the same path
+  invalidate the importer in the same daemon.
   Learned on #2878.
 
 - **A configured interface can publish a provider-owned declaration at a local import point.**

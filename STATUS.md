@@ -6013,8 +6013,11 @@ and checks the placement of exports. Native objects use module-scoped Itanium sy
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
 functions with builtin parameter and return types from a configured, import-free primary
 interface (#2852). Lookup begins at the import and an importer references the provider's
-module initializer. Further import forms, dynamic module initialization, and BMI production
-and loading remain in #319. Header units and the standard library modules remain in #320.
+module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
+across invocations, including when the provider source has been removed (#2878). The compiler
+tracks the artifact in the resident file table and in object dependency files. Further import
+forms and dynamic module initialization remain in #319. Header units and the standard library
+modules remain in #320.
 
 `ModuleProviders` resolves written imports within the reachable module
 graph before native compilation (#1353). It reports missing, unique and
