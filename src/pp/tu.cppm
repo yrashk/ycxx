@@ -418,7 +418,8 @@ Preprocessed to_region(Session& s, const Flat& flat, bool prepare_headers = true
   std::map<FileId, u32> prepared_headers;
   std::size_t next_header = 0;
   const auto record_header = [&](const Flat::HeaderImport& header) {
-    const auto [known, inserted] = prepared_headers.try_emplace(header.region->file, r.header_units.size());
+    const auto [known, inserted] =
+        prepared_headers.try_emplace(header.region->file, static_cast<u32>(r.header_units.size()));
     if (inserted) {
       const auto input = flatten_header(s, header);
       const auto processed = to_region(s, input, false);

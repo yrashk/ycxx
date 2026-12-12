@@ -386,7 +386,7 @@ private:
     r.counter = counter_ - f.counter_entry;
     r.fatal = fatal_;
     for (const Include& i : r.includes)
-      if (i.region) r.depth = std::max(r.depth, i.region->depth + 1);
+      if (i.region && !i.repeated_header_unit) r.depth = std::max(r.depth, i.region->depth + 1);
     return std::make_shared<const FileRegion>(std::move(r));
   }
 

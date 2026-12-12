@@ -57,6 +57,13 @@ def check(ycxx, scope, resident, mode):
         check_runtime(42)
         daemon = daemon_identity(ycxx, scope, resident)
         assert daemon is not None
+        replace_source(scope, 'named.cppm', 'export module named;\nexport int offset() { return 7; }\n')
+        replace_source(scope, 'main.cpp', 'import named;\nint earlier() { return offset(); }\n'
+                       'import "api.hpp";\nint main() { return earlier() + probe::read(FROM_HEADER); }\n')
+        for env in (resident, cold):
+            run(env, 'main.cpp', 'definition.cpp', 'named.cppm', '-o', 'mixed_imports')
+            result = subprocess.run([scope / 'mixed_imports'], cwd=scope, timeout=15)
+            assert result.returncode == 49, (mode, result.returncode)
         replace_source(scope, 'main.cpp', 'int early() { return probe::read(0); }\nimport "api.hpp";\n')
         for env in (resident, cold):
             run(env, '-fsyntax-only', 'main.cpp', diagnostic="'probe' is not a namespace or class")
@@ -73,6 +80,10 @@ def check(ycxx, scope, resident, mode):
             replace_source(scope, 'invalid.hpp', declaration + '\n')
             for env in (resident, cold):
                 run(env, '-fsyntax-only', 'main.cpp', diagnostic='non-inline external definition')
+        replace_source(scope, 'invalid.hpp', 'namespace probe { int read(int); '
+                       'int read(int) asm("header_read"); }\n')
+        for env in (resident, cold):
+            run(env, '-fsyntax-only', 'main.cpp', diagnostic='header-unit declarations are not supported')
 
         replace_source(scope, 'api.hpp', header('int', 37))
         replace_source(scope, 'definition.cpp', 'namespace probe { int read(int n) { return n + 5; } }\n')

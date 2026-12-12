@@ -445,7 +445,7 @@ HeaderDeclarations load_header_declarations(sema::World& world, const pp::Config
   constexpr auto unsupported = sema::Diag::module_header_import_unsupported;
   if (header.errors) return {{}, unsupported};
   const auto region = pp::header_unit_region(header);
-  if (!region) return {{}, unsupported};
+  if (!region || region->first_visibility_pragma || region->has_clang_attribute_pragma) return {{}, unsupported};
   const auto header_items = items::split(*region, fingerprint128(header.path));
   parse::Program program(world, *region, header_items, config);
   program.analyze_all();
@@ -481,9 +481,13 @@ HeaderDeclarations load_header_declarations(sema::World& world, const pp::Config
 
   GroupResult projected;
   for (const auto& [item, declaration] : declarations) {
-    if (declaration.kind == ast::DeclKind::function &&
-        !projectable_module_function(world, declaration))
-      return {{}, unsupported};
+    if (declaration.kind == ast::DeclKind::function) {
+      const auto* attributes = program.symbol_attrs(declaration.entity);
+      if (!projectable_module_function(world, declaration) || !program.asm_label(declaration.entity).empty() ||
+          (attributes && (!attributes->export_name.empty() || !attributes->import_module.empty() ||
+                          !attributes->import_name.empty())))
+        return {{}, unsupported};
+    }
     collect_module_export(program, item, declaration, projected, /*header_unit=*/true);
     if (projected.unsupported_export) return {{}, unsupported};
   }
@@ -559,6 +563,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       }
     }
   }
+  std::ranges::sort(imports, {}, &parse::Program::SourceImport::item);
   if (index->interface_unit && index->module_partition.empty()) out.primary_module_exports.emplace();
   // Classes whose layout keeps the unit's virtual tables from being emitted, applied to the unit
   // once it is made.
