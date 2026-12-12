@@ -448,6 +448,32 @@ keep their existing meanings. The plan links each active role to its
 resolved archive path, operand position, and authored reference.
 [Archive roles example](../../examples/project-build/archive-consumer-bindings/README.md)
 
+### Configured native module files (#2904)
+
+Native executables and libraries may name an existing compiled interface or a generator output.
+
+```text
+cpp.executable "app" {
+    sources = ["main.cpp"]
+    module_files = [
+        { name = "geometry", file = "interfaces/geometry.ycmi" },
+        { name = "palette", file = artifact("palette_interface", "bmi") }
+    ]
+    link_inputs = [artifact("providers", "archive")]
+}
+```
+
+Each entry binds a module name to a workspace-relative file or a declared artifact. The selected
+target and its reachable libraries share the configured provider set. Identical bindings share
+one provider. Distinct paths for one imported name are ambiguous. The provider object joins the
+ordinary link inputs, which can use an archive as in the example.
+
+The read-only module graph shows the configured binding before any generator runs. During a
+build, a disk path is observed as a file input, and a declared generator path comes from the
+project's generated-file inputs. The compiler validates the selected interface against the
+target, compatibility mode, and other recorded settings. Project host executables have a
+separate build overlay (#2911).
+
 ### Explicit generated headers by link role (#1637)
 
 ```text

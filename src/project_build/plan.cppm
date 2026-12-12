@@ -78,6 +78,11 @@ struct ProjectPlan {
   std::vector<LinkInputPlan> link_inputs = {};
   std::vector<HostExecutablePlan> host_executables = {};
   sema::query::CheckLevel policies = sema::query::CheckLevel::off;
+  struct ModuleFile {
+    std::string name;
+    std::string path;
+  };
+  std::vector<ModuleFile> module_files = {};
 };
 
 struct UnknownManifestField {
@@ -562,6 +567,7 @@ struct CxxTargetPlan {
   bool compatibility_declared = false;
   std::string compatibility_from = {};  // the library it was inherited from, or empty
   sema::query::CheckLevel policies = sema::query::CheckLevel::off;
+  std::vector<ProjectPlan::ModuleFile> module_files = {};
 };
 
 struct CxxTraversal {
@@ -974,6 +980,10 @@ class Planner {
     const auto& native = cxx_target(root, kind, traversal);
     if (kind == Primitive::executable && plan_.sources.empty()) fail(root.location, "build has no C++ source files");
     append_link_inputs(native, traversal);
+    std::set<std::pair<std::string, std::string>> seen_modules;
+    for (const auto& [name, target_plan] : traversal.finished)
+      for (const auto& module : target_plan.module_files)
+        if (seen_modules.emplace(module.name, module.path).second) plan_.module_files.push_back(module);
     plan_.policies = native.policies;
     return std::move(plan_);
   }
@@ -1973,6 +1983,29 @@ class Planner {
     }
   }
 
+  std::vector<ProjectPlan::ModuleFile> module_files(const TargetDecl& decl, const Value& value, bool emit_facts) {
+    std::vector<ProjectPlan::ModuleFile> files;
+    for (const auto& entry : as<List>(value, "a list of module file mappings")) {
+      const auto& fields = as<Record>(entry, "a module file mapping with name and file fields");
+      const auto* name = field(fields, "name");
+      const auto* file = field(fields, "file");
+      if (!name || !file || fields.size() != 2)
+        fail(entry.location, "a module file mapping requires name and file fields");
+      const auto& module = as<std::string>(*name, "a module name");
+      if (module.empty() || module.contains('\0')) fail(name->location, "expected a named module");
+      std::string path;
+      if (const auto* disk = std::get_if<std::string>(&file->data)) {
+        path = path_text(cwd_ / relative_path(*disk, file->location));
+      } else {
+        const auto [ref, location, binding] = artifact_operand(*file, "module_files", false);
+        path = native_artifact(ref, decl, "module_files", location, emit_facts, binding);
+      }
+      if (emit_facts) fact("module-file", decl, module, display_path(path), "declared module file", file->location);
+      files.push_back({module, std::move(path)});
+    }
+    return files;
+  }
+
   const CxxTargetPlan& cxx_target(const TargetDecl& decl, Primitive kind, CxxTraversal& traversal) {
     if (const auto it = traversal.finished.find(decl.name); it != traversal.finished.end()) return it->second;
     const auto [active, inserted] = traversal.active.emplace(decl.name, traversal.dependencies.size());
@@ -1980,7 +2013,7 @@ class Planner {
     if (kind != Primitive::host_executable)
       check_target_fields(decl, {"sources", "deps", "public_include_dirs", "generated_headers", "runtime_assets",
                                  "link_inputs", "public_link_inputs", "proposals", "public_proposals", "compat",
-                                 "check_catalogs", "checks", "policies"});
+                                 "check_catalogs", "checks", "policies", "module_files"});
     const auto* assets = field(decl, "runtime_assets");
     if (assets && kind != Primitive::executable) fail(assets->location, "runtime_assets requires an executable target");
     const auto* private_inputs = field(decl, "link_inputs");
@@ -2001,6 +2034,8 @@ class Planner {
 
     CxxTargetPlan target{&decl, traversal.next_order++, {}, {}, {}, {}};
     if (const auto* policies = field(decl, "policies")) target.policies = check_level(*policies, "policy");
+    if (!traversal.host)
+      if (const auto* files = field(decl, "module_files")) target.module_files = module_files(decl, *files, emit_facts);
     if (const auto* inputs = public_inputs ? public_inputs : private_inputs) {
       const auto field_name = public_inputs ? "public_link_inputs" : "link_inputs";
       for (const auto& value : as<List>(*inputs, "a list of linker archive inputs")) {

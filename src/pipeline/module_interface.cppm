@@ -130,14 +130,19 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
 }
 
 struct ReadModuleInterface {
-  using Key = pp::PathId;
+  struct Key {
+    pp::PathId path;
+    bool generated;
+    bool operator==(const Key&) const = default;
+  };
   struct Value {
     std::optional<ModuleInterface> interface;
     std::string error;
   };
 
-  static engine::query_task<Value> run(engine::Ctx& cx, Key path) {
-    const auto& bytes = cx.fetch<pp::FileContent>(path);
+  static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
+    const auto& bytes = key.generated ? cx.fetch<pp::GeneratedFile>(key.path)
+                                      : cx.fetch<pp::FileContent>(key.path);
     if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
     if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
     co_return Value{std::nullopt, "invalid compiled module interface"};
@@ -152,6 +157,7 @@ struct ArtifactExportKey {
   WorldId world;
   bool exceptions;
   bool rtti;
+  bool generated;
   bool operator==(const ArtifactExportKey&) const = default;
 };
 
@@ -226,7 +232,7 @@ struct ModuleArtifactExports {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(key.path);
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated});
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
     const auto& interface = *loaded.interface;
     auto& names = universe().in->names;

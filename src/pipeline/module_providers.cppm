@@ -67,6 +67,10 @@ void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp:
     unit.directives.emplace_back(directive.kind, directive.name);
 }
 
+void append_artifact_module_unit(std::vector<ModuleUnitDependencies>& graph, std::string name, std::string path) {
+  graph.push_back({std::move(path), true, {{ModuleDirectiveKind::interface_unit, std::move(name)}}});
+}
+
 struct ModuleGraph {
   using Key = ModuleInputs;
   using Value = std::vector<ModuleUnitDependencies>;
@@ -95,9 +99,8 @@ struct ModuleGraph {
     auto& in = *universe().in;
     const auto artifacts = in.seqs.elements(configured.artifacts);
     for (std::size_t i = 0; i < artifacts.size(); i += 2) {
-      const std::string name(in.names.spelling(artifacts[i]));
-      const std::string path(in.names.spelling(artifacts[i + 1]));
-      result.push_back({path, true, {{ModuleDirectiveKind::interface_unit, name}}});
+      append_artifact_module_unit(result, std::string(in.names.spelling(artifacts[i])),
+                                  std::string(in.names.spelling(artifacts[i + 1])));
     }
     co_return result;
   }
