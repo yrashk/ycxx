@@ -831,11 +831,16 @@ auto ItemAnalysis::declaration() -> void {
       const auto layouts = ps_.formed_layout_arguments();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
+      const u32 written_decltypes = ps_.written_decltypes();
       ps_.namespace_alias_type = true;
+      // A dependent `decltype` is written for the symbols of signatures that name the alias: an
+      // alias template is transparent ([temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269).
+      const bool writing = ps_.write_dependent_decltypes(s_.templated() && !s_.instantiating());
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.write_dependent_decltypes(writing);
       ps_.namespace_alias_type = false;
       if (!t || !alias_template(name, name_at, *t)) return bad();
       sema::AliasCallPattern pattern;
@@ -845,7 +850,9 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts ||
+                                          ps_.written_decltypes() != written_decltypes)) {
+        // A written `decltype` has no type until the alias is read again with its arguments.
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
