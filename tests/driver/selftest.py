@@ -11,12 +11,214 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from . import discover, incremental, kinds, main as driver, openmp_oracles, state, toolchain
+from . import discover, incremental, kinds, main as driver, openmp_oracles, pp_tokens, state, toolchain
 from .transcript import Run, Transcript
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 FIXTURES = HERE / 'fixtures'
+
+
+class C23Fixtures(unittest.TestCase):
+    def test_discovery_and_stage_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            own = tests / 'own' / 'c23'
+            own.mkdir(parents=True)
+            for name in ('case.accept.c', 'case.reject.c', 'case.pp.c', 'case.run.c', 'helper.c', 'case.run.cpp'):
+                (own / name).touch()
+            cases = {test.path.name: (test.kind, test.standard, test.stage) for test in discover.discover(tests)}
+        self.assertEqual(cases, {'case.accept.c': ('accept', 'c23', 'core'),
+                                 'case.reject.c': ('reject', 'c23', 'core'),
+                                 'case.pp.c': ('preprocess', 'c23', 'core'),
+                                 'case.run.c': ('run', 'c23', 'core'),
+                                 'case.run.cpp': ('run', 'c++26', 'core')})
+
+    def test_c23_discovery_stays_in_own_c23(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = Path(tmp)
+            files = ('own/c23/nested/positive.accept.c', 'own/c23/positive.run.c',
+                     'draft/outside.run.c', 'other/outside.accept.c',
+                     'own/outside.reject.c', 'own/c23-extra/outside.pp.c',
+                     'draft/cxx.run.cpp', 'other/cxx.accept.cpp')
+            for name in files:
+                path = tests / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (tests / 'own/c23/aliased.run.c').symlink_to(tests / 'draft/outside.run.c')
+            discovered = {test.id for test in discover.discover(tests)}
+        self.assertEqual(discovered, {'own/c23/nested/positive.accept.c', 'own/c23/positive.run.c',
+                                      'draft/cxx.run.cpp', 'other/cxx.accept.cpp'})
+
+    def test_preprocessing_tokens_use_the_source_standard(self):
+        source = r'R"(x)" "a"suffix <:: ^ ^ ^^ <=> ->* .* [: :] \u00F8'
+        self.assertEqual(pp_tokens.spellings(source, standard='c23'),
+                         ['R', '"(x)"', '"a"', 'suffix', '<:', ':', '^', '^', '^', '^',
+                          '<=', '>', '->', '*', '.', '*', '[', ':', ':', ']', 'ø'])
+        self.assertEqual(pp_tokens.spellings(source),
+                         ['R"(x)"', '"a"suffix', '<', '::', '^', '^', '^^',
+                          '<=>', '->*', '.*', '[:', ':]', r'\u00F8'])
+
+    def test_c23_preprocessing_identifier_spelling(self):
+        raw = 'a·b ø 1a·b 1\'a·b'
+        escaped = r"a\U000000b7b \u00F8 1a\u00B7b 1'a\u00B7b"
+        for source in (raw, escaped):
+            self.assertEqual(pp_tokens.spellings(source, standard='c23'),
+                             ['a·b', 'ø', '1a·b', "1'a·b"])
+        for source in ['a\u1c89b', r'a\U00001c89b']:
+            self.assertEqual(pp_tokens.spellings(source, standard='c23'), ['a\u1c89b'])
+        for source in ('a · b', 'a²b', r'a\u00B2b', r'a\uD800b', r'a\U00110000b'):
+            self.assertGreater(len(pp_tokens.spellings(source, standard='c23')), 1)
+        self.assertEqual(pp_tokens.spellings(r'a\u00B2b', standard='c23'), ['a', r'\u00B2', 'b'])
+        self.assertEqual(pp_tokens.spellings(r'a \ u00B2b', standard='c23'), ['a', '\\', 'u00B2b'])
+        self.assertEqual(pp_tokens.spellings('a\u00a0b', standard='c23'), ['a', '\u00a0', 'b'])
+        quoted = r'"\u00F8" u8"ø"'
+        self.assertEqual(pp_tokens.spellings(quoted, standard='c23'), [r'"\u00F8"', 'u8"ø"'])
+
+    def test_fixture_flags_cannot_switch_dialect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            compiler = toolchain.Compiler('gcc', 'gcc', {'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'gcc': compiler}, 'gcc', repo / 'work', 1)
+            fixture = repo / 'dialect.accept.c'
+            fixture.touch()
+            for flags in ('-std=c17', '-ansi', '-x c++', '-xc++', '@options', '-fproposal=example'):
+                with self.subTest(flags=flags):
+                    test = discover.Test('own/dialect.accept.c', fixture, 'own', 'accept', {'FLAGS': [flags]})
+                    code, output, steps = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED')
+                    self.assertIn('must preserve the test dialect', output)
+                    self.assertEqual(steps, [])
+
+    def test_fixture_flags_reject_competing_actions_and_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            compiler = toolchain.Compiler('gcc', 'gcc', {'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'gcc': compiler}, 'gcc', repo / 'work', 1)
+            fixture = repo / 'flags.accept.c'
+            fixture.touch()
+            blocked = ('-E', '-M', '-MM', '-###', '--preprocess', '--preproc', '--dep',
+                       '-print-file-name=include', '--precompile', '--driver-mode=cpp',
+                       '-Xclang=-E', '-Xpreprocessor -E', '-Wp,-M', '-Wl,helper.o',
+                       '--config=test.cfg', '-specs=test.specs', '-ooutput', '--output=output',
+                       '-Bcompilers', '-B compilers', '-fuse-ld=alternate', '--ld-path=alternate',
+                       '-fpreprocessed', '-x c++', '-std=c17', '--target=arm64-apple-darwin',
+                       '--sysroot alternate', '-- helper.c', '-', 'helper.c', '-include',
+                       '-I @options', '-D -E')
+            for flags in blocked:
+                with self.subTest(flags=flags), mock.patch.object(kinds, 'run', side_effect=AssertionError):
+                    test = discover.Test('own/flags.accept.c', fixture, 'own', 'accept', {'FLAGS': [flags]})
+                    code, output, steps = kinds.execute(test, ctx)
+                    self.assertEqual(code, 'UNRESOLVED', output)
+                    self.assertIn('C23 fixture FLAGS', output)
+                    self.assertEqual(steps, [])
+
+    def test_c23_peer_flags_preserve_stage_and_source(self):
+        compilers = toolchain.discover(REPO, standard='c23')
+        peers = [compilers[name] for name in toolchain.ORACLES if compilers[name].available]
+        if not peers:
+            self.skipTest('needs a pinned C23 peer')
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            invalid = repo / 'invalid.accept.c'
+            invalid.write_text('int invalid(void) { return ; ; }\n')
+            needs_macro = repo / 'needs-macro.accept.c'
+            needs_macro.write_text('int declared = 9;\n#define declared undeclared_name\n'
+                                   'int witness(void) { return declared; }\n')
+            no_main = repo / 'no-main.run.c'
+            no_main.write_text('int isolate(void) { return 0; }\n')
+            (repo / 'helper.c').write_text('int main(void) { return 0; }\n')
+            include = repo / 'inc'
+            include.mkdir()
+            (include / 'forced.h').write_text('#define FROM_HEADER 7\n')
+            valid = repo / 'valid.run.c'
+            valid.write_text('int main(void) { return FROM_HEADER == EXPECTED ? 0 : 1; }\n')
+            cases = ((invalid, 'accept', '', 'FAIL'), (invalid, 'accept', '-E', 'UNRESOLVED'),
+                     (needs_macro, 'accept', '', 'FAIL'),
+                     (needs_macro, 'accept', '-fpreprocessed', 'UNRESOLVED'),
+                     (no_main, 'run', '', 'FAIL'), (no_main, 'run', 'helper.c', 'UNRESOLVED'),
+                     (valid, 'run', '-O2 -Wall -Werror -I inc -D EXPECTED=7 -U UNUSED -include forced.h', 'PASS'),
+                     (valid, 'run', '-Og -Wall -Iinc -DEXPECTED=7 -include forced.h', 'PASS'))
+            for compiler in peers:
+                ctx = kinds.Ctx(repo, compiler, compilers, 'clang', repo / 'work', 15)
+                for path, kind, flags, expected in cases:
+                    with self.subTest(compiler=compiler.name, fixture=path.name, flags=flags):
+                        test = discover.Test(f'own/{path.name}', path, 'own', kind, {'FLAGS': [flags]})
+                        code, output, steps = kinds.execute(test, ctx)
+                        self.assertEqual(code, expected, output)
+                        if expected == 'UNRESOLVED':
+                            self.assertEqual(steps, [])
+
+    def test_c23_default_peer_preprocessing_compares_tokens(self):
+        spaced = ('const char *s="a  b";\n', 'const char *s="a b";\n')
+        equivalent = ('# 1 "one.c"\nint \\u00F8 = 1;\n', '# 2 "two.c" 1\nint ø=1;\n')
+        cases = (('c', {}, spaced, 'FAIL'), ('c', {}, equivalent, 'PASS'),
+                 ('c', {'PP-COMPARE': ['exact']}, equivalent, 'FAIL'),
+                 ('cpp', {}, spaced, 'PASS'))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for suffix, directives, outputs, expected in cases:
+                with self.subTest(suffix=suffix, directives=directives, expected=expected):
+                    fixture = repo / f'case.pp.{suffix}'
+                    test = discover.Test(f'own/{fixture.name}', fixture, 'own', 'preprocess', directives)
+                    compilers = {name: toolchain.Compiler(name, name, {'preprocess'}, standard=test.standard)
+                                 for name in ('ycxx', 'clang')}
+                    ctx = kinds.Ctx(repo, compilers['ycxx'], compilers, 'clang', repo / 'work', 1)
+                    results = [Run(0, stdout, '', 0) for stdout in outputs]
+                    with mock.patch.object(kinds, 'preprocess_run', side_effect=results):
+                        code, output, _ = kinds.execute(test, ctx)
+                    self.assertEqual(code, expected, output)
+
+    def test_c_driver_and_standard_for_each_operation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
+            repo = Path(tmp)
+            (repo / 'features').write_text('syntax\npreprocess\nrun\nc23-preprocess\n')
+            with (mock.patch.object(toolchain, 'load_toolchains_env'),
+                  mock.patch.object(toolchain, '_find', side_effect=lambda var, names: (var, '')),
+                  mock.patch.object(toolchain, '_version', return_value='version')):
+                c23 = toolchain.discover(repo, standard='c23')
+                cxx = toolchain.discover(repo)
+            for name, variable in (('gcc', 'YCXX_GCC'), ('clang', 'YCXX_CLANG'), ('ycxx', 'YCXX')):
+                c = c23[name]
+                with self.subTest(compiler=name):
+                    self.assertEqual(c.syntax('case.c')[:3], [variable, '-std=c23', '-fsyntax-only'])
+                    self.assertEqual(c.preprocess('case.c')[:3], [variable, '-std=c23', '-E'])
+                    self.assertEqual(c.build('case.c', 'out')[:2], [variable, '-std=c23'])
+            self.assertEqual(cxx['gcc'].syntax('case.cpp')[:3], ['YCXX_GXX', '-std=c++26', '-fsyntax-only'])
+            compiler = c23['ycxx']
+            self.assertFalse(compiler.lacks('preprocess'))
+            self.assertFalse(compiler.lacks('c23-preprocess'))
+            self.assertFalse(c23['clang'].lacks('c23-syntax'))
+            self.assertIn('c23-run', compiler.lacks('run'))
+            fixture = repo / 'constraint.reject.c'
+            fixture.write_text('//! error\n')
+            test = discover.Test('own/constraint.reject.c', fixture, 'own', 'reject')
+            ctx = kinds.Ctx(repo, compiler, c23, 'clang', repo / 'work', 1)
+            with mock.patch.object(kinds, 'run', side_effect=AssertionError('unsupported case invoked a compiler')):
+                code, output, _ = kinds.execute(test, ctx)
+            self.assertEqual(code, 'UNSUPPORTED')
+            self.assertIn('c23-syntax', output)
+
+    def test_c23_cross_target_runtime_requirements(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'YCXX_FEATURES': tmp + '/features'}):
+            repo = Path(tmp)
+            (repo / 'features').write_text('c23-syntax\nc23-run wasm64-wasip1 wasm64-unknown\n')
+            emulator = toolchain.normalize_emulator(('wasmtime',), 'wasm64-wasip1')
+            with (mock.patch.object(toolchain, 'load_toolchains_env'),
+                  mock.patch.object(toolchain, '_find', side_effect=lambda var, names: (var, '')),
+                  mock.patch.object(toolchain, '_version', return_value='version')):
+                hosted = toolchain.discover(repo, 'wasm64-wasi', '/wasi', emulator, standard='c23')
+                bare = toolchain.discover(repo, 'wasm64-unknown-unknown', None, emulator, standard='c23')
+                no_emulator = toolchain.discover(repo, 'wasm64-wasi', '/wasi', standard='c23')
+            self.assertEqual(emulator, ('wasmtime', '-W', 'memory64=y', '--dir=.', '--'))
+            self.assertEqual(hosted['clang'].syntax('case.c')[:4],
+                             ['YCXX_CLANG', '-std=c23', '--target=wasm64-wasi', '--sysroot=/wasi'])
+            self.assertFalse(hosted['gcc'].available)
+            self.assertFalse(hosted['ycxx'].lacks('c23-run'))
+            self.assertFalse(bare['ycxx'].lacks('c23-syntax'))
+            self.assertIn('freestanding', bare['ycxx'].lacks('c23-run'))
+            self.assertIn('freestanding', bare['clang'].lacks('c23-run'))
+            self.assertIn('without an emulator', no_emulator['ycxx'].lacks('c23-run'))
 
 
 class OpenMpExternalOracles(unittest.TestCase):

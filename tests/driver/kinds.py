@@ -74,11 +74,11 @@ def rel(ctx, path):
 
 # --- accept / reject --------------------------------------------------------------------------
 
-def expected_errors(files, severity='error', *, compiler=None, pp_literals=False):
+def expected_errors(files, severity='error', *, compiler=None, pp_literals=False, standard='c++26'):
     """{(realpath, line, col or None)} from the `//!` markers of files (paths)."""
     return {(os.path.realpath(f), line, col) for f in files
             for line, col in markers_in(Path(f).read_text(encoding='utf-8', errors='replace'),
-                                        severity, compiler=compiler, pp_literals=pp_literals)}
+                                        severity, compiler=compiler, pp_literals=pp_literals, standard=standard)}
 
 
 def warning_problems(ctx, r, expected, cwd):
@@ -223,7 +223,7 @@ def run_verify(test, ctx, tr, flags, timeout, work=None):
         parts.append((path, src, local_flags, failed, expected, expected_errors(files, 'warning')))
 
     if test.kind == 'accept' and needs_error:
-        raise Unresolved('an accept test has //! error markers (make it a .reject.cpp)')
+        raise Unresolved(f'an accept test has //! error markers (make it a .reject{test.path.suffix})')
     if test.kind == 'reject' and not needs_error:
         raise Unresolved('a reject test needs at least one //! error marker: where must it fail?')
 
@@ -403,6 +403,8 @@ def preprocess_run(c, test, tr, flags, timeout, work):
 
 def preprocessed(c, test, ctx, tr, flags, timeout, work, exact):
     r = preprocess_run(c, test, tr, flags, timeout, work)
+    if test.standard == 'c23' and not exact:
+        return r.status, pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     return r.status, normalize_pp(r.stdout, exact)
 
 
@@ -442,8 +444,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
         raise Unresolved(f'the oracle {oracle.name} failed to preprocess it (exit {ost})')
     if st != 0:
         raise Failed(f'{ctx.cut.name} -E exit {st}')
-    tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
-             f' ({"exact" if exact else "normalized whitespace, no line markers"})')
+    if test.standard == 'c23' and not exact:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} C23 preprocessing tokens')
+    else:
+        tr.check(f'-E output vs {oracle.name}: {len(mine)} and {len(theirs)} lines'
+                 f' ({"exact" if exact else "normalized whitespace, no line markers"})')
     if mine != theirs:
         tr.note(diff_lines(theirs, mine, oracle.name, ctx.cut.name))
         raise Failed(f'-E output differs from {oracle.name}')
@@ -452,11 +457,11 @@ def run_preprocess(test, ctx, tr, flags, timeout, work):
 def run_pp_expected(test, ctx, tr, flags, timeout, work, modules):
     r = preprocess_run(ctx.cut, test, tr, flags, timeout, work)
     files = with_headers(test.path, flags)
-    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True)
-    warnings = expected_errors(files, 'warning', pp_literals=True)
+    expected = expected_errors(files, compiler=ctx.cut.name, pp_literals=True, standard=test.standard)
+    warnings = expected_errors(files, 'warning', pp_literals=True, standard=test.standard)
     problems = verify_diagnostics(ctx, tr, expected, warnings, replace(r, stdout=''), test.path.parent)
-    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']))
-    got = pp_tokens.spellings(r.stdout, preprocessed=True)
+    want = pp_tokens.spellings('\n'.join(test.directives['PP-EXPECT']), standard=test.standard)
+    got = pp_tokens.spellings(r.stdout, preprocessed=True, standard=test.standard)
     if modules and ctx.cut.name == 'clang':
         # Clang spells its processed directive keywords with internal names in -E output.
         spelling = {'__preprocessed_module': 'module', '__preprocessed_import': 'import'}
@@ -712,6 +717,39 @@ def check_requirements(test, host, lacks):
             raise Unresolved(f'unknown REQUIRES "{req}"')
 
 
+C23_FLAG_OPERANDS = {
+    '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros',
+    '-D', '-U', '-F', '-iframework', '-L',
+}
+C23_JOINED_FLAG_OPERANDS = ('-I', '-D', '-U', '-F', '-L')
+C23_FLAG_SWITCHES = {
+    '-W', '-w', '-pedantic', '-pedantic-errors', '-nostdinc',
+    '-ffreestanding', '-fhosted', '-fno-builtin', '-fsigned-char', '-funsigned-char',
+    '-fcompat=spec', '-fcompat=gcc', '-fcompat=clang',
+    '-lm', '-latomic', '-pthread',
+}
+C23_SUBJECT_OPTION = re.compile(
+    r'-O(?:[0-3gsz]|fast)?|-g[0-3]?|-W[a-z][a-z0-9_-]+(?:=[a-zA-Z0-9_+-]+)?'
+)
+
+
+def check_c23_fixture_flags(flags):
+    args = iter(flags)
+    for flag in args:
+        if (flag in ('-ansi', '-std', '--std') or
+                flag.startswith(('-std=', '--std=', '-x', '--language', '@', '-fproposal='))):
+            raise Unresolved(f'C23 fixture FLAGS must preserve the test dialect ({flag})')
+        if flag in C23_FLAG_OPERANDS:
+            operand = next(args, None)
+            if operand is None or operand.startswith(('-', '@')):
+                raise Unresolved(f'C23 fixture FLAGS require an operand after {flag}')
+        elif not flag.startswith('-') or flag == '-':
+            raise Unresolved(f'C23 fixture FLAGS cannot add a compiler input ({flag})')
+        elif (flag not in C23_FLAG_SWITCHES and not flag.startswith(C23_JOINED_FLAG_OPERANDS)
+                and not C23_SUBJECT_OPTION.fullmatch(flag)):
+            raise Unresolved(f'C23 fixture FLAGS do not admit compiler option ({flag})')
+
+
 def execute(test, ctx, *, named_results=None, report_details=None):
     tr = Transcript(ctx.cut.exe if ctx.cut.name == 'ycxx' else None)
     work = ctx.work / test.id
@@ -721,19 +759,24 @@ def execute(test, ctx, *, named_results=None, report_details=None):
     if ctx.cut.name != 'ycxx':
         flags = [f for f in flags if f != f'-fcompat={ctx.cut.name}']
     timeout = int(test.one('TIMEOUT', ctx.timeout))
-    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name}')
+    tr.note(f'# {test.kind} test {test.id} with {ctx.cut.name} ({ctx.cut.standard})')
     try:
         if checks := test.named_checks(ctx.host):
             if named_results is not None:
                 named_results.update(dict.fromkeys(checks, 'NOTRUN'))
         if 'CHECK-XFAIL' in test.directives:
             check_xfails(test, ctx.cut.name, ctx.host)
+        if test.standard == 'c23':
+            check_c23_fixture_flags(flags)
+            cxx_only = {'DRAFT-PART', 'DRAFT-UNIT', 'DRAFT-DIAGNOSTICS', 'PP-MODULES', 'PEER', 'PEER-WITH'}
+            if unsupported := sorted(cxx_only & test.directives.keys()):
+                raise Unresolved(f'C23 fixtures do not support {", ".join(unsupported)}')
         if 'DRAFT-PART' in test.directives and test.kind not in ('accept', 'reject', 'preprocess'):
             raise Unresolved('DRAFT-PART needs an accept, reject or preprocess test')
         if 'DRAFT-DIAGNOSTICS' in test.directives and ('DRAFT-UNIT' not in test.directives or test.kind != 'reject'):
             raise Unresolved('DRAFT-DIAGNOSTICS needs an ordered reject test')
         if test.kind != 'preprocess' and any(key in test.directives for key in ('PP-EXPECT', 'PP-MODULES')):
-            raise Unresolved('PP-EXPECT and PP-MODULES need a .pp.cpp test')
+            raise Unresolved(f'PP-EXPECT and PP-MODULES need a .pp{test.path.suffix} test')
         check_requirements(test, ctx.host, ctx.cut.lacks)
         if 'DRAFT-UNIT' in test.directives:
             if test.kind not in ('accept', 'reject', 'run') or any(
