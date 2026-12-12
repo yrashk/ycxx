@@ -81,6 +81,11 @@ cpp.executable "generated" {{
         produce('ordinary_leaf', 'export module ordinary_leaf;\n'
                 f'export {type_} adjust({type_} value) {{ return value + {added}; }}\n')
 
+    def replace_artifact(path, data):
+        temporary = path.with_suffix('.next')
+        temporary.write_bytes(data)
+        temporary.replace(path)
+
     def check_syntax(env, path='main.cpp', diagnostic=None, options=()):
         run(env, facade_mapping, *options, '-fsyntax-only', path, diagnostic=diagnostic)
 
@@ -101,6 +106,57 @@ cpp.executable "generated" {{
             check_result(scope / '.ycxx' / 'out' / target, expected)
         else:
             assert result.returncode == 1 and diagnostic in result.stderr, (mode, target, result.stderr)
+
+    def check_startup():
+        leaf_map = '-fmodule-file=ordinary_startup_leaf=ordinary_startup_leaf.ycmi'
+        facade_map = '-fmodule-file=ordinary_startup=ordinary_startup.ycmi'
+        produce('ordinary_startup_leaf', '''\
+export module ordinary_startup_leaf;
+extern "C" void on_startup();
+__attribute__((constructor)) static void run_on_startup() { on_startup(); }
+''')
+        produce('ordinary_startup', 'export module ordinary_startup;\nimport ordinary_startup_leaf;\n',
+                leaf_map)
+        subprocess.run([ar, 'rcs', 'startup.a', 'ordinary_startup_leaf.o'],
+                       cwd=scope, check=True, timeout=15)
+        (scope / 'startup.cpp').write_text('''\
+import ordinary_startup;
+int count = 0;
+extern "C" void on_startup() { count += 7; }
+int main() { return count; }
+''', encoding='utf-8')
+        for env in (resident, cold):
+            run(env, facade_map, leaf_map, 'startup.cpp', 'ordinary_startup.o', 'startup.a', '-o', 'startup')
+            check_result(scope / 'startup', 7)
+
+    def check_dependency_metadata(content):
+        def encoded_name(name):
+            encoded = name.encode('ascii')
+            return len(encoded).to_bytes(8, 'little') + encoded
+
+        leaf_record = encoded_name('ordinary_leaf')
+        # The only dependency follows the appended vector length. Its name
+        # is followed by the 16-byte declaration fingerprint.
+        at = len(content) - len(leaf_record) - 16
+        assert content[at:-16] == leaf_record
+        count = (1).to_bytes(8, 'little')
+        assert content[at - 8:at] == count
+        self_reference = content[:at] + encoded_name('ordinary_facade') + content[-16:]
+        duplicate = content[:at - 8] + (2).to_bytes(8, 'little') + content[at:] * 2
+        for broken in (content[:-1], self_reference, duplicate):
+            replace_artifact(facade, broken)
+            for env in (resident, cold):
+                check_syntax(env, diagnostic='invalid compiled module interface', options=(leaf_mapping,))
+        replace_artifact(facade, content)
+        # Both leaf declarations have the same fingerprint. Replace the
+        # original edge with one that leads back to the importing facade.
+        produce('ordinary_cycle', 'export module ordinary_cycle;\nimport ordinary_facade;\n'
+                'export int adjust(int x) { return x; }\n', facade_mapping, leaf_mapping)
+        replace_artifact(facade, content[:at] + encoded_name('ordinary_cycle') + content[-16:])
+        for env in (resident, cold):
+            check_syntax(env, diagnostic='forms a cyclic interface dependency',
+                         options=('-fmodule-file=ordinary_cycle=ordinary_cycle.ycmi',))
+        replace_artifact(facade, content)
 
     try:
         produce_leaf('int', 1)
@@ -125,6 +181,8 @@ cpp.executable "generated" {{
             check_syntax(env, diagnostic="ambiguous configured providers for module 'ordinary_leaf'",
                          options=(leaf_mapping, f'-fmodule-file=ordinary_leaf={duplicate.name}'))
         duplicate.unlink()
+        check_dependency_metadata(baseline)
+        check_startup()
 
         produce_leaf('int', 2)
         archive_objects()
@@ -165,15 +223,6 @@ cpp.executable "generated" {{
         for env in (resident, cold):
             check_runtime(env, 43)
             check_project(env, 43)
-        valid = facade.read_bytes()
-        truncated = facade.with_suffix('.truncated')
-        truncated.write_bytes(valid[:-1])
-        truncated.replace(facade)
-        for env in (resident, cold):
-            check_syntax(env, diagnostic='invalid compiled module interface', options=(leaf_mapping,))
-        restored = facade.with_suffix('.restored')
-        restored.write_bytes(valid)
-        restored.replace(facade)
         run(resident, facade_mapping, leaf_mapping, '-c', '-MD', 'main.cpp', '-o', 'consumer.o')
         dependencies = (scope / 'consumer.d').read_text(encoding='utf-8')
         assert leaf.name in dependencies and facade.name in dependencies, dependencies

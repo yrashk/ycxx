@@ -69,7 +69,7 @@ def main():
             assert produce(resident) == produce(independent) != first
             replace_source(scope, 'provider.cppm', 'int value();\n')
             invalid = run_client(ycxx, scope, resident, 'cxx', '--precompile', 'provider.cppm')
-            assert invalid.returncode == 1 and 'requires an import-free primary module interface' in invalid.stderr
+            assert invalid.returncode == 1 and 'requires a primary module interface' in invalid.stderr
             assert not (scope / 'provider.ycmi').exists()
             assert daemon_identity(ycxx, scope, resident) == daemon
         finally:
