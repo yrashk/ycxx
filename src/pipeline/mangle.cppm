@@ -209,38 +209,7 @@ void collect_constraint_lambdas(const ast::Interners& in, ast::ConstId expressio
 }
 
 // Itanium §5.1.5.2, <builtin-type>.
-std::optional<std::string_view> builtin_code(ast::Builtin b) {
-  using enum ast::Builtin;
-  switch (b) {
-    case void_: return "v";
-    case nullptr_t: return "Dn";
-    case bool_: return "b";
-    case char_: return "c";
-    case signed_char: return "a";
-    case unsigned_char: return "h";
-    case wchar_t_: return "w";
-    case char8_t_: return "Du";
-    case char16_t_: return "Ds";
-    case char32_t_: return "Di";
-    case short_: return "s";
-    case unsigned_short: return "t";
-    case int_: return "i";
-    case unsigned_int: return "j";
-    case long_: return "l";
-    case unsigned_long: return "m";
-    case long_long: return "x";
-    case unsigned_long_long: return "y";
-    case int128: return "n";
-    case unsigned_int128: return "o";
-    case float_: return "f";
-    case double_: return "d";
-    case long_double: return "e";
-    case float16: return "DF16_";  // §5.1.5.2 <builtin-type> DF <number> _
-    case float32: return "DF32_";
-    case float64: return "DF64_";
-    default: return std::nullopt;
-  }
-}
+std::optional<std::string_view> builtin_code(ast::Builtin b) { return ast::itanium_builtin_code(b); }
 
 // <seq-id>: base 36 with digits and upper-case letters.
 std::string substitution(std::size_t index) {
@@ -382,7 +351,19 @@ class Mangler {
       } else if (in_.types.is<ast::TAuto>(in_.types.canon(bare))) {
         // A placeholder, as a template's declared return type keeps it: the builtin types `Da`
         // (auto) and `Dc` (decltype(auto)), not substitution candidates (§5.1.5.2).
-        inner = in_.types.get<ast::TAuto>(in_.types.canon(bare)).decltype_auto ? "Dc" : "Da";
+        const auto placeholder = in_.types.get<ast::TAuto>(in_.types.canon(bare));
+        inner = placeholder.decltype_auto ? "Dc" : "Da";
+        if (placeholder.concept_ != ast::EntityId::none && compatibility_ == ast::Compatibility::clang) {
+          // Clang encodes a constrained placeholder's concept and written arguments as `Dk`.
+          auto concept_ = prefix(placeholder.concept_);
+          if (!concept_) return concept_;
+          if (in_.seqs.size(placeholder.args)) {
+            auto args = template_args(in_.seqs.elements(placeholder.args));
+            if (!args) return args;
+            *concept_ += *args;
+          }
+          inner = "Dk" + delimit_name(*concept_, classes_(placeholder.concept_).scope);
+        }
       } else if (in_.types.is<ast::TDepName>(in_.types.canon(bare))) {
         // `typename Q::n`: <nested-name> N <prefix> <source-name> E, a substitution candidate
         // (§5.1.5.3).
@@ -721,6 +702,65 @@ class Mangler {
     std::uint32_t ordinal = *n.unnamed_type_ordinal;
     return "Ut" + (ordinal ? std::to_string(ordinal - 1) : "") + "_";
   }
+  // `q` with its template parameters `delta` template-heads deeper, for the forms a <lambda-sig>
+  // commonly has (cv-qualified parameters, pointers, references, arrays, function types and pack
+  // expansions of them); none for any other dependent form. `keep_return`: a function type's
+  // return type stays as it is, as the closure type's, which is no part of the <lambda-sig>.
+  std::optional<ast::QualType> deeper(ast::QualType q, ast::u16 delta, bool keep_return = false) {
+    auto& in = const_cast<ast::Interners&>(in_);
+    const ast::QualType cq = in_.canonical(q);
+    const ast::Cv cv = ast::Cv(std::to_underlying(cq) & 3);
+    const auto c = in_.types.canon(ast::without_cv(cq));
+    auto known_value = [&](ast::ConstId v) { return v == ast::ConstId::none || in_.values.is<ast::VInt>(v); };
+    if (in_.types.is<ast::TBuiltin>(c) || in_.types.is<ast::TClass>(c) || in_.types.is<ast::TEnum>(c) ||
+        in_.types.is<ast::TBitInt>(c) || in_.types.is<ast::TComplex>(c))
+      return cq;
+    if (in_.types.is<ast::TTemplateParam>(c)) {
+      auto p = in_.types.get<ast::TTemplateParam>(c);
+      p.depth = ast::u16(p.depth + delta);
+      return in.intern_type(p, cv);
+    }
+    if (in_.types.is<ast::TPointer>(c))
+      return deeper(in_.types.get<ast::TPointer>(c).pointee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TPointer{t}, cv); });
+    if (in_.types.is<ast::TLRef>(c))
+      return deeper(in_.types.get<ast::TLRef>(c).referee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TLRef{t}, cv); });
+    if (in_.types.is<ast::TRRef>(c))
+      return deeper(in_.types.get<ast::TRRef>(c).referee, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TRRef{t}, cv); });
+    if (in_.types.is<ast::TPackExpansion>(c))
+      return deeper(in_.types.get<ast::TPackExpansion>(c).pattern, delta).transform([&](ast::QualType t) {
+        return in.intern_type(ast::TPackExpansion{t}, cv);
+      });
+    if (in_.types.is<ast::TArray>(c)) {
+      const auto a = in_.types.get<ast::TArray>(c);
+      if (!known_value(a.bound)) return std::nullopt;
+      return deeper(a.elem, delta).transform([&](ast::QualType t) { return in.intern_type(ast::TArray{t, a.bound}, cv); });
+    }
+    if (in_.types.is<ast::TMemberPtr>(c)) {
+      const auto m = in_.types.get<ast::TMemberPtr>(c);
+      auto cls = deeper(m.cls, delta);
+      auto member = deeper(m.member, delta);
+      if (!cls || !member) return std::nullopt;
+      return in.intern_type(ast::TMemberPtr{*cls, *member}, cv);
+    }
+    if (in_.types.is<ast::TFunction>(c)) {
+      ast::TFunction f = in_.types.get<ast::TFunction>(c);
+      if (!known_value(f.noexcept_)) return std::nullopt;
+      if (!keep_return) {
+        auto ret = deeper(f.ret, delta);
+        if (!ret) return std::nullopt;
+        f.ret = *ret;
+      }
+      std::vector<ast::QualType> params;
+      for (ast::QualType p : in_.seqs.elements(f.params)) {
+        auto moved = deeper(p, delta);
+        if (!moved) return std::nullopt;
+        params.push_back(*moved);
+      }
+      f.params = in.intern_seq(std::span<const ast::QualType>(params));
+      return in.intern_type(f, cv);
+    }
+    return std::nullopt;
+  }
   // <lambda-sig> ::= <template-param-decl>* <parameter type>+: a generic lambda's explicit
   // template parameters, then its parameters' types (§5.1.8; `Ty` as Clang has it).
   std::expected<std::string, std::string> closure_sig(const ClassName& n) {
@@ -738,7 +778,18 @@ class Mangler {
     own_depth = saved_depth;
     if (!constraint) return constraint;
     out += *constraint;
-    auto sig = signature(in_.types.get<ast::TFunction>(in_.types.canon(n.closure_type)), false);
+    // The closure type's signature has a generic lambda's parameters at depth 0 (sema's
+    // `rebased`). Inside another template's encoding (a member template of a class template
+    // specialization taking the closure), they are moved to that template's own depth, so they
+    // are written relative to it and share substitutions with its parameters' equal spellings,
+    // as Clang and GCC do (`DaS2_` for `T_`). A form `deeper` does not walk is written at depth 0.
+    ast::QualType closure_type = n.closure_type;
+    if (own_depth != 0) {
+      if (auto moved = deeper(closure_type, own_depth, true)) closure_type = *moved;
+      else own_depth = 0;
+    }
+    auto sig = signature(in_.types.get<ast::TFunction>(in_.types.canon(closure_type)), false);
+    own_depth = saved_depth;
     if (!sig) return sig;
     return out + *sig;
   }
@@ -1052,11 +1103,6 @@ class Mangler {
         auto i = in_.values.get<ast::VDepParam>(pat).index;
         return i == 0 ? std::string("XspT_E") : std::format("XspT{}_E", i - 1);
       }
-      // `sizeof...(P)` of a template parameter pack: `sZ <template-param>` (§5.1.6).
-      if (in_.values.is<ast::VDepSizeofPack>(a.value) && in_.values.get<ast::VDepSizeofPack>(a.value).depth == own_depth) {
-        auto i = in_.values.get<ast::VDepSizeofPack>(a.value).index;
-        return i == 0 ? std::string("XsZT_E") : std::format("XsZT{}_E", i - 1);
-      }
       // A template parameter as an argument: an <expression>, `X T_ E` (§5.1.5.7, §5.1.6).
       if (in_.values.is<ast::VDepParam>(a.value) && in_.values.get<ast::VDepParam>(a.value).depth == own_depth) {
         auto i = in_.values.get<ast::VDepParam>(a.value).index;
@@ -1066,7 +1112,7 @@ class Mangler {
       if (in_.values.is<ast::VDepOp>(a.value) || in_.values.is<ast::VDepVariable>(a.value) ||
           in_.values.is<ast::VDepConcept>(a.value) || in_.values.is<ast::VDepCall>(a.value) ||
           in_.values.is<ast::VDepMember>(a.value) || in_.values.is<ast::VDepPackIndex>(a.value) ||
-          in_.values.is<ast::VDepConditional>(a.value)) {
+          in_.values.is<ast::VDepConditional>(a.value) || in_.values.is<ast::VDepSizeofPack>(a.value)) {
         const auto fold = std::exchange(gcc_fold_, a.value);
         auto e = expression(a.value);
         gcc_fold_ = fold;
@@ -1110,6 +1156,12 @@ class Mangler {
       }
       if (ast::is_pointer(in_, a.type) && in_.values.is<ast::VLvalue>(a.value))
         return object_pointer_argument(a, class_parameter_type && in_.same_type(a.type, *class_parameter_type));
+      if (ast::is_reference(in_, a.type) && in_.values.is<ast::VLvalue>(a.value)) {
+        const auto address = in_.values.get<ast::VLvalue>(a.value);
+        if (address.offset || in_.seqs.size(address.path) || !in_.values.is<ast::VEntity>(address.base))
+          return std::unexpected("a reference argument without a whole named object");
+        return expression(address.base);
+      }
       // A value of an enumeration type: `L <type> <value> E`, the type as any <type> is, the value
       // its integer, `n` before a negative one (§5.1.5.7).
       if (in_.types.is<ast::TEnum>(in_.types.canon(ast::without_cv(in_.canonical(a.type)))) && in_.values.is<ast::VInt>(a.value)) {
@@ -1127,6 +1179,22 @@ class Mangler {
       out += std::format("L{}{}{}E", *code, neg ? "n" : "", ast::wide::decimal(neg ? ast::wide::neg(v) : v));
     }
     return out;
+  }
+
+  std::optional<ast::u16> forwarded_pack_index(const ast::TemplateArg& a) {
+    if (a.kind == ast::TemplateArgKind::value) {
+      if (!in_.values.is<ast::VDepExpansion>(a.value)) return std::nullopt;
+      const auto pattern = in_.values.get<ast::VDepExpansion>(a.value).pattern;
+      if (!in_.values.is<ast::VDepParam>(pattern)) return std::nullopt;
+      const auto p = in_.values.get<ast::VDepParam>(pattern);
+      return p.depth == own_depth ? std::optional(p.index) : std::nullopt;
+    }
+    const auto type = in_.types.canon(a.type);
+    if (!in_.types.is<ast::TPackExpansion>(type)) return std::nullopt;
+    const auto pattern = in_.types.get<ast::TPackExpansion>(type).pattern;
+    if (!in_.types.is<ast::TTemplateParam>(pattern)) return std::nullopt;
+    const auto p = in_.types.get<ast::TTemplateParam>(pattern);
+    return p.pack && p.depth == own_depth ? std::optional(p.index) : std::nullopt;
   }
 
   // The <expression> of a template argument or a written dependent type (§5.1.6), #773.
@@ -1311,6 +1379,11 @@ class Mangler {
     if (in_.values.is<ast::VWrittenCallee>(v)) {
       const auto callee = in_.values.get<ast::VWrittenCallee>(v);
       std::string result;
+      if (callee.scope != ast::ConstId::none) return class_callee(callee);
+      // Clang names a builtin function as a resolved one, `L_Z 16__builtin_strlen E`; GCC as
+      // written.
+      if (callee.builtin && compatibility_ != ast::Compatibility::gcc)
+        return "L_Z" + source_name(in_.names.spelling(callee.name)) + "E";
       if (compatibility_ != ast::Compatibility::gcc) {
         if (callee.resolved != ast::EntityId::none && functions_) {
           if (const auto function = functions_(callee.resolved)) {
@@ -1382,6 +1455,11 @@ class Mangler {
       return requires_expression(in_.values.get<ast::VRequiresExpression>(v));
     if (in_.values.is<ast::VRequiresParameter>(v))
       return requires_parameter(in_.values.get<ast::VRequiresParameter>(v));
+    if (in_.values.is<ast::VDepExpansion>(v)) {  // `sp <expression>` (§5.1.6)
+      auto pattern = expression(in_.values.get<ast::VDepExpansion>(v).pattern);
+      if (!pattern) return pattern;
+      return "sp" + *pattern;
+    }
     if (in_.values.is<ast::VDepFnParam>(v)) {
       const auto parameter = in_.values.get<ast::VDepFnParam>(v);
       const ast::u64 level =
@@ -1390,8 +1468,22 @@ class Mangler {
     }
     if (in_.values.is<ast::VDepSizeofPack>(v)) {
       const auto pack = in_.values.get<ast::VDepSizeofPack>(v);
-      if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
-      return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+      if (pack.elems.index == 0) {
+        if (pack.depth != own_depth) return std::unexpected("the size of an enclosing template parameter pack");
+        return pack.index == 0 ? std::string("sZT_") : std::format("sZT{}_", pack.index - 1);
+      }
+      const auto elems = in_.seqs.elements(pack.elems);
+      // GCC preserves the direct pack-size expression when an alias forwards one pack.
+      if (compatibility_ == ast::Compatibility::gcc && elems.size() == 1)
+        if (auto index = forwarded_pack_index(elems.front()))
+          return *index == 0 ? std::string("sZT_") : std::format("sZT{}_", *index - 1);
+      std::string result = "sP";
+      for (const auto& e : elems) {
+        auto arg = template_arg(e);
+        if (!arg) return arg;
+        result += *arg;
+      }
+      return result + 'E';
     }
     if (in_.values.is<ast::VDepPackIndex>(v)) {
       // `P...[I]`: `sy <template-param> <expression>`. Clang keeps a literal index's own type;
@@ -1527,6 +1619,18 @@ class Mangler {
         if (!e) return e;
         return "nt" + *e;
       }
+      // `a && b` over dependent variable-template-ids, kept as a conjunction (#3748): `aa`, as
+      // the operator `&&` is written (§5.1.6).
+      if (op.op == ast::DepOp::logical_and) {
+        std::string encoded = "aa";
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '&&'");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        return encoded;
+      }
       return std::unexpected("a dependent type-trait operation as a template argument");
     }
     return std::unexpected("a dependent operation as a template argument");
@@ -1638,6 +1742,41 @@ class Mangler {
     return "qu" + *cond + *f + *t;
   }
 
+  // A callee `S::f` that a class qualifies (§5.1.6): its one function, `L <encoding> E`; GCC
+  // otherwise writes `sr <class type> <name>`, Clang each qualifier level, `sr <level>+ E <name>`.
+  std::expected<std::string, std::string> class_callee(const ast::VWrittenCallee& callee) {
+    if (callee.resolved != ast::EntityId::none && functions_)
+      if (const auto function = functions_(callee.resolved)) {
+        auto name = local_encoding(function->declaration);
+        if (!name) return name;
+        return "L_Z" + *name + "E";
+      }
+    const auto written = in_.values.get<ast::VType>(callee.scope);
+    const auto cls = in_.types.canon(written.type);
+    std::string result;
+    if (compatibility_ == ast::Compatibility::gcc || !classes_ || !in_.types.is<ast::TClass>(cls)) {
+      auto scope = type(cls);
+      if (!scope) return scope;
+      result = "sr" + *scope;
+    } else {
+      const auto scope = classes_(in_.types.get<ast::TClass>(cls).entity);
+      result = unresolved_qualifier(scope.scope, true, callee.global);
+      if (result.ends_with('E')) result.pop_back();
+      else result += "sr";
+      result += source_name(scope.name);
+      if (scope.templ != ast::EntityId::none) {
+        auto args = template_args(scope.args);
+        if (!args) return args;
+        result += *args;
+      }
+      result += 'E';
+    }
+    result += source_name(in_.names.spelling(callee.name));
+    if (!callee.template_id) return result;
+    auto args = template_args(in_.seqs.elements(callee.arguments));
+    if (!args) return args;
+    return result + *args;
+  }
   std::string unresolved_qualifier(ast::EntityId scope, bool qualified, bool global) {
     if (!qualified || compatibility_ == ast::Compatibility::gcc) return {};
     std::string qualifier = global ? "gs" : "";
@@ -1934,6 +2073,7 @@ class Mangler {
       return r + "Tk" + delimit_name(name + args, n.scope);
     }
     if (p.kind == ast::TemplateArgKind::value) {
+      if (ast::lvalue_placeholder(p.placeholder)) return r + (p.placeholder == ast::Placeholder::const_lvalue_auto ? "TnRKDa" : "TnRDa");
       if (p.placeholder != ast::Placeholder::none) return r + (p.placeholder == ast::Placeholder::decltype_auto ? "TnDc" : "TnDa");
       auto t = type(p.type);
       if (!t) return t;

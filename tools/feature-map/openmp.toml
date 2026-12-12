@@ -28,8 +28,8 @@ id = "parallel"
 name = "Parallel regions and teams"
 group = "execution"
 status = "partial"
-note = "Native host workers, conditional parallel regions, nested limits, and host teams leagues."
-issues = [2739, 2741, 2943, 2948]
+note = "Host leagues and parallel regions, including conditional teams and strict thread diagnostics."
+issues = [2739, 2741, 2943, 2948, 2972, 2974, 2981, 3402]
 coverage_tests = [
     "own/openmp/ordinary-calls.run.cpp",
     "own/openmp/parallel-nesting.run.cpp",
@@ -40,6 +40,14 @@ coverage_tests = [
     "own/openmp/host-teams-clang.run.cpp",
     "own/openmp/parallel-if.run.cpp",
     "own/openmp/parallel-if-clang.run.cpp",
+    "own/openmp/parallel-strict.run.cpp",
+    "own/openmp/parallel-strict-clang.run.cpp",
+    "own/openmp/parallel-message.run.cpp",
+    "own/openmp/parallel-message-clang.run.cpp",
+    "own/openmp/parallel-strict-active-cap-clang.run.cpp",
+    "own/openmp/parallel-nested.run.cpp",
+    "own/openmp/parallel-nested-legacy-clang.run.cpp",
+    "own/openmp/parallel-nested-legacy-gcc.run.cpp",
 ]
 
 [[feature]]
@@ -56,11 +64,13 @@ id = "worksharing"
 name = "Worksharing and scheduling"
 group = "execution"
 status = "partial"
-note = "Static scheduling, league distribution, supported loop bindings, and single and masked regions."
-issues = [2746, 2752, 2767, 2797, 2947, 2950]
+note = "Static and dynamic scheduling, invariant strides, league distribution, and supported loop bindings."
+issues = [2746, 2752, 2767, 2797, 2947, 2950, 2983, 2984]
 coverage_tests = [
     "own/openmp/host-distribute.run.cpp",
     "own/openmp/host-loop-binding.run.cpp",
+    "own/openmp/dynamic-schedule.run.cpp",
+    "own/openmp/runtime-loop-stride.run.cpp",
     "own/openmp/combined-index-gcc.run.cpp",
     "own/openmp/combined-index.run.cpp",
     "own/openmp/combined-loop-controls.run.cpp",
@@ -112,8 +122,8 @@ id = "simd"
 name = "SIMD and declare simd"
 group = "execution"
 status = "partial"
-note = "One-lane SIMD loops with supported scheduling, scalar private and lastprivate, and addition reductions."
-issues = [2723, 2931, 2933, 2936, 3131, 3136]
+note = "One-lane SIMD with supported scheduling, data clauses, addition reductions, and alignment clauses."
+issues = [2723, 2931, 2933, 2936, 2970, 3131, 3136]
 coverage_tests = [
     "own/openmp/simd.run.cpp",
     "own/openmp/simd-concurrent-safelen-clang.run.cpp",
@@ -126,6 +136,7 @@ coverage_tests = [
     "own/openmp/simd-data-private-index-clang.run.cpp",
     "own/openmp/simd-data-private-index-gcc.run.cpp",
     "own/openmp/simd-data-private-index-spec.run.cpp",
+    "own/openmp/simd-aligned.run.cpp",
 ]
 
 [[feature]]
@@ -134,7 +145,7 @@ name = "Loop transforms"
 group = "execution"
 status = "partial"
 note = "Unroll and rectangular tiling, plus supported host stripe, fuse, and flatten transformations."
-issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964]
+issues = [2723, 2836, 2837, 2952, 2953, 2956, 2958, 2962, 2964, 2969]
 coverage_tests = [
     "own/openmp/unroll-parallel-barrier.run.cpp",
     "own/openmp/unroll-partial-continue.run.cpp",
@@ -152,6 +163,9 @@ coverage_tests = [
     "own/openmp/host-fuse-clang.run.cpp",
     "own/openmp/host-flatten.run.cpp",
     "own/openmp/host-flatten-gcc.run.cpp",
+    "own/openmp/fuse-index.run.cpp",
+    "own/openmp/fuse-index-gcc.run.cpp",
+    "own/openmp/fuse-index-clang.run.cpp",
 ]
 
 [[feature]]
@@ -159,12 +173,13 @@ id = "data-environment"
 name = "Data sharing and privatization"
 group = "data"
 status = "partial"
-note = "Shared objects, scalar private and firstprivate storage, and induction-variable lastprivate."
-issues = [2753, 2798, 2826, 2812]
+note = "Shared, private, and firstprivate storage, induction lastprivate, and single copyprivate."
+issues = [2753, 2798, 2826, 2812, 2979]
 coverage_tests = [
     "own/openmp/combined-private.run.cpp",
     "own/openmp/combined-shared-private.run.cpp",
     "own/openmp/data-clauses.run.cpp",
+    "own/openmp/single-copyprivate.run.cpp",
     "own/openmp/default-shared.run.cpp",
     "own/openmp/lastprivate-index-empty-clang.run.cpp",
     "own/openmp/lastprivate-index-empty-gcc.run.cpp",
@@ -189,8 +204,8 @@ id = "reductions"
 name = "Reductions"
 group = "data"
 status = "partial"
-note = "Integer addition on combined and standalone worksharing loops."
-issues = [2722, 2803, 2808, 3140]
+note = "Scalar reductions on worksharing loops and scope regions."
+issues = [2722, 2803, 2808, 2977, 3140]
 coverage_tests = [
     "own/openmp/static-reduction.run.cpp",
     "own/openmp/worksharing-reduction-original-default.run.cpp",
@@ -208,15 +223,17 @@ coverage_tests = [
     "own/openmp/for-bit-logical-reductions.run.cpp",
     "own/openmp/loop-bit-logical-reductions.run.cpp",
     "own/openmp/legacy-subtract-gcc.run.cpp",
+    "own/openmp/scope-reduction.run.cpp",
 ]
 
 [[feature]]
 id = "allocators"
 name = "Allocators and memory placement"
 group = "data"
-status = "missing"
-note = "Track allocator routines and allocation clauses for private data."
-issues = [2723, 3080]
+status = "partial"
+note = "Default host allocation and deallocation, including aligned and zeroed requests."
+issues = [2723, 2971, 3080]
+coverage_tests = ["own/openmp/host-alloc.run.cpp", "own/openmp/host-alloc-overflow.run.cpp"]
 
 [[feature]]
 id = "barriers"
@@ -268,9 +285,10 @@ coverage_tests = [
 id = "ordered"
 name = "Ordered execution and doacross"
 group = "synchronization"
-status = "missing"
-note = "Track ordered regions and iteration-to-iteration synchronization."
-issues = [3055, 3101, 3105]
+status = "partial"
+note = "Block-associated ordered regions on supported combined host loops."
+issues = [2985, 3055, 3101, 3105]
+coverage_tests = ["own/openmp/ordered-host.run.cpp"]
 
 [[feature]]
 id = "runtime-controls"

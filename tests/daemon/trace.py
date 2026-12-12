@@ -23,7 +23,7 @@ import json, os, subprocess, sys, tempfile, threading, time, shutil
 from pathlib import Path
 
 from process import Env
-from runtime_dir import runtime_root
+from runtime_dir import idle_exit, runtime_root
 
 failures = []
 
@@ -111,7 +111,7 @@ def main(ycxx):
     scope = Path(tempfile.mkdtemp(prefix='ycxx-trace-'))
     (scope / '.ycxx').write_text('')
     base = {k: v for k, v in os.environ.items() if k not in ('YCXX_DAEMON', 'YCXX_NO_DAEMON', 'YCXX_ROOT', 'NO_COLOR')}
-    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT='300', YCXX_THREADS='4')
+    base.update(YCXX_RUNTIME_DIR=runtime, YCXX_DAEMON_IDLE_EXIT=idle_exit(300), YCXX_THREADS='4')
     daemon = dict(base, YCXX_DAEMON='require')
     target = '--target=arm64-apple-darwin'
     watchers = []
@@ -223,6 +223,24 @@ def main(ycxx):
         ir = [o for o in sp_events if o['kind'] == 'FunctionIr' and o['key'] == 'square']
         check(ir and ir[0].get('span', {}).get('line') == 1 and ir[0]['span'].get('end_line') == 1 and ir[0]['span'].get('end_column') == 35,
               f'a function names its definition: {ir[:1]}')
+        # Value annotations (#3712) cross the daemon socket for L1, L2, and ASM.
+        ir_ann = ir[0].get('value_annotations', {}) if ir else {}
+        check(any(f.endswith('spans.cpp') for f in ir_ann.get('files', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in ir_ann.get('spans', [])) and
+              any(s.get('kind') == 'node_ref' and s.get('stage') == 'l1' for s in ir_ann.get('spans', [])),
+              f'FunctionIr carries source_span and node_ref value_annotations: {ir_ann}')
+        lower_ev = [o for o in sp_events if o['kind'] == 'Lower' and o['key'] == 'square']
+        l2_ann = lower_ev[0].get('value_annotations', {}) if lower_ev else {}
+        check(any(s.get('kind') == 'origin' and s.get('from_stage') == 'l1' for s in l2_ann.get('spans', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in l2_ann.get('spans', [])),
+              f'Lower carries origin and source_span value_annotations: {l2_ann}')
+        cg_ev = [o for o in sp_events if o['kind'] == 'Codegen' and o['key'] == 'square']
+        cg_ann = cg_ev[0].get('value_annotations', {}) if cg_ev else {}
+        check(any(s.get('kind') == 'origin' and s.get('from_stage') == 'l2' for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'origin' and s.get('from_stage') == 'l1' for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'source_span' and s.get('src_line') == 1 for s in cg_ann.get('spans', [])) and
+              any(s.get('kind') == 'metric' and s.get('name') == 'size' for s in cg_ann.get('spans', [])),
+              f'Codegen carries l2/l1 origin, source_span, and size metric value_annotations: {cg_ann}')
 
         def traced_error(file, where, message, kinds, *options):
             result = cxx('--trace-engine=json', *options, file)

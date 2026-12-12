@@ -368,10 +368,12 @@ struct [[=dependent]] VDepExpansion {
   ConstId pattern;
 };
 
-// `sizeof...(P)` of template parameter pack P ([expr.sizeof]).
+// `sizeof...(P)` of template parameter pack P ([expr.sizeof]). A partially substituted pack
+// keeps its elements while any of them is still an expansion.
 struct [[=dependent]] VDepSizeofPack {
   u16 depth;
   u16 index;
+  SeqId<TemplateArg> elems{};
 };
 
 // `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
@@ -445,6 +447,9 @@ struct VWrittenCallee {
   SeqId<TemplateArg> arguments;
   bool global;
   bool template_id;
+  // A class that qualifies the name (`S::f`), as a VType; none for a namespace's (#1115).
+  ConstId scope = ConstId::none;
+  bool builtin = false;  // a builtin function, `__builtin_strlen` (docs/EXTENSIONS.md)
 };
 
 struct VWrittenMember {

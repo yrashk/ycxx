@@ -7,7 +7,9 @@
 // - a feature-test macro only for a feature ycxx implements (`feature_macros`, which a slice that
 //   completes a feature updates, as it updates the README's Status);
 // - `__cpp_exceptions`, which the draft's table does not list, where the flip rule of #2050 holds
-//   (`exceptions_macro`).
+//   (`exceptions_macro`);
+// - `__cpp_rtti` and `__GXX_RTTI`, which it does not list either, in a unit with RTTI, under the
+//   same rule (`rtti_macros`, #3748).
 // `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__` and `__COUNTER__` are dynamic (:unit).
 export module ycxx.pp:predefined;
 
@@ -165,7 +167,8 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   def("NORM_MAX", max);
 }
 
-std::string target_macros(const ast::Target& t, ast::Compatibility compatibility) {
+std::string target_macros(const ast::Target& t, ast::Compatibility compatibility,
+                          ast::TargetEnvironment env, ast::TargetVersion version) {
   std::string out;
   auto def = [&](std::string_view name, auto value) { out += std::format("#define {} {}\n", name, value); };
   auto bits = [&](Builtin b) { return 8u * t[b].size; };
@@ -184,10 +187,25 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
       def(std::format("TARGET_OS_{}", os), 0);
     def("TARGET_OS_MAC", 1);
     def("TARGET_OS_OSX", 1);
+    if (!version.empty()) {
+      const u32 encoded = version.darwin_min_required_macro();
+      def("__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__", encoded);
+      def("__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__", encoded);
+    }
   }
   if (t.object_format == ast::ObjectFormat::elf) def("__ELF__", 1);
   if (t.operating_system == ast::OperatingSystem::linux_) {
-    for (std::string_view macro : {"__gnu_linux__", "__linux", "__linux__", "__unix", "__unix__"})
+    if (env == ast::TargetEnvironment::ycxx) {
+      def("__ycxx_linux__", 1);
+    } else {
+      def("__gnu_linux__", 1);
+      if (!version.empty()) {
+        def("__YCXX_TARGET_GLIBC_MAJOR__", version.major);
+        def("__YCXX_TARGET_GLIBC_MINOR__", version.minor);
+        if (version.patch != 0) def("__YCXX_TARGET_GLIBC_PATCH__", version.patch);
+      }
+    }
+    for (std::string_view macro : {"__linux", "__linux__", "__unix", "__unix__"})
       def(macro, 1);
   }
   if (t.operating_system == ast::OperatingSystem::wasi) {
@@ -362,9 +380,15 @@ bool exceptions_macro(const ast::Target& t, bool exceptions) {
   return exceptions && t.operating_system == ast::OperatingSystem::linux_;
 }
 
+// `__cpp_rtti` 199711L and `__GXX_RTTI` 1, as GCC and Clang define them, in a unit with RTTI: the
+// header matrix and driver suite pass at least as much with them as without (#3748). Every
+// -fcompat mode and target has the same answer.
+bool rtti_macros(bool rtti) { return rtti; }
+
 // The text of `<built-in>` for a language mode and target.
 std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
-                            bool exceptions) {
+                            bool exceptions, bool rtti, std::optional<ast::TargetEnvironment> env = std::nullopt,
+                            ast::TargetVersion version = {}) {
   std::string s;
   auto def = [&](std::string_view name, auto value) { s += std::format("#define {} {}\n", name, value); };
   def("__ycxx__", 1);
@@ -417,7 +441,11 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__STDCPP_FLOAT64_T__", 1);
   for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
   if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
-  return s + target_macros(t, compatibility);
+  if (rtti_macros(rtti)) {
+    def("__cpp_rtti", "199711L");
+    def("__GXX_RTTI", 1);
+  }
+  return s + target_macros(t, compatibility, env.value_or(ast::default_environment(t)), version);
 }
 
 }  // namespace ycxx::pp

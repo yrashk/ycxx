@@ -1,5 +1,5 @@
 // CHECKS: length compare find absolute infinity probe compare-two typed outer through-lambda
-// CHECKS: bound-0 bound-0-2 bound offset lengths generic
+// CHECKS: bound-0 bound-0-2 bound offset lengths generic trailing
 #include "../coverage-checks.h"
 // #1099: a builtin's argument list is an expression-list ([expr.call]), so an argument may be a
 // pack expansion ([temp.variadic]/5), as in any call. The call stays dependent until the pack is
@@ -24,9 +24,10 @@ template <class... A> void trap_if_any(A... a) {
 // The expansion with written arguments before or after it.
 template <class... A> int compare_two(A... a) { return __builtin_memcmp(a..., Size{2}); }
 template <class... A> int compare_with(const void* p, A... a) { return __builtin_memcmp(p, a...); }
-// With a deduced return type, in a member template of a class template, and in a lambda.
-// (A trailing `-> decltype(__builtin_strlen(a...))` waits for #1115, as `decltype(h(a...))` does.)
+// With a deduced return type, a trailing return type (#1115), in a member template of a class
+// template, and in a lambda.
 template <class... A> auto typed(A... a) { return __builtin_strlen(a...); }
+template <class... A> auto trailing(A... a) -> decltype(__builtin_strlen(a...)) { return __builtin_strlen(a...); }
 template <class... A> struct Outer {
   template <class... B> static Size inner(B... b) { return __builtin_strlen(b...); }
 };
@@ -52,7 +53,7 @@ template <class... A> Size lengths(A... a) { return sum(__builtin_strlen(a)...);
 template <int... N> constexpr int constant = __builtin_constant_p(N...);
 static_assert(constant<3> == 1);
 
-using Coverage = ycxx_test::Checks<16>;
+using Coverage = ycxx_test::Checks<17>;
 
 static int exercise(Coverage& checks) {
   checks.fail_if("length", (length("abc") != 3) ? true : false);
@@ -65,6 +66,7 @@ static int exercise(Coverage& checks) {
   trap_if_any();
   checks.fail_if("compare-two", (compare_two("ab", "ab") != 0 || compare_with("ab", "ab", Size{2}) != 0) ? true : false);
   checks.fail_if("typed", (typed("ab") != 2) ? true : false);
+  checks.fail_if("trailing", (trailing("abc") != 3) ? true : false);
   checks.fail_if("outer", (Outer<int>::inner("abcd") != 4) ? true : false);
   checks.fail_if("through-lambda", (through_lambda("ab") != 2) ? true : false);
   checks.fail_if("bound-0", (Bound<const char*, const char*>::compare("ab", "ab", Size{2}) != 0) ? true : false);

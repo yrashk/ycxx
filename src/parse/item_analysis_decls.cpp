@@ -221,6 +221,15 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   for (const Directive& d : directives_)
     if (d.alias && d.item < item + (self ? 1 : 0) && d.at == path && w_->ins.names.spelling(*d.alias) == name)
       add({ids_[d.item], ast::make_decl_ord(ast::DeclClass::syntactic, 0)}, path);
+  for (const SourceImport& source : source_imports_) {
+    if (source.item >= item + (self ? 1 : 0)) break;
+    for (u32 i = 0; i < source.exports.size(); ++i) {
+      const ModuleExport& entry = source.exports[i];
+      if (entry.scope == path && w_->ins.names.spelling(entry.name) == name &&
+          (!bound_functions || entry.declaration.kind == ast::DeclKind::function))
+        add({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)}, path);
+    }
+  }
   if (hide_tags == HideTags::none || r.size() < 2) return r;
 
   // A name hides a class or enum only within its own binding scope ([basic.lookup.general]).
@@ -296,29 +305,38 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
   } matching{partial_matching_, key};
   // Substitution can instantiate a class and discover more partial specializations.
   const std::vector<Partial> candidates = it->second;
+  const auto& primary = w_->entities.rec(rec.templ);
+  const EntityId owner = primary.kind == sema::EntityKind::class_template ? primary.scope : EntityId::none;
   sema::Templates t = templates();
   struct Match {
     const Partial* p;
     std::vector<ast::TemplateParamSema> params;
-    std::vector<ast::TemplateArg> pattern, args;
+    std::vector<ast::TemplateArg> pattern;
+    sema::Bindings args;
     ConstId constraints;
   };
   std::vector<Match> matches;
   for (const Partial& p : candidates) {
     if (p.item >= point) continue;
-    const ast::DeclSema decl = w_->ins.seqs.at(item_sema(p.item).value.decls, 0);
+    const auto member = class_member_cells_.find({p.item, std::to_underlying(owner)});
+    const auto& declarations = member == class_member_cells_.end() ? item_sema(p.item) : member->second;
+    const ast::DeclSema decl = w_->ins.seqs.at(declarations.value.decls, 0);
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(decl.template_params);
     std::vector<ast::TemplateArg> pattern = w_->entities.rec(p.entity).args;
     auto a = t.deduce_partial(params, pattern, rec.args);
     if (!a) continue;
-    auto back = substitute_partial_args(p.item, point, params, pattern, sema::Bindings::of(params[0].depth, *a));
+    auto args = sema::Bindings::of(params[0].depth, *a);
+    if (const auto outer = class_args_.find(std::to_underlying(owner)); outer != class_args_.end())
+      for (std::size_t level = 0; level < outer->second.levels.size() && level < args.levels.size(); ++level)
+        if (args.levels[level].empty()) args.levels[level] = outer->second.levels[level];
+    auto back = substitute_partial_args(p.item, point, params, pattern, args);
     if (!back || !std::ranges::equal(*back, rec.args)) continue;
     // [temp.spec.partial.match]/2: the deduced arguments satisfy its associated constraints.
     if (decl.constraints != ConstId::none) {
-      auto nf = t.substitute_constraint(decl.constraints, sema::Bindings::of(params[0].depth, *a));
+      auto nf = t.substitute_constraint(decl.constraints, args);
       if (!nf || satisfied(*nf, point) != true) continue;
     }
-    matches.push_back({&p, std::move(params), std::move(pattern), std::move(*a), decl.constraints});
+    matches.push_back({&p, std::move(params), std::move(pattern), std::move(args), decl.constraints});
   }
   if (matches.empty()) return std::nullopt;
   auto best = std::ranges::find_if(matches, [&](const Match& m) {
@@ -327,7 +345,7 @@ auto Program::choose_partial(EntityId spec, u32 point) -> std::optional<Chosen> 
     });
   });
   if (best == matches.end()) return Chosen{matches[0].p->item, {}, true, true};
-  return Chosen{best->p->item, sema::Bindings::of(best->params[0].depth, best->args), false, best->p->defined};
+  return Chosen{best->p->item, std::move(best->args), false, best->p->defined};
 }
 
 auto Program::satisfied(ConstId c, u32 point) -> std::optional<bool> {
@@ -551,6 +569,8 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_partition_import_position);
       else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
         s_.diag(0, Diag::module_self_import);
+      else if (p_->has_source_import(k_))
+        return;
       else
         s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
       break;
@@ -831,11 +851,16 @@ auto ItemAnalysis::declaration() -> void {
       const auto layouts = ps_.formed_layout_arguments();
       const std::size_t closures = s_.closures.size();
       const u32 closure_aliases = s_.closure_alias_uses;
+      const u32 written_decltypes = ps_.written_decltypes();
       ps_.namespace_alias_type = true;
+      // A dependent `decltype` is written for the symbols of signatures that name the alias: an
+      // alias template is transparent ([temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269).
+      const bool writing = ps_.write_dependent_decltypes(s_.templated() && !s_.instantiating());
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.write_dependent_decltypes(writing);
       ps_.namespace_alias_type = false;
       if (!t || !alias_template(name, name_at, *t)) return bad();
       sema::AliasCallPattern pattern;
@@ -845,7 +870,9 @@ auto ItemAnalysis::declaration() -> void {
       if (ps_.deferred_immediate_calls() != calls) {
         pattern.kind = ps_.deferred_argument_checks() == checks ? Kind::retained : Kind::may_erase;
         pattern.class_result = ps_.deferred_class_immediate_calls() != class_calls;
-      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts)) {
+      } else if (!pattern.rank_checks && (!s_.templates().structural_operand(*t) || ps_.formed_layout_arguments() != layouts ||
+                                          ps_.written_decltypes() != written_decltypes)) {
+        // A written `decltype` has no type until the alias is read again with its arguments.
         pattern.kind = Kind::unrepresented;
       }
       // [temp.alias]/5: a lambda's closure type is each specialization's own, read again, also
@@ -1022,6 +1049,7 @@ auto ItemAnalysis::declaration() -> void {
   s_.defer_type_access = true;
   Parser::TypeAliasChecks return_alias_checks;
   ps_.deduced_class_ok = !template_ && !explicit_;
+  ps_.leading_return_constraint_ = true;
   DeclSpec spec = template_ ? ps_.function_template_decl_specifiers(return_alias_checks) : ps_.decl_specifiers();
   ps_.deduced_class_ok = false;
   leading_attributes.merge(spec.attributes);
@@ -1089,6 +1117,12 @@ auto ItemAnalysis::declaration() -> void {
       template_ = true;
     }
     ps_.consteval_parameter_defaults = saved_defaults;
+    if (d.ok && !ps_.leading_return_constraint_ok(spec, d.type)) {
+      s_.settle_type_access(EntityId::none);
+      bad();
+      ps_.skip_to_semi();
+      return;
+    }
     // [dcl.spec.auto.general]: a function with a placeholder type is the only declarator.
     if (d.ok && s_.types().has_placeholder(spec.type) && s_.types().is_function(d.type) && (declarators > 0 || ps_.is(Tk::comma))) {
       s_.diag(d.name_at, Diag::auto_not_allowed);
@@ -1659,10 +1693,12 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   // arguments when a specialization it matches is instantiated (`instantiate_base`).
   std::vector<sema::BaseRec> bases;
   std::vector<Program::ClassBasePattern> base_pattern;
-  if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
-  if (!ps_.is(Tk::l_brace)) {
-    ps_.unsupported(ps_.pos());
-    return bad();
+  if (!inst_) {
+    if (ps_.is(Tk::colon) && !specialization_base_clause(key, name, pattern, bases, base_pattern)) return bad();
+    if (!ps_.is(Tk::l_brace)) {
+      ps_.unsupported(ps_.pos());
+      return bad();
+    }
   }
   if (auto prior = p_->declaration(pattern, k_); prior && (prior->flags & sema::decl_flag::definition)) {
     s_.diag(name_at, Diag::class_redefinition, name);
@@ -1674,9 +1710,11 @@ auto ItemAnalysis::partial_class_definition(Tk key, NameId name, u32 name_at) ->
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(s_.template_scopes.back()));
   sem.constraints = partial_constraints_;
   if (!class_declared(sem, key, name_at)) return bad();
-  if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
-  if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
-  p_->current_instantiation(pattern, k_, sem);
+  if (!inst_) {
+    if (!bases.empty()) p_->set_bases(pattern, std::move(bases));
+    if (!base_pattern.empty()) p_->class_base_patterns_.emplace(k_, std::move(base_pattern));
+    p_->current_instantiation(pattern, k_, sem);
+  }
   ps_.seek(it_->brace_end);
   ps_.skip_attributes(nullptr, 0, nullptr, false, Parser::attr_gnu);
   q_.own_class_complete = true;
@@ -1832,6 +1870,7 @@ auto ItemAnalysis::explicit_instantiation() -> void {
   }
   s_.defer_type_access = true;
   ps_.template_ids_in_declarators = true;
+  ps_.leading_return_constraint_ = !class_key;
   const DeclSpec spec = ps_.decl_specifiers();
   if (class_key && spec.ok && ps_.is(Tk::semi)) {
     s_.settle_type_access(EntityId::none);
@@ -1839,7 +1878,7 @@ auto ItemAnalysis::explicit_instantiation() -> void {
   }
   const parse::Declarator d = spec.ok ? ps_.declarator(spec.type, false, false) : parse::Declarator{};
   s_.settle_type_access(EntityId::none);
-  if (!spec.ok || !d.ok || !d.named) {
+  if (!spec.ok || !d.ok || !d.named || !ps_.leading_return_constraint_ok(spec, d.type)) {
     bad();
     ps_.skip_to_semi();
     return;
@@ -2106,7 +2145,8 @@ auto ItemAnalysis::class_template_decl(NameId name, bool definition, EntityId ow
   // template of one name, which [temp.pre]/7 forbids.
   for (DeclId d : q_.visible_decls(name)) {
     auto prior = p_->decl_sema(d);
-    if (!prior || prior->kind != ast::DeclKind::class_ || !same_scope(*prior) || !(prior->flags & sema::decl_flag::template_))
+    if (!prior || prior->kind != ast::DeclKind::class_ || !(prior->flags & sema::decl_flag::template_) ||
+        s_.world().entities.rec(prior->entity).scope != t.scope)
       continue;
     if (prior->entity != templ) {
       s_.diag(0, Diag::conflicting_declaration, name);
@@ -4179,6 +4219,7 @@ auto ItemAnalysis::member_declaration() -> void {
   }
   DeclSpec spec = [&] {
     const Parser::GccSignatureScope spelling{ps_, member_template_};
+    ps_.leading_return_constraint_ = true;
     return ps_.decl_specifiers(/*in_type_id=*/false, nullptr, /*allow_conversion_id=*/true, /*class_member=*/true);
   }();
   leading_attributes.merge(spec.attributes);
@@ -4319,7 +4360,7 @@ auto ItemAnalysis::member_declarators(const DeclSpec& spec, const ast::DeclSema&
     }
     if (d.ok && d.function && member_template_ && s_.compatibility() == ast::Compatibility::gcc)
       d.type = ps_.retain_gcc_signature_transforms(d.type);
-    if (!d.ok || !d.named) return bad();
+    if (!d.ok || !d.named || !ps_.leading_return_constraint_ok(spec, d.type)) return bad();
     if (conversion && !d.function) {
       s_.diag(d.name_at, Diag::conversion_parameters);
       return bad();

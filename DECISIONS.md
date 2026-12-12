@@ -8,8 +8,10 @@ reasoning; do not leave decisions only in issue threads.
 
 1. **Language:** the C++26 working draft, pinned to a commit of the draft's published LaTeX
    sources, plus the CWG issue resolutions that implementations are expected to follow. Annex C
-   compatibility and Annex D deprecated features are implemented. C is compiled only to the
-   extent that system headers need it inside C++.
+   compatibility and Annex D deprecated features are implemented. Native C targets ISO/IEC
+   9899:2024. Its language-specific analysis uses the existing semantic representation and the
+   same resident and native pipeline as C++. The [C23 design](docs/design/c23.md) specifies the
+   boundary and reference drafts. Support advances in reviewed slices under #3414.
 2. **Extensions:** only those system headers and libycxx need, each listed in
    `docs/EXTENSIONS.md` with the headers that require it (GNU attributes, `asm` labels,
    availability and nullability annotations, the builtins libycxx probes for). An extension is
@@ -127,6 +129,8 @@ reasoning; do not leave decisions only in issue threads.
      whose header matrix and driver suite pass at least as much with it as without, in a unit
      with exceptions, with the same value in every `-fcompat` mode (the flip rule, #2050). x86-64
      and AArch64 Linux have it; arm64 Darwin waits for its landing pads (#1930).
+     `__cpp_rtti` `199711L` and `__GXX_RTTI` `1` follow the same rule in a unit with RTTI, on
+     every target (#3748).
    - *Reason:* a header that tests for a compiler or a feature must get the truth about ycxx.
    - *Rejected:* mimicking Clang (its extensions would all be owed at once), and defining every
      feature-test macro now (libycxx would enable code sema cannot compile).
@@ -184,7 +188,9 @@ reasoning; do not leave decisions only in issue threads.
 1. **Allowed sources:** the working draft and its LaTeX sources, the CWG and LWG issues lists,
    WG21 papers, cppreference.com, the Itanium C++ ABI, AAPCS64 and Apple's arm64 ABI notes, the
    System V psABI, the Arm ARM and Intel SDM, the ELF, Mach-O and DWARF specifications, POSIX,
-   and libycxx (our own). For OpenMP support, use the published
+   and libycxx (our own). For C23, use ISO/IEC 9899:2024, the public WG14 drafts and clarification
+   papers identified in the [C23 design](docs/design/c23.md), and the published target ABIs.
+   For OpenMP support, use the published
    [OpenMP 6.1 specification](https://www.openmp.org/spec-html/6.1/openmp.html) and OpenMP ARB
    examples for interpretation and expected behavior. Write ycxx's lowering, runtime and
    tests independently.

@@ -37,6 +37,50 @@ auto Sema::visible_pack_extents() -> std::vector<ast::PackExtentRec> {
   return extents;
 }
 
+void Sema::capture_named_packs() {
+  if (lambdas_.empty() || unevaluated > 0) return;
+  const u32 at_ = lambdas_.back().begin;
+  const std::set<NameId> names = lambdas_.back().named_packs;
+  for (NameId name : names) {
+    const auto pack = find_param_pack(name);
+    if (pack == param_packs_.end() || pack->ctx >= lambdas_.size()) continue;
+    const u32 ctx = pack->ctx;
+    const std::vector<u32> elements = pack->locals;
+    // Only through lambdas that can capture them: otherwise the use says why not.
+    const bool capturable = std::ranges::all_of(std::span(lambdas_).subspan(ctx), [&](const LambdaFrame& frame) {
+      return frame.default_capture != 0 || std::ranges::all_of(elements, [&](u32 key) {
+               return std::ranges::any_of(frame.captures, [&](const Capture& c) { return c.ctx == ctx && c.key == key; });
+             });
+    });
+    if (!capturable) continue;
+    for (u32 key : elements) captured(ctx, key, name, at_, at_);
+  }
+}
+
+void Sema::captured_pack_elements(const std::vector<ast::PackExtentRec>& extents, const std::vector<Capture>& captures,
+                                  std::vector<QualType>& types, std::vector<u32>& fields) {
+  for (const ast::PackExtentRec& extent : extents) {
+    const auto pack = find_param_pack(extent.name);
+    const bool elements = pack != param_packs_.end() && pack->depth == extent.depth &&
+                          pack->locals.size() == extent.count && pack->ctx <= lambdas_.size();
+    for (u32 i = 0; i < extent.count; ++i) {
+      QualType type = builtin(Builtin::dependent);
+      u32 field = uncaptured_element;
+      if (elements) {
+        const u32 key = pack->locals[i];
+        if (!(key & capture_bit))
+          type = (pack->ctx == lambdas_.size() ? locals_ : lambdas_[pack->ctx].outer_locals)[key].type;
+        else if (pack->ctx > 0 && (key & ~capture_bit) < lambdas_[pack->ctx - 1].fields.size())
+          type = lambdas_[pack->ctx - 1].fields[key & ~capture_bit].type;
+        for (const Capture& c : captures)
+          if (c.ctx == pack->ctx && c.key == key) field = c.field;
+      }
+      types.push_back(type);
+      fields.push_back(field);
+    }
+  }
+}
+
 bool Sema::is_function_pack_pattern(NameId name) {
   auto src = capture_source(name);
   if (!src) return false;
@@ -48,6 +92,15 @@ bool Sema::is_function_pack_pattern(NameId name) {
   }
   const ast::LocalRec& l = ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key];
   return types().kind(l.type) == TypeKind::pack_expansion;
+}
+
+std::optional<QualType> Sema::function_pack_pattern(NameId name) {
+  auto src = capture_source(name);
+  if (!src || (src->second & capture_bit)) return std::nullopt;
+  auto [ctx, key] = *src;
+  const QualType type = (ctx == lambdas_.size() ? locals_[key] : lambdas_[ctx].outer_locals[key]).type;
+  if (types().kind(type) != TypeKind::pack_expansion) return std::nullopt;
+  return types().rec(type).inner;
 }
 
 auto Sema::function_pack_template_pack(NameId name) -> std::optional<PackRef> {
@@ -1090,7 +1143,7 @@ auto Sema::unresolved_default_source(const Ex& expression) -> std::optional<Diag
   return observed;
 }
 
-auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
+auto Sema::placeholder_concept(NameId name, u32 at, std::optional<EntityId> namespace_scope) -> std::optional<EntityId> {
   auto not_concept = [&]() -> std::optional<EntityId> {
     diag(at, Diag::not_a_concept, name);
     return std::nullopt;
@@ -1109,6 +1162,7 @@ auto Sema::placeholder_concept(NameId name, u32 at) -> std::optional<EntityId> {
     }
     return candidate->entity;
   };
+  if (namespace_scope) return select(q_->namespace_members(*namespace_scope, name, /*type_only=*/false));
   for (std::size_t depth = scopes_.size(); depth-- > 0;) {
     auto names_here = [=](const auto& binding) { return binding.depth == depth && binding.name == name; };
     if (std::ranges::any_of(scopes_[depth], [&](const auto& local) { return local.first == name; }) ||
@@ -1194,11 +1248,13 @@ auto Sema::check_placeholder_constraint(QualType placeholder, QualType deduced, 
   // BOOTSTRAP: -Warray-bounds: reserved and appended, as `parameters` in `member_call` (#748).
   // Without the bug: `std::vector<TemplateArg> args{templates().type_arg(deduced)};` and
   // `args.insert(args.end(), tail.begin(), tail.end());`
-  const auto tail = ins().seqs.elements(p.args);
+  auto tail = templates_for_use(at).substitute_args(ins().seqs.elements(p.args), template_args);
+  if (!tail) return unresolved();
+  if (in_template_definition() && std::ranges::any_of(*tail, [&](const auto& a) { return dependent(a); })) return true;
   std::vector<TemplateArg> args;
-  args.reserve(1 + tail.size());
+  args.reserve(1 + tail->size());
   args.push_back(templates().type_arg(deduced));
-  args.append_range(tail);
+  args.append_range(*tail);
   const std::size_t before = diag_count();
   auto nf = concept_constraint(*c, args, at);
   if (!nf) return has_error_since(before) ? false : unresolved();
@@ -1314,6 +1370,9 @@ auto Sema::pack_index_expr(NameId name, ConstId index, u32 begin, u32 end, u32 i
     declared_types_[std::to_underlying(r.id)] = declared;
     return r;
   };
+  // The id-expression names the whole pack: a lambda captures each element, whichever the index
+  // selects (as GCC and Clang do; [expr.prim.lambda.capture]/8).
+  if (!found_local && !value_pack && instance_pack != param_packs_.end()) note_enclosing_pack(*instance_pack);
   if (ins().values.is_dependent(index)) return dependent_element();
   const auto b = types().builtin_of(ins().values.get<ast::VInt>(index).type);
   const ast::Bits128 v = ast::int_bits(ins(), index);
@@ -1367,6 +1426,12 @@ auto Sema::trivial_copyability_expr(QualType operand, u32 begin, u32 end) -> Ex 
         return literal(builtin(Builtin::bool_), *value, ValueCategory::prvalue, begin, end);
       }
     if (auto at_satisfaction = trait_at_satisfaction(loc, begin, end)) return *at_satisfaction;
+    // A templated function's body is read again for each specialization ([temp.inst]), as for
+    // the destructibility traits.
+    if (current_function != EntityId::none && templated()) {
+      q_->record_dependent_type_trait_operand(loc);
+      return dependent_node({}, begin, end, builtin(Builtin::bool_));
+    }
     return fail(Diag::trivial_copyability_dependent);
   }
   const QualType element = ts.innermost_array_element(canonical);
@@ -1745,15 +1810,16 @@ auto Sema::class_is_empty(EntityId cls) -> std::optional<bool> {
       known = false;
       continue;
     }
-    if (record->polymorphic) return false;
+    // No virtual member functions and no virtual base classes ([meta.unary.prop]).
+    if (record->polymorphic || std::ranges::any_of(record->bases, &BaseRec::virtual_)) return false;
     // Itanium §1.1: an unnamed bit-field of nonzero width makes a class nonempty.
     if (std::ranges::any_of(record->unnamed_bit_fields, [](const UnnamedBitFieldRec& f) { return f.bit_width != 0; }))
       return false;
     for (const FieldRec& field : record->fields) {
+      // Only a potentially-overlapping member of empty class type has zero size
+      // ([intro.object]/9; Itanium §1.1's empty data member), even where two of them, or one and
+      // a base, of one type take distinct addresses and so make the class larger than one byte.
       if (!field.no_unique_address || !types().is_class(field.type)) return false;
-      // [intro.object]: a nonzero subobject proves this overlapping member has
-      // nonzero size. An otherwise empty member needs a layout fact.
-      known = false;
       pending.push_back(types().class_of(field.type));
     }
     for (const BaseRec& base : record->bases) pending.push_back(base.cls);
@@ -2389,6 +2455,13 @@ auto Sema::reference_temporary_expr(ast::DepOp op, NameId name, QualType target,
   const bool prvalue = !ts.is_reference(from);
   const QualType from_object = ts.canonical(prvalue ? from : ts.referee(from));
   const bool binds_rvalue = ts.rec(to).rvalue_ref || Types::cv(to_object) == Cv::const_;
+  // A reference to function binds a function lvalue directly or not at all: no temporary
+  // ([dcl.init.ref]/5.1, /5.3.1, [expr.prim.id.unqual]/3: a function is an lvalue).
+  if (ts.is_function(from_object) && ts.is_function(to_object)) return bool_literal(false, begin, end);
+  // An array glvalue binds directly when reference-compatible (a bound dropped or cv added), and
+  // otherwise no conversion makes an array: no temporary either way. A prvalue array is left to
+  // the diagnostic below; GCC 16 and Clang 23 disagree on it (docs/compatibility.toml).
+  if (!prvalue && ts.is_array(from_object) && ts.is_array(to_object)) return bool_literal(false, begin, end);
   if (ts.is_arithmetic(from_object) && ts.is_arithmetic(to_object)) {
     // A prvalue of the same type is materialized; another type is converted to a temporary.
     const bool converted = Types::unqualified(from_object) != Types::unqualified(to_object);
@@ -2831,7 +2904,7 @@ auto Sema::using_declaration(const Scope& s, NameId n, u32 at_) -> void {
 
 auto Sema::qualified_destructor_type(QualType object, bool global,
                                      std::span<const DestructorQualifier> qualifiers,
-                                     NameId name, u32 name_at) -> std::optional<QualType> {
+                                     NameId name, u32 name_at, std::optional<QualType> computed_type) -> std::optional<QualType> {
   const std::optional<Scope> object_scope = types().is_class(object) ? std::optional{Scope{std::nullopt, object}}
                                                                    : std::nullopt;
   const auto member_scope = [&](const Scope& context, NameId member, u32 at,
@@ -2882,6 +2955,11 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
   }
   const QualType type = *scope->type;
   if (types().is_dependent(type)) return type;
+  if (computed_type) {
+    if (same_unqualified(*computed_type, type)) return type;
+    diag(name_at, Diag::destructor_type_mismatch, name, type);
+    return std::nullopt;
+  }
   // [basic.lookup.qual]: look up the name after '~' in the scope preceding
   // the nominated type. A lone qualifier allows member and unqualified lookup.
   const auto selected = [&](std::optional<QualType> named) -> std::optional<QualType> {
@@ -2907,12 +2985,14 @@ auto Sema::qualified_destructor_type(QualType object, bool global,
 }
 
 auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_at, u32 name_at,
-                            bool global, std::span<const DestructorQualifier> qualifiers) -> Ex {
+                            bool global, std::span<const DestructorQualifier> qualifiers,
+                            std::optional<QualType> computed_type) -> Ex {
   const u32 begin = object.begin;
   const Ex fail{NodeId::none, begin, end};
   if (!object.ok()) return fail;
   const QualType void_type = builtin(Builtin::void_);
-  if (dependent(object)) return dependent_node({object}, begin, end, void_type);
+  if (dependent(object) || (computed_type && types().is_dependent(*computed_type)))
+    return dependent_node({object}, begin, end, void_type);
   QualType type = object.type();
   if (arrow) {
     object = rvalue(object);
@@ -2926,10 +3006,13 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
   const bool qualified = global || !qualifiers.empty();
   std::optional<QualType> nominated;
   if (qualified) {
-    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at);
+    nominated = qualified_destructor_type(type, global, qualifiers, name, name_at, computed_type);
     if (!nominated) return fail;
     if (types().is_dependent(*nominated)) return dependent_node({object}, begin, end, void_type);
   }
+  const auto unqualified_type = [&] {
+    return computed_type ? computed_type : class_name(name, false, true, name_at);
+  };
   if (!types().is_class(type)) {
     // [expr.prim.id.dtor]/2: a pseudo-destructor call. The type-name denotes the scalar type of
     // the object expression; the call ends the object's lifetime ([basic.life]/1) and does
@@ -2938,7 +3021,7 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
       diag(op_at, Diag::member_of_non_class, type);
       return fail;
     }
-    const auto named = qualified ? nominated : class_name(name, false, true, name_at);
+    const auto named = qualified ? nominated : unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       diag(name_at, Diag::destructor_type_mismatch, name, type);
@@ -2967,8 +3050,8 @@ auto Sema::explicit_destroy(Ex object, bool arrow, NameId name, u32 end, u32 op_
     object = to_base(object, owner, name_at);
     if (!object.ok()) return fail;
     type = arrow ? types().pointee(object.type()) : object.type();
-  } else if (!qualified && w_->entities.rec(owner).name != name) {
-    const auto named = class_name(name, false, true, name_at);
+  } else if (!qualified && (computed_type || w_->entities.rec(owner).name != name)) {
+    const auto named = unqualified_type();
     if (named && types().is_dependent(*named)) return dependent_node({object}, begin, end, void_type);
     if (!named || !same_unqualified(*named, type)) {
       int paths = 0;
@@ -3272,16 +3355,26 @@ auto Sema::conversion_member(Ex object, bool arrow, QualType target, u32 end, u3
 }
 
 auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool allow_base_copy) -> bool {
-  const auto arithmetic_record = [&](QualType type, const ClassRec& record) {
+  if (!types().is_class(t)) return false;
+  const auto trivial_empty_member = [&](QualType type) {
+    if (!types().is_class(type)) return false;
+    const ClassRec* member = class_rec(types().class_of(type));
+    return member && is_aggregate_class(*member) && !member->union_ && member->bases.empty() && member->fields.empty() &&
+           member->destructor_usable && member->destructor == EntityId::none &&
+           member->trivial_copyability.copy_constructor == CopyOperation::eligible_trivial &&
+           member->trivial_copyability.move_constructor == CopyOperation::eligible_trivial;
+  };
+  const auto supported_record = [&](QualType type, const ClassRec& record, bool empty_members) {
     return is_aggregate(type) && !record.union_ && record.destructor_usable &&
            record.destructor == EntityId::none &&
            std::ranges::all_of(record.fields, [&](const FieldRec& f) {
              return record.access_of(f.entity) == ast::Access::public_ &&
-                    f.bit_width == 0 && types().is_arithmetic(f.type);
+                    f.bit_width == 0 &&
+                    (types().is_arithmetic(f.type) || (empty_members && trivial_empty_member(f.type)));
            });
   };
   const ClassRec* c = class_rec(types().class_of(t));
-  if (!c || !arithmetic_record(t, *c)) return false;
+  if (!c || !supported_record(t, *c, c->bases.empty())) return false;
   // A sole class expression normally uses the class conversion path, including base adjustment.
   if (c->bases.empty())
     return args.size() != 1 || (args.front().ok() && !types().is_class(args.front().type()));
@@ -3299,7 +3392,7 @@ auto Sema::can_parenthesize_aggregate(QualType t, std::span<const Ex> args, bool
   const QualType source = types().canonical(first.type());
   if (Types::is_volatile(source)) return false;
   const ClassRec* base = class_rec(edge.cls);
-  if (!base || !base->bases.empty() || base->unapplied_layout || !arithmetic_record(base_type, *base) ||
+  if (!base || !base->bases.empty() || base->unapplied_layout || !supported_record(base_type, *base, false) ||
       base->trivial_copyability.copy_constructor != CopyOperation::eligible_trivial ||
       base->trivial_copyability.destructor != CopyOperation::eligible_trivial ||
       base->copy_deleted || base->copy_nontrivial() ||
@@ -3393,7 +3486,7 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
   }
   // [dcl.init.list]/3.6: a std::initializer_list<E> views a backing array of the elements.
   if (initializer_list_element(t))
-    if (auto backed = initializer_list_argument(t, b)) return *backed;
+    if (auto backed = initializer_list_argument(t, b)) return extend_reference ? extended_aggregate(*backed) : *backed;
   // [dcl.init.list]/3.5, /3.7: a class with constructors: `{}` value-initializes it, else an
   // initializer-list constructor takes the list ([over.match.list]/1.1), else the clauses are a
   // constructor's arguments, without narrowing.
@@ -3402,8 +3495,12 @@ auto Sema::list_init(QualType t, const Braced& b, Construction form, bool extend
     if (b.clauses.empty() && form == Construction::direct_list) return value_init(t, b.begin, b.end);
     return construct_from_list(t, b, form);
   }
-  // A reference from one element ([dcl.init.list]/3.10).
-  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated)
+  // A reference from one element ([dcl.init.list]/3.10). A reference to an array binds the
+  // element only when it is reference-related; `{e}` otherwise initializes a temporary array
+  // (/3.11), as `const T (&)[N]` from `{4}` does.
+  if (types().is_reference(t) && b.clauses.size() == 1 && !b.clauses[0].list && !b.clauses[0].designated &&
+      (!types().is_array(types().referee(t)) || !b.clauses[0].expr.ok() ||
+       reference_related(types().referee(t), b.clauses[0].expr.type())))
     return list_element(t, b.clauses[0].expr, extend_reference);
   // Otherwise the reference binds a temporary of its referenced type, list-initialized from the
   // whole list, so `{}` value-initializes it ([dcl.init.list]/3.10).
@@ -3581,13 +3678,14 @@ auto Sema::parenthesized_aggregate(QualType t, std::span<const Ex> args, u32 beg
   out.reserve(elems.size());
   const bool replay = replay_default_members_ && can_replay_default_members(t);
   // The derived fallback has proved that its first element is the supplied exact base.
-  const EntityId required_base = !elems.empty() && types().is_class(elems.front().type)
+  const ClassRec* record = class_rec(types().class_of(t));
+  const EntityId required_base = record && !record->bases.empty()
       ? types().class_of(elems.front().type) : EntityId::none;
   for (std::size_t i = 0; i < elems.size(); ++i) {
     Ex init;
     if (i < args.size()) {
       Ex source = args[i];
-      if (i == 0 && types().is_class(elems[i].type) && source.cat() == ValueCategory::prvalue) {
+      if (i == 0 && required_base != EntityId::none && source.cat() == ValueCategory::prvalue) {
         const Ex* list = explicit_aggregate_prvalue(source);
         if (!list) {
           diag(begin, Diag::no_viable_constructor, Types::unqualified(t));
@@ -4542,6 +4640,7 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   // No return statement deduces `void` ([dcl.type.auto.deduct]/2), unless a template's
   // definition left the type to its instantiations.
   const bool generic = !f.head.empty();
+  capture_named_packs();
   bool pending_enclosing_read = false;
   if (!check_enclosing_locals(body, &pending_enclosing_read)) body = {};
   if (body.ok() && deduces_return() && !return_deduced_ && !return_seen_ && !in_pattern())
@@ -4628,9 +4727,12 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
   std::vector<GenericClosure::CapturedUsing> usings;
   std::vector<ast::UsingEnumRec> using_enums;
   std::vector<ast::PackExtentRec> pack_extents;
+  std::vector<QualType> pack_types;
+  std::vector<u32> pack_fields;
   if (generic) {
     for (const auto& [depth, enumeration] : using_enums_) using_enums.push_back({u32(depth), enumeration});
     pack_extents = visible_pack_extents();
+    captured_pack_elements(pack_extents, fr.captures, pack_types, pack_fields);
     std::set<u32> seen;
     for (std::size_t d = scopes_.size(); d-- > 0;) {
       const u32 ctx = context_of(d);
@@ -4707,6 +4809,13 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
     std::vector<Expansion> exps;
     // In an instantiation, they are those its definition recorded.
     const std::vector<Expansion>* recorded = declaration_part ? pattern_expansions() : nullptr;
+    // In an instantiation, also those of the definition that expanded the enclosing function's
+    // packs here: its specializations expand them again, over the captures ([temp.variadic]/5).
+    // The body keeps them for a specialization named elsewhere (`BodySema::expansions`).
+    if (const std::vector<Expansion>* pattern = recorded ? nullptr : pattern_expansions())
+      for (const Expansion& x : *pattern)
+        if (x.begin >= body_begin && x.begin < end && !std::ranges::contains(expansions, x.begin, &Expansion::begin))
+          expansions.push_back(x);
     for (const Expansion& x : recorded ? *recorded : expansions)
       if (x.begin >= body_begin && x.begin < end) exps.push_back(x);
     std::vector<std::vector<ast::TemplateParamSema>> outer(template_scopes.begin(), template_scopes.end() - (template_scopes.empty() ? 0 : 1));
@@ -4715,6 +4824,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                                                        using_enums, diag_count() > fr.diags_at};
     generic_closures_[std::to_underlying(fr.call)].init_capture_packs = std::move(fr.init_capture_packs);
     generic_closures_[std::to_underlying(fr.call)].pack_extents = pack_extents;
+    generic_closures_[std::to_underlying(fr.call)].pack_types = pack_types;
+    generic_closures_[std::to_underlying(fr.call)].pack_fields = pack_fields;
     generic_closures_[std::to_underlying(fr.call)].const_fields.assign(fr.const_fields.begin(), fr.const_fields.end());
     if (declaration_part)
       generic_closures_[std::to_underlying(fr.call)].part = GenericClosure::Part{item_, loc_base_, current_class};
@@ -4736,7 +4847,8 @@ auto Sema::close_lambda(Ex body, u32 body_begin, u32 end) -> Ex {
                       b_->seq(std::span<const ConstId>(values)), b_->seq(std::span<const NameId>(capture_names)),
                       b_->seq(std::span<const ast::UsingEnumRec>(using_enums)),
                       b_->seq(std::span<const ast::PackExtentRec>(pack_extents)),
-                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values))});
+                      b_->seq(std::span<const u32>(const_fields)), b_->seq(std::span<const ConstId>(const_field_values)),
+                      b_->seq(std::span<const QualType>(pack_types)), b_->seq(std::span<const u32>(pack_fields))});
   std::vector<Child> inits;
   std::vector<Ex> init_nodes;
   for (std::size_t i = 0; i < fr.inits.size(); ++i) {

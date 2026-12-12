@@ -43,6 +43,8 @@ enum class Diag : std::uint32_t {
   using_not_base [[=message{Severity::error, "a member using-declaration names '{0:t}', which is not a base class of '{1:t}'"}]],
   using_namespace_member [[=message{Severity::error, "a member using-declaration names the namespace member '{0:n}'"}]],
   attributes_not_allowed [[=message{Severity::error, "an attribute-specifier cannot appear here"}]],
+  attribute_missing_close [[=message{Severity::error, "an attribute-specifier must end with ']]'"}]],
+  qualified_attribute_with_using_prefix [[=message{Severity::error, "an attribute using-prefix cannot be combined with an explicitly qualified attribute"}]],
   array_initializer [[=message{Severity::error, "an array is initialized by a braced list or, for characters, a string literal"}]],
   asm_label_conflict [[=message{Severity::error, "'{0:n}' is given another asm label"}]],
   asm_label_string [[=message{Severity::error, "an asm label is an ordinary string literal"}]],
@@ -53,7 +55,6 @@ enum class Diag : std::uint32_t {
   anonymous_union_declaration [[=message{Severity::error, "an anonymous union can declare only non-static data members"}]],
   anonymous_union_namespace_static [[=message{Severity::error, "a namespace-scope anonymous union requires 'static'"}]],
   anonymous_union_empty [[=message{Severity::error, "an anonymous union must declare a data member"}]],
-  union_constructor_unwind [[=message{Severity::error, "potentially throwing union construction with a nontrivial member requires unsupported exception cleanup"}]],
   function_definition_in_block [[=message{Severity::error, "a function cannot be defined in a block (is a '}' missing?)"}]],
   extraneous_brace [[=message{Severity::error, "a '}' that closes nothing"}]],
   operator_member_only [[=message{Severity::error, "'{0:n}' must be a member function"}]],
@@ -152,6 +153,7 @@ enum class Diag : std::uint32_t {
   openmp_simd_reduction_conflict [[=message{Severity::error, "an OpenMP SIMD reduction item cannot be an index, a loop bound, or another private item"}]],
   openmp_simd_lastprivate_type [[=message{Severity::error, "the experimental OpenMP SIMD lastprivate clause requires an unqualified supported scalar type"}]],
   openmp_simd_lastprivate_conflict [[=message{Severity::error, "an OpenMP SIMD lastprivate variable cannot also be private"}]],
+  openmp_simd_alignment [[=message{Severity::error, "expected distinct pointer or array items and an optional positive literal OpenMP alignment"}]],
   openmp_simd_length [[=message{Severity::error, "OpenMP simdlen must not exceed safelen"}]],
   openmp_simd_concurrent_safelen [[=message{Severity::error, "OpenMP order(concurrent) cannot be combined with safelen on SIMD"}]],
   openmp_simd_loop [[=message{Severity::error, "expected an OpenMP SIMD loop with an automatic int index and a canonical positive step"}]],
@@ -173,9 +175,13 @@ enum class Diag : std::uint32_t {
   openmp_flatten_depth [[=message{Severity::error, "expected OpenMP flatten with depth two"}]],
   openmp_flatten_loops [[=message{Severity::error, "expected two perfectly nested rectangular OpenMP flatten loops with declared int indices"}]],
   openmp_flatten_full_unroll [[=message{Severity::error, "full unroll of an OpenMP flattened loop is unsupported"}]],
-  openmp_fuse_clause [[=message{Severity::error, "expected literal looprange(first,count) or depth(1) on OpenMP fuse"}]],
+  openmp_scope_clause [[=message{Severity::error, "expected a signed-int or float OpenMP scope addition reduction, or nowait"}]],
+  openmp_scope_body [[=message{Severity::error, "expected a structured block after OpenMP scope"}]],
+  openmp_fuse_clause [[=message{Severity::error, "expected literal looprange(first,count), depth(1), or apply(fused: unroll) on OpenMP fuse"}]],
   openmp_fuse_range [[=message{Severity::error, "OpenMP fuse looprange exceeds the associated loop sequence"}]],
-  openmp_fuse_loops [[=message{Severity::error, "expected a sequence of OpenMP fuse loops with declared int indices"}]],
+  openmp_fuse_variant_bound [[=message{Severity::error, "the OpenMP fused loop bounds must be invariant across the selected indices"}]],
+  openmp_fuse_apply_ignored [[=message{Severity::warning, "extra OpenMP fuse tokens starting at apply are ignored in Clang compatibility mode"}]],
+  openmp_fuse_loops [[=message{Severity::error, "expected a sequence of canonical OpenMP fuse loops with int indices"}]],
   openmp_stripe_sizes [[=message{Severity::error, "expected one or two positive literal sizes on OpenMP stripe"}]],
   openmp_stripe_loops [[=message{Severity::error, "expected perfectly nested rectangular OpenMP stripe loops with declared int indices"}]],
   openmp_tile_sizes [[=message{Severity::error, "expected two positive literal sizes on OpenMP tile"}]],
@@ -234,7 +240,12 @@ enum class Diag : std::uint32_t {
   openmp_lastprivate_shared [[=message{Severity::error, "an OpenMP lastprivate index must be shared in the enclosing parallel region"}]],
   openmp_workshare_nesting [[=message{Severity::error, "an OpenMP worksharing region cannot be closely nested in another worksharing region"}]],
   openmp_single_body [[=message{Severity::error, "expected a structured statement after the OpenMP single directive"}]],
-  openmp_single_clause [[=message{Severity::error, "the experimental OpenMP single directive accepts only the bare nowait clause"}]],
+  openmp_ordered_clause [[=message{Severity::error, "expected a block-associated OpenMP ordered directive with optional threads"}]],
+  openmp_ordered_body [[=message{Severity::error, "an OpenMP ordered directive requires a structured statement"}]],
+  openmp_ordered_binding [[=message{Severity::error, "an OpenMP ordered region requires a binding worksharing loop with an ordered clause"}]],
+  openmp_single_clause [[=message{Severity::error, "expected an OpenMP single nowait or copyprivate clause"}]],
+  openmp_copyprivate_item [[=message{Severity::error, "OpenMP copyprivate requires distinct private writable scalar or pointer items"}]],
+  openmp_copyprivate_nowait [[=message{Severity::error, "OpenMP copyprivate with nowait is unavailable in this mode"}]],
   openmp_sections_clause [[=message{Severity::error, "expected OpenMP sections with private, firstprivate, or nowait"}]],
   openmp_sections_firstprivate_shared [[=message{Severity::error, "the compatibility mode requires a firstprivate sections variable to be shared in the enclosing parallel region"}]],
   openmp_parallel_sections_clause [[=message{Severity::error, "expected num_threads, shared, or default(shared) on OpenMP parallel sections"}]],
@@ -266,6 +277,10 @@ enum class Diag : std::uint32_t {
   auto_deduction_failed [[=message{Severity::error, "cannot deduce '{0:t}' from an initializer of type '{1:t}'"}]],
   auto_inconsistent [[=message{Severity::error, "'{0:t}' deduced as '{1:t}' here and as '{2:t}' before"}]],
   auto_list [[=message{Severity::error, "cannot deduce a placeholder type from a braced list of {0} elements"}]],
+  // [dcl.type.auto.deduct]/2.1, [temp.deduct.call]/1, [dcl.init.list]/2
+  initializer_list_element_undeduced [[=message{Severity::error, "cannot deduce the element type of 'std::initializer_list' from this braced list"}]],
+  initializer_list_element_conflict [[=message{Severity::error, "this element deduces '{0:t}' for 'std::initializer_list', conflicting with '{1:t}'"}]],
+  initializer_list_undeclared [[=message{Severity::error, "a braced list deduces 'std::initializer_list', which is not declared; include <initializer_list>"}]],
   auto_used_in_initializer [[=message{Severity::error, "'{0:n}' is used in its own initializer, which deduces its type"}]],
   // [dcl.type.class.deduct], [over.match.class.deduct], [temp.deduct.guide]
   class_deduction_uninitialized [[=message{Severity::error, "'{0:n}' has a deduced class type and no initializer to deduce it from"}]],
@@ -608,6 +623,7 @@ enum class Diag : std::uint32_t {
   instantiation_depth [[=message{Severity::error, "template instantiations nest more than {0} deep"}]],
   nested_too_deeply [[=message{Severity::error, "nested too deeply to analyse: half of the stack is in use"}]],
   friend_template_default [[=message{Severity::error, "a friend class template declaration cannot give a default template argument"}]],
+  friend_template_outer_constraint [[=message{Severity::error, "a friend function template declaration whose constraints name an enclosing template's parameter must be a definition"}]],
   friend_function_template_default [[=message{Severity::error, "a friend function template declaration that is not a definition cannot give a default template argument"}]],
   friend_template_head_not_supported [[=message{Severity::error, "comparing dependent parameter types in friend class template '{0:n}' is not supported yet"}]],
   default_not_last [[=message{Severity::error, "a template parameter after one with a default argument needs a default argument too"}]],
@@ -667,6 +683,7 @@ enum class Diag : std::uint32_t {
   builtin_bit_unsigned_operand [[=message{Severity::error, "this GNU bit operation requires an unsigned integer operand but got '{0:t}'"}]],
   builtin_clear_padding_layout [[=message{Severity::error, "'__builtin_clear_padding' of '{0:t}' is not supported yet"}]],
   builtin_clear_padding_operand [[=message{Severity::error, "'__builtin_clear_padding' needs a pointer to a complete, non-const, trivially copyable type, not '{0:t}'"}]],
+  builtin_launder_operand [[=message{Severity::error, "'__builtin_launder' requires a pointer to an object type, not '{0:t}'"}]],
   builtin_coro_promise_constant [[=message{Severity::error, "'__builtin_coro_promise' needs a constant alignment and a constant direction"}]],
   builtin_coro_promise_alignment [[=message{Severity::error, "'__builtin_coro_promise' needs an alignment that is a power of two"}]],
   coroutine_in_handler [[=message{Severity::error, "'{0:k}' cannot appear in an exception handler"}]],
@@ -759,6 +776,8 @@ enum class Diag : std::uint32_t {
   annotation_mixed_list [[=message{Severity::error, "annotations and ordinary attributes require separate attribute-specifiers"}]],
   exceptions_disabled [[=message{Severity::error, "cannot use '{0:k}' with exceptions disabled by '-fno-exceptions'"}]],
   rtti_disabled [[=message{Severity::error, "cannot use '{0:k}' with RTTI disabled by '-fno-rtti'"}]],
+  typeid_requires_typeinfo [[=message{Severity::error, "'typeid' yields 'std::type_info', which is not declared; include <typeinfo>"}]],
+  typeid_type_not_supported [[=message{Severity::error, "'typeid' of '{0:t}' is not supported yet"}]],
   namespace_asm_directive [[=message{Severity::error, "namespace-scope constant asm requires one '.hidden SYMBOL' directive"}]],
   // A trait operand uses the ordinary incomplete-type message and stays an error in substitution.
   virtual_class_trait_incomplete [[=message{Severity::error, "'{0:t}' is an incomplete type"}]],
@@ -840,10 +859,24 @@ enum class Diag : std::uint32_t {
   conflicting_type_help [[=message{Severity::error, "match the earlier declaration's type or use a different name"}]],
   conflicting_return_help [[=message{Severity::error, "use the same return type on both declarations of this function"}]],
   openmp_ignored_suffix_help [[=message{Severity::error, "remove the ignored tokens from the directive"}]],
+  openmp_aligned_item_type [[=message{Severity::error, "'{0:n}' has type '{1:t}'. OpenMP 'aligned' requires a pointer or array"}]],
+  openmp_aligned_repeat [[=message{Severity::error, "'{0:n}' appears more than once in OpenMP 'aligned' clauses"}]],
+  openmp_aligned_value [[=message{Severity::error, "YCXX expects a positive decimal integer literal after ':' in OpenMP 'aligned'"}]],
+  openmp_aligned_first [[=message{Severity::error, "the first alignment for '{0:n}' is here"}]],
+  openmp_aligned_item_help [[=message{Severity::error, "name an aligned array or a pointer to aligned data"}]],
+  openmp_aligned_repeat_help [[=message{Severity::error, "keep one 'aligned' item for this variable"}]],
+  openmp_aligned_value_help [[=message{Severity::error, "write the intended alignment in bytes as a decimal integer from 1 to 2147483647"}]],
+  constraint_false_integer_comparison [[=message{Severity::error, "this constraint evaluated to false with '{0:i} {1:k} {2:i}'"}]],
+  immediate_runtime_argument [[=message{Severity::error, "call to runtime function '{0:n}' prevents compile-time evaluation"}]],
+  immediate_runtime_argument_context [[=message{Severity::error, "this immediate call to '{0:n}' must be evaluated at compile time"}]],
+  immediate_runtime_argument_help [[=message{Severity::error, "pass a constant argument to '{0:n}', or use a function that can accept runtime input"}]],
 };
 
 constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Diag d, bool insertion) {
   switch (d) {
+    case Diag::openmp_aligned_item_type: return {"openmp.aligned.item_type", {}};
+    case Diag::openmp_aligned_repeat: return {"openmp.aligned.repeat", {}};
+    case Diag::openmp_aligned_value: return {"openmp.aligned.value", {}};
     case Diag::module_declaration_position: return {"module.declaration_position", "module.unit"};
     case Diag::module_repeated_declaration: return {"module.repeated_declaration", "module.unit"};
     case Diag::module_fragment_position: return {"module.fragment_position", "module.global.frag"};
@@ -871,7 +904,8 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::no_viable_constructor: return {"overload.no_viable", "over.match.viable"};
     case Diag::ambiguous_call:
     case Diag::ambiguous_constructor: return {"overload.ambiguous", "over.match.best.general"};
-    case Diag::not_constant: return {"constant.not_constant", "expr.const"};
+    case Diag::not_constant:
+    case Diag::immediate_runtime_argument: return {"constant.not_constant", "expr.const"};
     case Diag::static_assert_failed:
     case Diag::static_assert_failed_message: return {"constant.static_assert_failed", "dcl.pre"};
     case Diag::constraints_not_satisfied: return {"constraint.unsatisfied", "temp.constr"};

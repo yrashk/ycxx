@@ -8,6 +8,9 @@
 // Clang build too: with them, the policy is a run-time guard.
 // expect-policy-error: may leave its scope without being consumed
 // expect-run: trap
+// try-targets: host
+// try-flags: -I/opt/ycxx/include
+// try-actions: policy run compile syntax
 #include <cstdio>
 #include <ycxx/ownership.hpp>
 #include <ycxx/ownership/runtime.hpp>

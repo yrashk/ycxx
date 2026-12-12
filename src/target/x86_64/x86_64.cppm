@@ -6,6 +6,7 @@ export module ycxx.target.x86_64;
 
 import :encode;
 import std;
+import ycxx.annotations;
 import ycxx.execution;
 import ycxx.ir;
 import ycxx.ir.l2;
@@ -53,6 +54,7 @@ export struct MachineCode {
   std::vector<std::vector<std::int32_t>> handler_chains{};
   std::vector<ir::EntityId> type_table{};
   std::uint32_t shortened_constants = 0;
+  std::vector<annotations::CodeOrigin> origins{};
   bool operator==(const MachineCode&) const = default;
 };
 
@@ -373,6 +375,7 @@ class Emitter {
         e_.store(rbp, frame_.slots[raw(params[2])], rdx, 8);
       }
       for (NodeId n : body_.nodes_of(b)) {
+        annotations::push_code_origin(out_.origins, static_cast<std::uint32_t>(e_.offset()), ir::raw(n));
         if (auto result = node(n); !result) return std::unexpected(result.error());
       }
     }

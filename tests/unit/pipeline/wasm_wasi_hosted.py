@@ -116,15 +116,29 @@ def run_tier_a(ycxx: Path, env: dict[str, str], tmp: Path) -> None:
     src = tmp / "a_main.cpp"
     src.write_text("int main() { return 0; }\n")
 
-    # 1. Missing --sysroot on wasm32-wasip1.
-    out1 = tmp / "a_missing_sysroot.wasm"
+    # 1. Hosted wasm32-wasip1 without --sysroot uses the zero-sysroot raw WASI path (#3682):
+    #    without a staged runtime it diagnoses missing libycxx / libycxx-wasi-crt.a rather than
+    #    requiring --sysroot.
+    out1 = tmp / "a_missing_runtime.wasm"
     p1 = run_cmd(
         [ycxx, "cxx", "--no-daemon", "--target=wasm32-wasip1", src, "-o", out1],
         env=env, check=False,
     )
-    assert p1.returncode == 1, f"expected exit 1, got {p1.returncode}\n{p1.stderr}"
-    assert "--sysroot" in p1.stderr and "-nostdlib" in p1.stderr, p1.stderr
-    assert not out1.exists()
+    if p1.returncode != 0:
+        assert ("libycxx.a" in p1.stderr or "libycxx-wasi-crt.a" in p1.stderr), p1.stderr
+        assert not out1.exists()
+
+    # 1b. Zero-sysroot wasm32-wasip1 reactor with -nostdlib++ synthesizes _initialize without
+    #     needing any external sysroot (#3682).
+    reactor_src = tmp / "a_reactor32.cpp"
+    reactor_src.write_text('extern "C" int add32(int a, int b) { return a + b; }\n')
+    out1b = tmp / "a_reactor32.wasm"
+    run_cmd(
+        [ycxx, "cxx", "--no-daemon", "--target=wasm32-wasip1", "-mexec-model=reactor",
+         "-nostdlib++", "-Wl,--export=add32", reactor_src, "-o", out1b],
+        env=env,
+    )
+    assert out1b.is_file() and out1b.read_bytes()[:4] == b"\x00asm", out1b
 
     # 2. Nonexistent --sysroot on wasm32-wasip1.
     out2 = tmp / "a_bad_sysroot.wasm"

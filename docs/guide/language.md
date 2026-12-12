@@ -63,8 +63,15 @@ to query the timer's resolution in seconds.
 The same mode supports combined `parallel for` with static scheduling and an optional integer
 addition reduction. A positive decimal chunk size selects cyclic distribution of chunks.
 An invariant upper bound can use integer addition, subtraction, and parentheses, as in `i < n - 1`.
+Use `schedule(dynamic)` to let workers claim chunks as they finish, optionally with a positive
+decimal chunk size. An increasing combined loop can advance by an invariant signed `int`, such
+as `i += stride`. Add `ordered` to the loop directive and place `#pragma omp ordered` before the
+block that needs to run in iteration order.
 Specify automatic `int`, `float`, or `double` variables in a `private` list on `parallel`, `for`,
 or `parallel for` to give each implicit task its own storage during the construct.
+Use `single copyprivate` to broadcast private scalar or pointer values and `scope reduction`
+to combine contributions from the current team. A standalone `parallel` region can contain
+another standalone `parallel` region. The active-level limit and `OMP_THREAD_LIMIT` still apply.
 On standalone `for`, `lastprivate(i)` copies the final index to the predeclared shared `int`
 variable `i` after the loop.
 Use `reduction(+:sum)` on a standalone `for` to add the team's partial sums to an enclosing
@@ -148,6 +155,10 @@ member function calls, `x->operator T()` and `x->~T()` all go through it, as doe
 evaluation with a `constexpr operator->`.
 [#2150](https://github.com/yrashk/ycxx/issues/2150)
 
+Postfix `x++` and `x--` on a class or enumeration call its `operator++(int)` or `operator--(int)`,
+member or free, so standard iterators such as `std::vector<T>::iterator` model the iterator
+concepts. [#3215](https://github.com/yrashk/ycxx/issues/3215)
+
 ### Braced arguments and overload selection
 
 - Overloaded free functions can take braced arguments for scalar parameters and for aggregates
@@ -163,8 +174,12 @@ evaluation with a `constexpr operator->`.
   [#231](https://github.com/yrashk/ycxx/issues/231)
 - A function template takes a braced argument too. `count({1, 2, 3})` deduces `T` for
   `count(std::initializer_list<T>)` from the elements, and `take<int>({})` passes `{}` to a
-  `const T&`. Other parameters do not deduce from a list, as in GCC and Clang.
-  [#231](https://github.com/yrashk/ycxx/issues/231)
+  `const T&`. A `const T (&)[N]` or `T (&&)[N]` parameter deduces `T` and `N`, so
+  `std::to_array({1, 2, 3})` works. Other parameters do not deduce from a list, as in GCC and
+  Clang. [#231](https://github.com/yrashk/ycxx/issues/231),
+  [#3717](https://github.com/yrashk/ycxx/issues/3717)
+- `for (int x : {1, 2, 3})` and `auto il = {5, 6};` deduce `std::initializer_list<int>`; the
+  elements must have one type. [#3717](https://github.com/yrashk/ycxx/issues/3717)
 - A reference initialized from `{}` or from several elements binds a temporary of its referenced
   type, so `const int& r = {}` reads 0.
 - A braced argument to a known function can initialize a class temporary for a reference
@@ -381,8 +396,17 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`.
   namespace objects can use `export`, including inside an export block.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
+- Put the source of an import-free primary interface and an ordinary importer in the same
+  project target or compiler invocation. A top-level `import example;` makes supported exported
+  namespace functions visible after the import. This covers ordinary functions with builtin parameter and
+  return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
+  for a supported import-free primary source. Compile the provider to `example.o`, then
+  build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
+  The importer can use the artifact after the provider source has been removed.
+  [#2878](https://github.com/yrashk/ycxx/issues/2878)
 
-Native imports and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
+Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ## Attributes and GNU extensions
@@ -415,6 +439,10 @@ Programs can use:
 - the `__builtin_coro_*` built-ins of `<coroutine>`: a `std::coroutine_handle` resumes, destroys
   and reads the promise of a coroutine that GCC or Clang compiled, and `std::noop_coroutine()`
   works.
+
+An attribute list with a namespace prefix uses unqualified names, as in
+`[[using vendor: opt(1), debug]]`. Parenthesize a lambda call used as a subscript index, as in
+`values[([] { return 0; }())]`, to keep its opening bracket separate from the subscript's.
 
 `__is_destructible`, `__is_nothrow_destructible`, and `__is_trivially_destructible` give true
 for references, scalars, enumerations, and bounded arrays of destructible types. They give false
@@ -576,6 +604,9 @@ member functions, function templates, lambdas and generic lambdas, with:
   call, so symmetric transfer runs in constant stack;
 - the global `operator new` and `operator delete` for the frame;
 - frames that GCC- and Clang-compiled code resumes and destroys, and the reverse.
+
+A move-eligible local or parameter named in `co_return` is passed to `promise.return_value`
+as an xvalue. [#2691](https://github.com/yrashk/ycxx/issues/2691)
 
 A promise's own `operator new` and `operator delete` allocate and release the frame: the
 `operator new` that takes the coroutine's arguments after the size when there is one. When the
@@ -757,6 +788,10 @@ The facts in this section apply on macOS unless they name another platform.
 
 `__builtin_addressof`, used by libycxx's `std::addressof`, bypasses overloaded `operator&`. It
 supports runtime addresses and constant expressions such as a scalar global's address.
+
+`__builtin_launder`, used by libycxx's `std::launder`, returns its object-pointer operand with
+the same type and address, at run time and in constant expressions. In `-fcompat=clang` the
+pointee must be complete. [#2951](https://github.com/yrashk/ycxx/issues/2951)
 
 `__builtin_unreachable`, used by libycxx's `std::unreachable`, ends a path in a `[[noreturn]]` or
 value-returning function; reaching it in a constant expression is an error.

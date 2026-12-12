@@ -138,8 +138,11 @@ auto Sema::exact_conversion_call(Ex object, QualType target, u32 at_, bool allow
 
 auto Sema::static_cast_to(Ex e, QualType to, u32 at_, bool named_static_cast) -> Ex {
   if (!e.ok()) return e;
+  // [temp.dep.expr]/3: a cast to a dependent type is type-dependent, so an operator that takes
+  // it as an operand also finds candidates by ADL at instantiation ([temp.dep.candidate]).
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)));
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(Types::unqualified(to)),
+                          ValueCategory::prvalue, types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   if (address_set(e)) return convert(e, to, at_);  // [over.over]: a cast supplies a target type
   QualType target = Types::unqualified(to);
   if (types().is_void(target)) {
@@ -235,7 +238,8 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
     const ValueCategory category = written.kind != TypeKind::reference ? ValueCategory::prvalue :
         lvalue_reference ? ValueCategory::lvalue : ValueCategory::xvalue;
     const QualType type = written.kind == TypeKind::reference ? written.inner : Types::unqualified(types().canonical(to));
-    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category);
+    return dependent_node({e}, begin, end, types().is_dependent(to) ? std::nullopt : std::optional(type), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   }
   const QualType target = Types::unqualified(types().canonical(to));
   if (types().is_pointer(target) && types().is_void(types().pointee(target)))
@@ -304,16 +308,51 @@ auto Sema::dynamic_cast_to(Ex e, QualType to, u32 begin, u32 end) -> Ex {
     diag(begin, Diag::rtti_disabled, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  if (!pointer || !w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
+  if (!w_->target.supports(ast::NativeOperation::peer_typed_dynamic_cast)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_dynamic_cast);
     return fail;
   }
-  // The final unit checks the peer's ownership and layout before lowering a runtime cast.
-  // In a constant expression the null path can finish without consulting any RTTI.
+  if (reference && !check_enclosing_locals(e)) return fail;
+  // The final unit checks the classes' RTTI before lowering a runtime cast. In a constant
+  // expression the null path of a pointer cast can finish without consulting any RTTI.
   if (unevaluated == 0) q_->use_typed_dynamic_cast();
-  const ExprInfo info{target, ValueCategory::prvalue, 0};
-  return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
-                                      dynamic_cast_runtime(*w_), at(e, begin)}, begin, end, info);
+  const std::int8_t hint = dynamic_cast_hint(dst, src);
+  if (pointer) {
+    const ExprInfo info{target, ValueCategory::prvalue, 0};
+    return node(ast::DynamicCastPointer{info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                        dynamic_cast_runtime(*w_), hint, at(e, begin)}, begin, end, info);
+  }
+  // /9: the cast of the operand's address; a null result throws std::bad_cast.
+  const ExprInfo address{types().pointer(e.type()), ValueCategory::prvalue, 0};
+  const Ex operand = node(ast::Unary{address, ast::UnaryOp::address_of, at(e, begin)}, e.begin, e.end, address);
+  const ExprInfo cast_info{types().pointer(destination), ValueCategory::prvalue, 0};
+  const Ex cast = node(ast::DynamicCastPointer{cast_info, type_info_entity(*w_, src), type_info_entity(*w_, dst),
+                                               dynamic_cast_runtime(*w_), hint, at(operand, begin)},
+                       begin, end, cast_info);
+  const bool rvalue_reference = types().rec(target).rvalue_ref;
+  const ExprInfo info{destination, rvalue_reference ? ValueCategory::xvalue : ValueCategory::lvalue, 0};
+  return node(ast::DynamicCastReference{info, bad_cast_runtime(*w_), at(cast, begin)}, begin, end, info);
+}
+
+// Itanium C++ ABI §2.9.7: the `src2dst` hint of `__dynamic_cast`. The offset of the source
+// subobject when it is a unique public nonvirtual base of the target along primary bases (offset
+// zero), -2 when it is not a base of the target, and -1 (no hint) otherwise. Any of them is a valid
+// argument when the hint is weaker than the facts, -1 always.
+std::int8_t Sema::dynamic_cast_hint(EntityId target, EntityId source) {
+  int paths = 0;
+  const auto path = base_path(target, source, paths);
+  if (!path) return -2;
+  bool primary = paths == 1;
+  EntityId cls = target;
+  for (EntityId step : *path) {
+    const ClassRec* record = class_rec(cls);
+    if (!record) return -1;
+    const auto base = std::ranges::find(record->bases, step, &BaseRec::cls);
+    if (base == record->bases.end()) return -1;
+    if (base->virtual_ || base->access != ast::Access::public_ || base != record->bases.begin()) primary = false;
+    cls = step;
+  }
+  return primary ? 0 : -1;
 }
 
 auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {
@@ -357,6 +396,94 @@ auto Sema::dynamic_cast_to_void(Ex e, QualType to, u32 begin, u32 end) -> Ex {
   return node(ast::DynamicCastVoid{info, at(e, begin)}, begin, end, info);
 }
 
+auto Sema::typeid_result(u32 at_) -> std::optional<QualType> {
+  const auto std_scope = scope_member(global_scope(), ins().names.intern("std"), false);
+  const auto found = std_scope && std_scope->ns ? scope_member(*std_scope, ins().names.intern("type_info"), false)
+                                                : std::nullopt;
+  if (!found || !found->type || !types().is_class(*found->type)) {
+    diag(at_, Diag::typeid_requires_typeinfo);
+    return std::nullopt;
+  }
+  return types().add_cv(Types::unqualified(types().canonical(*found->type)), Cv::const_);
+}
+
+EntityId Sema::type_info_object(QualType t) {
+  t = Types::unqualified(types().canonical(t));
+  if (types().is_class(t)) return type_info_entity(*w_, types().class_of(t));
+  // Itanium C++ ABI §2.9.2: the runtime defines the descriptors of the fundamental types and of
+  // pointers to them and to their const versions.
+  std::string name = "_ZTI";
+  if (types().is_pointer(t)) {
+    const QualType pointee = types().canonical(types().pointee(t));
+    const Cv cv = object_cv(pointee);
+    if (cv != Cv::none && cv != Cv::const_) return EntityId::none;
+    name += cv == Cv::const_ ? "PK" : "P";
+    t = Types::unqualified(pointee);
+  }
+  const auto fundamental = types().builtin_of(t);
+  const auto code = fundamental ? ast::itanium_builtin_code(*fundamental) : std::nullopt;
+  if (!code) return EntityId::none;
+  name += *code;
+  return w_->entities.entity({EntityKind::variable, ins().names.intern(name), builtin(Builtin::unsigned_char),
+                              LangLinkage::c, ast::Linkage::external, {}, EntityId::none});
+}
+
+auto Sema::typeid_static(QualType t, QualType result, u32 begin, u32 end) -> Ex {
+  const EntityId object = type_info_object(t);
+  if (object == EntityId::none) {
+    diag(begin, Diag::typeid_type_not_supported, t);
+    return {NodeId::none, begin, end};
+  }
+  q_->use_type_info(object, Types::unqualified(result));
+  const ExprInfo info{result, ValueCategory::lvalue, 0};
+  return node(ast::TypeidStatic{info, object}, begin, end, info);
+}
+
+auto Sema::typeid_of_type(QualType t, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (types().is_dependent(t)) return dependent_node({}, begin, end, *result, ValueCategory::lvalue);
+  // /5: the type a reference refers to, without its top-level cv-qualifiers. /6 (via /5): a
+  // class type, or a reference to one, is completely defined.
+  t = Types::unqualified(types().canonical(types().referee(t)));
+  if (types().is_class(t) && !require_complete(t, begin)) return fail;
+  return typeid_static(t, *result, begin, end);
+}
+
+auto Sema::typeid_of_expression(Ex e, u32 begin, u32 end) -> Ex {
+  const Ex fail{NodeId::none, begin, end};
+  if (!e.ok()) return fail;
+  if (!q_->rtti_enabled()) {
+    diag(begin, Diag::rtti_disabled, lex::Tk::kw_typeid);
+    return fail;
+  }
+  const auto result = typeid_result(begin);
+  if (!result) return fail;
+  if (dependent(e)) return dependent_node({e}, begin, end, *result, ValueCategory::lvalue);
+  const QualType type = Types::unqualified(types().canonical(types().referee(e.type())));
+  if (types().is_class(type)) {
+    // /4: a class type is completely defined.
+    if (!require_complete(type, begin)) return fail;
+    // /3: a glvalue of polymorphic class type designates its most derived object, whose
+    // descriptor its virtual table holds. Only this operand is evaluated.
+    const ClassRec* record = class_rec(types().class_of(type));
+    if (record && record->polymorphic && e.glvalue()) {
+      const EntityId bad_typeid = bad_typeid_runtime(*w_);
+      if (unevaluated == 0) q_->use_type_info(bad_typeid, Types::unqualified(*result));
+      const ExprInfo info{*result, ValueCategory::lvalue, 0};
+      return node(ast::TypeidDynamic{info, bad_typeid, at(e, begin)}, begin, end, info);
+    }
+  }
+  // /4: otherwise the expression is an unevaluated operand, and the result designates the
+  // descriptor of its static type, without top-level cv-qualifiers (/5).
+  return typeid_static(type, *result, begin, end);
+}
+
 auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   if (!e.ok()) return e;
   const Ex fail{NodeId::none, e.begin, e.end};
@@ -366,7 +493,8 @@ auto Sema::const_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   const ValueCategory category = !reference ? ValueCategory::prvalue :
       destination.rvalue_ref ? ValueCategory::xvalue : ValueCategory::lvalue;
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category);
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   const auto invalid = [&] {
     diag(at_, Diag::no_conversion, e.type(), to);
     return fail;
@@ -417,7 +545,8 @@ auto Sema::reinterpret_cast_to(Ex e, QualType to, u32 at_) -> Ex {
   const ValueCategory category = !reference ? ValueCategory::prvalue :
       destination.rvalue_ref ? ValueCategory::xvalue : ValueCategory::lvalue;
   if (dependent(e) || types().is_dependent(to))
-    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category);
+    return dependent_node({e}, e.begin, e.end, types().is_dependent(to) ? std::nullopt : std::optional(target), category,
+                          types().is_dependent(to) ? expr_flag::type_dependent : u8(0));
   const auto unsupported = [&] {
     diag(at_, Diag::not_supported, lex::Tk::kw_reinterpret_cast);
     return fail;
@@ -911,37 +1040,47 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
   // [expr.delete]/5: deleting an object of incomplete class type is ill-formed.
   if (types().is_class(t) && !require_complete(t, begin)) return fail;
   EntityId destructor = EntityId::none;
+  std::optional<u32> deleting_slot;
   if (types().is_class(t)) {
-    // A virtual destructor selects the deallocation function of the dynamic type through the
-    // deleting destructor (#931, #309).
     const ClassRec* r = class_rec(types().class_of(t));
     if (!require_valid_object_layout(t, begin)) return fail;
-    if (!r || r->virtual_destructor || !supported_class_allocation(t)) {
+    if (!r || !supported_class_allocation(t)) {
       diag(begin, Diag::not_supported, lex::Tk::kw_delete);
       return fail;
     }
     if (!check_destructor_access(t, begin)) return fail;
     destructor = destructor_of(t);
+    if (r->virtual_destructor) {
+      // The native deleting entry owns destruction and deallocation of the dynamic object.
+      if (!global && r->dynamic && r->destructor_noexcept.value_or(false))
+        deleting_slot = r->dynamic->slot_of(destructor, VirtualSlotKind::deleting_destructor);
+      if (!deleting_slot) {
+        diag(begin, Diag::not_supported, lex::Tk::kw_delete);
+        return fail;
+      }
+    }
   } else if (!scalar_allocation_type(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_delete);
     return fail;
   }
+  Ex pointer = rvalue(e);
+  if (!pointer.ok()) return fail;
+  ExprInfo info{v, ValueCategory::prvalue, 0};
   // [expr.delete]/9: without a leading `::`, the usual deallocation function the class declares,
-  // or a base, before the global one ([class.free]).
+  // or a base, before the global one ([class.free]). With a virtual destructor the deleting entry
+  // releases the storage, but access and deletion are still checked in the static type ([expr.delete]).
   Deallocation release;
   if (types().is_class(t) && !global) {
     const auto found = class_deallocation(types().class_of(t), t, begin);
     if (found && !*found) return fail;
     if (found) release = **found;
   }
+  if (deleting_slot) return node(ast::VirtualDelete{info, at(pointer, begin), *deleting_slot}, begin, end, info);
   if (release.function == EntityId::none) {
     release = {w_->allocation_function(AllocationFunction::deallocate_sized).entity, true};
     q_->use_allocation_function(release.function);
   }
-  Ex pointer = rvalue(e);
-  if (!pointer.ok()) return fail;
   Ex size = size_of(t, false, begin, begin);
-  ExprInfo info{v, ValueCategory::prvalue, 0};
   return node(ast::DeleteObject{info, release.function, at(pointer, begin), release.sized ? at(size, begin) : Child{},
                                 destructor},
               begin, end, info);
@@ -2441,6 +2580,13 @@ auto Sema::unary(ast::UnaryOp op, Ex e, u32 begin, u32 end, u32 op_at) -> Ex {
   static constexpr std::string_view unary_spellings[] = {"+", "-", "!", "~", "*", "&", "++", "--", "", "", "", ""};
   if (std::string_view sp = unary_spellings[std::to_underlying(op)]; !sp.empty())
     if (auto o = overloaded(sp, {e}, begin, end, op_at)) return *o;
+  // [over.inc]/1: postfix `x++` calls `x.operator++(0)` or `operator++(x, 0)`, a dummy `int`
+  // argument that keeps the postfix overloads apart from the prefix ones.
+  if (op == post_inc || op == post_dec) {
+    const QualType int_type = builtin(Builtin::int_);
+    const Ex zero = literal(int_type, w_->values.integer(int_type, 0), ValueCategory::prvalue, end, end);
+    if (auto o = overloaded(op == post_inc ? "++" : "--", {e, zero}, begin, end, op_at)) return *o;
+  }
   // `+closure`: the built-in `+` of the pointer its conversion function gives ([over.built]/9).
   if (op == plus && types().is_class(e.type()))
     if (const ClassRec* r = class_rec(types().class_of(e.type())); r && r->closure)
@@ -2625,7 +2771,7 @@ auto Sema::binary(BinOp op, Ex l, Ex r, u32 op_at) -> Ex {
     r = converted->second;
   }
   auto bin = [&](ast::BinaryOp k, Ex a, Ex c, QualType t) {
-    ExprInfo info{t, ValueCategory::prvalue, 0};
+    ExprInfo info{t, ValueCategory::prvalue, rewriting_three_way_ ? ast::Binary::rewritten_three_way : u8{0}};
     return node(ast::Binary{info, k, at(a, begin), at(c, begin)}, begin, end, info);
   };
   auto ordered = [&](ast::OrderedOp k, Ex a, Ex c, ExprInfo info) {
@@ -3663,18 +3809,65 @@ auto Sema::initializer_list_argument(QualType t, const Braced& list) -> std::opt
     if (fn.variadic || fn.params.size() != 2 || types().canonical(fn.params[0]) != pointer ||
         types().canonical(fn.params[1]) != size_type)
       continue;
-    const EntityId constructor = member.entity;
     const QualType array = types().array(const_element, list.clauses.size());
     Ex backing = list_init(array, list);
     if (!backing.ok()) return backing;
-    Ex first = rvalue(materialize(backing, array, false));
     Ex size = literal(size_type, w_->values.integer(size_type, list.clauses.size()),
                       ValueCategory::prvalue, list.begin, list.end);
-    ExprInfo info{Types::unqualified(t), ValueCategory::prvalue, 0};
-    const std::array args{at(first, list.begin), at(size, list.begin)};
-    return node(ast::CtorCall{info, constructor, 0, b_->list(args)}, list.begin, list.end, info);
+    const InitializerListBacking parts{member.entity, Types::unqualified(t), array, backing, size};
+    Ex r = initializer_list_object(parts, false);
+    if (r.ok()) initializer_list_backings_.emplace(std::to_underlying(r.id), parts);
+    return r;
   }
   return std::nullopt;
+}
+
+// The list viewing `b.backing`, a temporary that lives until the end of the full-expression or,
+// `extended`, as long as the list object the result initializes ([dcl.init.list]/6).
+auto Sema::initializer_list_object(const InitializerListBacking& b, bool extended) -> Ex {
+  Ex first = rvalue(materialize(b.backing, b.array, extended));
+  if (!first.ok()) return first;
+  ExprInfo info{b.list, ValueCategory::prvalue, 0};
+  const std::array args{at(first, b.backing.begin), at(b.size, b.backing.begin)};
+  return node(ast::CtorCall{info, b.constructor, 0, b_->list(args)}, b.backing.begin, b.backing.end, info);
+}
+
+auto Sema::deduced_initializer_list(const Braced& list) -> Ex {
+  const Ex failed{NodeId::none, list.begin, list.end};
+  // An empty list, or a nested or designated element, deduces nothing for U ([temp.deduct.call]/1).
+  if (list.clauses.empty()) {
+    diag(list.begin, Diag::initializer_list_element_undeduced);
+    return failed;
+  }
+  std::optional<QualType> element;
+  for (const Braced::Clause& clause : list.clauses) {
+    if (clause.list || clause.designated) {
+      diag(clause.begin, Diag::initializer_list_element_undeduced);
+      return failed;
+    }
+    if (!clause.expr.ok()) return failed;
+    const auto u = deduce_placeholder(types().placeholder(false), clause.expr, clause.begin);
+    if (!u) return failed;
+    if (element && types().canonical(*element) != types().canonical(*u)) {
+      diag(clause.begin, Diag::initializer_list_element_conflict, *u, *element);
+      return failed;
+    }
+    if (!element) element = *u;
+  }
+  // [dcl.init.list]/2: the program is ill-formed if std::initializer_list is not declared.
+  const auto tmpl = std_class_template("initializer_list");
+  if (!tmpl) {
+    diag(list.begin, Diag::initializer_list_undeclared);
+    return failed;
+  }
+  const TemplateArg arg = templates().type_arg(*element);
+  const auto type = class_template_id(*tmpl, std::span(&arg, 1), list.begin);
+  if (!type) return failed;
+  if (!require_complete(*type, list.begin)) return failed;
+  if (auto r = initializer_list_argument(*type, list)) return *r;
+  // A library std::initializer_list without the (pointer, size) constructor ycxx forms it with.
+  diag(list.begin, Diag::not_supported, lex::Tk::l_brace);
+  return failed;
 }
 
 auto Sema::initializer_list_candidates(QualType t, const Braced& list) -> std::vector<InitializerListCandidate> {

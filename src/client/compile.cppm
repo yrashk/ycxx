@@ -312,6 +312,10 @@ class WarningTracer final : public engine::Tracer {
     const auto warning = static_cast<lex::Warning>(category);
     return warnings_.emits(false, warning) && warnings_.is_error(false, warning);
   }
+  bool shows_warning(std::uint32_t category) const noexcept override {
+    const auto warning = static_cast<lex::Warning>(category);
+    return warnings_.emits(false, warning) && !warnings_.is_error(false, warning);
+  }
 
  private:
   engine::Tracer& next_;
@@ -321,8 +325,8 @@ class WarningTracer final : public engine::Tracer {
 
 // What the c++-compatible command line asks for.
 struct Options {
-  enum class Stop { link, object, syntax, preprocess } stop = Stop::link;
-  enum class Query { none, include, machine } query = Query::none;
+  enum class Stop { link, object, syntax, preprocess, interface } stop = Stop::link;
+  enum class Query { none, include, machine, targets } query = Query::none;
   pp::Config pp;  // include paths, macros and target
   std::string deprecated_target_triple;
   WarningOptions warnings;
@@ -335,6 +339,7 @@ struct Options {
   bool hosted_linux = false;   // a Linux executable with the target C runtime (#390, #1991)
   bool hosted_wasi = false;    // a WASI executable or reactor with the target WASI runtime (#2548)
   std::string sysroot;         // `--sysroot`, as written: the target's libraries too
+  std::string sdk;             // `--sdk=<path>`, portable vendor SDK bundle directory (#3681)
   bool check_policies = false;
   pipeline::OptimizationMode optimization = pipeline::OptimizationMode::none;
   std::optional<std::string> tuning_profile;
@@ -349,6 +354,7 @@ struct Options {
     bool from_l_flag = false;
   };
   std::vector<std::string> sources;  // translation units
+  std::vector<pipeline::ModuleArtifactInput> module_artifacts;
   std::vector<std::string> objects;  // objects named on the command line
   std::vector<ArchiveInput> archives;
   std::vector<pipeline::LinkOperand> operands;
@@ -366,6 +372,7 @@ struct Options {
 Options::Query query_option(std::string_view arg) {
   if (arg == "-dumpmachine") return Options::Query::machine;
   if (arg == "-print-file-name=include") return Options::Query::include;
+  if (arg == "--print-targets" || arg == "-print-targets") return Options::Query::targets;
   return Options::Query::none;
 }
 
@@ -601,10 +608,20 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     // This spelling explicitly selects the existing automatic-variable initialization behavior.
     if (a == "-ftrivial-auto-var-init=uninitialized") return {};
     if (auto query = query_option(a); query != Options::Query::none) {
-      if (o.query != Options::Query::machine) o.query = query;
+      if (o.query != Options::Query::targets && o.query != Options::Query::machine) o.query = query;
+      else if (query == Options::Query::targets) o.query = query;
     } else if (a == "-c") o.stop = Options::Stop::object;
     else if (a == "-fsyntax-only") o.stop = Options::Stop::syntax;
-    else if (a == "-fcheck-policies") o.check_policies = true;
+    else if (a == "--precompile") o.stop = Options::Stop::interface;
+    else if (a.starts_with("-fmodule-file=")) {
+      const auto specification = a.substr(std::string_view("-fmodule-file=").size());
+      const auto separator = specification.find('=');
+      if (separator == 0 || separator == std::string_view::npos || separator + 1 == specification.size())
+        return bad("'-fmodule-file' requires a module name and path", "use '-fmodule-file=NAME=PATH'",
+                   "driver.module_file");
+      o.module_artifacts.push_back({std::string(specification.substr(0, separator)),
+                                    std::string(specification.substr(separator + 1))});
+    } else if (a == "-fcheck-policies") o.check_policies = true;
     else if (a == "-O0") o.optimization = pipeline::OptimizationMode::none;
     else if (a == "-fycxx-optimize=heuristic") o.optimization = pipeline::OptimizationMode::heuristic;
     else if (a == "-fycxx-optimize=solver") o.optimization = pipeline::OptimizationMode::solver;
@@ -689,12 +706,27 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       if (a == "--target" && i + 1 == args.size())
         return bad("argument to '--target' is missing", "supply a target triple after '--target'", "driver.missing_argument");
       auto triple = a == "--target" ? args[++i] : a.substr(9);
-      const ast::Target* target = ast::target_for_triple(triple);
-      if (!target)
-        return bad(std::format("unsupported target '{}'", triple), std::format("use '{}', '{}' or '{}'",
-                   ast::x86_64_linux.triple, ast::aarch64_linux.triple, ast::aarch64_darwin.triple), "driver.unsupported_target");
-      o.pp.target = target;
-      o.deprecated_target_triple = ast::is_deprecated_target_triple(triple) ? std::string(triple) : std::string{};
+      auto parsed = ast::parse_target(triple);
+      if (!parsed) {
+        const std::string_view code = parsed.error().kind == ast::TargetParseErrorKind::unknown_target
+                                          ? "driver.unsupported_target"
+                                          : "driver.invalid_argument";
+        return bad(std::move(parsed.error().message), std::move(parsed.error().help), code);
+      }
+      o.pp.target = parsed->target;
+      o.pp.target_env = parsed->environment;
+      o.pp.target_version = parsed->version;
+      o.deprecated_target_triple = parsed->deprecated_triple ? std::string(triple) : std::string{};
+    } else if (a == "--sdk" || a.starts_with("--sdk=")) {
+      if (a == "--sdk" && i + 1 == args.size())
+        return bad("argument to '--sdk' is missing", "supply an SDK bundle directory after '--sdk'",
+                   "driver.missing_argument");
+      if (!o.sdk.empty()) return bad("duplicate '--sdk' option", "pass '--sdk=<path>' once", "driver.invalid_argument");
+      const auto val = a == "--sdk" ? args[++i] : a.substr(6);
+      if (val.empty())
+        return bad("argument to '--sdk' is empty", "supply an SDK bundle directory after '--sdk='",
+                   "driver.invalid_argument");
+      o.sdk = std::string(val);
     } else if (a == "-o") {
       if (i + 1 == args.size()) return bad("argument to '-o' is missing", "supply the output file path after '-o'",
                                             "driver.missing_argument");
@@ -774,8 +806,10 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);
+  if (o.query == Options::Query::targets) return o;
   if (!o.pp.target)
-    return bad("no default target for this build. Use '--target=x86_64-pc-linux-gnu' or '--target=arm64-apple-darwin'");
+    return bad(std::format("no default target for this build. Use '--target=<triple>' (supported: {})",
+                           ast::format_supported_targets()));
   if ((o.has_wasm_link_options || !o.exec_model.empty()) && !o.pp.target->is_wasm())
     return bad("WebAssembly linker options require a WebAssembly target");
   if (o.has_library_search && !o.pp.target->is_wasm())
@@ -834,8 +868,10 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     if (name->empty() || name->contains('\0') || (!darwin_shared && name->contains('/')))
       return bad(darwin_shared ? "invalid Mach-O dylib install name" : "invalid ELF shared object SONAME");
   }
-  // Without '-nostdlib', a Linux executable links the target C runtime (#390, #1991).
-  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared;
+  const bool linux_ycxx = o.pp.effective_target_env() == ast::TargetEnvironment::ycxx;
+  // Without '-nostdlib', a Linux glibc executable links the target C runtime (#390, #1991).
+  // `*-linux-ycxx` links as a self-contained static zero-libc ELF executable (#3678).
+  o.hosted_linux = (linux_link || aarch64_linux_link) && !o.nostdlib && !o.shared && !linux_ycxx;
   if (o.pp.openmp && (o.stop == Options::Stop::object || o.stop == Options::Stop::link) &&
       o.pp.target != &ast::x86_64_linux)
     return bad_target_mode("native experimental OpenMP requires x86-64 Linux",
@@ -845,8 +881,6 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   if (o.hosted_linux && linux_link && !o.sysroot.empty())
     return bad("'--sysroot' is not supported for hosted x86-64 Linux links yet; their C runtime is the one "
                            "ycxx was built with");
-  if (o.hosted_linux && linux_link && pipeline::linux_runtime().interpreter.empty())
-    return bad("hosted Linux linking needs a ycxx built on x86-64 Linux. Use '-nostdlib' for a freestanding executable");
   if (o.hosted_linux && o.interpreter)
     return bad("'--dynamic-linker' requires '-nostdlib'; a hosted Linux link uses the target loader");
   if (!o.archives.empty()) {
@@ -888,6 +922,8 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
   }
   if (o.output && o.stop == Options::Stop::object && o.sources.size() > 1)
     return bad("cannot specify '-o' with '-c' and several input files");
+  if (o.stop == Options::Stop::interface && (o.sources.size() != 1 || !o.objects.empty() || !o.archives.empty()))
+    return bad("'--precompile' requires one module interface source file");
   if (!o.dependencies && (o.dependency_path || !o.dependency_targets.empty())) {
     const auto text = o.dependency_path && !o.dependency_targets.empty() ? "'-MF' and '-MT' require '-MD'"
         : o.dependency_path ? "'-MF' requires '-MD'" : "'-MT' requires '-MD'";
@@ -998,6 +1034,15 @@ pipeline::Message link_input_problem(std::string text) {
           .code = "driver.link_input"};
 }
 
+constexpr std::string_view elf_magic = "\x7f" "ELF";
+
+pipeline::Message malformed_elf_input(std::string reason, bool configured = false) {
+  auto problem = link_input_problem(std::move(reason));
+  problem.help = configured ? "check the toolchain installation and the selected sysroot for an intact file"
+                            : "rebuild this link input for the selected target, or replace it with an intact file";
+  return problem;
+}
+
 pipeline::Message unreadable_link_input(std::string_view kind, std::string_view path,
                                         std::error_code error, std::string help = {}) {
   const bool directory = error == std::errc::is_a_directory;
@@ -1106,6 +1151,10 @@ bool preprocess_unit(Done& d, pp::Session& ps, pp::Host& host, const Options& op
         if (auto source = range(*definition))
           placed.notes.push_back({lex::render(lex::LexDiag::macro_defined_here, {}), std::move(source)});
       }
+      if (kind == lex::LexDiag::include_not_found && options.pp.target != pp::native_target) {
+        placed.notes.push_back(
+            {"for cross-target vendor headers, supply --sysroot=<path> or --sdk=<bundle>", std::nullopt});
+      }
     }
     errors |= render.diagnostic(placed);
   }
@@ -1199,9 +1248,16 @@ engine::TraceEvent tuning_input(pipeline::Session& session, std::string_view tar
 
 Done answer_query(const Options& options) {
   Done d;
-  std::string_view answer = options.pp.target->triple;
+  if (options.query == Options::Query::targets) {
+    for (std::string_view triple : ast::supported_target_triples) {
+      d.out += triple;
+      d.out.push_back('\n');
+    }
+    return d;
+  }
+  std::string answer = ast::format_target_spec(options.pp.target_spec());
   if (options.query == Options::Query::include) {
-    answer = pp::resource_include_dir(*options.pp.target);
+    answer = std::string(pp::resource_include_dir(*options.pp.target));
     std::error_code ec;
     if (!std::filesystem::is_directory(std::filesystem::path(answer), ec)) {
       fail(d, std::format("compiler resource include directory is unavailable: '{}'", answer));
@@ -1595,6 +1651,11 @@ void checking_options(std::span<const std::string_view> args, bool std, std::vec
       ++i;
     } else if (args[i].starts_with("--target=")) {
       if (ast::target_for_triple(args[i].substr(9))) out.emplace_back(args[i]);
+    } else if (args[i] == "--sdk" && i + 1 < args.size()) {
+      out.emplace_back(args[i]);
+      out.emplace_back(args[++i]);
+    } else if (args[i].starts_with("--sdk=")) {
+      out.emplace_back(args[i]);
     } else if (args[i] == "-o" || args[i] == "--dynamic-linker" || args[i] == "-L" || args[i] == "-l" ||
                args[i] == "-e" || args[i] == "--entry" || args[i] == "--export" ||
                args[i] == "--export-if-defined" || args[i] == "-u" || args[i] == "--undefined" || args[i] == "-z" ||
@@ -1635,6 +1696,122 @@ std::optional<Request> check_one(const Request& r, std::string_view source) {
   return one;
 }
 
+namespace {
+
+// Loads a declarative portable SDK bundle (`<sdk_dir>/ycxx-sdk.json`) and merges its include
+// directories, library directories, optional sysroot, and predefined macros into `opts` (#3681).
+std::expected<void, InvocationProblem> apply_sdk_bundle(Options& opts, const Request& r) {
+  auto bad = [&](std::string text, std::string help = {}, std::string_view code = "driver.invalid_argument") {
+    return std::unexpected(InvocationProblem{
+        {.offset = std::nullopt, .text = std::move(text), .where = "ycxx", .code = std::string(code), .help = std::move(help)},
+        opts.query, opts.plain_diagnostics, opts.color_diagnostics});
+  };
+  namespace fs = std::filesystem;
+  const fs::path sdk_dir = fs::path(in_cwd(r, opts.sdk)).lexically_normal();
+  const fs::path manifest_path = sdk_dir / "ycxx-sdk.json";
+  std::error_code ec;
+  if (!fs::is_directory(sdk_dir, ec)) {
+    return bad(std::format("SDK bundle directory '{}' does not exist", opts.sdk),
+               "pass the path to a directory containing 'ycxx-sdk.json'");
+  }
+  if (!fs::is_regular_file(manifest_path, ec)) {
+    return bad(std::format("SDK bundle '{}' is missing 'ycxx-sdk.json'", opts.sdk),
+               "add a 'ycxx-sdk.json' manifest with {\"schema\": 1, \"include_dirs\": [...], \"lib_dirs\": [...]}");
+  }
+  std::ifstream in(manifest_path, std::ios::binary);
+  if (!in) return bad(std::format("cannot read SDK manifest '{}'", manifest_path.generic_string<char>()));
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  auto parsed = json::parse(text);
+  if (!parsed) {
+    return bad(std::format("invalid JSON in SDK manifest '{}': {}", manifest_path.generic_string<char>(), parsed.error()));
+  }
+  const json::Json& root = *parsed;
+  if (!root.object()) {
+    return bad(std::format("SDK manifest '{}' must be a JSON object", manifest_path.generic_string<char>()));
+  }
+  const json::Json* schema = root["schema"];
+  if (!schema || !schema->number() || *schema->number() != 1.0) {
+    return bad(std::format("SDK manifest '{}' must declare \"schema\": 1", manifest_path.generic_string<char>()));
+  }
+  if (const json::Json* target_val = root["target"]) {
+    const std::string* triple = target_val->string();
+    if (!triple || triple->empty())
+      return bad(std::format("SDK manifest '{}' field 'target' must be a non-empty string",
+                             manifest_path.generic_string<char>()));
+    auto sdk_target = ast::parse_target(*triple);
+    if (!sdk_target) {
+      return bad(std::format("SDK manifest '{}' declares unsupported target '{}'",
+                             manifest_path.generic_string<char>(), *triple));
+    }
+    if (sdk_target->target != opts.pp.target) {
+      return bad(std::format("SDK bundle '{}' targets '{}', which does not match '--target={}'",
+                             opts.sdk, sdk_target->target->triple, opts.pp.target->triple),
+                 std::format("select '--target={}' or supply an SDK bundle for '{}'",
+                             sdk_target->target->triple, opts.pp.target->triple));
+    }
+  }
+  if (const json::Json* sysroot_val = root["sysroot"]) {
+    const std::string* sr = sysroot_val->string();
+    if (!sr || sr->empty())
+      return bad(std::format("SDK manifest '{}' field 'sysroot' must be a non-empty string",
+                             manifest_path.generic_string<char>()));
+    if (opts.sysroot.empty() && opts.pp.sysroot.empty()) {
+      const std::string resolved = (sdk_dir / fs::path(*sr)).lexically_normal().generic_string<char>();
+      opts.pp.sysroot = resolved;
+      opts.sysroot = resolved;
+    }
+  }
+  if (const json::Json* inc_val = root["include_dirs"]) {
+    const json::Array* arr = inc_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'include_dirs' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* rel = item.string();
+      if (!rel || rel->empty())
+        return bad(std::format("SDK manifest '{}' field 'include_dirs' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const std::string resolved = (sdk_dir / fs::path(*rel)).lexically_normal().generic_string<char>();
+      if (!std::ranges::contains(opts.pp.angle_dirs, resolved)) opts.pp.angle_dirs.push_back(resolved);
+    }
+  }
+  if (const json::Json* lib_val = root["lib_dirs"]) {
+    const json::Array* arr = lib_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'lib_dirs' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* rel = item.string();
+      if (!rel || rel->empty())
+        return bad(std::format("SDK manifest '{}' field 'lib_dirs' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const std::string resolved = (sdk_dir / fs::path(*rel)).lexically_normal().generic_string<char>();
+      if (!std::ranges::contains(opts.library_dirs, resolved)) opts.library_dirs.push_back(resolved);
+    }
+  }
+  if (const json::Json* def_val = root["defines"]) {
+    const json::Array* arr = def_val->array();
+    if (!arr)
+      return bad(std::format("SDK manifest '{}' field 'defines' must be an array of strings",
+                             manifest_path.generic_string<char>()));
+    for (const json::Json& item : *arr) {
+      const std::string* def = item.string();
+      if (!def || def->empty())
+        return bad(std::format("SDK manifest '{}' field 'defines' entries must be non-empty strings",
+                               manifest_path.generic_string<char>()));
+      const auto eq = def->find('=');
+      if (eq == std::string::npos) {
+        opts.pp.macros.emplace_back(*def, std::string("1"));
+      } else {
+        opts.pp.macros.emplace_back(def->substr(0, eq), def->substr(eq + 1));
+      }
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
 // The c++-compatible front: `[-c|-fsyntax-only|-E] [-o out] [-std=c++26] a.cpp...`. Exits 0 on
 // success and 1 on any error in the input or the command line.
 Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Stop& stop, bool& stopped,
@@ -1650,6 +1827,13 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
   if (r.json_diagnostics) opts->color_diagnostics = false;
+  if (!opts->sdk.empty()) {
+    if (auto applied = apply_sdk_bundle(*opts, r); !applied) {
+      fail_invocation(d, applied.error(), r.color_diagnostics, r.json_diagnostics);
+      trace_driver_failure(session, tracer, "Invocation", "ycxx sdk bundle", applied.error().message);
+      return d;
+    }
+  }
   if (!opts->deprecated_target_triple.empty() && opts->warnings.emits_deprecated()) {
     if (opts->warnings.deprecated_is_error()) {
       d.err += std::format(
@@ -1731,14 +1915,18 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   key.optimization = opts->optimization;
   key.until = opts->stop == Options::Stop::syntax ? pipeline::Until::syntax
               : opts->stop == Options::Stop::object ? pipeline::Until::object
+              : opts->stop == Options::Stop::interface ? pipeline::Until::interface
                                                     : pipeline::Until::link;
   key.want_dependencies = opts->dependencies;
+  for (const auto& artifact : opts->module_artifacts)
+    key.module_artifacts.push_back({artifact.module,
+        std::filesystem::path(in_cwd(r, artifact.path)).lexically_normal().generic_string<char>()});
   const auto target_triple = config.target->triple;
   const auto supports_tuning = [&](const pipeline::TuningContract& contract) {
     return contract.supports(target_triple) && contract.baseline == key.optimization;
   };
   std::optional<engine::TraceEvent> tuning_trace;
-  if (key.until != pipeline::Until::syntax && !opts->sources.empty() &&
+  if ((key.until == pipeline::Until::object || key.until == pipeline::Until::link) && !opts->sources.empty() &&
       (opts->tuning_profile || (tracer && tracer->values() && std::ranges::any_of(pipeline::tuning_contracts, supports_tuning)))) {
     const auto build = tuning_compiler_fingerprint();
     std::string_view status = "none";
@@ -1815,16 +2003,25 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
     } else if (opts->hosted_linux) {
       hosted.emplace();
+      const bool is_aarch64 = config.target == &ast::aarch64_linux;
+      const std::string exe_path = pp::detail::executable_path().value_or("");
       // AArch64's runtime is found at run time, beside this binary and under the sysroot.
       const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
       std::expected<pipeline::LinuxRuntime, std::string> found =
-          config.target == &ast::aarch64_linux
-              ? pipeline::aarch64_linux_runtime(pp::detail::executable_path().value_or(""), sysroot)
+          is_aarch64
+              ? pipeline::aarch64_linux_runtime(exe_path, sysroot)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
-      if (!found) bad_input = link_input_problem(std::move(found.error()));
+      const bool use_abi_manifest = sysroot.empty() && (!found || found->interpreter.empty());
+      if (!use_abi_manifest && !found) bad_input = link_input_problem(std::move(found.error()));
       const pipeline::LinuxRuntime runtime = found.value_or(pipeline::LinuxRuntime{});
-      hosted->options.interpreter = runtime.interpreter;
-      if (!opts->nostdlibxx) {
+      hosted->options.interpreter = use_abi_manifest ? std::string() : runtime.interpreter;
+      if (use_abi_manifest) {
+        hosted->options.manifest = is_aarch64 ? link::abi_manifest_kind::glibc_aarch64
+                                              : link::abi_manifest_kind::glibc_x86_64;
+        hosted->options.target_version = {
+            config.target_version.major, config.target_version.minor, config.target_version.patch};
+      }
+      if (!use_abi_manifest && !opts->nostdlibxx) {
         hosted->options.undefined = runtime.undefined;
         hosted->options.export_dynamic = runtime.export_dynamic;
       }
@@ -1843,6 +2040,14 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           hosted->files.push_back({*input_kind, std::move(*file), as_needed});
           return true;
         }
+        if (const auto contents = file->bytes(); contents.starts_with(elf_magic)) {
+          const auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(contents.data()), contents.size());
+          auto object = obj::elf::read_object(bytes, path);
+          auto reason = object ? std::format("{}: expected an ELF relocatable object or shared object", path)
+                               : std::move(object.error());
+          bad_input = malformed_elf_input(std::move(reason), configured);
+          return false;
+        }
         auto listed = hl::read_script(file->bytes());
         if (!listed || depth > 4) {
           bad_input = link_input_problem(
@@ -1860,7 +2065,16 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         return true;
       };
       bool ok = !bad_input;
-      for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
+      if (use_abi_manifest) {
+        if (!opts->nostartfiles) {
+          std::string crt = pipeline::linux_glibc_startup_elf(is_aarch64);
+          hosted->operands.push_back({false, hosted->files.size()});
+          hosted->files.push_back({hl::input_kind::object,
+                                   obj::archive::input{"<ycxx glibc startup>", std::move(crt)}, false});
+        }
+      } else {
+        for (const auto& path : runtime.startup) ok = ok && add(path, "runtime input", true, false, 0);
+      }
       for (const auto [kind, index] : opts->operands) {
         if (!ok) break;
         if (kind == Kind::source) hosted->operands.push_back({true, index});
@@ -1869,7 +2083,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       }
       for (const auto& path : opts->libraries) ok = ok && add(path, "linker input", false, false, 0);
       if (ok && config.openmp) {
-        auto path = pipeline::openmp_runtime_archive(pp::detail::executable_path().value_or(""));
+        auto path = pipeline::openmp_runtime_archive(exe_path);
         if (path.empty()) {
           bad_input = link_input_problem("this build of ycxx has no OpenMP runtime archive");
           ok = false;
@@ -1877,10 +2091,39 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
           ok = add(path, "OpenMP runtime archive", true, false, 0);
         }
       }
-      if (!opts->nostdlibxx)
-        for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
-      for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
-      for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
+      if (use_abi_manifest) {
+        if (ok && !opts->nostdlibxx) {
+          std::error_code ec;
+          for (const std::filesystem::path& base :
+               {pipeline::installed_runtime_dir(exe_path, config.target->triple),
+                pipeline::cached_runtime_dir(config.target->triple)}) {
+            if (base.empty()) continue;
+            if (!std::filesystem::is_regular_file(base / "libycxx.a", ec)) continue;
+            ok = ok && add((base / "libycxx.a").native(), "C++ runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libycxx-abi.a", ec))
+              ok = ok && add((base / "libycxx-abi.a").native(), "C++ runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libgcc_eh.a", ec))
+              ok = ok && add((base / "libgcc_eh.a").native(), "runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "libgcc.a", ec))
+              ok = ok && add((base / "libgcc.a").native(), "runtime input", true, false, 0);
+            if (std::filesystem::is_regular_file(base / "link-options", ec)) {
+              std::ifstream options(base / "link-options");
+              for (std::string line; std::getline(options, line);) {
+                if (line.starts_with("-Wl,-u,"))
+                  hosted->options.undefined.push_back(line.substr(7));
+                else if (line.starts_with("-Wl,--export-dynamic-symbol="))
+                  hosted->options.export_dynamic.push_back(line.substr(28));
+              }
+            }
+            break;
+          }
+        }
+      } else {
+        if (!opts->nostdlibxx)
+          for (const auto& path : runtime.cxx) ok = ok && add(path, "C++ runtime input", true, false, 0);
+        for (const auto& path : runtime.system) ok = ok && add(path, "system runtime input", true, false, 0);
+        for (const auto& path : runtime.finish) ok = ok && add(path, "runtime input", true, false, 0);
+      }
     }
     std::vector<pipeline::LinkOperand> final_operands;
     std::vector<std::string> wasi_runtime_undefined;
@@ -1957,7 +2200,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         }
         if (!bad_input && found->synthesize_reactor_init) {
           final_operands.push_back({Kind::object, objects.size()});
-          objects.push_back(pipeline::wasm64_reactor_startup());
+          objects.push_back(
+              pipeline::wasm_reactor_startup(config.target->architecture == ast::Architecture::wasm64));
         }
         // User operands in CLI order.
         const std::filesystem::path own_wasi = [&] {
@@ -2106,7 +2350,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
                          ? obj::wasm::read_object(bytes, path)
                          : obj::macho::read_object(bytes, path);
       if (!o) {
-        bad_input = link_input_problem(std::move(o.error()));
+        bad_input = config.target->object_format == ast::ObjectFormat::elf && text->starts_with(elf_magic)
+            ? malformed_elf_input(std::move(o.error())) : link_input_problem(std::move(o.error()));
         break;
       }
       if (config.target->is_wasm() && o->arch != pipeline::object_target(*config.target)) {
@@ -2197,7 +2442,8 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     else key.program = session.program(
         {key.units, std::move(objects), out.filename().native(), std::move(dynamic),
          std::move(archive_link), key.check_policies, std::move(opts->soname), key.optimization,
-         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options), key.tuning});
+         std::move(opts->install_name), std::move(darwin_dylibs), std::move(hosted), std::move(wasm_options), key.tuning,
+         key.module_artifacts});
   }
   const pipeline::Until until = bad_input ? pipeline::Until::link : key.until;
   pipeline::RunStats rs;
@@ -2226,6 +2472,15 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     }
     if (until == pipeline::Until::syntax) continue;
     for (const pipeline::Message& m : u.errors) render.diagnostic(m);
+    if (until == pipeline::Until::interface) {
+      if (!u.interface_bytes) {
+        failed = true;
+        continue;
+      }
+      auto name = std::filesystem::path(path).filename().replace_extension(".ycmi");
+      d.outputs.push_back({opts->output.value_or(name.native()), *u.interface_bytes});
+      continue;
+    }
     if (!u.object) {
       failed = true;
       continue;

@@ -19,7 +19,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   and inheriting constructors.
 - Broader native construction, virtual dispatch and table emission, constructing classes with
   virtual bases ([#1780](https://github.com/yrashk/ycxx/issues/1780)),
-  `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
+  `typeid` of compound types other than pointers to fundamental types, typed `dynamic_cast` on
+  AArch64 ([#2071](https://github.com/yrashk/ycxx/issues/2071)), and virtual destruction for other
+  class shapes.
   [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
   [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)
 - Member class templates, and constraints on class
@@ -38,9 +40,14 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 
 ## In progress
 
-- Named modules. Import-free interfaces and partitions can emit native objects. Interface
-  loading, importer lookup and reachability follow in [#319](https://github.com/yrashk/ycxx/issues/319).
+- Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
+  translation unit can import supported namespace functions from a configured primary interface.
+  Separate-invocation interface loading and general reachability follow in [#319](https://github.com/yrashk/ycxx/issues/319).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+
+- Native C23, beginning with per-source language selection, resident cache isolation and
+  an independent conformance corpus. The first executable milestone uses the existing native
+  Linux x86-64 pipeline. [#3414](https://github.com/yrashk/ycxx/issues/3414)
 
 - OpenMP 6.1 for C++. On hosted x86-64 Linux, compile and link with `-fopenmp=experimental`
   to use the supported CPU parallel regions, static loop reductions, and `<omp.h>` team queries.

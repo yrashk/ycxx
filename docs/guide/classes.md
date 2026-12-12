@@ -63,9 +63,12 @@ On macOS, classes and class templates can also befriend templates and dependent 
 
 On macOS, a class or class template can befriend a namespace's function template by declaring
 it, `template <class U> friend R f(…);`, before or after the namespace declares it, granting
-access to all its specializations. ADL finds it through the class. A class template's deleted
+access to all its specializations. ADL finds it through the class. In a class template its
+template-head can have type-constraints and requires-clauses, as `std::queue`'s `operator<=>`
+does, as long as they do not name the class template's parameters. A class template's deleted
 friend operators are errors to select.
-[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181)
+[#1179](https://github.com/yrashk/ycxx/issues/1179), [#1181](https://github.com/yrashk/ycxx/issues/1181),
+[#1765](https://github.com/yrashk/ycxx/issues/1765)
 
 ### Defaulted comparisons
 
@@ -77,11 +80,11 @@ On macOS:
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
 - `!=`, reversed `==`, `<`, `<=`, `>` and `>=` are rewritten from `==` and `<=>`.
+- A class that defaults `operator<=>` and declares no `operator==` gets one implicitly, so
+  `a == b` and `a != b` work too.
 
-The `==` a defaulted `<=>` declares implicitly, and conversions between comparison categories,
-are not done yet.
-[#295](https://github.com/yrashk/ycxx/issues/295) · [#1196](https://github.com/yrashk/ycxx/issues/1196) ·
-[#339](https://github.com/yrashk/ycxx/issues/339)
+Conversions between comparison categories are not done yet.
+[#295](https://github.com/yrashk/ycxx/issues/295) · [#339](https://github.com/yrashk/ycxx/issues/339)
 
 ## Unions
 
@@ -93,8 +96,8 @@ can be left inactive. This also works when the named union is a class member.
 On macOS, ordinary named unions with a written destructor can hold nontrivially destructible
 members. A member with a nontrivial copy constructor or assignment deletes the union's own copy
 operations, as in GCC and Clang. An explicit union constructor
-initializes its selected member. A nonthrowing constructor works on both targets, and the hosted
-Linux subset can unwind the construction.
+initializes its selected member. If a later initializer or the constructor body throws, the
+completed member is destroyed, in union templates and anonymous union members too.
 [#203](https://github.com/yrashk/ycxx/issues/203) · [#738](https://github.com/yrashk/ycxx/issues/738)
 
 On macOS, GCC mode accepts empty union allocation when the tested variant's nested member or
@@ -173,6 +176,9 @@ On macOS, programs can use:
 
 An explicit class return can select a written move constructor for an eligible named local or
 parameter. [#749](https://github.com/yrashk/ycxx/issues/749)
+
+Reference returns and parenthesized `decltype(auto)` return deduction treat a move-eligible
+local or parameter name as an xvalue. [#3539](https://github.com/yrashk/ycxx/issues/3539)
 
 ### Deleted members
 
@@ -550,13 +556,22 @@ and run. On those targets:
 - The objects link and interoperate with Clang and GCC objects.
 - A class template can have polymorphic, dependent bases, and each specialization's table and
   virtual members are weak, instantiated where the table is used.
+- A specialization for a closure type or a class in an unnamed namespace has its own table and
+  RTTI in each unit, local to it.
+- `typeid` gives the type_info object of a type, or of a polymorphic object's dynamic type, and
+  `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
+  Pointers to classes, enumerations, arrays, functions and pointers to members are not supported
+  yet ([#3747](https://github.com/yrashk/ycxx/issues/3747)).
+- On Linux x86-64, `dynamic_cast` from a polymorphic class to a pointer or reference to another
+  class checks the object at run time: downcasts, cross-casts and casts from a secondary base. A
+  failed pointer cast gives null, and a failed reference cast throws `std::bad_cast`. The other
+  targets reject typed casts for now ([#2071](https://github.com/yrashk/ycxx/issues/2071)).
 
 Not supported yet:
 
 - internal-linkage and local classes;
-- specializations for them;
-- `delete` through a virtual destructor;
-- `typeid`.
+- specializations for them with virtual bases;
+- `delete` through a virtual destructor.
 
 [#309](https://github.com/yrashk/ycxx/issues/309) · [#1153](https://github.com/yrashk/ycxx/issues/1153) ·
 [#1154](https://github.com/yrashk/ycxx/issues/1154) · [#1155](https://github.com/yrashk/ycxx/issues/1155)

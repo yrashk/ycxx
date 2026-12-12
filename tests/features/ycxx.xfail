@@ -30,11 +30,11 @@ draft/class/class.access.general-5.reject.cpp errors elsewhere: 'class' not supp
 draft/class/class.access.spec-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/class/class.access.virt-1.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.bit-1.accept.cpp 'enum' not supported yet
-draft/class/class.cdtor-5.accept.cpp preprocessing directives are not supported yet
+draft/class/class.cdtor-5.accept.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+draft/class/class.cdtor-5.accept.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
 draft/class/class.compare.default-2.accept.cpp preprocessing directives are not supported yet
 draft/class/class.compare.secondary-1.accept.cpp 'struct' not supported yet
 draft/class/class.copy.elision-1.reject.cpp errors elsewhere: 'class' not supported yet
-draft/class/class.copy.elision-2.reject.cpp errors elsewhere: 'class' not supported yet
 draft/class/class.free-1.reject.cpp errors elsewhere: 'new' is not supported yet	first-error: 'new' is not supported yet
 draft/class/class.free-3.accept.cpp 'delete' is not supported yet	first-error: 'delete' is not supported yet
 draft/class/class.free-4.accept.cpp 'new' is not supported yet	first-error: 'new' is not supported yet
@@ -58,8 +58,6 @@ draft/dcl/dcl.array-3.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/dcl/dcl.attr.annotation-3.accept.cpp 'template' not supported yet
 draft/dcl/dcl.attr.annotation-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/dcl/dcl.attr.fallthrough-1.reject.cpp errors elsewhere: '(' not supported yet
-draft/dcl/dcl.attr.grammar-1.reject.cpp errors elsewhere: '[' not supported yet
-draft/dcl/dcl.attr.grammar-2.reject.cpp errors elsewhere: '[' not supported yet
 draft/dcl/dcl.attr.nodiscard-1.accept.cpp 'struct' not supported yet
 draft/dcl/dcl.contract.func-2.reject.cpp errors elsewhere: expected ';'	first-error: expected ';'
 draft/dcl/dcl.contract.func-3.reject.cpp errors elsewhere: 'template' not supported yet
@@ -129,7 +127,6 @@ draft/expr/expr.prim.id.general-4.accept.cpp 'struct' not supported yet
 draft/expr/expr.prim.id.qual-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/expr/expr.prim.id.unqual-1.accept.cpp '[' is not supported yet
 draft/expr/expr.prim.id.unqual-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/expr/expr.prim.lambda.capture-4.accept.cpp preprocessing directives are not supported yet
 draft/expr/expr.prim.lambda.capture-6.reject.cpp errors elsewhere: 'auto' not supported yet
 draft/expr/expr.prim.lambda.capture-7.reject.cpp errors elsewhere: '=' not supported yet
 draft/expr/expr.prim.lambda.closure-2.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -157,11 +154,10 @@ draft/over/over.ics.rank-1.accept.cpp preprocessing directives are not supported
 draft/over/over.ics.rank-5.accept.cpp overloading 'f' not supported yet
 draft/over/over.ics.rank-9.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.inc.default-2.reject.cpp errors elsewhere: 'struct' not supported yet
-draft/over/over.inc.general-1.accept.cpp 'struct' not supported yet
 draft/over/over.match.best.general-2.accept.cpp 'template' not supported yet
 draft/over/over.match.best.general-3.accept.cpp 'template' not supported yet
-draft/over/over.match.class.deduct-1.reject.cpp errors elsewhere: preprocessing directives are not supported yet
-draft/over/over.match.class.deduct-2.reject.cpp errors elsewhere: 'template' not supported yet
+draft/over/over.match.class.deduct-1.reject.cpp errors elsewhere: no guides through inherited constructors (#3760)
+draft/over/over.match.class.deduct-2.reject.cpp errors elsewhere: T&& of a class template parameter deduces as a forwarding reference (#3762)
 draft/over/over.match.class.deduct-3.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.match.class.deduct-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/over/over.match.oper-2.reject.cpp errors elsewhere: 'struct' not supported yet
@@ -174,7 +170,6 @@ draft/stmt/stmt.expand-2.accept.cpp the local constexpr std::array cannot be imp
 draft/temp/temp.alias-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.explicit-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.general-6.accept.cpp 'template' not supported yet
-draft/temp/temp.arg.nontype-1.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-2.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.arg.nontype-4.reject.cpp errors elsewhere: 'template' not supported yet
@@ -232,13 +227,10 @@ draft/temp/temp.variadic-4.accept.cpp 'auto' not supported yet
 own/consteval/scalar-allocation/array.accept.cpp array allocation is not supported in constant evaluation (#321)
 own/consteval/scalar-allocation/class.accept.cpp class allocation is not supported in constant evaluation (#321)
 own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conversion function between classes (#339)
-own/three-way-comparison/implicit-equality.run.cpp invalid operands: the '==' a defaulted '<=>' declares implicitly (#1196)
 own/block-try-catch/function-try-coroutine.run.cpp a try block in a coroutine body is not lowered yet: coroutine exceptions are #318's slice 6
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
 own/unions/anonymous-trivial-default.accept.cpp C++26 default construction of anonymous unions remains unsupported (#203)
 own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
-own/rtti/polymorphic-typeid.run.cpp polymorphic typeid is unsupported (#294)
-own/rtti/runtime-downcast.run.cpp standalone runtime downcasts outside the borrowed-pointer profiles are unsupported (#294)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/throw-expression/constexpr-caught-local.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
@@ -266,3 +258,10 @@ own/dependent-operators/qualified-calls.run.cpp@linux-x86_64 x86-64 System V ABI
 own/variadic/definitions.run.cpp@linux-x86_64 x86-64 System V ABI: a class result of a variadic definition (#196)
 # x86-64 Linux's native operations that AArch64 Linux lacks (ast::NativeOperation).
 own/classes/dynamic-cast-void.accept.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/runtime-downcast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-reference-downcast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-reference-bad-cast.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-cast-interop.run.cpp@linux-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/runtime-downcast.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-reference-downcast.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)
+own/rtti/dynamic-cast-interop.run.cpp@darwin-arm64 'dynamic_cast' is not supported yet: peer_typed_dynamic_cast is x86-64 Linux's only (#2071, #294)

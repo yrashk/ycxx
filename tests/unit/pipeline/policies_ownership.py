@@ -322,7 +322,7 @@ with tempfile.TemporaryDirectory() as directory:
         void receive(Outer value) {}
     """, header="transaction.hpp")
     run(nested_parameter, "-fsyntax-only")
-    run(nested_parameter, "-fcheck-policies", "-fsyntax-only", error="ownership checking requires by-value resource parameters")
+    run(nested_parameter, "-fcheck-policies", "-fsyntax-only", error="ownership checking cannot accept parameter 'value'")
 
     for case, body, diagnostic in (
         ("temporary", "const Permit& view = issue();", "this temporary cannot be the source of shared borrow 'view'"),
@@ -354,7 +354,7 @@ with tempfile.TemporaryDirectory() as directory:
         }
     """)
     run(returned, "-fsyntax-only")
-    run(returned, "-fcheck-policies", "-fsyntax-only", error="disallows resource returns")
+    run(returned, "-fcheck-policies", "-fsyntax-only", error="ownership checking cannot return a resource through result type")
 
     overload = source("overload", """\
         namespace ycxx_affine { void inspect(Permit&) noexcept; }

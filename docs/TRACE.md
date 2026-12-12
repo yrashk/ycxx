@@ -26,7 +26,9 @@ One object per cell a request settled, in the collector's batches: whole subtree
 | `worker`, `end_worker` | integer | the pool worker it started and ended on; -1 the requesting thread |
 | `request` | string | with `ctl trace`: which request |
 | `value` | string | the kind's rendering of the value, when shown |
+| `value_annotations` | object | structured span annotations on `value` (#3712), when present: `files` (indexed file paths) and `spans` (`begin`, `end`, `line`, `column`, `end_line`, `end_column`, `kind`, and payload fields for `source_span`, `node_ref`, `origin`, `tuning`, `codegen`, `metric`, `note`) |
 | `errors`, `error_here` | string, bool | the errors the value holds; whether they start at this cell |
+| `warnings` | string | enabled diagnostics that are still warnings, in the shared plain-text layout |
 | `error_at` | integer | the event under this one where its errors start |
 | `repeat` | integer | identical instants in a row under one parent, given once |
 | `alloc_bytes`, `allocs` | integer | bytes the cell's frame allocated while it ran, and how many allocations: its query and the engine's work for it, not what it demanded; 0 for an instant; for `input`, what its provider allocated |
@@ -246,9 +248,10 @@ terminal (`src/trace/browse.cppm`, whose model is `src/trace/view.cppm`). `?` li
     becomes the selection. With `i`, the selected cell stays selected; the filter itself applies
     to the whole tree.
   - The tree's filter applies to the histogram too.
-- **Source** (#638). The pane names the cell's `source` (`a.cpp:3:1–7:1`). `S` adds a source
-  column. `p` copies `path:line:col`. The filter's `at:a.cpp:12` keeps the cells whose span
-  touches line 12.
+- **Source** (#638, #3712). The pane names the cell's `source` (`a.cpp:3:1–7:1`). `S` adds a source
+  column. `A` toggles inline span annotations (`source_span`, `origin`, `codegen`, `tuning`, `metric`,
+  `note`) in the detail pane. `p` copies `path:line:col`. The filter's `at:a.cpp:12` keeps the cells
+  whose span touches line 12.
 - **Copy** (#636). What the browser copies goes to the system clipboard. The footer says what
   was copied, and how.
   - `y` copies the selected cell as the pane shows it: its kind and key, outcome, times, memory,

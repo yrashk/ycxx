@@ -18,6 +18,7 @@
 export module ycxx.ir.l2;
 
 import std;
+import ycxx.annotations;
 import ycxx.ir;
 
 namespace ycxx::l2 {
@@ -464,10 +465,12 @@ export std::optional<NodeId> unwinding_call(const Function& f, BlockId b) {
   return last;
 }
 
-export void print(std::string& out, EntityId name, const Function& f);
-export std::string print(EntityId name, const Function& f) {
+export void print(std::string& out, EntityId name, const Function& f,
+                  std::vector<annotations::RecordedSpan>* spans = nullptr);
+export std::string print(EntityId name, const Function& f,
+                         std::vector<annotations::RecordedSpan>* spans = nullptr) {
   std::string s;
-  print(s, name, f);
+  print(s, name, f, spans);
   return s;
 }
 
@@ -809,13 +812,17 @@ std::expected<void, std::string> verify(const Function& f) {
   return {};
 }
 
-void print(std::string& out, EntityId name, const Function& f) {
+void print(std::string& out, EntityId name, const Function& f,
+           std::vector<annotations::RecordedSpan>* spans) {
   auto o = std::back_inserter(out);
+  annotations::SpanTracker tracker;
   std::format_to(o, "func @{} {{\n", raw(name));
   auto vals = [&](std::span<const ValueId> vs) {
     for (std::size_t i = 0; i < vs.size(); ++i) std::format_to(o, "{}%{}", i ? ", " : "", raw(vs[i]));
   };
   for (BlockId b : f.block_ids()) {
+    annotations::TextSpan bspan;
+    if (spans) bspan = tracker.mark_begin(out);
     std::format_to(o, "^{}", raw(b));
     if (f.block(b).nparams) {
       out += '(';
@@ -826,9 +833,16 @@ void print(std::string& out, EntityId name, const Function& f) {
       }
       out += ')';
     }
-    out += ":\n";
+    out += ':';
+    if (spans) {
+      tracker.mark_end(bspan, out, out.size());
+      spans->push_back({bspan, annotations::NodeKind::block, raw(b), 0, 0});
+    }
+    out += '\n';
     for (NodeId n : f.nodes_of(b)) {
       const Node& nd = f.node(n);
+      annotations::TextSpan nspan;
+      if (spans) nspan = tracker.mark_begin(out);
       out += "  ";
       for (std::uint32_t i = 0; i < nd.nres; ++i)
         std::format_to(o, "{}%{}: {}", i ? ", " : "", nd.res0 + i, name_of(f.type(f.result(n, i))));
@@ -864,6 +878,10 @@ void print(std::string& out, EntityId name, const Function& f) {
           vals(f.args_of(e));
           out += ')';
         }
+      }
+      if (spans) {
+        tracker.mark_end(nspan, out, out.size());
+        spans->push_back({nspan, annotations::NodeKind::node, raw(n), 0, 0});
       }
       out += '\n';
     }
