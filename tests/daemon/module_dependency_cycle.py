@@ -28,6 +28,7 @@ def check(ycxx, scope, resident, mode):
     def compare(cycles=(), sources=tuple(CYCLE), allow_unloaded=False):
         expected = [(path, line, f"import of '{module}' forms a cyclic interface dependency")
                     for path, line, module in cycles]
+        verdicts = []
         for env in (resident, cold):
             result = run_client(ycxx, scope, env, 'cxx', '-std=c++26', f'-fcompat={mode}',
                                 '-fsyntax-only', *sources)
@@ -36,8 +37,11 @@ def check(ycxx, scope, resident, mode):
                 diagnostics = [('m1.cppm', '2', "loading named module 'M2' is not supported yet"),
                                ('m2.cppm', '2', "loading named module 'M3' is not supported yet")]
             assert result.returncode == bool(diagnostics), (mode, result.stderr)
-            assert sorted(ERROR.findall(result.stderr)) == diagnostics, (mode, result.stderr)
+            actual = sorted(ERROR.findall(result.stderr))
+            assert actual == diagnostics, (mode, result.stderr)
             assert result.stderr.count(' error: ') == len(diagnostics), (mode, result.stderr)
+            verdicts.append((result.returncode, actual))
+        assert verdicts[0] == verdicts[1], (mode, verdicts)
 
     all_sites = [('m1.cppm', '2', 'M2'), ('m2.cppm', '2', 'M3'), ('m3.cppm', '2', 'M1')]
     try:
