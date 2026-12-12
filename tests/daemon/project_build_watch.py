@@ -1,10 +1,12 @@
 """A project watch rebuilds on native, planning, and generator changes (#1263)."""
 
 from collections import deque
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import signal
 import subprocess
 import sys
@@ -104,6 +106,126 @@ def replace_source(scope, relative, text):
     temporary.replace(scope / relative)
 
 
+def check_imported_manifest_watch(ycxx, scope, env, manifest, invalid, duplicate_line, context):
+    valid = (scope / manifest).read_text(encoding='utf-8')
+    executable = scope / '.ycxx' / 'out' / 'app'
+    previous = executable.read_bytes()
+    options = dict(env, TERM='xterm-256color', NO_COLOR='')
+    headline = f"{manifest}:{duplicate_line}:5: error: duplicate field 'outputs'"
+    earlier = 'first assignment of this field'
+    earlier_note = f'{manifest}:{duplicate_line - 1}:5: note: {earlier}'
+    repair = 'keep one assignment for this field and combine the values if needed'
+    assignments = invalid.splitlines()
+
+    def has_excerpt(styled_rows, number, color, margin=''):
+        source = assignments[number - 1]
+        source_row = f'  {number} | {source}'
+        offset = source.index('outputs')
+        caret_row = ' ' * (len(str(number)) + 3) + '| ' + ' ' * offset + '^~~~~~~'
+        caret_color = re.compile(rf'\x1b\[1;{color}m[^\x1b]*\^~~~~~~\x1b\[0m')
+        rows = [row.removeprefix(margin).rstrip() for row in plain_lines(styled_rows)]
+        return any(before == source_row and marker == caret_row and caret_color.search(styled)
+                   for before, marker, styled in zip(rows, rows[1:], styled_rows[1:]))
+
+    terminal = Tui(str(ycxx), scope, options, command=['build', 'app', '--watch'])
+    try:
+        assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
+        replace_source(scope, manifest, invalid)
+        assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
+        colored = [b"\x1b[1;31merror\x1b[0m: duplicate field 'outputs'",
+                   b'\x1b[1;36mnote\x1b[0m: ' + earlier.encode(), b'\x1b[1;32mhelp\x1b[0m: ' + repair.encode()]
+        assert all(piece in terminal.out for piece in colored), terminal.out
+        styled_rows = terminal.out.decode().splitlines()
+        output = '\n'.join(plain_lines(styled_rows))
+        assert headline in output and earlier_note in output and context in output, output
+        assert has_excerpt(styled_rows, duplicate_line, '31'), output
+        assert has_excerpt(styled_rows, duplicate_line - 1, '36'), output
+        assert executable.read_bytes() == previous, output
+        start = len(terminal.out)
+        replace_source(scope, manifest, valid)
+        assert terminal.read_until(lambda out: b'app is up to date' in out[start:] or b'Built app' in out[start:],
+                                   timeout=15), terminal.out
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(terminal.pid, signal.SIGINT)
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+        if (scope / manifest).read_text(encoding='utf-8') != valid:
+            replace_source(scope, manifest, valid)
+    interrupted = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT
+    exited = os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 1)
+    assert cooked and (interrupted or exited), (status, cooked)
+
+    browser = Tui(str(ycxx), scope, options, size=(46, 360),
+                  command=['build', 'app', '--watch', '--trace-engine=interactive'])
+
+    def request_ready(out, build):
+        return out.endswith(b'\x1b[?25l') and any(
+            f'request({build}' in row and any(state in row for state in (') executed', ') reused', ') failed'))
+            for row in plain_lines(Tui.frame_of(out)))
+
+    def detail_rows(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        return [row.strip() for row in plain_lines(pane)]
+
+    def request_succeeded(out, build):
+        rows = detail_rows(out)
+        return (out.endswith(b'\x1b[?25l') and 'request' in rows and any(row.startswith(build) for row in rows)
+                and any(row.startswith(('Built app (', 'app is up to date (')) for row in rows))
+
+    def watch_ready(out):
+        return request_succeeded(out, 'build 1') and any(re.fullmatch(r'watching [1-9]\d* files:', row)
+                                                       for row in detail_rows(out))
+
+    def detail_page(out):
+        if out.endswith(b'\x1b[?25l'):
+            for row in detail_rows(out):
+                if match := re.match(r'(\d+)–(\d+) of (\d+)\s+J/K', row):
+                    return tuple(map(int, match.groups()))
+        return None
+
+    def request_report(out):
+        pane = [row.partition('│')[2] for row in Tui.frame_of(out)]
+        rows = [row.strip() for row in plain_lines(pane)]
+        return (out.endswith(b'\x1b[?25l') and 'request' in rows and any(row.startswith('build 2,') for row in rows)
+                and any(headline in row and '\x1b[1;31m' in row for row in pane)
+                and has_excerpt(pane, duplicate_line, '31', ' ')
+                and has_excerpt(pane, duplicate_line - 1, '36', ' ')
+                and any(earlier_note in row and '\x1b[1;36m' in row for row in pane)
+                and any(repair in row and '\x1b[1;32m' in row for row in pane)
+                and any(context in row for row in rows))
+
+    try:
+        assert browser.read_until(lambda out: request_ready(out, 'build 1)'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(watch_ready, timeout=15), plain_lines(browser.last_frame())
+        # The toolchain search paths can put the manifest past the first page of the watch list.
+        while not any(row.endswith(manifest) for row in detail_rows(browser.out)):
+            window = detail_page(browser.out)
+            assert window is not None and window[1] < window[2], plain_lines(browser.last_frame())
+            browser.send(b']')
+            assert browser.read_until(lambda out: (page := detail_page(out)) is not None and page[0] > window[0],
+                                      timeout=5), plain_lines(browser.last_frame())
+        browser.send(b'{')
+        assert browser.read_until(watch_ready, timeout=5), plain_lines(browser.last_frame())
+        replace_source(scope, manifest, invalid)
+        assert browser.read_until(lambda out: request_ready(out, 'build 2,'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(request_report, timeout=15), plain_lines(browser.last_frame())
+        assert executable.read_bytes() == previous
+        replace_source(scope, manifest, valid)
+        assert browser.read_until(lambda out: request_ready(out, 'build 3,'), timeout=15), plain_lines(browser.last_frame())
+        browser.send(b'g')
+        assert browser.read_until(lambda out: request_succeeded(out, 'build 3,'), timeout=15), plain_lines(browser.last_frame())
+    finally:
+        browser.send(b'q')
+        status, cooked = browser.wait()
+        os.close(browser.fd)
+        if (scope / manifest).read_text(encoding='utf-8') != valid:
+            replace_source(scope, manifest, valid)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and cooked, (status, cooked)
+
+
 def check_watch(scope, watch):
     executable = scope / '.ycxx' / 'out' / 'app'
     manifest = (scope / 'build.ycxx').read_text(encoding='utf-8')
@@ -157,6 +279,20 @@ def check_watch(scope, watch):
     replace_source(scope, 'build.ycxx', fixed)
     watch.build('recover after repairing the build definition')
     check_program(executable, 23)
+
+    replace_source(scope, 'build.ycxx', fixed.replace('    deps =', '    dpes ='))
+    summary, events, watched = watch.build('unknown field in edited build definition', succeeds=False)
+    [event] = [event for event in events if event.get('kind') == 'ProjectPlan']
+    [diagnostic] = summary['diagnostics']
+    line = fixed[:fixed.index('    deps =')].count('\n') + 1
+    assert event['errors'] == diagnostic and event['span'] == {
+        'file': 'build.ycxx', 'line': line, 'column': 5, 'end_line': line, 'end_column': 9,
+    }, event
+    assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and "did you mean 'deps'?" in diagnostic
+    assert str(scope / 'build.ycxx') in watched and executable.read_bytes() == previous, watched
+    check_program(executable, 23)
+    replace_source(scope, 'build.ycxx', fixed)
+    watch.build('recover after repairing the unknown field')
 
     replace_source(scope, 'modules/extra.cc', 'int extra() { return 42; }\n')
     summary, events, _ = watch.build('new match in an initially empty glob')
@@ -219,6 +355,14 @@ def check_plain_watch(ycxx, scope, env):
         rebuilt = next_message()
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
 
+        replace_source(scope, 'build.ycxx', manifest.replace('    deps =', '    dpes ='))
+        diagnostic = failure_report()
+        assert "error: unknown field 'dpes' for cpp.executable" in diagnostic and '\x1b' not in diagnostic, diagnostic
+        assert '    dpes = ["core"]' in diagnostic and "help: did you mean 'deps'?" in diagnostic, diagnostic
+        replace_source(scope, 'build.ycxx', manifest)
+        rebuilt = next_message()
+        assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
+
         replace_source(scope, 'schema.txt', 'rejected\n')
         # The failed action's diagnostic spans several lines; the generator's stderr is a note.
         diagnostic = failure_report()
@@ -228,6 +372,39 @@ def check_plain_watch(ycxx, scope, env):
         assert rebuilt.startswith(('app is up to date (', 'Built app (')), rebuilt
     finally:
         watch.close()
+
+
+def check_colored_unknown_field_watch(ycxx, scope, env):
+    manifest = scope / 'build.ycxx'
+    valid = manifest.read_text(encoding='utf-8')
+    changed = valid.replace('    deps =', '    dpes =')
+    assert changed != valid
+    executable = scope / '.ycxx' / 'out' / 'app'
+    terminal = Tui(str(ycxx), scope, dict(env, TERM='xterm-256color', NO_COLOR=''),
+                   command=['build', 'app', '--watch'])
+    try:
+        assert terminal.read_until(lambda out: b'Ctrl-C to stop' in out, timeout=15), terminal.out
+        previous = executable.read_bytes()
+        replace_source(scope, 'build.ycxx', changed)
+        assert terminal.read_until(lambda out: b'Build failed' in out, timeout=15), terminal.out
+        assert b"\x1b[1;31merror\x1b[0m: unknown field 'dpes' for cpp.executable" in terminal.out, terminal.out
+        assert b'\x1b[1;31m^~~~\x1b[0m' in terminal.out, terminal.out
+        assert b"\x1b[1;32mhelp\x1b[0m: did you mean 'deps'?" in terminal.out, terminal.out
+        assert executable.read_bytes() == previous
+        start = len(terminal.out)
+        replace_source(scope, 'build.ycxx', valid)
+        assert terminal.read_until(lambda out: b'app is up to date' in out[start:] or b'Built app' in out[start:],
+                                   timeout=15), terminal.out
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(terminal.pid, signal.SIGINT)
+        status, cooked = terminal.wait()
+        os.close(terminal.fd)
+        if manifest.read_text(encoding='utf-8') != valid:
+            replace_source(scope, 'build.ycxx', valid)
+    interrupted = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGINT
+    exited = os.WIFEXITED(status) and os.WEXITSTATUS(status) in (0, 1)
+    assert cooked and (interrupted or exited), (status, cooked)
 
 
 def check_interactive_watch_diagnostics(ycxx, env):
@@ -327,6 +504,24 @@ generate "notice" {{
             assert terminal.read_until(lambda out: request_closed(out, 'build 5,'), timeout=15)
             terminal.send(b'g')
             assert terminal.read_until(lambda out: shows_success(out, 'build 5,'), timeout=15)
+
+            executable = scope / '.ycxx' / 'out' / 'app'
+            previous = executable.read_bytes()
+            replace_source(scope, 'build.ycxx', manifest.replace('    sources =', '    soruces ='))
+            assert terminal.read_until(lambda out: request_closed(out, 'build 6,'), timeout=15)
+            terminal.send(b'g')
+            unknown = "build.ycxx:2:5: error: unknown field 'soruces' for cpp.executable"
+            assert terminal.read_until(lambda out: shows_report(out, 'request', unknown, '31', 'build 6,'), timeout=15)
+            terminal.send(b'x')
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', unknown, '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', '^~~~~~~', '31'), timeout=15)
+            assert terminal.read_until(lambda out: shows_report(out, 'ProjectPlan', "did you mean 'sources'?", '32'), timeout=15)
+            assert executable.read_bytes() == previous
+            check_program(executable, 0)
+            replace_source(scope, 'build.ycxx', manifest)
+            assert terminal.read_until(lambda out: request_closed(out, 'build 7,'), timeout=15)
+            terminal.send(b'g')
+            assert terminal.read_until(lambda out: shows_success(out, 'build 7,'), timeout=15)
         finally:
             terminal.send(b'q')
             status, cooked = terminal.wait()
@@ -362,6 +557,7 @@ def main():
             finally:
                 watch.close()
             check_plain_watch(ycxx, scope, env)
+            check_colored_unknown_field_watch(ycxx, scope, env)
             check_interactive_watch_diagnostics(ycxx, env)
         finally:
             subprocess.run([ycxx, 'ctl', 'shutdown'], cwd=scope, env=env, capture_output=True, timeout=10)

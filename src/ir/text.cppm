@@ -22,6 +22,7 @@
 export module ycxx.ir:text;
 
 import std;
+import ycxx.annotations;
 import :handles;
 import :ops;
 import :function;
@@ -40,10 +41,12 @@ export struct ParseError {
   std::string message;
 };
 
-export void print(std::string& out, EntityId name, const Function& f);
-export std::string print(EntityId name, const Function& f) {
+export void print(std::string& out, EntityId name, const Function& f,
+                  std::vector<annotations::RecordedSpan>* spans = nullptr);
+export std::string print(EntityId name, const Function& f,
+                         std::vector<annotations::RecordedSpan>* spans = nullptr) {
   std::string s;
-  print(s, name, f);
+  print(s, name, f, spans);
   return s;
 }
 export std::expected<std::vector<NamedFunction>, ParseError> parse(std::string_view text);
@@ -81,7 +84,7 @@ void print_imms(std::string& out, Op op, std::span<const std::uint64_t> words) {
       case Imm::u32: std::format_to(o, "{}", w); break;
       case Imm::pred: out += name_of(Pred(w)); break;
       case Imm::storage: out += name_of(Storage(w)); break;
-      case Imm::init: out += name_of(Init(w)); break;
+      case Imm::init: out += name_of(Init(w & 0xffu)); break;
       case Imm::order: out += name_of(MemOrder(w)); break;
       case Imm::rmw: out += name_of(Rmw(w)); break;
       case Imm::path:
@@ -103,10 +106,14 @@ void print_imms(std::string& out, Op op, std::span<const std::uint64_t> words) {
 
 }  // namespace
 
-void print(std::string& out, EntityId name, const Function& f) {
+void print(std::string& out, EntityId name, const Function& f,
+           std::vector<annotations::RecordedSpan>* spans) {
   auto o = std::back_inserter(out);
+  annotations::SpanTracker tracker;
   std::format_to(o, "func @{} {{\n", raw(name));
   for (BlockId b : f.block_ids()) {
+    annotations::TextSpan bspan;
+    if (spans) bspan = tracker.mark_begin(out);
     std::format_to(o, "^{}", raw(b));
     if (f.block(b).nparams) {
       out += '(';
@@ -118,9 +125,16 @@ void print(std::string& out, EntityId name, const Function& f) {
       }
       out += ')';
     }
-    out += ":\n";
+    out += ':';
+    if (spans) {
+      tracker.mark_end(bspan, out, out.size());
+      spans->push_back({bspan, annotations::NodeKind::block, raw(b), 0, 0});
+    }
+    out += '\n';
     for (NodeId n : f.nodes_of(b)) {
       const Node& node = f.node(n);
+      annotations::TextSpan nspan;
+      if (spans) nspan = tracker.mark_begin(out);
       out += "  ";
       bool first = true;
       for (ValueId r : f.results_of(n)) {
@@ -151,6 +165,10 @@ void print(std::string& out, EntityId name, const Function& f) {
           }
           out += ')';
         }
+      }
+      if (spans) {
+        tracker.mark_end(nspan, out, out.size());
+        spans->push_back({nspan, annotations::NodeKind::node, raw(n), 0, 0});
       }
       out += '\n';
     }

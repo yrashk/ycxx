@@ -238,7 +238,6 @@ skip = 'The draft attributes abstract execution steps to blocking I/O while wait
 fingerprint = "f4da679c21c79241"
 reason = 'Provide the max overload used by the example’s two-type AlignedUnion instantiation.'
 prepend = 'constexpr auto max(unsigned long a, unsigned long b) { return a > b ? a : b; }'
-xfail = 'The aligned declaration alignas(int) A a is unsupported.'
 
 ['basic.life-3']
 fingerprint = "b8cfa1213c4f7147"

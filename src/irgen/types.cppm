@@ -19,6 +19,7 @@ class TypeFacts {
 
   ast::Interners& interners() const { return *in_; }
   const ast::Target& target() const { return *target_; }
+  bool returns_this(ast::EntityId) const { return false; }
 
   // A reference is the pointer that implements it ([dcl.ref]).
   ast::QualType canonical(ast::QualType q) const {
@@ -44,12 +45,18 @@ class TypeFacts {
   // offset in `derived`'s tables (Itanium C++ ABI §2.5.2), else none.
   std::function<std::optional<std::uint32_t>(ast::EntityId, ast::EntityId)> virtual_base_index =
       [](ast::EntityId, ast::EntityId) -> std::optional<std::uint32_t> { return std::nullopt; };
+  // All virtual bases of a complete object of class `c` (direct and indirect, in inheritance graph
+  // order, [class.mi]), empty when `c` has none.
+  std::function<std::vector<ast::EntityId>(ast::EntityId)> virtual_bases_of = [](ast::EntityId) {
+    return std::vector<ast::EntityId>{};
+  };
   std::function<std::uint8_t(ast::EntityId, std::uint32_t)> bit_field_width =
       [](ast::EntityId, std::uint32_t) -> std::uint8_t { return 0; };
   std::function<std::optional<ast::QualType>(ast::EntityId, std::uint32_t)> field_type =
       [](ast::EntityId, std::uint32_t) { return std::nullopt; };
   std::function<bool(ast::EntityId, std::uint32_t)> potentially_overlapping_field =
       [](ast::EntityId, std::uint32_t) { return false; };
+  std::function<bool(ast::EntityId)> is_union = [](ast::EntityId) { return false; };
   // A class's destructor, none when it is trivial ([class.dtor]/8): what an exception destroys of
   // a completed subobject or element (#1932). The constant evaluator has no exceptions to unwind.
   std::function<ast::EntityId(ast::EntityId)> destructor_of = [](ast::EntityId) { return ast::EntityId::none; };
@@ -57,7 +64,7 @@ class TypeFacts {
   TypeClass classify(ast::QualType q) const {
     if (is_reference(q)) return TypeClass::pointer;
     ast::QualType c = in_->types.canon(q);
-    if (in_->types.is<ast::TEnum>(c)) return TypeClass::integer;
+    if (in_->types.is<ast::TEnum>(c) || in_->types.is<ast::TBitInt>(c)) return TypeClass::integer;
     if (auto b = ast::builtin_of(*in_, c)) {
       if (*b == ast::Builtin::void_) return TypeClass::void_;
       if (*b == ast::Builtin::bool_) return TypeClass::bool_;
@@ -75,6 +82,10 @@ class TypeFacts {
   IntRep integer(ast::QualType q) const {
     ast::QualType c = in_->types.canon(q);
     if (in_->types.is<ast::TEnum>(c)) return integer(enum_underlying(in_->types.get<ast::TEnum>(c).entity));
+    if (in_->types.is<ast::TBitInt>(c)) {
+      auto bi = in_->types.get<ast::TBitInt>(c);
+      return {bi.is_signed != 0, bi.width};
+    }
     ast::Builtin b = *ast::builtin_of(*in_, q);
     return {ast::is_signed(*target_, b), ast::width_of(*target_, b)};
   }
@@ -109,7 +120,9 @@ class TypeFacts {
     return ast::array_of(*in_, *target_, element, int_constant(ptrdiff_type(), static_cast<std::int64_t>(count)));
   }
   ast::QualType bool_type() { return ast::builtin(*in_, ast::Builtin::bool_); }
+  ast::QualType size_type() { return ast::builtin(*in_, target_->size_type); }
   ast::QualType ptrdiff_type() { return ast::builtin(*in_, target_->ptrdiff_type); }
+  std::uint64_t pointer_size() const { return target_->pointer_size; }
   // The format of floating type `q`.
   ast::FloatFormat float_format(ast::QualType q) { return ast::float_format(*in_, *target_, canonical(q)); }
   // The integer type as wide as floating type `q` when its format is binary32, binary64, x87
