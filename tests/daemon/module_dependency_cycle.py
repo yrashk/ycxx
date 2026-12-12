@@ -15,7 +15,7 @@ CYCLE = {
     'm2.cppm': 'export module M2;\nimport M3;\n',
     'm3.cppm': 'export module M3;\nimport M1;\n',
 }
-ERROR = re.compile(r"(m[123]\.cppm):(\d+):\d+: error: import of '(M[123])' forms a cyclic interface dependency")
+ERROR = re.compile(r"(m[123]\.cppm):(\d+):\d+: error: ([^\n]+)")
 
 
 def check(ycxx, scope, resident, mode):
@@ -25,14 +25,19 @@ def check(ycxx, scope, resident, mode):
     for path, content in CYCLE.items():
         (scope / path).write_text(content, encoding='utf-8')
 
-    def compare(expected, statuses=(1,), sources=tuple(CYCLE)):
+    def compare(cycles=(), sources=tuple(CYCLE), allow_unloaded=False):
+        expected = [(path, line, f"import of '{module}' forms a cyclic interface dependency")
+                    for path, line, module in cycles]
         for env in (resident, cold):
             result = run_client(ycxx, scope, env, 'cxx', '-std=c++26', f'-fcompat={mode}',
                                 '-fsyntax-only', *sources)
-            assert result.returncode in statuses, (mode, result.stderr)
-            assert sorted(ERROR.findall(result.stderr)) == expected, (mode, result.stderr)
-            if expected:
-                assert result.stderr.count(' error: ') == len(expected), (mode, result.stderr)
+            diagnostics = expected
+            if allow_unloaded and result.returncode == 1:
+                diagnostics = [('m1.cppm', '2', "loading named module 'M2' is not supported yet"),
+                               ('m2.cppm', '2', "loading named module 'M3' is not supported yet")]
+            assert result.returncode == bool(diagnostics), (mode, result.stderr)
+            assert sorted(ERROR.findall(result.stderr)) == diagnostics, (mode, result.stderr)
+            assert result.stderr.count(' error: ') == len(diagnostics), (mode, result.stderr)
 
     all_sites = [('m1.cppm', '2', 'M2'), ('m2.cppm', '2', 'M3'), ('m3.cppm', '2', 'M1')]
     try:
@@ -42,16 +47,16 @@ def check(ycxx, scope, resident, mode):
         replace_source(scope, 'm3.cppm', 'export module M3;\n\nexport import M1;\n')
         compare([*all_sites[:2], ('m3.cppm', '3', 'M1')])
 
-        # The remaining chain still needs named-module dependency loading (#2892).
+        # Breaking the cycle leaves an acyclic chain of explicit interface imports.
         replace_source(scope, 'm3.cppm', 'export module M3;\n')
-        compare([], statuses=(0, 1))
+        compare(allow_unloaded=True)
         replace_source(scope, 'm3.cppm', CYCLE['m3.cppm'])
         compare(all_sites)
 
         # An ordinary importer of an import-free primary remains supported.
         (scope / 'consumer.cpp').write_text('import M3;\nint main() { return 0; }\n', encoding='utf-8')
         replace_source(scope, 'm3.cppm', 'export module M3;\n')
-        compare([], statuses=(0,), sources=('consumer.cpp', 'm3.cppm'))
+        compare(sources=('consumer.cpp', 'm3.cppm'))
         assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
