@@ -384,8 +384,10 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
       const auto artifact = (provider - units.size()) * 2;
       const auto path = in.names.spelling(artifacts[artifact + 1]);
       const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
+      const bool generated = pp::is_generated_path(cx.fetch<pp::SourceOf>(importer), path);
       const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifacts[artifact], pp::path_id(path),
-          target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled});
+          target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled,
+          generated});
       resolved.push_back({name, value.exports ? &*value.exports : nullptr, std::string(path), value.error});
       continue;
     }

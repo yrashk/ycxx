@@ -448,6 +448,32 @@ keep their existing meanings. The plan links each active role to its
 resolved archive path, operand position, and authored reference.
 [Archive roles example](../../examples/project-build/archive-consumer-bindings/README.md)
 
+### Configured native module files (#2904)
+
+Native executables and libraries may name an existing compiled interface or a generator output.
+
+```text
+cpp.executable "app" {
+    sources = ["main.cpp"]
+    module_files = [
+        { name = "geometry", file = "interfaces/geometry.ycmi" },
+        { name = "palette", file = artifact("palette_interface", "bmi") }
+    ]
+    link_inputs = [artifact("providers", "archive")]
+}
+```
+
+Each entry binds a module name to a workspace-relative file or a declared artifact. The selected
+target and its reachable libraries share the configured provider set. Identical bindings share
+one provider. Distinct paths for one imported name are ambiguous. The provider object joins the
+ordinary link inputs, which can use an archive as in the example.
+
+The read-only module graph shows the configured binding once the project rules are resolved.
+Inspecting the graph does not execute generators. During a build, a disk path is observed as a
+file input, and a declared generator path comes from the project's generated-file inputs. The
+compiler validates the selected interface against the target, compatibility mode, and other
+recorded settings. Project host executables have a separate build overlay (#2911).
+
 ### Explicit generated headers by link role (#1637)
 
 ```text
@@ -826,18 +852,20 @@ usage error in this mode.
 ### Structured named-module graph (#1363)
 
 `ycxx show app --format=json` includes `module_graph` for a resolved plan under
-a supported native configuration. A plan with no C++ translation units has an
-empty graph. The field is absent while rule expansion is unresolved or when no
-native configuration is available.
+a supported native configuration. A plan with neither C++ translation units
+nor configured module artifacts has an empty graph. The field is absent while
+rule expansion is unresolved or when no native configuration is available.
 The graph reports `native_target` as the selected target triple. `complete`
-indicates whether every unit scan is complete. The graph contains `units`,
+indicates whether every source scan is complete. Configured artifacts contribute
+their declared binding without a source scan. The graph contains `units`,
 `imports`, `conflicts`, and `cycles` arrays.
 
 - A unit has `id`, `source`, `scan`, and `declarations`. A translation unit
   registered more than once appears once. Different configurations of the same
   source have distinct IDs. `scan` is `complete`, `generated_inputs_unavailable`,
-  or `preprocessing_incomplete`. The optional `configuration` records the
-  logical `source` path and ordered `include_dirs`.
+  `preprocessing_incomplete`, or `configured_artifact`. A configured artifact has
+  one configured primary declaration, and the module name is part of its comparison
+  identity. The optional `configuration` records the logical `source` path and ordered `include_dirs`.
 - A declaration has `directive_index`, `kind` (`interface_unit` or
   `implementation_unit`), `name`, and `location`. An import adds `unit_id`,
   `status`, and `candidates` and has kind `import` or `exported_import`.
@@ -859,7 +887,8 @@ indicates whether every unit scan is complete. The graph contains `units`,
 | `external_or_unresolved` | No candidate for a named module import in a complete graph. |
 
 Each `location` has `path`, `line`, and `column` for the first keyword of the
-directive. Lines and byte columns are one-based and refer to the physical file.
+directive or the `file` value of a configured artifact in `build.ycxx`.
+Lines and byte columns are one-based and refer to the physical file.
 Paths within the workspace are relative to it. Moving a directive refreshes
 its provenance while preserving its dependencies. Schema 1 retains `facts` and
 `show --against` compares those semantic facts, so earlier schema-1 snapshots

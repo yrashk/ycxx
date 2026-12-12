@@ -233,10 +233,14 @@ ambiguity, and cycles for the selected target.
   locations as a structured `module_graph`.
 - Run `ycxx show app --against before.json --format=html > changes.html` to compare module
   dependencies with a saved JSON plan and follow links into the current graph.
+- Set `module_files = [{ name = "geometry", file = "interfaces/geometry.ycmi" }]` on a native
+  C++ executable or library to load a compiled primary interface. The `file` can also be
+  a declared generator output such as `artifact("geometry_interface", "bmi")`. Link the
+  provider object through the ordinary project link inputs, for example through a provider
+  archive. The module graph links the configured provider to the binding in `build.ycxx`.
 
-Object compilation for import-free interfaces and partitions is described in the
-[language guide](language.md#named-module-interfaces). Native dependency wiring and BMI support are tracked in
-[#319](https://github.com/yrashk/ycxx/issues/319).
+See the [language guide](language.md#named-module-interfaces) for the supported interface subset
+and artifact production, and [#319](https://github.com/yrashk/ycxx/issues/319) for further module work.
 
 ## Compatibility and proposals per target
 

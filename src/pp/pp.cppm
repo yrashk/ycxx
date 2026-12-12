@@ -175,6 +175,7 @@ const std::optional<std::string>* host_overlay_content(const Config& config, std
 // generated contents under the workspace's selected build state directory. A disk
 // view with a host overlay serves its reserved directory from the configuration.
 const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name);
+bool is_generated_path(const Source& source, std::string_view absolute_path);
 const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
 
 // The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the

@@ -15,6 +15,26 @@ export namespace ycxx::lex {
 
 inline constexpr u32 no_name = 0xffffffffu;
 
+bool identifier_spelling(std::string_view text) {
+  const auto first = unicode::decode_utf8(text);
+  if (!first || !unicode::is_identifier_start(first->c)) return false;
+  text.remove_prefix(first->length);
+  while (!text.empty()) {
+    const auto next = unicode::decode_utf8(text);
+    if (!next || !unicode::is_identifier_continue(next->c)) return false;
+    text.remove_prefix(next->length);
+  }
+  return true;
+}
+
+bool primary_module_spelling(std::string_view name) {
+  return !name.empty() && std::ranges::all_of(std::views::split(name, '.'), [](auto part) {
+    const std::string_view component(part.begin(), part.end());
+    return component != "module" && component != "import" && !keyword(component) &&
+           !alternative_token(component) && identifier_spelling(component);
+  });
+}
+
 // A literal token's entry (char, string, integer and floating literals, and pp-numbers).
 //
 // What is filled when:
