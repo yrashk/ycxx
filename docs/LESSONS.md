@@ -4901,3 +4901,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
   Branch to the new node after the checks every path owes, and probe the reject cases against
   GCC and Clang, not only the run case. (#3141)
+- **A header-sweep program can hide several bugs behind its first error.** `format` (#3714) needed
+  five fixes, each found only once the one before it was fixed: CTAD's initializer-list phase,
+  defaults from an earlier declaration, a partial specialization's constraint mapping, an
+  enumeration variable template argument and a qualified explicit specialization. Keep one
+  fix per branch and PR, and build a throwaway tree with all the branches merged to find the
+  next error. To reduce inside libycxx without touching it, copy `deps/libycxx/include` and
+  compile against the copy with `-nostdinc++ -isystem <copy>`; a preprocessed `.ii` was too
+  slow to reduce. (#3853, #3861, #3862, #3865, #3869)
