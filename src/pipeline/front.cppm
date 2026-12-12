@@ -794,7 +794,7 @@ void init_function(sema::World& world, TranslationUnit& tu, std::span<const Dyna
 // Claim the guard before running the ordinary initialization helpers.
 template <class Declare>
 void dynamic_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
-                                std::size_t first, Declare& declare) {
+                                std::size_t first_local_initializer, Declare& declare) {
   const auto void_type = world.types.builtin(ast::Builtin::void_);
   const auto bool_type = world.types.builtin(ast::Builtin::bool_);
   const auto fn_type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
@@ -824,9 +824,9 @@ void dynamic_module_initializer(sema::World& world, TranslationUnit& tu, const p
   const ast::Child set{builder.add(ast::Assign{lvalue, ast::AssignOp::assign, ref, one, bool_type}, 0), 0};
   std::vector<ast::Child> statements{{builder.add(ast::If{empty, read, done, empty}, 0), 0},
                                      {builder.add(ast::ExprStmt{set}, 0), 0}};
-  for (const auto& init : std::span(tu.init_functions).subspan(first))
+  for (const auto& init : std::span(tu.init_functions).subspan(first_local_initializer))
     statements.push_back(initializer_call(builder, init.function, world.entities.rec(init.function).type, void_type));
-  tu.init_functions.resize(first);
+  tu.init_functions.resize(first_local_initializer);
 
   const auto body = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
   init_function_def(world, tu, entry.entity, fn_type, body.id, item);
@@ -3999,6 +3999,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     empty_module_initializer(world, tu, index, declare);
   } else if (index.interface_unit && index.module_partition.empty() && imports.empty() &&
              var_init_priorities.empty() && constructor_priorities.empty()) {
+    // Analysis reaches this path for primary interfaces without semantic dependency initializers.
     const auto first = tu.init_functions.size();
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
     dynamic_module_initializer(world, tu, index, first, declare);

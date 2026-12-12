@@ -15,7 +15,8 @@ module;
 #include "startup.h"
 export module test.start;
 int state = startup_step(DIGIT);
-export int value() { return state; }
+int next_state = startup_step(4);
+export int value() { return next_state; }
 '''
 
 CONSUMER = '''\
@@ -58,7 +59,8 @@ def check(ycxx, scope, resident, mode):
         daemon = None
         for digit in (1, 3, 1):
             replace_source(scope, provider.name, PROVIDER.replace('DIGIT', str(digit)))
-            expected = f'-DEXPECT={10 * digit + 2}'
+            provider_sequence = 10 * digit + 4
+            expected = f'-DEXPECT={10 * provider_sequence + 2}'
             for env in (resident, cold):
                 run(env, expected, 'consumer.cpp', provider.name)
                 run(env, expected, provider.name, 'consumer.cpp')
@@ -78,7 +80,7 @@ def check(ycxx, scope, resident, mode):
                     mapping = '-fmodule-file=test.start=test.start.ycmi'
                     run(env, mapping, expected, 'consumer.cpp', 'provider.o')
                     run(env, mapping, expected, 'provider.o', 'consumer.cpp')
-                    run(env, f'-DEXPECT={digit}', 'without_import.cpp', 'provider.o')
+                    run(env, f'-DEXPECT={provider_sequence}', 'without_import.cpp', 'provider.o')
                 finally:
                     hidden.replace(provider)
         assert daemon_identity(ycxx, scope, resident) == daemon
