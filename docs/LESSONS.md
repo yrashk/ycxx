@@ -110,7 +110,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: have one coordinator hand out a merge slot, one PR at a time. Merge on `tools/test --fast`
     run on the PR merged with the current `main` when that saves a CI round, and say so on the
     PR.
-  - Learned on #2061 and #2068.
+  - Do: tell every worker you start, takeover workers included, to gate and push but not to
+    merge. On 2026-12-11, three takeover workers merged on their own, and #3731 went green four
+    times only to find `main` had moved each time. With all merges going through one queue,
+    #3731, #3736, #3737 and #3048 landed in a row, one local gate each.
+  - Learned on #2061 and #2068, and again on #3731.
 
 - **A merge queued on the merge lock must check `main` again once it holds the lock.** On #2521,
   `flock merge.lock gh api … /merge` waited 25 minutes behind other sessions' landings while
