@@ -1081,15 +1081,18 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     deallocation = (*release)->function;
     deallocation_sized = (*release)->sized;
   } else {
-    // The global function a delete-expression selects: sized, and aligned for a new-extended
-    // alignment ([expr.delete]/10).
-    deallocation = w_->allocation_function(extended ? AllocationFunction::deallocate_sized_aligned
+    // The global function a delete-expression selects ([expr.delete]/10), sized or not being
+    // unspecified: sized, as GCC 16.2 and Clang 23 do; for a new-extended alignment the unsized
+    // aligned one, as both do on this path (`new-extended-release.run.cpp`).
+    deallocation = w_->allocation_function(extended ? AllocationFunction::deallocate_aligned
                                                     : AllocationFunction::deallocate_sized).entity;
     q_->use_allocation_function(deallocation, extended.has_value());
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  const u8 deallocation_arguments = !placed && extended ? 3 : deallocation_sized ? 2 : 1;
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation_arguments,
+  const ast::UsualRelease release = !placed && extended ? ast::UsualRelease::aligned
+                                    : deallocation_sized  ? ast::UsualRelease::sized
+                                                          : ast::UsualRelease::storage;
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, release,
                              deallocation},
               begin, end, info);
 }

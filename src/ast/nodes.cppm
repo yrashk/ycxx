@@ -156,16 +156,21 @@ struct Call {
 // null, and the object is then not initialized ([expr.new]/20). `deallocation` is the matching
 // deallocation function an exception from the initialization calls ([expr.new]/28), none when
 // there is none: without a new-placement, the usual function, which takes the size after the
-// storage and `deallocation_arguments - 1` more: the size, and for a new-extended alignment the
-// allocation call's alignment argument ([expr.delete]/11); with one, the matching placement
-// function (#1135). Both can be the class's own ([class.free]).
+// storage and `release`'s arguments; with one, the matching placement function (#1135). Both can
+// be the class's own ([class.free]).
+enum class UsualRelease : u8 {
+  storage,  // the storage alone: a class's `operator delete(void*)`
+  sized,    // and the size
+  aligned,  // and the allocation call's alignment argument, for a new-extended alignment: GCC 16.2
+            // and Clang 23 release unsized here ([expr.delete]/10 leaves it unspecified)
+};
 struct NewObject {
   ExprInfo info;
   [[=sequenced(0)]] Child allocation;
   [[=sequenced(1)]] Child init;
   bool placement = false;
   bool reuses_storage = false;
-  u8 deallocation_arguments = 2;
+  UsualRelease release = UsualRelease::sized;
   EntityId deallocation = EntityId::none;
 };
 

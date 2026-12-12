@@ -5916,12 +5916,15 @@ class Gen {
         const At call = child(a, n.allocation);
         const auto call_args = ast_.children(get<ast::Call>(call).args);
         const At size = child(call, call_args.front());
-        // A new-extended alignment: the aligned function also takes the allocation's alignment.
-        const bool aligned = n.deallocation_arguments == 3;
-        if (aligned && call_args.size() != 2) unsupported(call, "as an aligned allocation");
-        const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(call))),
-                                aligned ? rvalue(child(call, call_args[1])) : storage};
-        allocated.release(n.deallocation, std::span(args, n.deallocation_arguments));
+        // A new-extended alignment: the aligned function takes the allocation's alignment.
+        if (n.release == ast::UsualRelease::aligned) {
+          if (call_args.size() != 2) unsupported(call, "as an aligned allocation");
+          const ValueId args[] = {storage, rvalue(child(call, call_args[1]))};
+          allocated.release(n.deallocation, args);
+        } else {
+          const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(call)))};
+          allocated.release(n.deallocation, std::span(args, n.release == ast::UsualRelease::sized ? 2 : 1));
+        }
       } else if (placement_release && placement_args.values.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.values.front() = storage;

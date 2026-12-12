@@ -8307,17 +8307,21 @@ for calls and for selection against a static function-pointer target.
   Clang 23 agree on every tested size, alignment and offset.
 - [expr.new]/19: a single-object `new` of a class whose alignment exceeds
   `__STDCPP_DEFAULT_NEW_ALIGNMENT__` calls `operator new(std::size_t, std::align_val_t)` with the
-  size and the alignment (`Sema::usual_allocation_call`, `alignment_argument`). `delete`, and the
-  release when the initialization throws, call `operator delete(void*, std::size_t,
-  std::align_val_t)` ([expr.delete]/10, /11), as both oracles do. `ast::DeleteObject::arguments`
-  holds the arguments after the storage, and `ast::NewObject::deallocation_arguments` counts the
-  release's.
+  size and the alignment (`Sema::usual_allocation_call`, `alignment_argument`). `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)` ([expr.delete]/10, /11). The release
+  when the initialization throws calls the unsized `operator delete(void*, std::align_val_t)`.
+  Sized or not is unspecified there; both oracles choose this (`aligned-cleanup-deallocation` in
+  `docs/compatibility.toml`). `ast::DeleteObject::arguments` holds the arguments after the
+  storage, and `ast::NewObject::release` (`ast::UsualRelease`) names the release's form.
 - Not yet, diagnosed: such a class's own allocation or deallocation functions, placement `new`
   of it, `delete` through its virtual destructor and its deleting destructor (#293, #2149), arrays
   of it (#293); an automatic object of it, which needs frame realignment on x86-64 and AArch64
   (#2149); passing it by value, on x86-64 (#2149) and AArch64 (#2026). An x86-64 function
   returning it through the hidden pointer interoperates with GCC and Clang callers. WebAssembly
-  already realigns its frames. A thrown one is #2185.
+  already realigns its function frames. A thrown one is #2185.
+- A coroutine frame whose promise or object needs more than the frame allocation's 16 bytes is
+  diagnosed on every target (`LowerConfig::coroutine_frame_alignment`, `unit.lower`). Realigning
+  the frame is #3911. GCC 16.2 aligns such a local; Clang 23 does not.
 - Tests: `tests/own/layout/class-head-alignas/class-extended{.accept,-storage.run}.cpp`,
   `tests/own/aligned-allocation/new-extended-{replaced,release}.run.cpp`,
   `over-aligned-scalar.run.cpp` and `coroutines/handle-peer-wide.run.cpp` (no longer XFAIL); the

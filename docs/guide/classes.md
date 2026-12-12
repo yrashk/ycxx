@@ -149,7 +149,9 @@ both targets. Variables (`alignas(16) char buffer[64];`) do not accept `alignas`
 A class aligned above 16 bytes lays out, and objects of it with static storage duration or from
 `new` are placed, at its alignment. An automatic object of it, or one passed or returned by value,
 is diagnosed on x86-64 and AArch64, except an x86-64 result returned straight into the caller's
-storage. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#2026](https://github.com/yrashk/ycxx/issues/2026)
+storage. So is one in a coroutine's frame, on every target, because the frame's storage is aligned
+only to 16. [#2149](https://github.com/yrashk/ycxx/issues/2149) ·
+[#2026](https://github.com/yrashk/ycxx/issues/2026) · [#3911](https://github.com/yrashk/ycxx/issues/3911)
 
 A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
 writes it, raises the class's alignment to N, up to 128 bytes, and never lowers it.

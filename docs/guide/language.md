@@ -305,7 +305,8 @@ The facts in this section apply on macOS unless they name another platform.
   destructor.
 - `new` of a class aligned above `__STDCPP_DEFAULT_NEW_ALIGNMENT__` (16) calls
   `operator new(std::size_t, std::align_val_t)` with its size and alignment, and `delete` calls
-  `operator delete(void*, std::size_t, std::align_val_t)`, as on a throwing constructor. Such a
+  `operator delete(void*, std::size_t, std::align_val_t)`. A throwing constructor releases the
+  storage through `operator delete(void*, std::align_val_t)`, as GCC and Clang do. Such a
   class's own allocation functions, placement `new` of it and a virtual destructor are not
   supported yet. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
