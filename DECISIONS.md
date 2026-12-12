@@ -129,6 +129,8 @@ reasoning; do not leave decisions only in issue threads.
      whose header matrix and driver suite pass at least as much with it as without, in a unit
      with exceptions, with the same value in every `-fcompat` mode (the flip rule, #2050). x86-64
      and AArch64 Linux have it; arm64 Darwin waits for its landing pads (#1930).
+     `__cpp_rtti` `199711L` and `__GXX_RTTI` `1` follow the same rule in a unit with RTTI, on
+     every target (#3748).
    - *Reason:* a header that tests for a compiler or a feature must get the truth about ycxx.
    - *Rejected:* mimicking Clang (its extensions would all be owed at once), and defining every
      feature-test macro now (libycxx would enable code sema cannot compile).

@@ -80,7 +80,7 @@ public:
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
     std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
-                                    config.exceptions_enabled, config.effective_target_env(), config.target_version);
+                                    config.exceptions_enabled, config.rtti_enabled, config.effective_target_env(), config.target_version);
     if (config.openmp && config.compatibility == ast::Compatibility::clang)
       s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
     if (config.openmp && config.compatibility == ast::Compatibility::gcc)
