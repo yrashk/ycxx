@@ -45,9 +45,17 @@ struct ModuleResolution {
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph);
 
 // Provider resolution depends on the ordered inputs, independent of the build output and stage.
-ModuleSources module_sources(std::span<const TuId> units) {
+ModuleInputs module_inputs(std::span<const TuId> units, std::span<const ModuleArtifactInput> artifacts = {}) {
+  auto& in = *universe().in;
   const auto ids = units | std::views::transform(&TuId::n) | std::ranges::to<std::vector>();
-  return universe().in->intern_seq<ast::u32>(ids);
+  std::set<std::pair<std::string_view, std::string_view>> seen;
+  std::vector<ast::NameId> names;
+  for (const auto& artifact : artifacts) {
+    if (!seen.emplace(artifact.module, artifact.path).second) continue;
+    names.push_back(in.names.intern(artifact.module));
+    names.push_back(in.names.intern(artifact.path));
+  }
+  return {in.intern_seq<ast::u32>(ids), in.intern_seq<ast::NameId>(names)};
 }
 
 void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp::FileId, std::size_t>& units,
@@ -60,11 +68,11 @@ void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp:
 }
 
 struct ModuleGraph {
-  using Key = ModuleSources;
+  using Key = ModuleInputs;
   using Value = std::vector<ModuleUnitDependencies>;
 
-  static engine::query_task<Value> run(engine::Ctx& cx, Key sources) {
-    const auto units = universe().in->seqs.elements(sources);
+  static engine::query_task<Value> run(engine::Ctx& cx, Key configured) {
+    const auto units = universe().in->seqs.elements(configured.sources);
     const auto inputs = units | std::views::transform([&](ast::u32 unit) {
       return std::cref(cx.fetch<TuSourceIn>(TuId{unit}));
     }) | std::ranges::to<std::vector>();
@@ -83,6 +91,13 @@ struct ModuleGraph {
       const pp::FileId file{*input.file};
       const auto& source = cx.fetch<pp::SourceOf>(file);
       append_module_unit(result, seen, file, source.path, scans[scanned++].get());
+    }
+    auto& in = *universe().in;
+    const auto artifacts = in.seqs.elements(configured.artifacts);
+    for (std::size_t i = 0; i < artifacts.size(); i += 2) {
+      const std::string name(in.names.spelling(artifacts[i]));
+      const std::string path(in.names.spelling(artifacts[i + 1]));
+      result.push_back({path, true, {{ModuleDirectiveKind::interface_unit, name}}});
     }
     co_return result;
   }
@@ -120,18 +135,18 @@ class ModuleUnitRegistry {
  public:
   static constexpr ast::u32 first = ast::u32{1} << 31;
 
-  TuId add(TuId unit, ModuleSources sources, const TuSource& input, std::string_view path);
+  TuId add(TuId unit, const ModuleInputs& inputs, const TuSource& input, std::string_view path);
   std::optional<TuSource> find(TuId unit);
   std::vector<std::pair<TuId, TuSource>> replace_source(TuId unit, const TuSource& input, const std::string& filename);
 
  private:
   std::mutex mutex_;
   std::vector<TuSource> sources_;
-  std::map<std::pair<ast::u32, ast::u32>, TuId> ids_;
+  std::map<std::tuple<ast::u32, ast::u32, ast::u32>, TuId> ids_;
 };
 
 struct ConfiguredModuleUnits {
-  using Key = ModuleSources;
+  using Key = ModuleInputs;
   using Value = std::vector<TuId>;
   static engine::query_task<Value> run(engine::Ctx& cx, Key sources);
 };
@@ -241,14 +256,14 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
   return result;
 }
 
-TuId ModuleUnitRegistry::add(TuId unit, ModuleSources sources, const TuSource& input, std::string_view path) {
-  const std::pair key{unit.n, sources.index};
+TuId ModuleUnitRegistry::add(TuId unit, const ModuleInputs& inputs, const TuSource& input, std::string_view path) {
+  const std::tuple key{unit.n, inputs.sources.index, inputs.artifacts.index};
   std::lock_guard lock(mutex_);
   if (const auto found = ids_.find(key); found != ids_.end()) return found->second;
   contract_assert(sources_.size() < first);
   const TuId id{first + static_cast<ast::u32>(sources_.size())};
   auto& configured = sources_.emplace_back(input);
-  configured.module_sources = sources;
+  configured.module_inputs = inputs;
   pp::name_file(pp::FileId{id.n}, std::filesystem::path(path).filename().generic_string<char>());
   ids_.emplace(key, id);
   return id;
@@ -264,11 +279,11 @@ std::vector<std::pair<TuId, TuSource>> ModuleUnitRegistry::replace_source(
     TuId unit, const TuSource& input, const std::string& filename) {
   std::lock_guard lock(mutex_);
   std::vector<std::pair<TuId, TuSource>> updates;
-  for (auto it = ids_.lower_bound({unit.n, 0}); it != ids_.end() && it->first.first == unit.n; ++it) {
+  for (auto it = ids_.lower_bound({unit.n, 0, 0}); it != ids_.end() && std::get<0>(it->first) == unit.n; ++it) {
     const auto id = it->second;
     auto& source = sources_.at(id.n - first);
     auto configured = input;
-    configured.module_sources = source.module_sources;
+    configured.module_inputs = source.module_inputs;
     source = std::move(configured);
     pp::name_file(pp::FileId{id.n}, filename);
     updates.emplace_back(id, source);
@@ -277,7 +292,7 @@ std::vector<std::pair<TuId, TuSource>> ModuleUnitRegistry::replace_source(
 }
 
 engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engine::Ctx& cx, Key sources) {
-  const auto units = universe().in->seqs.elements(sources);
+  const auto units = universe().in->seqs.elements(sources.sources);
   auto result = units | std::views::transform([](ast::u32 unit) { return TuId{unit}; }) | std::ranges::to<Value>();
   auto* registry = universe().module_units;
   if (!registry || result.empty()) co_return result;

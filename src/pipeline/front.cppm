@@ -88,6 +88,7 @@ struct SemaResult {
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
+  std::vector<std::string> module_dependencies;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
   }
