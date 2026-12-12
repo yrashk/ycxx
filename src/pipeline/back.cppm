@@ -3874,6 +3874,20 @@ void zero_init_wasm_pmd_bytes(const ast::Interners& in, const QueryLayout& layou
   }
 }
 
+bool const_data_type(const ast::Interners& in, QualType type) {
+  type = in.canonical(type);
+  if (!in.types.is<ast::TArray>(type))
+    return (std::to_underlying(ast::cv_of(type)) & std::to_underlying(ast::Cv::const_)) != 0;
+
+  // Both languages qualify an array through its elements. Stop at the
+  // element object itself so the qualification of a pointee is irrelevant
+  // (C23 §6.2.5/31 and C++ [basic.type.qualifier]).
+  do {
+    type = in.canonical(in.types.get<ast::TArray>(type).elem);
+  } while (in.types.is<ast::TArray>(type));
+  return ast::cv_of(type) == ast::Cv::const_;
+}
+
 std::expected<Bytes, std::string> initial_bytes(const ast::Interners& in, const QueryLayout& layout, QualType type,
                                                 ConstId init) {
   layout.clear_overflow();
@@ -5450,7 +5464,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         continue;
       }
     }
-    bool is_const = (std::to_underlying(ast::cv_of(in.canonical(v.type))) & 1) != 0;
+    const bool is_const = const_data_type(in, v.type);
     bool zero = b->relocs.empty() && std::ranges::all_of(b->bytes, [](std::uint8_t x) { return x == 0; });
     for (aarch64::DataReloc& r : b->relocs)
       if (!r.function_target)
