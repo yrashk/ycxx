@@ -4,6 +4,7 @@ export module ycxx.pipeline:module_discovery;
 import std;
 import ycxx.engine;
 import ycxx.items;
+import ycxx.lex;
 import ycxx.pp;
 import :lines;
 
@@ -23,7 +24,9 @@ bool module_identifier_spelling(std::string_view text) {
 
 bool primary_module_spelling(std::string_view name) {
   return !name.empty() && std::ranges::all_of(std::views::split(name, '.'), [](auto part) {
-    return module_identifier_spelling(std::string_view(part.begin(), part.end()));
+    const std::string_view component(part.begin(), part.end());
+    return component != "module" && component != "import" && !lex::keyword(component) &&
+           !lex::alternative_token(component) && module_identifier_spelling(component);
   });
 }
 

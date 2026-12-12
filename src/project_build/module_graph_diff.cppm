@@ -31,7 +31,8 @@ std::expected<ModuleGraphChanges, std::string> compare_module_graph(
 namespace ycxx::build {
 namespace {
 
-using UnitIdentities = std::map<ModuleUnitConfiguration, std::size_t>;
+using UnitIdentity = std::pair<ModuleUnitConfiguration, std::optional<std::string>>;
+using UnitIdentities = std::map<UnitIdentity, std::size_t>;
 using UnitIds = std::map<std::size_t, std::size_t>;
 using Site = std::pair<std::size_t, std::size_t>;
 using KindName = std::pair<std::string_view, std::string_view>;
@@ -105,12 +106,19 @@ std::expected<GraphIndex, std::string> index_graph(const ModuleGraphInspection& 
   UnitIds ids;
   Declarations declarations;
   for (const auto& unit : graph.units) {
+    std::optional<std::string> configured_module;
+    if (unit.scan == "configured_artifact") {
+      if (unit.declarations.size() != 1 || unit.declarations.front().kind != "interface_unit")
+        return std::unexpected(std::format("invalid configured module artifact '{}'", unit.source));
+      configured_module = unit.declarations.front().name;
+    }
     // If matching is ambiguous, keep snapshot-local unit IDs to validate references.
     auto identity = unit.id;
     if (fallbacks) {
       const auto source = unit_source(unit, graph);
       const auto configuration = fallbacks->contains(source) ? ModuleUnitConfiguration{source, {}} : *unit.configuration;
-      identity = identities.try_emplace(configuration, identities.size()).first->second;
+      identity = identities.try_emplace(UnitIdentity{configuration, std::move(configured_module)},
+                                        identities.size()).first->second;
     }
     if (!ids.emplace(unit.id, identity).second)
       return std::unexpected(std::format("duplicate module unit id {}", unit.id));

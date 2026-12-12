@@ -7,7 +7,8 @@ import sys
 import tempfile
 
 from project_build import daemon_identity, env_for, run_client
-from project_inspection import scope_state
+from project_inspection import manifest_location, scope_state
+from project_module_graph import index_graph
 from runtime_dir import runtime_root
 
 
@@ -80,14 +81,22 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
                 result = subprocess.run([program], cwd=scope, timeout=15)
                 assert result.returncode == exit_code, (target, result.returncode, exit_code)
 
-    def inspect(target, path):
+    def inspect(target, path, expression):
         before = scope_state(scope)
         result = json.loads(run(cold, 'show', target, '--format=json').stdout)
         assert scope_state(scope) == before, 'show changed the workspace'
+        units, _ = index_graph(result['module_graph'])
+        artifacts = [unit for unit in units.values() if unit['scan'] == 'configured_artifact']
+        assert len(artifacts) == 1 and path in artifacts[0]['source'], artifacts
         facts = [fact for fact in result['facts'] if fact['kind'] == 'module-provider']
         assert len(facts) == 1, result['facts']
         assert 'resolved' in facts[0]['value'] and path in facts[0]['value'], facts
-        assert facts[0]['origin'].startswith('build.ycxx:'), facts
+        definition = result['definition']
+        where = manifest_location(definition, definition.index(expression))
+        provider = f"build.ycxx:{where['line']}:{where['column']}"
+        assert facts[0]['origin'] == f'consumer.cpp:1:1 → {provider}', facts
+        assert artifacts[0]['declarations'][0]['location'] == where, artifacts
+        return result
 
     def replace(path, content):
         stage = path.with_suffix('.next')
@@ -109,8 +118,15 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         first, second = disk.read_bytes(), generated.read_bytes()
         assert first != second
 
-        inspect('disk', 'first.ycmi')
-        inspect('generated', 'second_interface/provider.ycmi')
+        snapshot = inspect('disk', 'first.ycmi', '"first.ycmi"')
+        inspect('generated', 'second_interface/provider.ycmi', 'artifact("second_interface", "interface")')
+        plan = scope / 'before.json'
+        plan.write_text(json.dumps(snapshot), encoding='utf-8')
+        alias = manifest(mode).replace('file = "first.ycmi"}]',
+                                       'file = "first.ycmi"}, {name = "unused", file = "first.ycmi"}]', 1)
+        (scope / 'build.ycxx').write_text(alias, encoding='utf-8')
+        run(cold, 'show', 'disk', '--against', plan.name, '--format=json')
+        (scope / 'build.ycxx').write_text(manifest(mode), encoding='utf-8')
         build('disk', exit_code=41)
         daemon = daemon_identity(ycxx, scope, resident)
         assert daemon is not None
@@ -126,9 +142,10 @@ int use() { return result() + (sizeof(result()) == sizeof(short) ? 0 : 1); }
         replace(disk, first)
         (scope / 'build.ycxx').write_text(manifest(mode, ambiguous=True), encoding='utf-8')
         build('disk', diagnostic='ambiguous configured providers')
-        invalid = manifest(mode).replace('name = "configured"', 'name = "configured:part"', 1)
-        (scope / 'build.ycxx').write_text(invalid, encoding='utf-8')
-        build('disk', diagnostic='expected a primary module name')
+        for spelling in ('configured:part', 'configured.import', 'configured.while', 'configured.and'):
+            invalid = manifest(mode).replace('name = "configured"', f'name = "{spelling}"', 1)
+            (scope / 'build.ycxx').write_text(invalid, encoding='utf-8')
+            build('disk', diagnostic='expected a primary module name')
         (scope / 'build.ycxx').write_text(manifest(mode), encoding='utf-8')
         build('disk', exit_code=41)
         assert daemon_identity(ycxx, scope, resident) == daemon

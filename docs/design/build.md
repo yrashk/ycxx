@@ -856,14 +856,16 @@ a supported native configuration. A plan with no C++ translation units has an
 empty graph. The field is absent while rule expansion is unresolved or when no
 native configuration is available.
 The graph reports `native_target` as the selected target triple. `complete`
-indicates whether every unit scan is complete. The graph contains `units`,
+indicates whether every source scan is complete. Configured artifacts contribute
+their declared binding without a source scan. The graph contains `units`,
 `imports`, `conflicts`, and `cycles` arrays.
 
 - A unit has `id`, `source`, `scan`, and `declarations`. A translation unit
   registered more than once appears once. Different configurations of the same
   source have distinct IDs. `scan` is `complete`, `generated_inputs_unavailable`,
-  or `preprocessing_incomplete`. The optional `configuration` records the
-  logical `source` path and ordered `include_dirs`.
+  `preprocessing_incomplete`, or `configured_artifact`. A configured artifact has
+  one configured primary declaration, and the module name is part of its comparison
+  identity. The optional `configuration` records the logical `source` path and ordered `include_dirs`.
 - A declaration has `directive_index`, `kind` (`interface_unit` or
   `implementation_unit`), `name`, and `location`. An import adds `unit_id`,
   `status`, and `candidates` and has kind `import` or `exported_import`.
@@ -885,7 +887,8 @@ indicates whether every unit scan is complete. The graph contains `units`,
 | `external_or_unresolved` | No candidate for a named module import in a complete graph. |
 
 Each `location` has `path`, `line`, and `column` for the first keyword of the
-directive. Lines and byte columns are one-based and refer to the physical file.
+directive or the `file` value of a configured artifact in `build.ycxx`.
+Lines and byte columns are one-based and refer to the physical file.
 Paths within the workspace are relative to it. Moving a directive refreshes
 its provenance while preserving its dependencies. Schema 1 retains `facts` and
 `show --against` compares those semantic facts, so earlier schema-1 snapshots
