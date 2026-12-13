@@ -44,7 +44,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
   translation unit can import supported namespace functions from a configured primary interface.
   That subset can also load a separately built native interface from the command line or
-  a project's configured module files. General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
+  a project's configured module files.
+  An ordinary implementation unit implicitly loads its configured source primary interface.
+  General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
   TU-local type and value exposure, instantiation and cross-unit checks follow in [#3372](https://github.com/yrashk/ycxx/issues/3372).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
   Member alias folds used by the pinned execution headers are supported. Dependent member-call folds

@@ -139,6 +139,16 @@ public:
     const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
     return found == source_imports_.end() ? nullptr : &*found;
   }
+  bool has_imported_definition(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      if (std::ranges::any_of(source.exports, [&](const ModuleExport& entry) {
+            return entry.declaration.entity == entity && (entry.declaration.flags & sema::decl_flag::definition);
+          }))
+        return true;
+    }
+    return false;
+  }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])

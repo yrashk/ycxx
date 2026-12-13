@@ -512,7 +512,8 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
     return false;
   }
   auto latest = p_->declaration(mem.entity, k_);
-  if (definition && latest && (latest->flags & sema::decl_flag::definition)) {
+  if (definition && ((latest && (latest->flags & sema::decl_flag::definition)) ||
+                     p_->has_imported_definition(mem.entity, k_))) {
     s_.diag(d.name_at, Diag::redefinition, d.name);
     return false;
   }
@@ -3024,7 +3025,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::constexpr_redeclared, d.name);
         return false;
       }
-      if (definition && std::ranges::any_of(prior, [](const ast::DeclSema& o) { return o.flags & sema::decl_flag::definition; })) {
+      if (definition && (std::ranges::any_of(prior, [](const ast::DeclSema& o) { return o.flags & sema::decl_flag::definition; }) ||
+                         p_->has_imported_definition(p.entity, k_))) {
         s_.diag(d.name_at, Diag::redefinition, d.name);
         return false;
       }
