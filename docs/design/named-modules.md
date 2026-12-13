@@ -50,7 +50,12 @@ Both peers reference the same initializer entry when the provider has required d
 initialization. The startup work is tracked in #2897.
 The interface projection is a separate query, so provider body edits can rebuild the
 object and reuse the importer's semantics when the exported declarations agree.
-Exported using-declarations, namespace aliases, and reachable default arguments need
+An exported using-declaration for a supported ordinary function carries its lookup scope
+and the original function entity separately. Two bindings of one entity can be visible
+in different scopes. Its original namespace becomes visible only through a separate
+exported declaration. Qualified definitions use the declaration's original namespace and
+its inline namespace relationships. The compiled format needs both the binding and original attachment
+to transport this form (#2878). Namespace aliases and reachable default arguments need
 more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
 Imports in linkage specifications are part of the remaining import forms in #319.
 

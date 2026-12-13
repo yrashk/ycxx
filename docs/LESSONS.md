@@ -4978,3 +4978,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `construct_from_list`, while calls and class template argument deduction already ranked list
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
+
+- **Exported using-declarations need a binding scope and a declaration origin.** Deduplicating
+  by entity erases a second exported binding. Mangling from the binding invents a new symbol.
+  Test two visible scopes, one hidden origin namespace, and address equality with a textual
+  translation unit. (#2893)

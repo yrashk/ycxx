@@ -49,6 +49,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
   continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
   continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).
+  Function templates exported through `using` follow in [#3162](https://github.com/yrashk/ycxx/issues/3162).
+  Compiled interface support for exported bindings follows in [#2878](https://github.com/yrashk/ycxx/issues/2878).
 
 - Native C23, beginning with per-source language selection, resident cache isolation and
   an independent conformance corpus. The first executable milestone uses the existing native

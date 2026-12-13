@@ -248,6 +248,8 @@ struct CompiledModuleInterface {
       co_return std::nullopt;
     const auto& exports = co_await cx.fetch<PrimaryModuleExports>(tu);
     if (!exports) co_return std::nullopt;
+    // Version 1 reconstructs a function in the binding scope with the provider's attachment.
+    if (std::ranges::any_of(*exports, &parse::Program::ModuleExport::using_binding)) co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);

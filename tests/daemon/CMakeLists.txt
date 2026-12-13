@@ -152,6 +152,10 @@ add_test(NAME daemon.project_module_graph
 add_test(NAME daemon.project_configured_module_import
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_configured_module_import.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.module_exported_using
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_exported_using.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.module_exported_using PROPERTIES LABELS "compat;daemon")
+
 add_test(NAME daemon.module_dependency_cycle
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_dependency_cycle.py $<TARGET_FILE:ycxxc>)
 

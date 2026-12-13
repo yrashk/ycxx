@@ -110,6 +110,8 @@ public:
     std::string scope;
     ast::NameId name;
     ast::DeclSema declaration;
+    bool using_binding = false;
+    EntityId outermost_qualifying_namespace = EntityId::none;
   };
   struct SourceImport {
     u32 item;
@@ -140,6 +142,12 @@ public:
     return found == source_imports_.end() ? nullptr : &*found;
   }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
+  const ModuleExport* imported_binding(DeclId declaration) const {
+    if (ast::class_of(declaration.ord) != ast::DeclClass::injected) return nullptr;
+    const auto* source = source_import(index(declaration.item));
+    const u32 ordinal = ast::number_of(declaration.ord);
+    return source && ordinal < source->exports.size() ? &source->exports[ordinal] : nullptr;
+  }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])
   //
@@ -868,6 +876,10 @@ public:
                                      bool expression_lookup = false);
   // What the using-declarations that inhabit namespace `path` before `item` introduce under
   // `name`; an inline or unnamed member namespace's are not among them ([basic.scope.scope]/4).
+  std::span<const DeclId> using_targets(u32 item, u32 ordinal) const {
+    const auto found = using_targets_.find({item, ordinal});
+    return found == using_targets_.end() ? std::span<const DeclId>{} : std::span{found->second};
+  }
   std::vector<DeclId> used_in(std::string_view name, const std::string& path, u32 item) {
     std::vector<DeclId> r;
     ask(Probe::namespace_members, name, path);
@@ -877,8 +889,15 @@ public:
       const items::DeclName& n = items_->items[j].names[k];
       if ((n.flags & items::name_flag::unknown) && std::ranges::find(running_, j) == running_.end()) {
         item_sema(j);
-        if (auto t = using_targets_.find({j, n.ordinal}); t != using_targets_.end())
-          r.insert(r.end(), t->second.begin(), t->second.end());
+        r.append_range(using_targets(j, n.ordinal));
+      }
+    }
+    for (const SourceImport& source : source_imports_) {
+      if (source.item >= item) break;
+      for (u32 i = 0; i < source.exports.size(); ++i) {
+        const ModuleExport& entry = source.exports[i];
+        if (entry.using_binding && entry.scope == path && w_->ins.names.spelling(entry.name) == name)
+          r.push_back({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)});
       }
     }
     return r;
@@ -6597,12 +6616,7 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
 }
 
 std::optional<ast::DeclSema> Program::decl_sema(DeclId d) {
-  if (ast::class_of(d.ord) == ast::DeclClass::injected) {
-    const auto source = std::ranges::find(source_imports_, index(d.item), &SourceImport::item);
-    if (source != source_imports_.end() && ast::number_of(d.ord) < source->exports.size())
-      return source->exports[ast::number_of(d.ord)].declaration;
-    return std::nullopt;
-  }
+  if (const auto* binding = imported_binding(d)) return binding->declaration;
   if (ast::class_of(d.ord) != ast::DeclClass::syntactic) return std::nullopt;
   // The members of a class whose item is still being analysed (its declarators after the
   // brace ask for the class's completeness) see its head, which was declared first.
