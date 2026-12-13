@@ -2332,8 +2332,15 @@ static AlignmentOperand read_alignment_operand(Parser& ps, sema::Sema& s, u32 at
   return out;
 }
 
-// A validated alignment value: zero or a power of two up to the 16 bytes the native frame
-// layouts on both targets support. None after a diagnostic.
+// The strictest class alignment ycxx represents: the largest power of two its `u8` alignment
+// records hold. A member's alignment stays within the 16 bytes the native frame layouts on both
+// targets support (#2149). An automatic object of a more strictly aligned class is diagnosed when
+// its frame is laid out.
+constexpr u64 max_class_alignment = 128;
+constexpr u64 max_field_alignment = 16;
+
+// A validated alignment value: zero or a power of two up to `max_class_alignment`, or for a
+// member `max_field_alignment`. None after a diagnostic.
 static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, const Ex& e, u32 at, bool field) {
   const auto value = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
   if (!value || !s.ins().values.is<ast::VInt>(*value)) {
@@ -2345,7 +2352,7 @@ static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, cons
     s.diag(at, field ? Diag::field_alignment_invalid : Diag::class_alignment_invalid);
     return std::nullopt;
   }
-  if (bits.lo > 16) {
+  if (bits.lo > (field ? max_field_alignment : max_class_alignment)) {
     s.diag(at, field ? Diag::field_alignment_unsupported : Diag::class_alignment_unsupported);
     return std::nullopt;
   }
@@ -2434,8 +2441,7 @@ auto ItemAnalysis::trailing_gnu_alignment(std::optional<Program::ClassAlignment>
     s_.diag(at, Diag::gnu_alignment_invalid);
     return restore(false);
   }
-  // The native frame layouts on both targets support object alignment up to 16 bytes.
-  if (bits.lo > 16) {
+  if (bits.lo > max_class_alignment) {
     s_.diag(at, Diag::class_alignment_unsupported);
     return restore(false);
   }
@@ -2631,7 +2637,7 @@ auto ItemAnalysis::class_definition() -> void {
             s_.diag(attr_at, Diag::gnu_alignment_invalid);
             return bad();
           }
-          if (bits.lo > 16) {
+          if (bits.lo > max_class_alignment) {
             s_.diag(attr_at, Diag::class_alignment_unsupported);
             return bad();
           }
@@ -4214,13 +4220,21 @@ auto ItemAnalysis::member_declaration() -> void {
         return bad();
       }
       ps_.bump();
+      const u32 begin = ps_.pos();
       ps_.member_alias_type = true;
+      ps_.replayed_member_alias_type = true;
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.replayed_member_alias_type = false;
       ps_.member_alias_type = false;
       if (!t || !member_alias(c, n, at, *t, /*alias_template=*/true)) return bad();
+      if (!s_.templates().structural_operand(*t)) {
+        sema::AliasCallPattern pattern;
+        pattern.kind = sema::AliasCallPattern::Kind::unrepresented;
+        p_->alias_call_patterns_.emplace(decls_.back().entity, Program::AliasCallPattern{k_, begin, ps_.pos(), pattern});
+      }
       if (!ps_.expect(Tk::semi)) bad();
       return;
     }
@@ -5133,13 +5147,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     return bad();
   };
   if (!ps_.is(Tk::kw_friend) || (ps_.kind(1) != Tk::kw_class && ps_.kind(1) != Tk::kw_struct)) return unsupported();
-  // The name, after a nested-name-specifier naming a namespace, if any.
+  // The name, after a namespace or an enclosing class if it is qualified.
   u32 next = 2;
   std::optional<EntityId> ns;
+  std::optional<EntityId> member_owner;
   if (ps_.kind(2) != Tk::identifier || ps_.kind(3) == Tk::coloncolon) {
     auto scope = ps_.nested_name(2, next);
-    if (!scope || !scope->ns || scope->type) return unsupported();
-    ns = *scope->ns;
+    if (!scope) return unsupported();
+    if (scope->ns && !scope->type) {
+      ns = scope->ns;
+    } else if (scope->type && s_.types().is_class(*scope->type)) {
+      const EntityId owner = s_.types().class_of(*scope->type);
+      if (!s_.encloses_current_class(owner)) return unsupported();
+      member_owner = owner;
+    } else {
+      return unsupported();
+    }
   }
   if (ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) != Tk::semi) return unsupported();
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
@@ -5159,7 +5182,7 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     for (const ast::TemplateParamSema& outer : s_.template_scopes[h]) {
       const bool shadowed = h + 1 < s_.template_scopes.size() &&
                             std::ranges::any_of(head, [&](const ast::TemplateParamSema& own) { return own.name == outer.name; });
-      if (outer.name != s_.no_name() && (shadowed || (!ns && outer.name == name))) {
+      if (outer.name != s_.no_name() && (shadowed || (!ns && !member_owner && outer.name == name))) {
         s_.diag(shadowed ? at : name_at, Diag::redeclared_local, outer.name);
         return bad();
       }
@@ -5167,8 +5190,15 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   // A using-directive contributes at its common ancestor ([namespace.udir]), which can
   // be outside the innermost namespace that unqualified friend lookup may consider.
   // The elaborated name is looked up as a type ([basic.lookup.elab]).
-  const std::vector<ast::DeclSema> found =
-      ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  std::vector<ast::DeclSema> found;
+  if (member_owner) {
+    auto member = s_.member_alias_template(*member_owner, name);
+    if (!member) member = q_.enclosing_earlier_member(*member_owner, name, /*type_only=*/true, nullptr);
+    if (member && member->entity != EntityId::none && s_.world().entities.rec(member->entity).scope == *member_owner)
+      found.push_back(*member);
+  } else {
+    found = ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  }
   EntityId templ = EntityId::none;
   for (const ast::DeclSema& prior : found) {
     if (prior.entity == EntityId::none || (prior.flags & sema::decl_flag::friend_) ||
@@ -5184,15 +5214,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
       s_.diag(name_at, Diag::ambiguous_name, name);
       return bad();
     }
-    auto match = same_template_head(s_.world().ins.seqs.elements(prior.template_params), head);
+    const auto prior_head = s_.world().ins.seqs.elements(prior.template_params);
+    auto match = same_template_head(prior_head, head);
     if (match != true) {
       s_.diag(name_at, match ? Diag::conflicting_declaration : Diag::friend_template_head_not_supported, name);
+      return bad();
+    }
+    if (member_owner &&
+        (!std::ranges::equal(prior_head, head, {}, &ast::TemplateParamSema::type_constraint,
+                            &ast::TemplateParamSema::type_constraint) || prior.constraints != associated_constraints())) {
+      s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
     templ = prior.entity;
   }
   if (templ == EntityId::none) {
-    if (ns) {
+    if (ns || member_owner) {
       s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
