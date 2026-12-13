@@ -6534,6 +6534,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   rvalue of a class without one selects the copy.
 - `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
   copy-list-initialized from the list ([expr.assign]/9).
+- `x = {}` also resets an ordinary class whose assignment candidates are its defaulted copy
+  and move operators. Copy-list-initialization forms the temporary before ordinary overload
+  resolution. Braced assignment with introduced or other competing overloads follows in #329.
+  [#3138](https://github.com/yrashk/ycxx/issues/3138)
 - What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
   an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
   base support keeps it.

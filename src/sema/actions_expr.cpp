@@ -3040,6 +3040,7 @@ auto Sema::assign_list(Ex l, const Braced& b, u32 op_at) -> Ex {
     // of the class type for the selected assignment operator ([expr.assign], [over.ics.list]).
     const NameId assignment = ins().names.intern("operator=");
     const bool empty_list_with_explicit_default = cls && b.clauses.empty() &&
+      !std::ranges::contains(cls->introduced, assignment, &MemberDeclRec::name) &&
       std::ranges::any_of(cls->members, &MemberDeclRec::explicit_defaulted_assignment);
     const bool implicit_memberwise_or_overloaded = copy &&
       (copy->copy_assignment == CopyAssignment::memberwise ||

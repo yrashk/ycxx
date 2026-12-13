@@ -1935,12 +1935,13 @@ clauses = ['class.copy.ctor', 'class.copy.assign', 'special']
 std = 'C++98'
 detect = '\boperator\s*=\s*\('
 status = 'partial'
-issues = [244, 360, 309, 157, 747]
-note = 'Memberwise implicit copy assignment for ordinary classes without bases. Copy and move operations defaulted on their first declaration, with base, member and array subobjects. Ordinary wrappers with a deleted implicit copy can synthesize a nonthrowing implicit move for scalar fields and class fields with nonthrowing initialization and destruction. User-declared assignments affect implicit constructor availability. Other implicit moves, implicit assignment with nontrivial base and array subobjects and virtual assignment remain open.'
+issues = [244, 360, 309, 157, 747, 3138]
+note = 'Memberwise implicit copy assignment for ordinary classes without bases. Copy and move operations defaulted on their first declaration, with base, member and array subobjects. Ordinary classes can assign an empty braced list through their own defaulted copy and move candidates. Ordinary wrappers with a deleted implicit copy can synthesize a nonthrowing implicit move for scalar fields and class fields with nonthrowing initialization and destruction. User-declared assignments affect implicit constructor availability. Other implicit moves, implicit assignment with nontrivial base and array subobjects and virtual assignment remain open.'
 coverage_tests = [
   'own/classes/implicit-move/move-constructor.run.cpp',
   'own/classes/defaulted-special-members/copy-move.run.cpp',
   'own/classes/defaulted-copy-assignment/direct.run.cpp',
+  'own/classes/defaulted-copy-assignment/braced-reset.run.cpp',
 ]
 probe = '''
 struct S { int v; S(int x) : v(x) {} S(const S& o) : v(o.v + 1) {} S& operator=(const S&) = default; };

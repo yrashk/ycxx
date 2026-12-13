@@ -22,6 +22,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   `typeid`, other `dynamic_cast` forms, and virtual destruction for other class shapes.
   [#309](https://github.com/yrashk/ycxx/issues/309) · [#310](https://github.com/yrashk/ycxx/issues/310) ·
   [#294](https://github.com/yrashk/ycxx/issues/294) · [#136](https://github.com/yrashk/ycxx/issues/136)
+- Overload selection for braced assignment with user-defined or introduced assignment operators.
+  [#329](https://github.com/yrashk/ycxx/issues/329)
 - Member class templates, and constraints on class
   templates outside the directly named primary case and constraints on members.
 - Native throwing beyond the Linux `int` slice, typed and multiple handlers, cleanup during
