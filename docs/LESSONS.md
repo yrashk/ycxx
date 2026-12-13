@@ -2574,6 +2574,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   prefix because every nonempty subset of a valid ordinary multiset is valid.
   [#3965](https://github.com/yrashk/ycxx/issues/3965)
 
+- **Use the including source language when promoting identifiers.** Macro
+  replacement and included files supply preprocessing tokens. Select their
+  final keyword vocabulary at translation-unit promotion, and keep the
+  dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
