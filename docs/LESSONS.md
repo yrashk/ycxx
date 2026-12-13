@@ -3774,6 +3774,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   object names, dependency files and link results between cold and resident requests.
   [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
+- **Resolve source language at the written operand.** A later `-x` changes only later operands.
+  When reducing a command to an editor check, use the selected operand's language even if the
+  canonical filename has a different suffix. Test the same path in both orders in a mixed request
+  and retain the first matching operand for a path-based check.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
   message. Resolve a written generator's location against the manifest that produced the action so

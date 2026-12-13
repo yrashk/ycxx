@@ -752,8 +752,8 @@ class Server {
   }
 
   // `compile_commands.json` at the scope's root (§6.4): a file's command line there, by its real
-  // path, checked with that line's preprocessing options; nothing for a file that is no
-  // translation unit ycxx compiles (a header, a C file). The file is read again when it changes
+  // path, checked with that line's preprocessing options; nothing for a file without a
+  // recognized source language. The file is read again when it changes
   // (its identity: size and times).
   std::optional<compile::Request> listed_request(const std::string& real) {
     const std::string path = (std::filesystem::path(paths_.root) / "compile_commands.json").native();
@@ -765,9 +765,7 @@ class Server {
     }
     auto it = listed_.find(real);
     if (it == listed_.end()) return std::nullopt;
-    compile::Request check = compile::check_command(it->second.args, it->second.directory, real, env_);
-    if (compile::sources_of(check).empty()) return std::nullopt;
-    return check;
+    return compile::check_command(it->second.args, it->second.directory, real, env_);
   }
 
   // The entries of a JSON compilation database: `directory`, `file`, and `arguments` (the
