@@ -134,6 +134,14 @@ def check(ycxx, scope, resident, mode):
         replace_source(scope, 'consumer.cpp', CONSUMER)
         compare()
 
+        (scope / 'implementation.cpp').write_text(
+            'module ordinary_using;\n'
+            'extern "C" int via_implementation() { return mirror::measure(41); }\n',
+            encoding='utf-8')
+        replace_source(scope, 'consumer.cpp', IMPORT + 'extern "C" int via_implementation();\n'
+                       'int main() { return via_implementation() != 42; }\n')
+        compare(extra_sources=('implementation.cpp',))
+
         # The version 1 artifact would reconstruct a different function identity for this binding.
         result = run_client(ycxx, scope, resident, 'cxx', '-std=c++26', f'-fcompat={mode}',
                             '--precompile', 'provider.cppm', '-o', 'provider.ycmi')
