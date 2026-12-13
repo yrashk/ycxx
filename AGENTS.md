@@ -78,6 +78,9 @@ Work that never reaches `main` is lost. Twice, finished and reviewed work landed
 
 ## While working
 
+- For C and C++ semantic work, follow the sharing rule (DECISIONS §4.13). Reuse operations with
+  equivalent contracts, parameterize small differences and replace equivalent C implementations
+  as you revisit them. See the [C23 guidance](docs/design/c23.md#sharing-semantic-operations).
 - For changes to accepted syntax, semantics, preprocessing values or the ABI, check the pinned
   draft or published ABI and run the relevant GCC and upstream Clang black-box probes. When the
   answers differ, update [docs/compatibility.toml](docs/compatibility.toml) with the reference,

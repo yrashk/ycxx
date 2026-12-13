@@ -422,7 +422,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - Put the source of a primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
-  return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+  return types. An export from an inline namespace also participates in lookup in its
+  enclosing namespace. [#2852](https://github.com/yrashk/ycxx/issues/2852) ·
+  [#3960](https://github.com/yrashk/ycxx/issues/3960)
 - Use `export import example;` in a configured source primary interface to make
   the supported namespace functions from `example` visible to its importers. Keep the
   source of every dependency in the same configuration. An ordinary `import example;`
@@ -431,6 +433,10 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - Put a `module example;` implementation unit in the same configuration as its
   primary interface. It can define the primary's public functions and call supported ordinary
   functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- An ordinary implementation unit can load its compiled primary with `-fmodule-file` or a
+  project's `module_files` configuration. The interface records the supported declarations and
+  which functions already have definitions. Version 1 interfaces remain usable for explicit imports.
+  [#3947](https://github.com/yrashk/ycxx/issues/3947)
 - A module interface can use `export using library::Complete;` for an externally linked concept
   from a header in its global module fragment. The name is usable in that interface. Importing
   concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
@@ -996,6 +1002,12 @@ Translation phase 4 supports:
 
 `ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
 paths and command-line options. Imported macro definitions are available after the import.
+Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
+`HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
+and leaves the header macro state inactive. A complete operand such as
+`import <unit.h>;` activates the header macros in every mode.
+[#3945](https://github.com/yrashk/ycxx/issues/3945)
+
 Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
