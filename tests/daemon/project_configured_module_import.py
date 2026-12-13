@@ -190,14 +190,21 @@ cpp.executable "app" {{
 
         # A Wasm function-table reference needs the completed signature on the symbol itself.
         wasm_flags = ('--target=wasm32-unknown-unknown', '-ffreestanding', '-std=c++26', f'-fcompat={mode}')
+        previous_imports = {}
         for return_type, value in (('int', '42'), ('float', '42.0F')):
             for scope, env in scopes:
                 replace_source(scope, 'primary.cppm', 'export module example;\nexport auto read();\n'
                                f'auto read() {{ return {value}; }}\n')
                 replace_source(scope, 'implementation.cc', 'module example;\nauto read();\n'
                                f'extern "C" auto lookup() -> {return_type} (*)() {{ return &read; }}\n')
+                for name in ('primary.o', 'implementation.o'):
+                    (scope / name).unlink(missing_ok=True)
                 compiled = run_client(ycxx, scope, env, 'cxx', *wasm_flags, '-c', 'primary.cppm', 'implementation.cc')
                 assert compiled.returncode == 0, (mode, return_type, compiled.stderr)
+                assert (scope / 'primary.o').is_file()
+                imported = (scope / 'implementation.o').read_bytes()
+                assert scope not in previous_imports or imported != previous_imports[scope], (mode, return_type)
+                previous_imports[scope] = imported
                 (scope / 'lookup.wasm').unlink(missing_ok=True)
                 linked = run_client(ycxx, scope, env, 'cxx', *wasm_flags, '-nostdlib', '-Wl,--no-entry',
                                     '-Wl,--export=lookup', 'primary.o', 'implementation.o', '-o', 'lookup.wasm')
