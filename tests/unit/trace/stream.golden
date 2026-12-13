@@ -179,7 +179,10 @@
 #       Optimized({<fp>, aarch64_macos, 0}) durable
 =     FunctionIr(square) reused
 =     FunctionIr(main) reused
-trace: 34 executed, 27 verified, 115 reused, 4 durable
+*   ModuleObjectDeclarations(golden.cpp) executed
+=     TuSourceIn(golden.cpp) reused
+=     TuSema(golden.cpp) reused
+trace: 35 executed, 27 verified, 117 reused, 4 durable
 ## again: the request's own cells are reused
 + TuFront(golden.cpp) verified
 =   TuSourceIn(golden.cpp) reused
@@ -298,4 +301,7 @@ trace: 1 verified, 8 reused
 =     TuSourceIn(golden.cpp) reused
 =     PpTokens(golden.cpp) reused
 =   Tu(golden.cpp) reused
-trace: 2 executed, 5 cutoff, 23 verified, 72 reused, 4 durable
++   ModuleObjectDeclarations(golden.cpp) verified
+=     TuSourceIn(golden.cpp) reused
+=     TuSema(golden.cpp) reused
+trace: 2 executed, 5 cutoff, 24 verified, 74 reused, 4 durable
