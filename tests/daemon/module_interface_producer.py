@@ -67,10 +67,10 @@ def main():
 
             inline = SOURCE.replace('namespace example', 'inline namespace example')
             replace_source(scope, 'provider.cppm', inline)
-            with_inline = produce(resident, version=4)
-            assert produce(independent, version=4) == with_inline
+            with_inline = produce(resident, version=5)
+            assert produce(independent, version=5) == with_inline
             replace_source(scope, 'provider.cppm', inline.replace('argument + 1', 'argument + 2'))
-            assert produce(resident, version=4) == produce(independent, version=4) == with_inline
+            assert produce(resident, version=5) == produce(independent, version=5) == with_inline
             replace_source(scope, 'provider.cppm', SOURCE)
             assert produce(resident) == produce(independent) == first
 

@@ -232,10 +232,10 @@ export int implementation_value();
     try:
         run(cold, '--precompile', 'provider.cppm', '-o', artifact.name)
         with_inline = artifact.read_bytes()
-        assert with_inline.startswith(b'ycxxBMI\x04')
+        assert with_inline.startswith(b'ycxxBMI\x05')
         run(cold, '-c', 'provider.cppm', '-o', 'provider.o')
         run(cold, '--precompile', mapping, 'bridge.cppm', '-o', 'bridge.ycmi')
-        assert (scope / 'bridge.ycmi').read_bytes().startswith(b'ycxxBMI\x04')
+        assert (scope / 'bridge.ycmi').read_bytes().startswith(b'ycxxBMI\x05')
         run(cold, mapping, '-c', 'bridge.cppm', '-o', 'bridge.o')
         (scope / 'bridge.cppm').unlink()
         (scope / 'provider.cppm').write_text(provider.replace('inline namespace', 'namespace'), encoding='utf-8')
@@ -244,6 +244,11 @@ export int implementation_value();
         assert ordinary.startswith(b'ycxxBMI\x02')
         run(cold, '-c', 'provider.cppm', '-o', 'ordinary-provider.o')
         (scope / 'provider.cppm').unlink()
+        for provider_object in ('provider.o', 'ordinary-provider.o'):
+            symbols = subprocess.check_output(['nm', provider_object], cwd=scope, text=True, timeout=15)
+            definitions = {fields[-1].lstrip('_') for fields in map(str.split, symbols.splitlines())
+                           if len(fields) >= 2 and fields[-2] == 'T'}
+            assert 'ZN5outer2v1W7exampleW12inline_scope5valueEi' in definitions, (mode, provider_object, symbols)
 
         for env in (resident, cold):
             link_and_run(env, 'consumer.cpp', 'provider.o')

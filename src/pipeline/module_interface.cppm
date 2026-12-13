@@ -17,13 +17,13 @@ namespace ycxx::pipeline {
 
 // Version 1 stores declarations. Version 2 also records which functions the primary defines.
 // Version 3 carries the declaration projection and the signatures of ordinary direct dependencies.
-// Version 4 also preserves inline namespace lookup.
+// Version 5 also preserves inline namespace lookup. Version 4 is reserved for re-exports (#3962).
 // The integer fields use the engine serializer's fixed widths and little-endian encoding.
 constexpr std::array<std::uint8_t, 7> module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I'};
 constexpr std::uint8_t declaration_interface_version = 1;
 constexpr std::uint8_t definition_interface_version = 2;
 constexpr std::uint8_t dependency_interface_version = 3;
-constexpr std::uint8_t inline_namespace_interface_version = 4;
+constexpr std::uint8_t inline_namespace_interface_version = 5;
 
 constexpr auto interface_builtin_names = [] consteval {
   std::array<std::string_view, ast::builtin_count> names{};

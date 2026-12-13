@@ -81,9 +81,10 @@ Version 2 records which exported functions already have definitions when the ord
 also covers the primary's implicit bindings. Implementation units use this information to check
 redeclarations at their module declaration's import point. Version 1 supplies the supported
 declarations for explicit imports. Version 3 adds the names and declaration fingerprints of ordinary
-direct compiled dependencies for explicit imports. Version 4 adds inline namespace paths and
+direct compiled dependencies for explicit imports. Version 5 adds inline namespace paths and
 keeps the available definition or dependency data. Object pairing includes the inline paths in
-the version 4 fingerprint. The first three versions retain the existing declaration fingerprint.
+the version 5 fingerprint. The first three versions retain the existing declaration fingerprint.
+Version 4 is reserved for compiled re-exports (#3962).
 [#3960](https://github.com/yrashk/ycxx/issues/3960)
 
 `-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured

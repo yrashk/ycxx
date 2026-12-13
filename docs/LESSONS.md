@@ -5035,3 +5035,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
   and removal of the inline specifier in a resident build. (#3960)
+
+- **Fingerprint compiled lookup data alongside declaration types.** Removing `inline` changes
+  which forms of a call are valid while preserving the function's object symbol. Test the symbol
+  in both objects and use the same artifact path for edit and restoration. Keep existing format
+  versions and their fingerprints stable when the added lookup data is absent. (#3960)
