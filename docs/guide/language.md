@@ -429,6 +429,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - An exported `using` declaration makes supported ordinary functions visible in its binding namespace
   to configured source importers. The functions keep their original attachment and object symbols.
   [#2893](https://github.com/yrashk/ycxx/issues/2893)
+- A module interface can use `export using library::Complete;` for an externally linked concept
+  from a header in its global module fragment. The name is usable in that interface. Importing
+  concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
   for a supported import-free primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
@@ -673,6 +676,9 @@ names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
+
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
 
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,

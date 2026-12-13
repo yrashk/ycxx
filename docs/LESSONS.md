@@ -2597,6 +2597,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   so builds for different outputs can share it. Check provider reuse and the physical report
   in the same resident session. Learned on #2852.
 
+- **Cache regressions can inspect the query graph directly.** For the configured importer,
+  check the typed dependencies from syntax checking and linking and compare their semantic
+  cell's execution count. A trace label or an outcome other than `executed` is insufficient
+  evidence of reuse because a cutoff also runs the query. Learned on #2903.
+
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
   fix, and only main's binary could tell whether they were new: that took checking `src` out of
@@ -2844,6 +2849,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     removing the explicit import lets the implementation compile. Compare dependency scans when
     the example has no valid compilation order.
   - Learned on #2372.
+
+- **A namespace concept has template name linkage.** Use the namespace's linkage for its concept
+  even though no function or object symbol is emitted. Check both an ordinary concept exported
+  from a global-fragment header and an unnamed-namespace concept in the same header. Learned on #3023.
 
 - **Keep the first TLS probes independent of the thread library.** The compiler can link
   some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
