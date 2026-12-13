@@ -2,7 +2,6 @@
 // libycxx's std::coroutine_handle, compiled by the compiler under test, finds the promise of a
 // Clang-compiled coroutine frame (handle-peer-frames.cpp) when the promise is aligned to 32: at
 // twice the pointer size rounded up to 32 ([coroutine.handle], [dcl.fct.def.coroutine], #318).
-// XFAIL: ycxx class alignment greater than 16 bytes (#303)
 // PEER: handle-peer-frames.cpp
 // STDOUT: wide promise at 32, from_promise 1, value 0
 // STDOUT: wide finished: freed 1

@@ -28,6 +28,7 @@ struct ModuleProviderSite {
 struct ModuleImportResolution {
   ModuleProviderSite importer;
   std::vector<ModuleProviderSite> providers;
+  bool implicit = false;  // an ordinary implementation unit's declaration names its primary
 };
 
 struct ModuleProviderConflict {
@@ -67,6 +68,10 @@ void append_module_unit(std::vector<ModuleUnitDependencies>& graph, std::map<pp:
     unit.directives.emplace_back(directive.kind, directive.name);
 }
 
+void append_artifact_module_unit(std::vector<ModuleUnitDependencies>& graph, std::string name, std::string path) {
+  graph.push_back({std::move(path), true, {{ModuleDirectiveKind::interface_unit, std::move(name)}}});
+}
+
 struct ModuleGraph {
   using Key = ModuleInputs;
   using Value = std::vector<ModuleUnitDependencies>;
@@ -95,9 +100,8 @@ struct ModuleGraph {
     auto& in = *universe().in;
     const auto artifacts = in.seqs.elements(configured.artifacts);
     for (std::size_t i = 0; i < artifacts.size(); i += 2) {
-      const std::string name(in.names.spelling(artifacts[i]));
-      const std::string path(in.names.spelling(artifacts[i + 1]));
-      result.push_back({path, true, {{ModuleDirectiveKind::interface_unit, name}}});
+      append_artifact_module_unit(result, std::string(in.names.spelling(artifacts[i])),
+                                  std::string(in.names.spelling(artifacts[i + 1])));
     }
     co_return result;
   }
@@ -228,6 +232,8 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
       const ModuleProviderSite site{unit, i};
       if (kind == Kind::import || kind == Kind::exported_import)
         result.imports.push_back({site, {}});
+      else if (kind == Kind::implementation_unit && !name.contains(':'))
+        result.imports.push_back({site, {}, true});
       else if (!scan.same_unit_as && (kind == Kind::interface_unit ||
                                      (kind == Kind::implementation_unit && name.contains(':')))) {
         auto& sites = declarations[name];
@@ -302,13 +308,15 @@ engine::query_task<ConfiguredModuleUnits::Value> ConfiguredModuleUnits::run(engi
   for (const TuId unit : result)
     if (const auto& input = cx.fetch<TuSourceIn>(unit); input.file) files.push_back(pp::FileId{*input.file});
   const auto regions = co_await cx.par_map<PpTokens>(files);
-  const bool has_import = std::ranges::any_of(regions, [](const pp::Region& region) {
-    if (!std::ranges::any_of(region.names, [](std::string_view name) { return name == "import"; })) return false;
+  const auto is_module_keyword = [](std::string_view name) { return name == "import" || name == "module"; };
+  const bool has_directive = std::ranges::any_of(regions, [&](const pp::Region& region) {
+    if (!std::ranges::any_of(region.names, is_module_keyword)) return false;
     return std::ranges::any_of(region.tokens, [&](const lex::Tok& token) {
-      return token.kind == lex::Tk::identifier && token.has(lex::tok_flag::directive) && region.name(token) == "import";
+      return token.kind == lex::Tk::identifier && token.has(lex::tok_flag::directive) &&
+             is_module_keyword(region.name(token));
     });
   });
-  if (!has_import) co_return result;
+  if (!has_directive) co_return result;
   const auto& providers = co_await cx.fetch<ModuleProviders>(sources);
   for (const auto& entry : providers.imports) {
     const auto index = entry.importer.unit;

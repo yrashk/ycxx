@@ -229,6 +229,10 @@ template specializations preserve bare `noexcept` in their function types.
 Ordinary constructor declarations and definitions check that their concrete exception
 specifications agree.
 
+An explicit specialization of a namespace function template checks its exception specification
+against the primary after substitution. A different specification is diagnosed on the
+specialization's declaration. [#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 Function templates, member function templates and members of class templates, constructors
 included, substitute a dependent exception specification when it is needed. A function
 template's condition can use the nonthrowing construction and assignment traits for arithmetic
@@ -303,6 +307,12 @@ The facts in this section apply on macOS unless they name another platform.
 - Single objects of class type, also in templates and with placement `new`, are constructed by
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
+- `new` of a class aligned above `__STDCPP_DEFAULT_NEW_ALIGNMENT__` (16) calls
+  `operator new(std::size_t, std::align_val_t)` with its size and alignment, and `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)`. A throwing constructor releases the
+  storage through `operator delete(void*, std::align_val_t)`, as GCC and Clang do. Such a
+  class's own allocation functions, placement `new` of it and a virtual destructor are not
+  supported yet. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 On Linux, when the initializer throws, scalar or class, the storage is released before the
 exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
@@ -372,7 +382,8 @@ them.
   releases the storage through the class's own `operator delete`.
 
 The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
-destructor in ycxx code, class arrays and over-aligned classes.
+destructor in ycxx code, class arrays, and the class-specific and placement forms for classes
+aligned above 16 bytes.
 [#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
@@ -408,15 +419,33 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   namespace objects can use `export`, including inside an export block.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
-- Put the source of an import-free primary interface and an ordinary importer in the same
+- Put the source of a primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- Use `export import example;` in a configured source primary interface to make
+  the supported namespace functions from `example` visible to its importers. Keep the
+  source of every dependency in the same configuration. An ordinary `import example;`
+  exposes those functions to the importing interface and its same-module implementation
+  units. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- Put a `module example;` implementation unit in the same configuration as its
+  primary interface. It can define the primary's public functions and call supported ordinary
+  functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- An ordinary implementation unit can load its compiled primary with `-fmodule-file` or a
+  project's `module_files` configuration. The interface records the supported declarations and
+  which functions already have definitions. Version 1 interfaces remain usable for explicit imports.
+  [#3947](https://github.com/yrashk/ycxx/issues/3947)
+- A module interface can use `export using library::Complete;` for an externally linked concept
+  from a header in its global module fragment. The name is usable in that interface. Importing
+  concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
   for a supported import-free primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- Write imports directly in named module purview. Spec mode diagnoses an import introduced by
+  including a file there. GCC mode reports it when compiling, and Clang mode permits it.
+  [#3130](https://github.com/yrashk/ycxx/issues/3130)
 
 Additional import forms and BMI production are tracked in [#319](https://github.com/yrashk/ycxx/issues/319).
 Header units and `import std;` are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
@@ -653,6 +682,9 @@ names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
+
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
 
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,
@@ -956,7 +988,7 @@ base class, as in `struct D : B {}`. Bit-fields do not bind yet.
 
 ## Preprocessing
 
-ycxx implements all of translation phase 4:
+Translation phase 4 supports:
 
 - includes;
 - object-like and function-like macros;
@@ -966,7 +998,15 @@ ycxx implements all of translation phase 4:
 - `_Pragma`;
 - the predefined macros.
 
-`ycxx cxx -E` matches Clang's output.
+`ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
+paths and command-line options. Imported macro definitions are available after the import.
+Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
+`HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
+and leaves the header macro state inactive. A complete operand such as
+`import <unit.h>;` activates the header macros in every mode.
+[#3945](https://github.com/yrashk/ycxx/issues/3945)
+
+Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 

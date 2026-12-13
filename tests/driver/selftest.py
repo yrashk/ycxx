@@ -389,15 +389,15 @@ class Fixtures(unittest.TestCase):
             importer = '// DRAFT-UNIT: importer.cpp\n'
             (chapter / 'provider.cpp').write_text('export module Fixture;\nexport int value() { return 7; }\n')
             consumer = chapter / 'importer.cpp'
-            for name in toolchain.ORACLES:
+            for name in (*toolchain.ORACLES, 'ycxx'):
                 compiler = self.compilers[name]
                 if not compiler.available:
                     continue
                 ctx = kinds.Ctx(REPO, compiler, self.compilers, 'clang', self.ctx.work, self.ctx.timeout)
 
-                def check(want):
+                def check(want, report_details=None):
                     test, = discover.discover(root)
-                    code, output, _ = kinds.execute(test, ctx)
+                    code, output, _ = kinds.execute(test, ctx, report_details=report_details)
                     self.assertEqual(code, want, output)
                     return output
 
@@ -418,6 +418,24 @@ class Fixtures(unittest.TestCase):
                     consumer.write_text('import Fixture; //! error\nint x = missing;\n')
                     self.assertIn('unexpected error', check('FAIL'))
                     reject.rename(primary)
+                    if name == 'ycxx':
+                        accepted = primary.rename(chapter / 'example.accept.cpp')
+                        accepted.write_text(provider + importer)
+                        (chapter / 'provider.cpp').write_text(
+                            'export module Fixture;\nexport inline int value() { return 7; }\n')
+                        consumer.write_text('int unrelated;\n')
+                        self.assertIn('precompile provider.cpp: exit 1', check('PASS'))
+                        consumer.write_text('int unrelated = missing;\n')
+                        details = {}
+
+                        def first_error(text):
+                            if 'precompiling requires an import-free primary module interface' in text:
+                                return 'native interface projection unavailable'
+                            return toolchain.first_error(text)
+
+                        with mock.patch('tests.driver.transcript.first_error', side_effect=first_error):
+                            check('FAIL', report_details=details)
+                        self.assertIn("use of undeclared identifier 'missing'", details['first_error'])
 
     def test_draft_units_allow_acceptance_where_another_compiler_rejects(self):
         with tempfile.TemporaryDirectory() as tmp:

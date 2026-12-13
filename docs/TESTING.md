@@ -334,7 +334,9 @@ or reject test with any warning marker must get warnings exactly at its warning 
   checks each unit's diagnostic markers, and links the objects for a run test. The primary
   file lists the units and reports their one shared result. List a sibling `.h` with
   `@include` for a textual header or `@header` for a user header unit built before its importer.
-  Textual headers are checked through their including source file.
+  Textual headers are checked through their including source file. Native tests precompile supported
+  primary interfaces and map each artifact for the units that follow. Providers outside that artifact
+  projection are still checked by their object compilation.
   An ordered reject case can qualify every error marker with compiler names. A compiler with
   no matching marker must successfully compile each unit and produce its required artifacts.
 - `DRAFT-DIAGNOSTICS: importer.cpp provider.cpp` assigns the provider's `//! error` markers

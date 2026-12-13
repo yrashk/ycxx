@@ -522,6 +522,11 @@ public:
       return after == Tk::semi || after == Tk::equal || after == Tk::comma || after == Tk::l_square ||
              after == Tk::l_paren || after == Tk::l_brace;
     }
+    if (statement && is(Tk::kw_decltype) && kind(1) == Tk::l_paren) {
+      const u32 next = past_parentheses(1);
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return grouped_declaration_ahead(next, statement);
+    }
     if (statement && is(Tk::kw_typename) && qualified_type_ahead(1)) {
       const bool saved_half = qualified_half_;
       auto q = qualified_type(1);
@@ -563,7 +568,8 @@ public:
       if (!after) return false;
       next = *after;
     } else if (!is(Tk::identifier) || kind(1) == Tk::coloncolon ||
-             (!s_->class_name(name_of(tok())) && s_->deducible_template(name_of(tok())) == EntityId::none))
+             (!s_->class_name(name_of(tok())) && s_->deducible_template(name_of(tok())) == EntityId::none &&
+              !s_->dependent_deducible_param(name_of(tok()))))
       return false;
     // `T(args).f()` and `T{…}.m` are expressions; `T (x);` declares x ([stmt.ambig]).
     if (kind(next) == Tk::l_brace) return false;
@@ -1532,11 +1538,17 @@ public:
             }
           // A class template's name without arguments: a placeholder for a deduced class type
           // ([dcl.type.class.deduct]), where the caller allows one.
-          if (deduced_ok && kind(1) != Tk::coloncolon && kind(1) != Tk::less)
+          if (deduced_ok && kind(1) != Tk::coloncolon && kind(1) != Tk::less) {
             if (EntityId templ = s_->deducible_template(name_of(tok())); templ != EntityId::none) {
               cls = s_->types().deduced_class(templ);
               break;
             }
+            // A type template template parameter not bound yet: the deduced type is dependent.
+            if (s_->dependent_deducible_param(name_of(tok()))) {
+              cls = s_->builtin(Builtin::dependent);
+              break;
+            }
+          }
         }
         goto done;
       default:
@@ -2994,6 +3006,9 @@ public:
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
       if (complex_ahead(first) || bitint_ahead(first)) return true;
       const Tk k = kind(first), next = kind(first + 1);
+      const auto decltype_end = k == Tk::kw_decltype && next == Tk::l_paren
+          ? std::optional{past_parentheses(first + 1)} : std::nullopt;
+      const bool unqualified_decltype = decltype_end && kind(*decltype_end) != Tk::coloncolon;
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
         ++after_type;
@@ -3005,8 +3020,10 @@ public:
         qualified_half_ = saved_half;
         if (!q) return true;  // diagnose a bad typename-specifier in the declaration
         after_type += q->second;
+      } else if (unqualified_decltype) {
+        after_type = *decltype_end;
       } else if (!simple_type_keyword(k)) {
-        const bool computed = decltype_qualifier_ahead(first);
+        const bool computed = decltype_end.has_value();
         if (k == Tk::r_paren || k == Tk::ellipsis || (starts_decl_specifier(k) && !computed)) return true;
         if ((k == Tk::identifier && next == Tk::coloncolon) || k == Tk::coloncolon || computed) {
           bool dependent_member = false;  // `N::S`, `C::E`, `::S`, `decltype(e)::S`
@@ -3032,17 +3049,18 @@ public:
       Tk following = kind(after_type);
       if (following == Tk::l_brace) return false;  // `T{args}` is a functional conversion.
       if (following != Tk::l_paren) return true;
-      if (statement && k != Tk::kw_typename)
+      if (statement && k != Tk::kw_typename && !unqualified_decltype)
         // An unnamed grouped pointer such as `int (*)(int)` cannot be a cast operand.
         return function_pointer_declarator_ahead(after_type, PointerLookahead::abstract);
 
-      // `T(1)` and `T(-1)` cannot be parameter declarations. Keep the declaration reading for
+      // Literals and expression-only unary operators cannot start parameter declarations. Keep the reading for
       // `T()` and `T(name)`, where the parentheses can form part of a declarator.
       u32 operand = after_type + 1;
       while (kind(operand) == Tk::l_paren) ++operand;
       Tk first_operand = kind(operand);
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
-          first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
+          first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus ||
+          first_operand == Tk::plusplus || first_operand == Tk::minusminus || first_operand == Tk::tilde)
         return false;
       // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
       // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
@@ -3069,7 +3087,7 @@ public:
       // can settle the entire list, as in `Holder value(T(name), 2)`.
       const u32 after_group = past_parentheses(after_type);
       if (kind(after_group) == Tk::star) return false;  // `T(name) * rhs` can only be an expression.
-      if (k == Tk::kw_typename) {
+      if (k == Tk::kw_typename || unqualified_decltype) {
         if (kind(after_group) == Tk::period || kind(after_group) == Tk::arrow) return false;
         // Parentheses around an abstract function declarator can enclose its whole parameter list.
         u32 parameter_open = after_type;
@@ -5061,9 +5079,10 @@ public:
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
     if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead()) return true;
-    if (template_argument && simple_type_keyword(kind())) {
-      if (kind(1) == Tk::l_brace) return false;
-      if (kind(1) == Tk::l_paren) return function_type_argument_ahead(1, trial);
+    if (template_argument && (simple_type_keyword(kind()) || (is(Tk::kw_decltype) && kind(1) == Tk::l_paren))) {
+      const u32 next = is(Tk::kw_decltype) ? past_parentheses(1) : 1;
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return function_type_argument_ahead(next, trial);
     }
     // `typename N::T{1}` and `typename N::T(2)` are functional casts too ([expr.type.conv]/1).
     if (template_argument && is(Tk::kw_typename)) {
@@ -7463,7 +7482,7 @@ public:
       // `C(args)` or `C{…}` for a class template C: a placeholder for a deduced class type
       // ([expr.type.conv]/1, [dcl.type.class.deduct]).
       if ((kind(1) == Tk::l_paren || kind(1) == Tk::l_brace))
-        if (EntityId templ = s_->deducible_template(n); templ != EntityId::none) {
+        if (EntityId templ = s_->deducible_template(n); templ != EntityId::none || s_->dependent_deducible_param(n)) {
           bump();
           return deduced_type_conversion(templ, begin);
         }
@@ -7560,11 +7579,18 @@ public:
       if (!allocation_operator_ahead(1)) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       return allocation_function_id(begin);
-    case Tk::kw_decltype:
-      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon)
-        return qualified_id(begin, before_lambda_front_attributes);
+    case Tk::kw_decltype: {
+      if (kind(1) == Tk::l_paren) {
+        const Tk after = kind(past_parentheses(1));
+        if (after == Tk::coloncolon) return qualified_id(begin, before_lambda_front_attributes);
+        if (after == Tk::l_paren || after == Tk::l_brace) {
+          if (auto type = decltype_expression_type()) return type_conversion(*type, begin);
+          return {NodeId::none, begin, pos()};
+        }
+      }
       s_->diag(begin, Diag::expected_expression);
       return {NodeId::none, begin, begin};
+    }
     case Tk::kw_this: bump(); return s_->this_expr(begin, pos());
     case Tk::kw_requires: return requires_expression();
     case Tk::kw_auto:
@@ -7764,7 +7790,8 @@ public:
     return s_->pack_index_expr(name, *index, begin, pos(), index_at);
   }
   // `C(args)` or `C{…}` at the `(` or `{`, C a class template: the type class template argument
-  // deduction gives it from the initializer, then the conversion ([expr.type.conv]/1).
+  // deduction gives it from the initializer, then the conversion ([expr.type.conv]/1). Without
+  // `templ`, C is a type template template parameter not bound yet: the type is dependent.
   Ex deduced_type_conversion(EntityId templ, u32 begin) {
     const u32 open = pos();
     std::unique_ptr<sema::Braced> list;
@@ -7782,7 +7809,8 @@ public:
         } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
+    auto t = templ == EntityId::none ? std::optional(s_->builtin(Builtin::dependent))
+                                     : s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
     if (list) return s_->list_conversion_extent(s_->list_init(*t, *list), begin, pos());
     Ex r = s_->functional_cast(*t, std::move(args), begin, pos());
@@ -11343,7 +11371,7 @@ public:
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id
   bool member_alias_type = false;  // the class instantiation reparses this type-id
-  bool replayed_member_alias_type = false;  // an ordinary member alias in a class template
+  bool replayed_member_alias_type = false;  // a member alias replayed with its template arguments
   bool replayed_member_array_bound_ = false;  // a member array's bound, evaluated again in each specialization
 private:
   EntityId constructor_handler_ = EntityId::none;

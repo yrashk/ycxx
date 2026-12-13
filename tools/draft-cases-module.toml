@@ -31,7 +31,6 @@ translation_units = [
     { fixture = 'module.import-2.interface.cpp', module = 'M' },
     { blocks = [1] },
 ]
-xfail = 'Named module compilation is unsupported (#319).'
 
 ['module.import-3']
 fingerprint = 'ab1c185c53d5a8fa'

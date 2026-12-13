@@ -87,6 +87,207 @@ void includes() {
   check(text(once.region) == "int o ;" && kinds(once) == std::vector{lex::LexDiag::pragma_once_in_main}, "#pragma once");
 }
 
+void module_import_operands() {
+  MemHost host;
+  host.files["unit.h"] = "#define FROM_HEADER 9\nint not_textually_included;\n";
+  pp::Config cfg;
+  cfg.angle_dirs = {"."};
+  pp::Session session(host, cfg);
+  const auto result = pp::preprocess(session,
+      "#define QUOTED \"unit.h\"\n#define ANGLED <unit.h>\n#define NAME choice.core\n"
+      "import \"unit.h\";\nimport QUOTED;\nexport import ANGLED;\nimport NAME;\nint value = FROM_HEADER;\n",
+      "importer.cpp");
+  check(kinds(result) == std::vector(3, lex::LexDiag::header_unit_unsupported),
+        "the frontend rejects header declarations after preprocessing their macros");
+  check(text(result.region) ==
+            "import \"unit.h\" ; import \"unit.h\" ; export import <unit.h> ; import choice . core ; int value = 9 ;" &&
+            result.region.tokens.front().has(lex::tok_flag::directive),
+        "all header spellings retain their directive and import macros without splicing declarations");
+}
+
+void module_import_angle_arguments() {
+  MemHost host;
+  host.files["unit.h"] = "#define FROM_HEADER 67\n";
+  struct Case {
+    std::string_view definition;
+    std::string_view operand;
+    bool gcc_imports;
+  };
+  constexpr Case direct_cases[]{
+      {"#define HEADER(name) <name.h>\n", "HEADER(unit)", false},
+      {"#define HEADER(name) <name>\n#define NAME unit.h\n", "HEADER(NAME)", false},
+      {"#define HEADER() <unit.h>\n", "HEADER()", true},
+      {"#define HEADER(name) name\n", "HEADER(<unit.h>)", true},
+      {"#define HEADER(name) name\n", "HEADER(\"unit.h\")", true},
+      {"#define HEADER(name) <name ## it.h>\n", "HEADER(un)", true},
+      {"#define HEADER(name) <u ## name.h>\n", "HEADER(nit)", true},
+      {"#define HEADER(name, suffix) <name ## suffix.h>\n", "HEADER(unit,)", true},
+      {"#define HEADER(name, ext) <name ## it.ext>\n", "HEADER(un,h)", false},
+      {"#define MAKE(suffix) un ## suffix\n#define HEADER(name) <name.h>\n", "HEADER(MAKE(it))", false},
+      {"#define HEADER(name) <name.h>\n", "HEADER(unit)", false},
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    cfg.angle_dirs = {"."};
+    pp::Session warm(host, cfg);
+    for (const auto& example : direct_cases) {
+      const auto source = std::format("{}export import {};\nint observed = FROM_HEADER;\n",
+                                      example.definition, example.operand);
+      pp::Session cold(host, cfg);
+      const auto resident = pp::preprocess(warm, source, "importer.cpp");
+      const auto fresh = pp::preprocess(cold, source, "importer.cpp");
+      const bool imported = mode != ast::Compatibility::gcc || example.gcc_imports;
+      check(text(resident.region) == text(fresh.region) && kinds(resident) == kinds(fresh),
+            "angle operand edits and restoration agree cold and resident");
+      check(resident.region.tokens[0].has(lex::tok_flag::directive) &&
+                resident.region.tokens[1].has(lex::tok_flag::directive) &&
+                resident.region.tokens[2].kind == (imported ? Tk::header_name : Tk::less),
+            "export and import retain their markings and the operand follows its compatibility mode");
+      check(text(resident.region).ends_with(imported ? "int observed = 67 ;" : "int observed = FROM_HEADER ;"),
+            "only the reconstructed header token supplies header macro definitions");
+    }
+    const auto included = pp::preprocess(warm,
+        "#define HEADER(name) <name.h>\n#include HEADER(unit)\nint observed = FROM_HEADER;\n", "importer.cpp");
+    check(kinds(included).empty() && text(included.region) == "int observed = 67 ;",
+          "a textual include accepts the directly substituted angle operand in every mode");
+  }
+}
+
+void header_unit_macros() {
+  MemHost host;
+  host.files["a.h"] =
+      "#ifdef IMPORTER\n#error importer macro leaked into header\n#endif\n"
+      "#if __COUNTER__ != 0\n#error importer counter leaked into header\n#endif\n"
+      "#define OBSERVED 10\n#define UNCONFIGURED 27\n#undef UNCONFIGURED\n"
+      "#if CONFIGURED == 7\n#define FROM_CONFIG 7\n#else\n#define FROM_CONFIG 8\n#endif\n";
+  host.files["b.h"] = "#define OBSERVED 20\n";
+  host.files["erase.h"] = "import \"a.h\";\n#undef OBSERVED\n";
+  constexpr std::string_view input =
+      "#define IMPORTER 1\n#undef CONFIGURED\nint first_counter = __COUNTER__;\n"
+      "import \"a.h\";\nimport \"b.h\";\nimport \"erase.h\";\n"
+      "import \"a.h\";\nint observed = OBSERVED;\n"
+      "int second_counter = __COUNTER__;\n#ifdef CONFIGURED\n#error imported a command-line macro\n#endif\n"
+      "int configured = FROM_CONFIG;\n#ifdef UNCONFIGURED\n#error imported an undefined macro\n#endif\n"
+      "#undef OBSERVED\nimport \"b.h\";\n#ifdef OBSERVED\n#error reactivated an undefined macro\n#endif\n";
+  pp::Config cfg;
+  cfg.macros = {{"CONFIGURED", "7"}};
+  pp::Session warm(host, cfg);
+  auto [first, diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  check(diagnostics.empty() && first.contains("int observed = 20;") && first.contains("int configured = 7;") &&
+            first.contains("int first_counter = 0;") && first.contains("int second_counter = 1;"),
+        "header preprocessing is independent and undefinitions follow individual imports");
+  const auto region = pp::preprocess(warm, input, "main.cpp").region;
+  check(std::ranges::contains(region.dependencies, std::string("a.h")) &&
+            std::ranges::contains(region.dependencies, std::string("b.h")) &&
+            std::ranges::contains(region.dependencies, std::string("erase.h")),
+        "the importer observes header contents as dependencies");
+
+  host.files["b.h"] = "#define OBSERVED 31\n";
+  warm.files.new_generation();
+  auto [edited, edited_diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+  pp::Session cold(host, cfg);
+  auto [fresh, fresh_diagnostics] = pp::preprocess_to_text(cold, input, "main.cpp");
+  check(edited_diagnostics.empty() && fresh_diagnostics.empty() && edited == fresh &&
+            edited.contains("int observed = 31;"),
+        "a header edit produces identical resident and cold macro values");
+
+  cfg.macros = {{"CONFIGURED", "8"}};
+  pp::Session alternate(host, cfg);
+  auto [configured, configured_diagnostics] = pp::preprocess_to_text(alternate, input, "main.cpp");
+  check(configured_diagnostics.empty() && configured.contains("int configured = 8;"),
+        "header macros use the selected preprocessing configuration");
+
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    constexpr std::string_view imports = "import \"a.h\";\nimport \"b.h\";\n";
+    auto [unused, unused_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "#if !defined(OBSERVED)\n#error missing imported macro\n#endif\n", "main.cpp");
+    check(unused_diagnostics.empty(), "conflicting definitions can remain present and unused");
+    auto [used, used_diagnostics] = pp::preprocess_to_text(session,
+        std::string(imports) + "int observed = OBSERVED;\n", "main.cpp");
+    const bool clang = mode == ast::Compatibility::clang;
+    check(used_diagnostics.size() == 1 && used_diagnostics.front().message.line == 3 &&
+              used_diagnostics.front().kind ==
+                  (clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict),
+          "a macro conflict is diagnosed at replacement");
+    check(used.contains(clang ? "int observed = 31;" : "int observed = OBSERVED;"),
+          "Clang mode warns and expands the most recently introduced definition");
+
+    auto [fragment, fragment_diagnostics] = pp::preprocess_to_text(session,
+        "module;\nimport \"b.h\";\nexport module sample;\nint observed = OBSERVED;\n", "fragment.cppm");
+    if (mode == ast::Compatibility::spec) {
+      check(fragment_diagnostics.size() == 1 && fragment_diagnostics.front().message.line == 2 &&
+                fragment_diagnostics.front().kind == lex::LexDiag::global_module_text,
+            "spec diagnoses a header import written in the global module fragment");
+    } else {
+      check(fragment_diagnostics.empty() && fragment.contains("int observed = 31;"),
+            "peer modes import the macros from a header written in the global module fragment");
+    }
+  }
+
+  host.files["cycle.h"] = "import \"cycle.h\";\n";
+  pp::Session cyclic(host);
+  auto [cycle, cycle_diagnostics] = pp::preprocess_to_text(cyclic, "import \"cycle.h\";\n", "main.cpp");
+  check(cycle_diagnostics.size() == 1 && cycle_diagnostics.front().kind == lex::LexDiag::header_unit_cycle &&
+            cycle_diagnostics.front().message.file == "cycle.h",
+        "recursive header imports diagnose the cycle in the independently preprocessed header");
+}
+
+void included_module_imports() {
+  MemHost host;
+  host.files["values.h"] = "#define VALUE 42\n";
+  host.files["outer.h"] = "#include \"inner.h\"\n";
+  host.files["inner.h"] = "import \"values.h\";\nimport dependency;\n";
+  host.files["once.h"] = "#pragma once\nimport \"values.h\";\n";
+  host.files["named-outer.h"] = "#include \"named-inner.h\"\n";
+  host.files["named-inner.h"] = "import dependency;\n";
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    pp::Session session(host, cfg);
+    const std::string include = "#include \"outer.h\"\n";
+    const std::string declaration = "export module example;\n";
+    const std::string use = "int observed = VALUE;\n";
+    const std::array permitted{include + use, "module;\n" + include + declaration + use,
+                               declaration + "module :private;\n" + include + use};
+    const std::string purview = declaration + include + use;
+    for (const auto& control : permitted) {
+      auto [text, diagnostics] = pp::preprocess_to_text(session, control, "main.cppm");
+      check(diagnostics.empty() && text.contains("int observed = 42;"), "inclusion outside the module group");
+
+      auto result = pp::preprocess(session, purview, "main.cppm");
+      const int expected = mode == ast::Compatibility::clang ? 0 : 2;
+      check(std::ranges::count(kinds(result), lex::LexDiag::module_import_inclusion) == expected,
+            "both nested imports in the named module group must use the selected diagnostic");
+      auto [shown, errors] = pp::preprocess_to_text(session, purview, "main.cppm");
+      check(errors.size() == (mode == ast::Compatibility::spec ? 2u : 0u) &&
+                shown.contains("int observed = 42;"),
+            "preprocess output retains imports and only spec diagnoses them");
+    }
+    auto [guarded, diagnostics] = pp::preprocess_to_text(session,
+        "module;\n#include \"once.h\"\nexport module example;\n#include \"once.h\"\n" + use, "main.cppm");
+    check(diagnostics.empty() && guarded.contains("int observed = 42;"),
+          "an already included pragma-once header produces no new import");
+
+    // Named-only imports leave the nested regions cacheable.
+    const std::string named = "#include \"named-outer.h\"\n";
+    const auto kind = lex::LexDiag::module_import_inclusion;
+    check(std::ranges::count(kinds(pp::preprocess(session, named, "cache.cppm")), kind) == 0,
+          "ordinary inclusion initially caches both nested named-import regions");
+    const auto before_reuse = session.stats.computed;
+    auto outside = pp::preprocess(session, named + "int different;\n", "cache.cppm");
+    check(std::ranges::count(kinds(outside), kind) == 0 && session.stats.computed == before_reuse + 1,
+          "changing only the outer source reuses both included regions");
+    const int expected = mode == ast::Compatibility::clang ? 0 : 1;
+    auto inside = pp::preprocess(session, declaration + named, "cache.cppm");
+    auto moved = pp::preprocess(session, "module;\n" + named + declaration, "cache.cppm");
+    check(std::ranges::count(kinds(inside), kind) == expected && std::ranges::count(kinds(moved), kind) == 0,
+          "moving an unchanged cached include across the named declaration changes the diagnostic");
+  }
+}
+
 void linux_system_includes() {
   pp::Config cfg;
   cfg.target = &ast::x86_64_linux;
@@ -379,8 +580,8 @@ _unit()
       {function, 6, 3, 0, 83, 0, 48, 165},
       {function, 3, 0, 0, 182, 0, 101, 191},
       {function, 7, 0, 0, 192, 0, 8, 206},
-      {argument, 7, 6, 0, 26, 0, 8, 0},
-      {argument, 7, 6, 0, 34, 0, 8, 1},
+      {argument, 7, 6, 0, 26, 0, 8, 0, 1},
+      {argument, 7, 6, 0, 34, 0, 8, 1, 1},
       {paste, 8, 7, 0, 197, 0, 202},
       {function, 1, 0, 0, 207, 0, 126, 214},
   };
@@ -1007,6 +1208,10 @@ void target_versioning_and_environments() {
 
 int main() {
   includes();
+  module_import_operands();
+  module_import_angle_arguments();
+  header_unit_macros();
+  included_module_imports();
   linux_system_includes();
   linux_stddef();
   explicit_and_relocated_resources();

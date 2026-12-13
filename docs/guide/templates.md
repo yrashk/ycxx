@@ -91,6 +91,11 @@ value-dependent conditional argument, such as
 `-> sub<I, S, (sized_range<R> || …) ? kind::sized : kind::unsized>`.
 [#316](https://github.com/yrashk/ycxx/issues/316) [#1781](https://github.com/yrashk/ycxx/issues/1781)
 
+A braced list first tries the guides whose first parameter is a `std::initializer_list`, with the
+whole list as their argument, so `std::vector v{1, 2, 3}` is a `std::vector<int>`. A default
+template argument written on an earlier declaration of the class template counts too.
+[#1708](https://github.com/yrashk/ycxx/issues/1708) [#3849](https://github.com/yrashk/ycxx/issues/3849)
+
 An aggregate class template without deduction-guides deduces from the elements its initializers
 meet: `Agg a{4}` for `template <class T> struct Agg { T v; }`, with brace elision, designators,
 string literals for array members, and a trailing pack of bases, as in
@@ -203,6 +208,9 @@ On macOS, programs can use these dependent forms in template arguments:
   in alias templates, member aliases and function signatures.
 - Dependent comparisons such as `(sizeof(I) > 4)` in namespace alias templates and member aliases
   of class templates. [#1548](https://github.com/yrashk/ycxx/issues/1548)
+- Fold expressions in constant arguments of member alias templates, including empty packs and
+  folds over the member's pack that also use the enclosing class template's arguments.
+  [#3052](https://github.com/yrashk/ycxx/issues/3052)
 - Operators on value-dependent operands as template arguments in function template signatures,
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.
@@ -271,12 +279,22 @@ An explicitly specialized class can name a flat structural argument directly, as
 `template<> struct Pick<Key{1}>`. A later use with an equivalent named constant selects the same
 specialization. [#1248](https://github.com/yrashk/ycxx/issues/1248)
 
+An explicit specialization of a class template can name it with a nested-name-specifier from a
+namespace that encloses the template's, as in `template <> struct std::formatter<Point> { ... };`.
+[#1143](https://github.com/yrashk/ycxx/issues/1143)
+
 ## Explicit instantiation
 
 An explicit instantiation can name a function template, including with its namespace
 qualifier, or a member function of a class template specialization. An `extern template`
 declaration leaves a non-inline function to the translation unit that defines its instantiation.
 [#2394](https://github.com/yrashk/ycxx/issues/2394)
+
+On Linux x86-64, ycxx objects link and run with GCC and Clang objects when one unit
+explicitly instantiates a function template returning `Result<T>` from textual declarations
+of `template <class T> using Result = typename Identity<T>::type;`. The tests also cover
+`Pair<Result<T>>` and later parameters that reuse `Identity<T>`. The same tests run with
+Clang on Linux AArch64. [#3353](https://github.com/yrashk/ycxx/issues/3353)
 
 An explicit instantiation definition such as `template class Box<int>;` instantiates the
 ordinary member functions defined at that point. An ordinary variable template can also be

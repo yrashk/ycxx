@@ -864,6 +864,11 @@ func @91 {
     auto r = lower_coroutine_text(l1);
     check(!r && r.error().contains(message), std::format("{}: fails with `{}`, got {}", what, message, r ? *r : r.error()));
   };
+  // The frame comes from `operator new(std::size_t)`, aligned to 16: a promise aligned to 64
+  // would sit misaligned, so it is diagnosed until the frame is realigned (#3911).
+  rejects("a promise aligned above the frame's allocation",
+          variant("alloc %s1 [T1, automatic, indeterminate]", "alloc %s1 [T25, automatic, indeterminate]"),
+          "a coroutine frame object aligned to 64 bytes is not supported yet");
   rejects("a store after coro.save",
           variant("  %c2: !state = coro.save %c1 [2, 1]\n  coro.suspend %c2",
                   "  %c2: !state = coro.save %c1 [2, 1]\n  %c3: !state = store %c2, %p, %y [T1, /]\n  coro.suspend %c3"),
