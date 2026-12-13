@@ -232,6 +232,32 @@ int hidden() { return 7; }
                  'int main() { return api::local(); }\n')
             compare(diagnostic="no member named 'local' in the namespace")
 
+            local_declaration = 'namespace api { namespace v1 { int local(); } }\n'
+            edit('main.cpp', local_declaration + imported +
+                 'int api::v1::local() { return 2; }\nint main() { return 0; }\n')
+            compare(diagnostic=ambiguous)
+            edit('main.cpp', local_declaration + alias + imported +
+                 'int ver::local() { return 2; }\nint main() { return ver::local(); }\n')
+            compare(2)
+            local_inline = (
+                'namespace api { inline namespace v1 { int selected(); '
+                'int branch_value() { return 9; } } }\n'
+            )
+            edit('main.cpp', imported + local_inline + alias + other +
+                 'int ver::selected() { return branch_value(); }\nint main() { return ver::selected(); }\n')
+            compare(9)
+            other_branch = 'namespace api { inline namespace v1 { int shadow(); } }\n'
+            edit('main.cpp', other + alias + imported + other_branch +
+                 'int ver::shadow() { return 2; }\nint main() { return 0; }\n')
+            compare(diagnostic=("no matching declaration", "no member named 'shadow' in the namespace"))
+
+            # The source provider sees both branches and exports only its own inline one.
+            edit('right.cppm', 'export module witness.right;\nimport witness.leaf;\nimport witness.hidden;\n'
+                               'export namespace api { inline namespace v1 { int picked() { return 9; } } }\n')
+            edit('main.cpp', 'import witness.right;\nint main() { return api::v1::picked(); }\n')
+            compare(9)
+            edit('right.cppm', SOURCES['right.cppm'])
+
             # Re-export both facts through one source interface, then edit the other
             # provider's status and body in the same resident daemon.
             edit('root.cppm', root_without_hidden.replace('export int answer();',

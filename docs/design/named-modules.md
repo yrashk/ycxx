@@ -46,9 +46,12 @@ from every transitive re-export, with the original entity and attachment.
 Source projections record which exported namespaces are inline. Importers apply
 the inline lookup set at the import point, while the bindings and symbols retain
 their original namespace.
-Configured imports with conflicting inline status for the same namespace path
-diagnose at the import where the conflict becomes visible. Clang's distinct
-lookup behavior for this case is tracked in [#3961](https://github.com/yrashk/ycxx/issues/3961).
+In spec and GCC modes, conflicting inline status for the same configured namespace
+path diagnoses where it becomes visible. In Clang mode the two definitions supply
+distinct lookup bindings. Only the inline binding contributes names to the enclosing
+namespace. An explicit reference to both is ambiguous. A namespace alias or
+using-directive keeps the binding it selected before a later import.
+[#3961](https://github.com/yrashk/ycxx/issues/3961)
 An ordinary import stays visible inside the importing interface and to its same-module
 implementation unit. Outside importers see the declarations carried by its re-exports.
 Lookup reads the provider's exported declarations after the written import. The

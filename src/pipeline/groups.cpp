@@ -83,6 +83,10 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
 bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::DeclSema declaration,
                             std::vector<parse::Program::ModuleExport>& bindings) {
   auto& world = program.world();
+  // Namespace views belong to the producer's lookup context. The binding carries its
+  // branch separately and the importer turns the canonical declaration into its own view.
+  if (declaration.kind == ast::DeclKind::namespace_)
+    declaration.entity = program.namespace_entity(program.namespace_path(declaration.entity));
   const auto& entity = world.entities.rec(declaration.entity);
   declaration.flags &= ~sema::decl_flag::definition;
   auto scope = entity.scope;

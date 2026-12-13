@@ -2761,12 +2761,20 @@ public:
     next = j;
     return s;
   }
-  // A selected nested name checks namespace alias constraints. Its caller still handles access.
-  std::optional<sema::Sema::Scope> committed_nested_name(u32 start, u32& next, bool* alias_failed = nullptr) {
+  // A selected nested name checks alias constraints and module namespace ambiguity.
+  // Its caller still handles access.
+  std::optional<sema::Sema::Scope> committed_nested_name(u32 start, u32& next, bool* diagnosed = nullptr) {
     const auto before = alias_constraint_failures_;
+    std::optional<u32> ambiguous_module_namespace;
     auto scope = nested_name(start, next, /*member_pointer=*/false, /*checked=*/false, QualifierLookup::ordinary,
-                             /*check_injected_access=*/false, nullptr, nullptr, nullptr, nullptr, /*committed_type=*/true);
-    if (alias_failed) *alias_failed = alias_constraint_failures_ != before;
+                             /*check_injected_access=*/false, nullptr, nullptr, nullptr, nullptr,
+                             /*committed_type=*/true, &ambiguous_module_namespace);
+    if (diagnosed) *diagnosed = alias_constraint_failures_ != before || ambiguous_module_namespace.has_value();
+    if (ambiguous_module_namespace) {
+      const u32 at = *ambiguous_module_namespace;
+      s_->diag(pos() + at, Diag::ambiguous_name, name_of(tok(at)));
+      return std::nullopt;
+    }
     return scope;
   }
   // A component `X<args>::` at `j` ahead naming a class template specialization, found by

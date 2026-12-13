@@ -812,7 +812,12 @@ public:
 
   std::vector<DeclId> visible_decls(std::string_view name, u32 item, bool self, const std::string& from,
                                     std::span<const EntityId> block = {}, LookupNames filter = LookupNames::all,
-                                    bool innermost_only = false) {
+                                    bool innermost_only = false, EntityId starting_namespace = EntityId::none) {
+    const auto* starting_profile = namespace_lookup_profile(starting_namespace);
+    auto context_namespace = [&](const std::string& path) {
+      if (starting_profile) return namespace_lookup_entity(path, *starting_profile);
+      return clang_namespaces_.empty() ? EntityId::none : local_namespace_lookup_entity(path, item);
+    };
     // Each nominated namespace, and those its own directives nominate ([namespace.udir]/4), with
     // the namespace that encloses both it and the directive: where its names appear.
     std::vector<std::pair<EntityId, std::string>> nominated;  // (namespace, level)
@@ -823,7 +828,7 @@ public:
       if (!d.target && !d.alias && d.item < item) item_sema(d.item);  // resolves it
       if (d.alias || d.item >= item || !d.target || !encloses(d.at, from)) continue;
       if (!clang_namespaces_.empty() &&
-          local_namespace_lookup_entity(d.at, d.item) != local_namespace_lookup_entity(d.at, item)) continue;
+          local_namespace_lookup_entity(d.at, d.item) != context_namespace(d.at)) continue;
       add(d.at, *d.target);
     }
     for (EntityId t : block) add(from, t);
@@ -833,8 +838,7 @@ public:
                          hiding, std::nullopt, selected);
     };
     for (std::string level = from;; level = parent_of(level)) {
-      const EntityId selected = clang_namespaces_.empty() ? EntityId::none : local_namespace_lookup_entity(level, item);
-      std::vector<DeclId> r = declarations(level, selected);
+      std::vector<DeclId> r = declarations(level, context_namespace(level));
       for (const auto& [t, at] : nominated)
         if (at == level) {
           std::vector<DeclId> more = declarations(namespace_path(t), t);
@@ -3207,7 +3211,8 @@ public:
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
     auto filter = immediate_call ? Program::LookupNames::immediate_call : Program::LookupNames::all;
     return p_->visible_decls(p_->world().ins.names.spelling(name), namespace_lookup_item(),
-                             namespace_lookup_includes_item(name), scope, directives, filter);
+                             namespace_lookup_includes_item(name), scope, directives, filter, /*innermost_only=*/false,
+                             initializer_source ? EntityId::none : from_namespace);
   }
   std::vector<ast::DeclSema> friend_namespace_decls(EntityId ns, ast::NameId name) {
     std::vector<ast::DeclSema> declarations;
@@ -3243,7 +3248,8 @@ public:
     const auto names = type_only ? Program::LookupNames::types : Program::LookupNames::qualifiers;
     const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names,
                                             /*direct_only=*/false, /*expression_lookup=*/false, *ns)
-                        : p_->visible_decls(spelling, item, self, scope, directives, names);
+                        : p_->visible_decls(spelling, item, self, scope, directives, names, /*innermost_only=*/false,
+                                            initializer_source ? EntityId::none : from_namespace);
     std::vector<ast::DeclSema> declarations;
     for (DeclId id : ids)
       if (auto d = p_->decl_sema(id)) declarations.push_back(*d);
@@ -3288,6 +3294,7 @@ public:
   // The namespace unqualified lookup starts in: the item's, or the one a qualified declarator
   // names ([basic.lookup.unqual]/9).
   std::string from;
+  EntityId from_namespace = EntityId::none;
   ast::DeclSema decl_sema(DeclId d) override {
     if (auto s = lookup_declaration(d)) return *s;
     return invalid_decl();
@@ -5048,7 +5055,9 @@ public:
     ps_.qualified_hook = [this](const sema::Sema::Scope& sc) {
       if (sc.ns) {
         q_.from = p_->namespace_path(*sc.ns);
+        q_.from_namespace = *sc.ns;
       } else if (sc.type && s_.types().is_class(*sc.type)) {
+        q_.from_namespace = EntityId::none;
         EntityId c = s_.types().class_of(*sc.type);
         s_.current_class = c;
         q_.from = p_->namespace_path(s_.world().entities.rec(c).scope);
@@ -6728,12 +6737,15 @@ std::optional<ast::DeclSema> Program::decl_sema(DeclId d) {
     if (source != source_imports_.end() && ast::number_of(d.ord) < source->exports.size()) {
       const auto& entry = source->exports[ast::number_of(d.ord)];
       ast::DeclSema declaration = entry.declaration;
-      if (!clang_namespaces_.empty() && declaration.kind == ast::DeclKind::namespace_) {
+      if (declaration.kind == ast::DeclKind::namespace_) {
         const std::string name(w_->ins.names.spelling(entry.name));
         const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
-        auto profile = entry.inline_scopes;
-        if (entry.inline_namespace) profile.push_back(path);
-        declaration.entity = namespace_lookup_entity(path, profile);
+        if (clang_namespaces_.empty()) declaration.entity = namespace_entity(path);
+        else {
+          auto profile = entry.inline_scopes;
+          if (entry.inline_namespace) profile.push_back(path);
+          declaration.entity = namespace_lookup_entity(path, profile);
+        }
       }
       return declaration;
     }

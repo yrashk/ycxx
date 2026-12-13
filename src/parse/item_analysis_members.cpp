@@ -444,7 +444,9 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   };
   std::optional<ReturnConflict> return_conflict;
   bool ambiguous_return_conflict = false;
-  for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
+  for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false,
+                                   /*inhabit=*/false, /*bound_functions=*/false, Program::HideTags::none,
+                                   std::nullopt, *d.scope.ns)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
     if (ds->anonymous_union_object != EntityId::none) {
