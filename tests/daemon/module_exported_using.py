@@ -160,14 +160,17 @@ def check(ycxx, scope, resident, mode):
                                                  'int exact_inline() { return versioned::v::measure(42); }\n',
                                                  encoding='utf-8')
         inline_sources = ('inline-forward.cppm', 'inline-origin.cpp')
+        inline_declarations = DECLARATIONS.replace('namespace versioned { inline namespace w { int measure(int); } }\n', '')
+        replace_source(scope, 'original.hpp', inline_declarations)
         replace_source(scope, 'consumer.cpp', 'import inline_forward;\nint versioned::measure(int n) { return n; }\n'
                        'int exact_inline();\nint main() { return exact_inline() != 42; }\n')
         forwarded_diagnostic = "no member named 'measure'" if mode == 'gcc' else None
         compare(forwarded_diagnostic, inline_sources)
-        replace_source(scope, 'original.hpp', DECLARATIONS.replace('inline namespace v', 'namespace v'))
+        replace_source(scope, 'original.hpp', inline_declarations.replace('inline namespace v', 'namespace v'))
         compare("no member named 'measure'", inline_sources)
-        replace_source(scope, 'original.hpp', DECLARATIONS)
+        replace_source(scope, 'original.hpp', inline_declarations)
         compare(forwarded_diagnostic, inline_sources)
+        replace_source(scope, 'original.hpp', DECLARATIONS)
 
         (scope / 'hidden-bridge.cppm').write_text('export module hidden_using;\nimport ordinary_using;\n'
                                                  'export int run();\n', encoding='utf-8')
