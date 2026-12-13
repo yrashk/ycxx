@@ -301,6 +301,30 @@ void header_unit_parameter_spellings() {
                                                 "textual.cpp");
     check(textual.second.size() == 1 && textual.second.front().kind == lex::LexDiag::macro_redefined,
           "textual macro redefinitions remain spelling-sensitive");
+
+    host.files["first.h"] = "#define PICK(x, y) x\n";
+    host.files["second.h"] = "#define PICK(y, x) x\n";
+    host.files["third.h"] = "#define PICK(y, z) z\n";
+    warm.files.new_generation();
+    const std::array<std::string_view, 3> contenders{
+        "import \"first.h\";\n", "import \"second.h\";\n", "import \"third.h\";\n"};
+    std::array<std::size_t, 3> order{0, 1, 2};
+    do {
+      std::string source;
+      for (const std::size_t index : order) source += contenders[index];
+      source += "int observed = PICK(42, 99);\n";
+      const auto [output, diagnostics] = pp::preprocess_to_text(warm, source, "three.cpp");
+      check(diagnostics.size() == 1 && diagnostics.front().kind == expected && diagnostics.front().message.line == 4,
+            "a pair of disagreeing definitions diagnoses in every import order");
+      if (clang)
+        check(output.contains(order.back() == 0 ? "int observed = 42;" : "int observed = 99;"),
+              "Clang mode keeps the selected expansion when other definitions disagree");
+    } while (std::ranges::next_permutation(order).found);
+    const auto preceding = pp::preprocess_to_text(warm,
+        "#define PICK(x, y) x\nimport \"third.h\";\nimport \"second.h\";\nint observed = PICK(42, 99);\n",
+        "local-three.cpp");
+    check(preceding.second.size() == 1 && preceding.second.front().kind == expected,
+          "a preceding local definition also participates in every expansion comparison");
   }
 }
 

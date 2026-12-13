@@ -1008,8 +1008,9 @@ and leaves the header macro state inactive. A complete operand such as
 `import <unit.h>;` activates the header macros in every mode.
 [#3945](https://github.com/yrashk/ycxx/issues/3945)
 
-Clang mode can expand imported function-like macros quietly when their replacement tokens
-match by spelling or by parameter position. Spec and GCC modes check parameter spellings.
+Clang mode compares active definitions in pairs and can expand imported function-like macros
+quietly when their replacement tokens match by spelling or by parameter position.
+Spec and GCC modes check parameter spellings.
 A written macro redefinition checks those spellings in every mode.
 [#3992](https://github.com/yrashk/ycxx/issues/3992)
 

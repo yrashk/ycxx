@@ -447,9 +447,8 @@ private:
     return def;
   }
 
-  bool same_macro_at_expansion(const MacroDef& left, const MacroDef& right) const {
-    if (s_->config.compatibility != ast::Compatibility::clang || !left.function_like || !right.function_like ||
-        left.va_name || right.va_name)
+  bool same_clang_macro_at_expansion(const MacroDef& left, const MacroDef& right) const {
+    if (!left.function_like || !right.function_like || left.va_name || right.va_name)
       return left.same_as(right);
     // Clang also accepts a replacement token that names the same parameter position.
     return left.same_replacement_as(right, [&](const Tok& a, const Tok& b) {
@@ -463,20 +462,28 @@ private:
     const auto history = header_macros_.find(name);
     if (history == header_macros_.end()) return false;
     if (replacing && history->second.clang_local_override) return false;
-    return std::ranges::any_of(history->second.definitions, [&](const HeaderMacro& macro) {
-      if (!macro.active || !macro.imported) return false;
-      return replacing ? !same_macro_at_expansion(*macro.definition, selected) : !macro.definition->same_as(selected);
-    });
+    const auto imported = [](const HeaderMacro& macro) { return macro.active && macro.imported; };
+    const auto& definitions = history->second.definitions;
+    if (!replacing || s_->config.compatibility != ast::Compatibility::clang)
+      return std::ranges::any_of(definitions, [&](const HeaderMacro& macro) {
+        return imported(macro) && !macro.definition->same_as(selected);
+      });
+
+    // Equal spelling and equal position can each match a different definition. Compare all
+    // active candidates so the selected expansion does not hide a disagreement between them.
+    const auto local = macros_.find(name);
+    for (auto current = definitions.begin(); current != definitions.end(); ++current) {
+      if (!imported(*current)) continue;
+      if (local != macros_.end() && !same_clang_macro_at_expansion(*current->definition, *local->second)) return true;
+      for (auto prior = definitions.begin(); prior != current; ++prior)
+        if (imported(*prior) && !same_clang_macro_at_expansion(*current->definition, *prior->definition)) return true;
+    }
+    return false;
   }
 
   bool allow_macro_replacement(Frame& f, const PTok& name, const MacroDef& selected) {
-    if (header_macros_.empty()) return true;
+    if (header_macros_.empty() || !imported_macro_disagrees(selected.name, selected, true)) return true;
     const bool clang = s_->config.compatibility == ast::Compatibility::clang;
-    if (!imported_macro_disagrees(selected.name, selected, true)) {
-      const auto local = macros_.find(selected.name);
-      if (!clang || local == macros_.end() || local->second.get() == &selected || same_macro_at_expansion(selected, *local->second))
-        return true;
-    }
     report(f, name, clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict);
     return clang;
   }
