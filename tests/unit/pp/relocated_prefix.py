@@ -127,6 +127,31 @@ static_assert(sizeof(size_t) == sizeof(void*));
             warm_miss = run(cmd_missing, scope, daemon_env)
             missing = b'no readable header was found in the include search path: <ycxx_relocated_target.hpp>'
             assert cold_miss == warm_miss and warm_miss[0] == 1 and missing in warm_miss[2], (cold_miss, warm_miss)
+
+            rewrite = [str(relocated_ycxx), 'rewrite']
+            support = run([*rewrite, '--print-support-dir'], scope, cold_env)
+            assert support == (0, want_darwin, b''), support
+            header = resources_dir / 'common/include/ycxx/proposals/p2688.hpp'
+            inline = [*rewrite, '-fproposal=p2688r6', '--support=inline', '--check', 'probe.cpp']
+            assert run(inline, scope, cold_env) == (0, b'', b'')
+            # A privileged process can read the support file despite the restricted permissions.
+            if os.geteuid() != 0:
+                permissions = header.stat().st_mode
+                header.chmod(0)
+                try:
+                    unreadable = run(inline, scope, cold_env)
+                    assert unreadable[:2] == (1, b''), unreadable
+                    assert b'cannot read proposal support header "' in unreadable[2], unreadable
+                    assert b'help: check that the header is readable or choose' in unreadable[2], unreadable
+                finally:
+                    header.chmod(permissions)
+            header.unlink()
+            no_support = run([*rewrite, '--print-support-dir'], scope, cold_env)
+            assert no_support[:2] == (1, b'') and b'cannot find the proposal support headers' in no_support[2], no_support
+            no_inline = run(inline, scope, cold_env)
+            assert no_inline[:2] == (1, b'') and b"cannot find the header required by '--support=inline'" in no_inline[2], no_inline
+            assert all(b'help: use a YCXX installation that includes ycxx/proposals/p2688.hpp' in result[2]
+                       for result in (no_support, no_inline))
         finally:
             stop = run([str(relocated_ycxx), 'ctl', 'shutdown'], scope, base_env)
             assert stop[0] == 0, stop

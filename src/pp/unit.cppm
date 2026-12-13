@@ -67,6 +67,7 @@ public:
     bool root = false;  // a main file: `#pragma once` there is diagnosed, not applied
     Fp128 content;
     bool system = false;  // a system header: its warnings are dropped
+    bool included_in_module_group = false;
     auto operator<=>(const Key&) const = default;
   };
   std::map<Key, std::vector<std::shared_ptr<const FileRegion>>> cache;
@@ -80,7 +81,11 @@ public:
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
     std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
-                                    config.exceptions_enabled);
+                                    config.exceptions_enabled, config.rtti_enabled, config.effective_target_env(), config.target_version);
+    if (config.openmp && config.compatibility == ast::Compatibility::clang)
+      s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
+    if (config.openmp && config.compatibility == ast::Compatibility::gcc)
+      s += "#define __YCXX_OPENMP_GCC_COMPAT__ 1\n";
     for (const auto& [name, value] : config.macros) {
       if (value) s += std::format("#define {} {}\n", name, *value);
       else s += std::format("#undef {}\n", name);
@@ -101,8 +106,42 @@ struct Tree {
 inline constexpr std::size_t max_include_depth = 200;
 
 class Unit {
+  struct HeaderMacro {
+    std::shared_ptr<const MacroDef> definition;
+    bool active;
+    bool imported;
+  };
+  struct MacroHistory {
+    std::vector<HeaderMacro> definitions;
+    bool clang_local_override = false;
+  };
+  struct HeaderUnit {
+    Tree tree;
+    std::map<u32, MacroHistory> macros;
+  };
+  // An empty entry identifies a header on the current import stack.
+  using HeaderUnits = std::map<FileId, std::optional<HeaderUnit>>;
+
 public:
-  explicit Unit(Session& s) : s_(&s) {
+  explicit Unit(Session& s) : Unit(s, nullptr, 0) {}
+
+  Tree run(FileId main, std::string_view presumed, u32 found_dir = includer_dir, bool system = false) {
+    Tree t;
+    FileId b = s_->files.id("<built-in>");
+    s_->files.set_content(b, s_->builtin_text());
+    t.builtins = enter_root(b, "<built-in>", t.builtins_bindings);
+    if (fatal_) return t;
+    if (header_depth_ != 0) {
+      track_local_macros_ = true;
+      cacheable_ = false;
+    }
+    t.main = enter_root(main, presumed, t.main_bindings, found_dir, system);
+    return t;
+  }
+
+private:
+  Unit(Session& s, HeaderUnits* headers, std::size_t header_depth)
+      : s_(&s), headers_(headers ? headers : &root_headers_), header_depth_(header_depth) {
     using enum MacroDef::Dynamic;
     for (auto [name, kind] : {std::pair{"__LINE__", line}, {"__FILE__", file}, {"__COUNTER__", counter},
                               {"__DATE__", date}, {"__TIME__", time}, {"__has_builtin", has_builtin}}) {
@@ -116,16 +155,6 @@ public:
     }
   }
 
-  Tree run(FileId main, std::string_view presumed) {
-    Tree t;
-    FileId b = s_->files.id("<built-in>");
-    s_->files.set_content(b, s_->builtin_text());
-    t.builtins = enter_root(b, "<built-in>", t.builtins_bindings);
-    if (!fatal_) t.main = enter_root(main, presumed, t.main_bindings);
-    return t;
-  }
-
-private:
   struct Context {
     std::vector<PTok> toks;
     std::size_t pos = 0;
@@ -176,6 +205,9 @@ private:
     std::vector<Cond> conds;
     bool in_condition = false;
     bool in_embed_probe = false;
+    bool in_global_module_fragment = false;
+    bool in_module_group = false;  // the main file's group between the named and private markers
+    bool diagnosed_global_module_text = false;
     u32 replacing_argument = 0;  // arguments being replaced ([cpp.subst]/1)
     // The include guard: 0 nothing yet; 1 inside `#ifndef guard`'s group; 2 after its #endif; -1
     // none.
@@ -190,11 +222,12 @@ private:
 
   // --- regions ---------------------------------------------------------------------------------
 
-  std::shared_ptr<const FileRegion> enter_root(FileId file, std::string_view presumed, std::vector<RootBinding>& bindings) {
+  std::shared_ptr<const FileRegion> enter_root(FileId file, std::string_view presumed, std::vector<RootBinding>& bindings,
+                                              u32 found_dir = includer_dir, bool system = false) {
     const Files::Content* c = s_->files.content(file);
     if (!c) return nullptr;
     std::vector<Bound> ignored;
-    return enter(file, presumed, includer_dir, false, *c, ignored, &bindings);
+    return enter(file, presumed, found_dir, system, *c, ignored, &bindings);
   }
 
   // The region of `file` here: a cached one whose trace verifies, or a new one. `bounds` gets its
@@ -202,8 +235,10 @@ private:
   std::shared_ptr<const FileRegion> enter(FileId file, std::string_view presumed, u32 found_dir, bool system,
                                           const Files::Content& c, std::vector<Bound>& bounds,
                                           std::vector<RootBinding>* root = nullptr) {
-    Session::Key key{file, s_->spellings.name(presumed), found_dir, root != nullptr, c.fp, system};
-    if (auto it = s_->cache.find(key); it != s_->cache.end()) {
+    const bool included_in_module_group = !root && frames_.front()->in_module_group;
+    Session::Key key{file, s_->spellings.name(presumed), found_dir, root != nullptr, c.fp, system,
+                     included_in_module_group};
+    if (auto it = cacheable_ ? s_->cache.find(key) : s_->cache.end(); it != s_->cache.end()) {
       for (const std::shared_ptr<const FileRegion>& r : it->second) {
         // The nesting limit is part of the value: a region reused deeper must still fit.
         if (frames_.size() + r->depth <= max_include_depth && verifies(*r)) {
@@ -262,7 +297,10 @@ private:
     else bounds = std::move(frames_.back()->parent_bounds);
     frames_.pop_back();
     ++s_->stats.computed;
-    if (!r->fatal) s_->cache[key].push_back(r);
+    // Replaying an imported definition into an enclosing region would lose its identity.
+    // A complete main file can be reused: its trace verifies every header observation and
+    // no later preprocessing reads the root's macro state.
+    if (!r->fatal && (cacheable_ || (root && header_depth_ == 0))) s_->cache[key].push_back(r);
     return r;
   }
 
@@ -391,11 +429,51 @@ private:
     }
   }
 
-  std::shared_ptr<const MacroDef> lookup(u32 name) {
+  std::shared_ptr<const MacroDef> macro_definition(u32 name) const {
     auto it = macros_.find(name);
-    std::shared_ptr<const MacroDef> def = it == macros_.end() ? nullptr : it->second;
+    if (header_macros_.empty()) return it == macros_.end() ? nullptr : it->second;
+    auto history = header_macros_.find(name);
+    if (history == header_macros_.end()) return it == macros_.end() ? nullptr : it->second;
+    const bool clang = s_->config.compatibility == ast::Compatibility::clang;
+    if (it != macros_.end() && (!clang || history->second.clang_local_override)) return it->second;
+    for (const HeaderMacro& macro : history->second.definitions | std::views::reverse)
+      if (macro.active && macro.imported) return macro.definition;
+    return it == macros_.end() ? nullptr : it->second;
+  }
+
+  std::shared_ptr<const MacroDef> lookup(u32 name) {
+    auto def = macro_definition(name);
     ask(Question{Ask::macro, name, 0, 0, 0, def ? def->fp : Fp128{}});
     return def;
+  }
+
+  bool imported_macro_disagrees(u32 name, const MacroDef& selected, bool replacing) const {
+    const auto history = header_macros_.find(name);
+    if (history == header_macros_.end()) return false;
+    if (replacing && history->second.clang_local_override) return false;
+    return std::ranges::any_of(history->second.definitions, [&](const HeaderMacro& macro) {
+      return macro.active && macro.imported && !macro.definition->same_as(selected);
+    });
+  }
+
+  bool allow_macro_replacement(Frame& f, const PTok& name, const MacroDef& selected) {
+    if (header_macros_.empty()) return true;
+    const bool clang = s_->config.compatibility == ast::Compatibility::clang;
+    if (!imported_macro_disagrees(selected.name, selected, true)) {
+      const auto local = macros_.find(selected.name);
+      if (!clang || local == macros_.end() || local->second.get() == &selected || selected.same_as(*local->second))
+        return true;
+    }
+    report(f, name, clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict);
+    return clang;
+  }
+
+  bool has_imported_object_macro(u32 name) const {
+    if (auto history = header_macros_.find(name); history != header_macros_.end())
+      return std::ranges::any_of(history->second.definitions, [](const HeaderMacro& macro) {
+        return macro.active && macro.imported && !macro.definition->function_like;
+      });
+    return false;
   }
 
   // Where `d`, the definition of `name`, is as region `k` sees it: in one of its files if its own
@@ -533,6 +611,14 @@ private:
     return false;
   }
 
+  // [cpp.pre]: check the raw line before macro replacement can remove its tokens.
+  void diagnose_global_module_text(Frame& f, const PTok& token) {
+    if (s_->config.compatibility != ast::Compatibility::spec || !f.in_global_module_fragment ||
+        f.diagnosed_global_module_text) return;
+    report(f, token, lex::LexDiag::global_module_text);
+    f.diagnosed_global_module_text = true;
+  }
+
   // The next token to rescan: from the innermost context, else from the file, where directives are
   // carried out.
   PTok read(Frame& f) {
@@ -553,6 +639,7 @@ private:
         directive(f, t);
         continue;
       }
+      if (t.tok.kind != Tk::eof && t.tok.has(tok_flag::line_start)) diagnose_global_module_text(f, t);
       return with_pending_space(f, t);
     }
   }
@@ -602,16 +689,17 @@ private:
       }
       std::shared_ptr<const MacroDef> def = lookup(t.tok.payload);
       if (!def) return t;
-      if (def->dynamic != MacroDef::Dynamic::none) return dynamic(f, t, *def);
       if (f.active.contains(def->name)) {
         t.painted = true;
         return t;
       }
       std::vector<Arg> args;
       if (def->function_like) {
+        const bool object_conflict = has_imported_object_macro(def->name);
+        if (object_conflict && !allow_macro_replacement(f, t, *def)) return t;
         PTok close;
         bool drop = false;
-        auto a = invocation(f, t, *def, close, drop);
+        auto a = invocation(f, t, *def, close, drop, object_conflict);
         if (!a) {
           if (drop) continue;
           return t;
@@ -620,6 +708,8 @@ private:
         replace(f, t, *def, args, written(f, close) + 1);
         continue;
       }
+      if (!allow_macro_replacement(f, t, *def)) return t;
+      if (def->dynamic != MacroDef::Dynamic::none) return dynamic(f, t, *def);
       replace(f, t, *def, args, 0);
     }
   }
@@ -665,10 +755,11 @@ private:
   // token is not `(` (it is read again), or if the invocation is ill-formed (reported; `drop`
   // when the name goes too, as it does when the invocation is unterminated). A directive ends
   // the search for `(`, as it ends a text line.
-  std::optional<std::vector<Arg>> invocation(Frame& f, PTok& name, const MacroDef& def, PTok& close, bool& drop) {
+  std::optional<std::vector<Arg>> invocation(Frame& f, PTok& name, const MacroDef& def, PTok& close, bool& drop,
+                                            bool checked_definition) {
     if (directive_next(f)) return std::nullopt;
     PTok n = read(f);
-    if (n.tok.kind != Tk::l_paren) {
+    if (n.tok.kind != Tk::l_paren || (!checked_definition && !allow_macro_replacement(f, name, def))) {
       f.contexts.push_back(Context{{n}, 0, std::nullopt, false});
       return std::nullopt;
     }
@@ -1241,7 +1332,7 @@ private:
     std::vector<PTok> toks = lex_all(text);
     for (PTok& t : toks) t.loc = op.loc;
     if (!toks.empty() && toks[0].tok.kind == Tk::identifier && s_->spellings.name(toks[0].tok.payload) == "once") {
-      if (frames_.size() == 1) report(f, op, lex::LexDiag::pragma_once_in_main);
+      if (frames_.size() == 1 && header_depth_ == 0) report(f, op, lex::LexDiag::pragma_once_in_main);
       else mark_once(f.file);
       return;
     }
@@ -1282,8 +1373,8 @@ private:
   }
 
   // [cpp.module], [cpp.import]: a module or import directive's tokens go on to phase 7. The module
-  // name is not replaced, and must be followed by `;` or `[`; what follows it is replaced. A header
-  // unit import is not supported yet.
+  // name is not replaced, and must be followed by `;` or `[`; what follows it is replaced. Header
+  // imports load macro definitions and retain their directive for phase 7.
   void module_line(Frame& f, const PTok& intro) {
     f.guard_stage = -1;
     std::vector<PTok> line = rest_of_line(f);
@@ -1292,13 +1383,30 @@ private:
     for (std::size_t k = 0; k <= i; ++k) line[k].tok.flags |= tok_flag::directive;
     std::size_t rest = line.size();
     if (is_name(line[i], "import")) {
-      if (i + 1 < line.size() && line[i + 1].tok.kind == Tk::header_name) {
-        report(f, line[i + 1], lex::LexDiag::header_unit_unsupported);
-        return;
+      diagnose_global_module_text(f, intro);
+      if (frames_.size() > 1 && frames_.front()->in_module_group &&
+          s_->config.compatibility != ast::Compatibility::clang)
+        report(f, intro, lex::LexDiag::module_import_inclusion);  // [cpp.import]/2
+      // [cpp.import]/1, /3: recognize a header-name after replacement as well as a written one.
+      const auto operands = line.begin() + std::ptrdiff_t(i + 1);
+      auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
+      std::size_t header_tokens = 0;
+      if (auto spelling = header_spelling(arguments, header_tokens); !spelling.empty()) {
+        PTok header = arguments.front();
+        header.tok.kind = Tk::header_name;
+        header.tok.payload = s_->spellings.name(spelling);
+        if (spelling.size() < 3) report(f, header, lex::LexDiag::include_expected);
+        else if (arguments.back().tok.kind == Tk::semi) header_import(f, header, spelling);
+        else report(f, header, lex::LexDiag::header_import_semicolon);
+        arguments.front() = header;
+        arguments.erase(arguments.begin() + 1, arguments.begin() + std::ptrdiff_t(header_tokens));
       }
-      rest = i + 1;
+      f.out.tokens.insert(f.out.tokens.end(), line.begin(), operands);
+      f.out.tokens.append_range(arguments);
+      return;
     } else {
       std::size_t k = i + 1;
+      f.in_global_module_fragment = i == 0 && k < line.size() && line[k].tok.kind == Tk::semi;
       auto name_part = [&] {  // identifier ( . identifier )*
         for (;;) {
           if (k >= line.size() || line[k].tok.kind != Tk::identifier) return false;
@@ -1310,8 +1418,11 @@ private:
       };
       if (k < line.size() && line[k].tok.kind == Tk::semi) {
         rest = k;  // `module ;`
+        if (frames_.size() == 1) f.in_module_group = false;
+        if (k + 1 < line.size()) diagnose_global_module_text(f, line[k + 1]);
       } else if (k + 1 < line.size() && line[k].tok.kind == Tk::colon && is_name(line[k + 1], "private")) {
         rest = k + 2;  // `module : private`
+        if (frames_.size() == 1) f.in_module_group = false;
       } else if (name_part() && (k >= line.size() || line[k].tok.kind != Tk::colon || (++k, name_part()))) {
         rest = k;
         // [cpp.module]: the name is followed by `;` or `[`, after replacement, perhaps on a later
@@ -1319,7 +1430,10 @@ private:
         std::vector<PTok> tail(line.begin() + std::ptrdiff_t(k), line.end());
         std::vector<PTok> replaced = expand_line(f, tail);
         const PTok& after = !replaced.empty() ? replaced[0] : peek(f, 0);
-        if (after.tok.kind != Tk::semi && after.tok.kind != Tk::l_square) report(f, after, lex::LexDiag::module_name_end);
+        if (after.tok.kind != Tk::semi && after.tok.kind != Tk::l_square)
+          report(f, after, lex::LexDiag::module_name_end);
+        else if (frames_.size() == 1)
+          f.in_module_group = true;
       } else {
         report(f, k < line.size() ? line[k] : line.back(), lex::LexDiag::module_name_end);
         rest = std::min(k, line.size());
@@ -1360,7 +1474,7 @@ private:
   // `defined X` ([cpp.cond]/? ): the operators `__has_include` and the like count as defined.
   bool is_defined(u32 name) {
     if (condition_operator(name) != CondOp::none) return true;
-    bool v = macros_.contains(name);
+    bool v = macro_definition(name) != nullptr;
     ask(Question{Ask::defined, name, 0, 0, 0, Fp128{v ? 1u : 0u, 0}});
     return v;
   }
@@ -1398,13 +1512,14 @@ private:
     const auto mode = s_->config.compatibility;
     auto skip_line_text = [&](const PTok& first, bool header_probes = false) {
       rest_of_line(f, header_probes);
-      if (mode == ast::Compatibility::spec || f.lex_diags.empty()) return;
+      if (f.lex_diags.empty()) return;
+      if (mode == ast::Compatibility::spec && !f.system) return;
       const u32 next = f.pending.front().loc.offset;
       const auto unmatched = [&](const lex::LexDiagnostic& d) {
         return d.offset >= first.loc.offset && d.offset < next &&
                (d.kind == lex::LexDiag::unterminated_char || d.kind == lex::LexDiag::unterminated_string);
       };
-      if (mode == ast::Compatibility::clang) {
+      if (mode == ast::Compatibility::clang || f.system) {
         std::erase_if(f.lex_diags, unmatched);
       } else {
         for (auto& d : f.lex_diags)
@@ -1422,6 +1537,7 @@ private:
         return;
       }
       if (t.tok.kind != Tk::hash || !t.tok.has(tok_flag::line_start)) {
+        diagnose_global_module_text(f, t);
         skip_line_text(t);
         continue;
       }
@@ -1582,7 +1698,7 @@ private:
     const bool ordinary = function && function->advertised && (function->type != 'l' ||
         ast::native_values((*s_->config.target)[ast::Builtin::long_double].format)) &&
         (function->function != lex::BuiltinFunction::source_location ||
-         s_->config.target->triple == ast::x86_64_linux.triple) &&
+         s_->config.target->supports(ast::NativeOperation::source_location_descriptor)) &&
         (function->function != lex::BuiltinFunction::atomic ||
          s_->config.target->supports(ast::NativeOperation::gnu_atomic32));
     const auto* trait = lex::type_trait(name);
@@ -1627,7 +1743,17 @@ private:
       if (a.tok.kind == Tk::r_paren && depth-- == 0) break;
       operand.push_back(a);
     }
-    if (op == CondOp::has_attribute) return number_token(t, 0);
+    if (op == CondOp::has_attribute) {
+      if (n == "__has_cpp_attribute" && operand.size() == 3 &&
+          operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
+          operand[2].tok.kind == Tk::identifier) {
+        const std::string_view ns = s_->spellings.name(operand[0].tok.payload);
+        const std::string_view attr = s_->spellings.name(operand[2].tok.payload);
+        if ((ns == "gnu" || ns == "__gnu__") && (attr == "may_alias" || attr == "__may_alias__"))
+          return number_token(t, 1);
+      }
+      return number_token(t, 0);
+    }
     // [cpp.cond]/? the header, as for #include: a string literal, `<...>`, or tokens that become
     // one after replacement.
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))
@@ -2008,9 +2134,24 @@ private:
     }
     def->fp = fingerprint(*def);
     std::shared_ptr<const MacroDef> old = lookup(def->name);
-    // Clang treats redefinitions in system headers as warnings and hides them there.
-    const bool clang_system = f.system && s_->config.compatibility == ast::Compatibility::clang;
-    if (old && !old->same_as(*def) && !clang_system) report(f, *name, lex::LexDiag::macro_redefined);
+    // Clang hides ordinary redefinition warnings in system headers. The WASI sysroot also
+    // redefines __wasip1__ with an empty body.
+    const bool clang = s_->config.compatibility == ast::Compatibility::clang;
+    const bool suppress_system_redef = f.system && (clang || (s_->config.target && s_->config.target->is_wasm()));
+    const auto history = header_macros_.find(def->name);
+    const bool imported_disagreement = imported_macro_disagrees(def->name, *def, false);
+    if (imported_disagreement) {
+      if (!clang) report(f, *name, lex::LexDiag::imported_macro_conflict);
+      else if (!f.system) report(f, *name, lex::LexDiag::imported_macro_redefined);
+    } else if (old && !old->same_as(*def) && !suppress_system_redef) {
+      report(f, *name, lex::LexDiag::macro_redefined);
+    }
+    if (clang && history != header_macros_.end()) history->second.clang_local_override = true;
+    if (track_local_macros_) {
+      const std::string_view word = s_->spellings.name(def->name);
+      if (!lex::keyword(word) && word != "module" && word != "import")
+        header_macros_[def->name].definitions.push_back({def, true, false});
+    }
     macros_.insert_or_assign(def->name, std::move(def));
     touch(name->tok.payload);
   }
@@ -2056,6 +2197,8 @@ private:
     if (!name) return;
     extra_tokens(f, line, 1);
     macros_.erase(name->tok.payload);
+    if (auto history = header_macros_.find(name->tok.payload); history != header_macros_.end())
+      for (HeaderMacro& macro : history->second.definitions) macro.active = false;
     touch(name->tok.payload);
   }
 
@@ -2082,7 +2225,7 @@ private:
       return;
     }
     if (!line.empty() && is_name(line[0], "once")) {
-      if (frames_.size() == 1)
+      if (frames_.size() == 1 && header_depth_ == 0)
         report(f, line[0], lex::LexDiag::pragma_once_in_main);
       else
         mark_once(f.file);
@@ -2104,6 +2247,74 @@ private:
     auto expanded = expand_line(f, std::vector<PTok>(line.begin() + 1, line.end()));
     line.resize(1);
     line.insert(line.end(), expanded.begin(), expanded.end());
+  }
+
+  std::optional<Resolved> resolve_header(Frame& f, std::string_view spelled, IncludeForm form) {
+    form.angled = spelled.starts_with('<');
+    const auto r = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2), form, f.here, f.found_dir);
+    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled) | u32(form.next) << 1,
+                 std::to_underlying(f.file), f.found_dir, include_answer(r)});
+    return r;
+  }
+
+  // [cpp.import]/4–6: each definition has one point of import and can be made inactive once.
+  void import_header_macros(const HeaderUnit& unit) {
+    for (const auto& [name, imported] : unit.macros) {
+      auto& history = header_macros_[name];
+      for (const HeaderMacro& incoming : imported.definitions) {
+        const auto known = std::ranges::find(history.definitions, incoming.definition, &HeaderMacro::definition);
+        if (known == history.definitions.end()) {
+          history.definitions.push_back({incoming.definition, incoming.active, true});
+          if (incoming.active) history.clang_local_override = false;
+        } else if (!incoming.active) {
+          known->active = false;
+        }
+      }
+      touch(name);
+    }
+  }
+
+  void header_import(Frame& f, const PTok& at, std::string_view spelling) {
+    // The textual region cache stores a delta by spelling. Definition identities are local to
+    // this import graph, so only the complete main file may be cached after an import.
+    cacheable_ = false;
+    const auto r = resolve_header(f, spelling, {});
+    if (!r) {
+      report(f, at, lex::LexDiag::include_not_found);
+      fatal_ = true;
+      return;
+    }
+    const Files::Content* content = s_->files.content(r->file);
+    contract_assert(content);
+    ask(Question{Ask::content, std::to_underlying(r->file), 0, 0, 0, content->fp});
+    const auto known = headers_->find(r->file);
+    if (known != headers_->end()) {
+      if (known->second) import_header_macros(*known->second);
+      else report(f, at, lex::LexDiag::header_unit_cycle);
+      return;
+    }
+    if (header_depth_ >= max_include_depth) {
+      report(f, at, lex::LexDiag::header_unit_depth);
+      return;
+    }
+    auto& slot = (*headers_)[r->file];
+    Unit child(*s_, headers_, header_depth_ + 1);
+    const std::string path = s_->files.path(r->file);
+    Tree processed = child.run(r->file, path, r->dir, s_->config.system_header(r->dir, false));
+    slot.emplace(HeaderUnit{std::move(processed), std::move(child.header_macros_)});
+    if (!slot->tree.main) return;
+    for (const Question& q : slot->tree.main->trace)
+      if (q.ask == Ask::include || q.ask == Ask::content) ask(q);
+    std::vector<Bound> bindings;
+    for (const RootBinding& b : slot->tree.main_bindings)
+      bindings.push_back({file_index(f, b.file, b.file_name), b.offset, false, 0});
+    f.out.includes.push_back({static_cast<u32>(f.out.tokens.size()), written(f, at),
+                              slot->tree.main, std::move(bindings), true});
+    if (slot->tree.main->fatal) {
+      fatal_ = true;
+      return;
+    }
+    import_header_macros(*slot);
   }
 
   static std::optional<std::pair<u32, u32>> written_include_range(const Frame& f, std::span<const PTok> operand) {
@@ -2163,11 +2374,8 @@ private:
       extra_tokens(f, line, used);
       h = line[0];
     }
-    form.angled = spelled.starts_with('<');
     std::string_view header = std::string_view(spelled).substr(1, spelled.size() - 2);
-    auto r = resolve(s_->files, s_->config, header, form, f.here, f.found_dir);
-    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled) | u32(form.next) << 1,
-                 std::to_underlying(f.file), f.found_dir, include_answer(r)});
+    auto r = resolve_header(f, spelled, form);
     auto unavailable = lex::LexDiag::include_not_found;
     if (header.starts_with('/')) unavailable = lex::LexDiag::include_absolute_not_readable;
     else if (form.next) unavailable = lex::LexDiag::include_next_not_found;
@@ -2262,13 +2470,19 @@ private:
   }
 
   Session* s_;
+  HeaderUnits root_headers_;
+  HeaderUnits* headers_;
+  std::size_t header_depth_;
   u32 counter_ = 0;  // `__COUNTER__`
   u32 va_args_ = s_->spellings.name("__VA_ARGS__");
   u32 va_opt_ = s_->spellings.name("__VA_OPT__");
   std::vector<std::unique_ptr<Frame>> frames_;
   std::unordered_map<u32, std::shared_ptr<const MacroDef>> macros_;
+  std::map<u32, MacroHistory> header_macros_;
   std::set<FileId> once_;
   bool fatal_ = false;
+  bool cacheable_ = true;
+  bool track_local_macros_ = false;
 };
 
 }  // namespace ycxx::pp

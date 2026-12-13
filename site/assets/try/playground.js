@@ -7,16 +7,30 @@
 //   data-kernel-bytes  unkernel.wasm's size, for the download's progress (Pages serves it gzipped)
 // Copy buttons ([data-copy]) copy a command; run buttons ([data-run]) type it into the focused terminal.
 
-// wm.js with this module's own version (?v=, which covers both files), so a browser never pairs one
-// version of the two with the other from its cache (#2641).
-const { WindowManager } = await import(`./wm.js${new URL(import.meta.url).search}`);
+// wm.js and wasm-bridge.js with this module's own version (?v=, which covers all sibling files),
+// so a browser never pairs one version of them with another from its cache (#2641).
+const ver = new URL(import.meta.url).search;
+const { WindowManager } = await import(`./wm.js${ver}`);
+const { createWasmBridge, MOUNT_PATH } = await import(`./wasm-bridge.js${ver}`);
+const { initSamplesBrowser } = await import(`./samples-browser.js${ver}`);
 
 const root = document.getElementById('playground');
 const overlay = document.getElementById('pg-boot');
+const vmPill = document.getElementById('sb-vm-state');
+let vmBooted = false;
+const setVmPill = (text, state) => {
+  if (!vmPill) return;
+  vmPill.textContent = text;
+  if (state) vmPill.dataset.state = state;
+};
 // The boot screen's step. A step that takes 2 seconds or more shows them ("… 4 seconds"), so that a slow
 // connection (the image's first megabytes, say) never looks like a page that stopped.
 let stepText = overlay?.querySelector('.pg-boot-msg')?.innerHTML ?? '', stepAt = performance.now();
 const say = (html, state) => {
+  const plain = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (plain && (!vmBooted || state === 'error')) {
+    setVmPill(plain.length > 48 ? plain.slice(0, 47) + '…' : plain, state || 'boot');
+  }
   if (!overlay) return;
   if (html !== stepText) { stepText = html; stepAt = performance.now(); }
   overlay.querySelector('.pg-boot-msg').innerHTML = html;
@@ -57,7 +71,7 @@ function bootConsole(bytes) {
 
 let vmReady, bootMarks = null;
 const vm = new Promise((resolve, reject) => { vmReady = { resolve, reject }; });
-vm.catch(() => {});
+vm.then(() => { vmBooted = true; setVmPill('VM ready', 'ready'); }, () => setVmPill('VM unavailable', 'error'));
 
 // The terminals: Ghostty's emulator (ghostty-web, WebAssembly) by default, xterm.js with ?term=xterm
 // or where Ghostty's module does not start.
@@ -76,7 +90,121 @@ async function engine() {
       const g = await import('../vendor/ghostty/ghostty-web.js');
       await g.init();
       root.dataset.term = 'ghostty';
-      return { Terminal: g.Terminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true, themeAtCreation: true };
+      // ghostty-web's Terminal.open() calls this.focus() unconditionally without preventScroll,
+      // and ghostty-web 0.4.0 tracks mouse modes via hasMouseTracking() without emitting SGR
+      // mouse reports on canvas clicks/wheel (#3685, #3688). Wrap Terminal to keep focus quiet
+      // and bridge SGR mouse + wheel events whenever a TUI app enables mouse tracking.
+      class QuietTerminal extends g.Terminal {
+        open(parent) {
+          this._suppressOpenFocus = true;
+          try {
+            const ret = super.open(parent);
+            this._installQuietFocusAndMouse();
+            return ret;
+          } finally {
+            this._suppressOpenFocus = false;
+          }
+        }
+        focus() {
+          if (this._suppressOpenFocus) return;
+          if (this.isOpen && this.element) {
+            this.element.focus({ preventScroll: true });
+            setTimeout(() => { if (this.isOpen && this.element) this.element.focus({ preventScroll: true }); }, 0);
+          }
+        }
+        _installQuietFocusAndMouse() {
+          for (const el of [this.textarea, this.element]) {
+            if (!el || el._ycxxQuietFocus) continue;
+            const rawFocus = el.focus.bind(el);
+            el.focus = (opts) => rawFocus(opts ?? { preventScroll: true });
+            el._ycxxQuietFocus = true;
+          }
+          if (!this.canvas || this._ycxxMouseCleanup) return;
+
+          const cellOf = (e) => {
+            const rect = this.canvas.getBoundingClientRect();
+            const m = this.renderer?.getMetrics?.();
+            const cw = m?.width || (rect.width / Math.max(1, this.cols));
+            const ch = m?.height || (rect.height / Math.max(1, this.rows));
+            return {
+              col: Math.max(1, Math.min(this.cols, Math.floor((e.clientX - rect.left) / cw) + 1)),
+              row: Math.max(1, Math.min(this.rows, Math.floor((e.clientY - rect.top) / ch) + 1)),
+            };
+          };
+          const modBits = (e) => (e.shiftKey ? 4 : 0) | (e.altKey ? 8 : 0) | (e.ctrlKey ? 16 : 0);
+          const mouseActive = (e) => Boolean(this.isOpen && this.wasmTerm && !e.shiftKey && this.hasMouseTracking());
+          const emitMouse = (btn, col, row, release) => {
+            if (!this.dataEmitter || !this.wasmTerm) return;
+            if (this.wasmTerm.getMode(1006, false)) {
+              this.dataEmitter.fire(`\x1b[<${btn};${col};${row}${release ? 'm' : 'M'}`);
+            } else if (col <= 223 && row <= 223) {
+              const code = release ? 3 : btn;
+              this.dataEmitter.fire(`\x1b[M${String.fromCharCode(32 + code, 32 + col, 32 + row)}`);
+            }
+          };
+
+          let activeBtn = null;
+          let lastCol = 0;
+          let lastRow = 0;
+
+          const onMouseDown = (e) => {
+            if (!mouseActive(e) || e.button < 0 || e.button > 2) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            this.textarea?.focus({ preventScroll: true });
+            const { col, row } = cellOf(e);
+            activeBtn = e.button;
+            lastCol = col;
+            lastRow = row;
+            emitMouse(activeBtn | modBits(e), col, row, false);
+          };
+          const onMouseMove = (e) => {
+            if (activeBtn === null || !this.isOpen || !this.wasmTerm) return;
+            if (!this.wasmTerm.getMode(1002, false) && !this.wasmTerm.getMode(1003, false)) return;
+            const { col, row } = cellOf(e);
+            if (col === lastCol && row === lastRow) return;
+            lastCol = col;
+            lastRow = row;
+            emitMouse((activeBtn + 32) | modBits(e), col, row, false);
+          };
+          const onMouseUp = (e) => {
+            if (activeBtn === null) return;
+            const btn = activeBtn;
+            activeBtn = null;
+            if (!this.isOpen || !this.wasmTerm) return;
+            const { col, row } = cellOf(e);
+            emitMouse(btn | modBits(e), col, row, true);
+          };
+          const onContextMenu = (e) => {
+            if (mouseActive(e)) e.preventDefault();
+          };
+
+          this.canvas.addEventListener('mousedown', onMouseDown, true);
+          this.canvas.addEventListener('contextmenu', onContextMenu, true);
+          document.addEventListener('mousemove', onMouseMove);
+          document.addEventListener('mouseup', onMouseUp);
+          this.attachCustomWheelEventHandler?.((e) => {
+            if (!mouseActive(e)) return false;
+            const { col, row } = cellOf(e);
+            const btn = (e.deltaY < 0 ? 64 : 65) | modBits(e);
+            const steps = Math.max(1, Math.min(3, Math.round(Math.abs(e.deltaY) / 40) || 1));
+            for (let i = 0; i < steps; i += 1) emitMouse(btn, col, row, false);
+            return true;
+          });
+          this._ycxxMouseCleanup = () => {
+            this.canvas?.removeEventListener('mousedown', onMouseDown, true);
+            this.canvas?.removeEventListener('contextmenu', onContextMenu, true);
+            document.removeEventListener('mousemove', onMouseMove);
+            document.removeEventListener('mouseup', onMouseUp);
+          };
+        }
+        dispose() {
+          this._ycxxMouseCleanup?.();
+          this._ycxxMouseCleanup = null;
+          return super.dispose();
+        }
+      }
+      return { Terminal: QuietTerminal, FitAddon: g.FitAddon, handlerBlocks: true, wantsText: true, wholeCells: true, keepClosedMemory: true, themeAtCreation: true };
     } catch (err) {
       console.warn('ghostty-web did not start; using xterm.js', err);
     }
@@ -86,8 +214,9 @@ async function engine() {
   return { Terminal: x.Terminal, FitAddon: f.FitAddon };
 }
 
+const termEngine = await engine();
 const wm = new WindowManager(root.querySelector('.pg-root'), {
-  engine: await engine(),
+  engine: termEngine,
   spawn: async ({ cols, rows }) => {
     // MC_SKIN: Midnight Commander's default skin draws with the terminal's 16 colours, and the
     // light palette's cyan on mc's blue was unreadable; this one keeps the terminal's background
@@ -114,6 +243,14 @@ async function boot() {
       It needs WebAssembly JSPI: Chrome or Edge 137+, Firefox 153+, Safari 27+.`, 'error');
     throw new Error('unsupported');
   }
+  const browserFs = new sdk.MemoryFs();
+  const bridge = createWasmBridge({
+    panel: document.getElementById('pg-bridge'),
+    getVm: () => vm,
+    browserFs,
+  });
+  window.playgroundBridge = bridge;
+
   const t0 = performance.now();
   // Where the start-up's time goes, shown under the machine once it runs: the kernel's download
   // (from the browser's cache after the first visit), turning its WebAssembly into machine code,
@@ -142,6 +279,8 @@ async function boot() {
     // The visitor's changes, in memory only: every load starts from the template, and a saved
     // disk is never read (#2462).
     disks: [{ kind: 'data', template: 'bundled', mode: 'snapshot', snapshotLimit: -1 }],
+    mounts: { [MOUNT_PATH]: browserFs },
+    commands: bridge.commands,
     memoryMiB: Number(root.dataset.memory) || 1024,
     onProgress: (p) => {
       if (p.stage === 'download' && p.what === 'kernel') {
@@ -176,6 +315,8 @@ async function boot() {
   root.dataset.bootMs = String(Math.round(marks.ready - t0));
   timing(marks);
   vmReady.resolve(instance);
+  // Ensure ~/browser points to the shared /mnt/browser mount even on older images.
+  instance.exec('/bin/sh', ['-c', '[ -e /home/user/browser ] || ln -s /mnt/browser /home/user/browser 2>/dev/null || true']).catch(() => {});
   // The boot screen stays until a terminal has its shell (or 20 s pass), showing Linux's boot.
   setTimeout(() => overlay?.classList.add('pg-gone'), 20000);
   instance.exited?.then?.((e) => say(`The machine stopped (${e && e.reason || 'exit'}). Reload the page to start it again.`, 'error'));
@@ -407,18 +548,28 @@ wm.start(1);
 })();
 
 // Copy and run buttons beside the guide's commands.
+async function runInTerminal(cmd) {
+  // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
+  if (wm.narrow) wm.expand(true);
+  else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await wm.paste(cmd, { run: true });
+}
+
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-copy],[data-run]');
   if (!b) return;
   const text = b.closest('.cmd')?.querySelector('code')?.textContent ?? '';
   if (b.hasAttribute('data-run')) {
-    // On a phone the playground covers the screen to show the result; elsewhere it scrolls into view.
-    if (wm.narrow) wm.expand(true);
-    else root.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    await wm.paste(text, { run: true });
+    await runInTerminal(text);
   } else {
     try { await navigator.clipboard.writeText(text); } catch { return; }
   }
   b.classList.add('done');
   setTimeout(() => b.classList.remove('done'), 1200);
+});
+
+window.playgroundSamples = initSamplesBrowser(document.getElementById('pg-samples-browser'), {
+  getVm: () => vm,
+  engine: termEngine,
+  getBridge: () => window.playgroundBridge,
 });

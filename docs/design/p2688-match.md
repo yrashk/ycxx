@@ -26,7 +26,8 @@ namespace.
   `-I "$(ycxx rewrite --print-support-dir)"`. GCC 16 also needs `-freflection` for the parts of
   the protocol that use reflection. `--support=inline` pastes the support header into each file
   instead. `--keep-lines` keeps lines as the compiler does, for diagnostics and debuggers.
-  Errors print as `file:line:column: error: …`.
+  Proposal errors point into the original input and show the written token with a link to P2688R6.
+  Invocation and file errors name the option or path involved.
 
   Each rewritten construct keeps its original text in a comment, so nothing is lost:
 

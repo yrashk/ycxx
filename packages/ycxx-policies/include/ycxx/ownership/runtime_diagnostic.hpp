@@ -2,7 +2,7 @@
 
 // The standalone package reports failures without depending on the YCXX compiler's renderer.
 // Hosted applications opt into stderr. The default guard path stays usable on bare targets.
-#if YCXX_POLICIES_HOSTED_DIAGNOSTICS
+#if (YCXX_POLICIES_HOSTED_DIAGNOSTICS) == 1
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,7 +19,7 @@ enum class guard_violation {
   observe_spent, consume_spent, live_linear, budget_exhausted, scope_mismatch, inactive_variant, empty_variant,
 };
 
-#if YCXX_POLICIES_HOSTED_DIAGNOSTICS
+#if (YCXX_POLICIES_HOSTED_DIAGNOSTICS) == 1
 inline bool diagnostics_color() noexcept {
 #if defined(__unix__) || defined(__APPLE__)
   const char* no_color = std::getenv("NO_COLOR");

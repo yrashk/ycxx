@@ -12,6 +12,7 @@ import tomllib
 
 DIRECTORY = Path(__file__).resolve().parent
 REPOSITORY = DIRECTORY.parents[1]
+LEDGER_PATH = DIRECTORY / "coverage.toml"
 SURFACES = ("terminal", "lsp", "json", "interactive")
 
 
@@ -22,7 +23,7 @@ def immutable_commit(commit):
 def inventory_anchors(baseline):
     if not immutable_commit(baseline):
         raise ValueError("the pinned baseline needs a full commit ID")
-    result = subprocess.check_output([DIRECTORY / "inventory", baseline], cwd=REPOSITORY, text=True)
+    result = subprocess.check_output([DIRECTORY / "inventory", baseline], cwd=REPOSITORY, encoding="utf-8")
     return {
         f"{row['path']}:{row['line']}:{row['column']} {row['kind']}"
         for row in csv.DictReader(io.StringIO(result), delimiter="\t")
@@ -35,8 +36,49 @@ def checked_anchors(entry, candidates):
         raise ValueError("a ledger entry needs distinct baseline anchors")
     unknown = set(anchors) - candidates
     if unknown:
-        raise ValueError("unknown baseline anchor " + min(unknown))
+        raise ValueError("unknown inventory anchor " + min(unknown))
     return set(anchors)
+
+
+def candidate_anchors(ledger, main):
+    baseline = ledger["baseline"]
+    original = inventory_anchors(baseline)
+    candidates = set(original)
+    snapshots = {}
+    blobs = {}
+    supplemental_sources = set()
+
+    def source_key(revision, anchor):
+        path = anchor.rsplit(":", 2)[0]
+        key = (revision, path)
+        if key not in blobs:
+            blobs[key] = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{revision}:{path}"],
+                                                 cwd=REPOSITORY, encoding="utf-8").strip()
+        return blobs[key], anchor
+
+    for entry in ledger.get("supplemental", []):
+        revision = entry["revision"]
+        if not immutable_commit(revision):
+            raise ValueError("a supplemental inventory needs a full commit ID")
+        if revision == baseline:
+            raise ValueError("a supplemental inventory needs a revision after the baseline")
+        if revision not in snapshots:
+            kind = subprocess.check_output(["git", "cat-file", "-t", revision], cwd=REPOSITORY, encoding="utf-8").strip()
+            if kind != "commit":
+                raise ValueError(f"supplemental inventory {revision} must name a commit object")
+            for ancestor, descendant in ((baseline, revision), (revision, main)):
+                ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant],
+                                          cwd=REPOSITORY, capture_output=True)
+                if ancestry.returncode:
+                    raise ValueError(f"supplemental inventory {revision} is outside the audited history")
+            snapshots[revision] = inventory_anchors(revision)
+        for anchor in sorted(checked_anchors(entry, snapshots[revision])):
+            source = source_key(revision, anchor)
+            if source in supplemental_sources or (anchor in original and source == source_key(baseline, anchor)):
+                raise ValueError(f"duplicate supplemental anchor {revision}:{anchor}")
+            supplemental_sources.add(source)
+            candidates.add(f"{revision}:{anchor}")
+    return candidates
 
 
 def covered_surfaces(route, main, proofs, sources):
@@ -65,7 +107,7 @@ def covered_surfaces(route, main, proofs, sources):
             location = (revision, regression)
             if location not in sources:
                 result = subprocess.run(["git", "cat-file", "blob", f"{revision}:{regression}"], cwd=REPOSITORY,
-                                        capture_output=True, text=True)
+                                        capture_output=True, encoding="utf-8")
                 sources[location] = result.stdout if result.returncode == 0 else ""
             if any(assertion not in sources[location] for assertion in assertions):
                 raise ValueError(f"regression assertion for {name} is absent from {regression} at {revision}")
@@ -81,7 +123,7 @@ def covered_surfaces(route, main, proofs, sources):
 
 
 def audit(ledger, main):
-    candidates = inventory_anchors(ledger["baseline"])
+    candidates = candidate_anchors(ledger, main)
     mapped = set()
     excluded = set()
     names = set()
@@ -111,16 +153,24 @@ def audit(ledger, main):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ledger", type=Path, default=DIRECTORY / "coverage.toml")
     parser.add_argument("--main", default="origin/main", help="revision that must contain each verification")
+    ledgers = parser.add_mutually_exclusive_group()
+    ledgers.add_argument("--ledger", type=Path, default=LEDGER_PATH, help="read a ledger from this file")
+    ledgers.add_argument("--committed-ledger", action="store_true", help="read the ledger committed at --main")
     parser.add_argument("--require-complete", action="store_true", help="fail when reporting coverage is still pending")
     parser.add_argument("--list-unclassified", action="store_true", help="print all unclassified anchors")
     args = parser.parse_args()
     try:
-        with args.ledger.open("rb") as source:
-            ledger = tomllib.load(source)
         revision = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{args.main}^{{commit}}"],
                                            cwd=REPOSITORY, text=True).strip()
+        if args.committed_ledger:
+            path = LEDGER_PATH.relative_to(REPOSITORY).as_posix()
+            committed = subprocess.check_output(["git", "cat-file", "blob", f"{revision}:{path}"],
+                                                cwd=REPOSITORY, encoding="utf-8")
+            ledger = tomllib.loads(committed)
+        else:
+            with args.ledger.open("rb") as source:
+                ledger = tomllib.load(source)
         unclassified, pending, total, routes = audit(ledger, revision)
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(2, f"audit could not read the ledger: {error}\n")
@@ -137,4 +187,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

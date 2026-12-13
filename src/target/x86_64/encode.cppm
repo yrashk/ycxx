@@ -36,6 +36,14 @@ class Encoder {
 
   void move(Reg dst, Reg src) { reg({0x89}, src, dst); }
 
+  // REP STOSB writes RCX bytes of AL to RDI. The ABI keeps the direction flag clear.
+  void zero_region(std::uint64_t bytes) {
+    emit({0x48, 0xb9});  // movabs rcx, imm64
+    immediate(bytes, 8);
+    reg({0x31}, Reg::rax, Reg::rax, false);
+    emit({0xf3, 0xaa});
+  }
+
   // DIV and IDIV take the dividend in EDX:EAX or RDX:RAX. They put the quotient in EAX
   // or RAX and the remainder in EDX or RDX (AMD64 Programmer's Manual, vol. 3).
   void divide(Reg divisor, bool is_signed, bool wide) {

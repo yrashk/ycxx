@@ -3,7 +3,10 @@
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 from diagnostics import terminal
 from process import Env
@@ -86,9 +89,36 @@ def main(compiler):
 
         # Keep the escaped pathname in the owning event and in the terminal.
         malformed = 'bad\nformat.o'
+        repair = 'rebuild this link input for the selected target, or replace it with an intact file'
         (env.scope / malformed).write_bytes(b'\x7fELF')
         check_link_input_failure(env, (linux, '-nostdlib', malformed, '-o', 'app'),
-                                 'bad\\u{a}format.o: truncated ELF header')
+                                 'bad\\u{a}format.o: truncated ELF header', repair)
+
+        probe = env.cxx((linux, '-nostdlib++', 'main.cpp', '-o', 'hosted-probe'), env.scope, env.cold)
+        if probe[0] == 1 and b'hosted Linux linking needs a ycxx built on x86-64 Linux' in probe[2]:
+            return
+        assert probe == (0, b'', b'') and (env.scope / 'hosted-probe').is_file(), probe
+        (env.scope / 'main.cpp').write_text('extern "C" int probe();\nint main() { return probe(); }\n')
+        hosted = (linux, '-nostdlib++', 'main.cpp', malformed, '-o', 'app')
+        check_link_input_failure(env, hosted, 'bad\\u{a}format.o: truncated ELF header', repair)
+        assert env.cxx((linux, '-c', 'shared.cpp', '-o', malformed), env.scope, env.cold) == (0, b'', b'')
+        assert env.cxx(hosted, env.scope, env.daemon) == (0, b'', b'')
+        import platform
+        is_native_x86_64_linux = platform.system() == 'Linux' and platform.machine().lower() in ('x86_64', 'amd64')
+        if is_native_x86_64_linux:
+            assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
+        (env.scope / 'app').unlink()
+
+        # A text input can still be a real linker script even when the extension is ".o".
+        # The script reader accepts absolute paths without whitespace.
+        with tempfile.TemporaryDirectory(prefix='ycxx-link-input-', dir='/tmp') as directory:
+            script_input = Path(directory) / 'valid.o'
+            script_input.write_bytes((env.scope / malformed).read_bytes())
+            (env.scope / malformed).write_text(f'INPUT ( {script_input} )\n')
+            scripted = env.cxx(hosted, env.scope, env.cold)
+            assert scripted == (0, b'', b''), scripted
+            if is_native_x86_64_linux:
+                assert subprocess.run([env.scope / 'app'], timeout=15).returncode == 4
     finally:
         env.close()
 

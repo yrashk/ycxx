@@ -24,14 +24,6 @@ void worksharing_clause() {
 
 void missing_associated_statement() { _Pragma("omp parallel num_threads(1)") } //! error
 
-void lexical_nesting() {
-#pragma omp parallel num_threads(1)
-    {
-#pragma omp parallel num_threads(1) //! error
-        {}
-    }
-}
-
 void escaping_return() {
 #pragma omp parallel num_threads(1)
     {

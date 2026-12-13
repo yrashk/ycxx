@@ -30,6 +30,9 @@ concept Reporter = std::invocable<F&, u32, LexDiag, u64, u64>;
 template <Reporter R>
 Tk classify_number(Literal& l, Tables& names, R&& report);
 
+// The exact spelling passed to a raw numeric literal operator, before the ud-suffix.
+std::string_view raw_numeric_spelling(const Literal& literal);
+
 // [lex.ccon]: fills a character literal's value.
 template <Reporter R>
 void evaluate_char(Literal& l, R&& report);
@@ -330,14 +333,22 @@ void encode(Encoding e, char32_t c, std::vector<u32>& out) {
   }
 }
 
-template <Reporter R>
-Tk classify_number(Literal& l, Tables& names, R&& report) {
-  std::string_view s = l.spelling;
+struct NumericSpelling {
+  std::string digits;
+  std::string fraction;
+  std::string exponent;
+  std::size_t suffix_at;
+  u8 base;
+  bool floating;
+};
+
+NumericSpelling scan_numeric_spelling(std::string_view s) {
   std::string digits;
   std::size_t i = 0;
   bool is_float = false;
   bool hex = s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
-  bool bin = s.size() > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
+  const bool bin = s.size() > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
+  u8 base = 10;
   std::string fraction;
   std::string exponent;  // with its sign
   auto exponent_part = [&](char lower) {
@@ -375,15 +386,15 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
       i = 1;
       digits = "0";
     }
-    l.base = hex ? 16 : 8;
+    base = hex ? 16 : 8;
   } else if (bin) {
     i = 2 + digit_sequence(s, 2, [](char c) { return c == '0' || c == '1'; }, digits);
     if (digits.empty()) {
       i = 1;
       digits = "0";
-      l.base = 8;
+      base = 8;
     } else {
-      l.base = 2;
+      base = 2;
     }
   } else {
     i = digit_sequence(s, 0, is_dec, digits);
@@ -398,9 +409,8 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
     } else if (!digits.empty() && exponent_part('e')) {
       is_float = true;
     }
-    l.base = 10;
     if (!is_float && digits.starts_with('0')) {
-      l.base = 8;
+      base = 8;
       // The octal literal ends at its first non-octal digit.
       std::size_t n = 1;
       std::size_t k = 1;
@@ -417,21 +427,36 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
       i = k;
     }
   }
+  return {std::move(digits), std::move(fraction), std::move(exponent), i, base, is_float};
+}
+
+std::string_view raw_numeric_spelling(const Literal& literal) {
+  const std::string_view spelling = literal.spelling;
+  return spelling.substr(0, scan_numeric_spelling(spelling).suffix_at);
+}
+
+template <Reporter R>
+Tk classify_number(Literal& l, Tables& names, R&& report) {
+  const std::string_view s = l.spelling;
+  const auto [digits, fraction, exponent, i, base, is_float] = scan_numeric_spelling(s);
+  l.base = base;
+  const bool hex = base == 16;
   std::string_view rest = s.substr(i);
   if (is_float) {
-    l.base = hex ? 16 : 10;
     if (auto fs = float_suffix(rest)) {
       l.float_suffix = *fs;
     } else if (auto id = suffix_identifier(rest); id && !rest.empty()) {
       l.ud_suffix = suffix_name(*id, u32(i), names, report);
+      // The cooked argument is long double. Sema selects it before reporting range warnings.
+      l.float_suffix = FloatSuffix::l;
     } else {
       report(u32(i), LexDiag::invalid_number, u64(static_cast<unsigned char>(s[i])), 0);
       l.bad = true;
       return Tk::float_lit;
     }
     const bool single = l.float_suffix == FloatSuffix::f || l.float_suffix == FloatSuffix::f32;
-    if (l.ud_suffix == no_name && (single || l.float_suffix == FloatSuffix::none || l.float_suffix == FloatSuffix::l ||
-                                   l.float_suffix == FloatSuffix::f64)) {
+    if (single || l.float_suffix == FloatSuffix::none || l.float_suffix == FloatSuffix::l ||
+        l.float_suffix == FloatSuffix::f64) {
       std::string text = digits;
       if (!fraction.empty() || hex) text += '.' + fraction;
       text += (hex ? "p" : "e") + (exponent.empty() ? std::string("0") : exponent);
