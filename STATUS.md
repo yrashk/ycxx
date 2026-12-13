@@ -4638,6 +4638,10 @@ session's.*
   A comma after a name that is no type ends no grouped declarator either, so
   `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
   a function declaration (#3820).
+- A standalone `decltype(e)` specifier works in parenthesized and braced functional conversions,
+  including dependent operands such as `decltype(value / factor){}`. Parenthesized direct
+  initializers accept these casts when the operand cannot be a declarator. A function parameter
+  with type `decltype(0)(int)` still adjusts to a function pointer (#1455).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).
@@ -6055,7 +6059,9 @@ functions with builtin parameter and return types from a configured, import-free
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
-tracks the artifact in the resident file table and in object dependency files. Further import
+tracks the artifact in the resident file table and in object dependency files. An ordinary
+implementation unit implicitly imports a configured source primary interface and sees the
+supported namespace functions with module linkage (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
@@ -6066,8 +6072,8 @@ module names even when they share a path. Provider objects travel through the no
 link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
 and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
-`ModuleProviders` resolves written imports within the reachable module
-graph before native compilation (#1353). It reports missing, unique and
+`ModuleProviders` resolves written and implicit primary imports within the reachable module
+graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.
 `ModuleProviderReport` and read-only inspection add physical import and
 provider locations. A location-only edit can update the report while
@@ -8001,6 +8007,12 @@ member template deferred.
 
 Selected member function template specializations preserve bare `noexcept`
 for calls and for selection against a static function-pointer target.
+
+An explicit specialization of an ordinary function template matches the primary by its
+signature, then checks the primary's substituted exception specification at the declaration.
+This covers bare, false and dependent `noexcept` specifications. Exception specifications
+inside a function-pointer parameter type still participate in matching.
+[#2148](https://github.com/yrashk/ycxx/issues/2148)
 
 ## The address of an overload set, ι (#313, #337, 2026-11-19)
 

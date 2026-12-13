@@ -139,6 +139,16 @@ public:
     const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
     return found == source_imports_.end() ? nullptr : &*found;
   }
+  bool has_imported_definition(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      if (std::ranges::any_of(source.exports, [&](const ModuleExport& entry) {
+            return entry.declaration.entity == entity && (entry.declaration.flags & sema::decl_flag::definition);
+          }))
+        return true;
+    }
+    return false;
+  }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])
@@ -3302,6 +3312,8 @@ public:
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override;
   std::optional<QualType> replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                  EntityId function, QualType type) override;
+  std::optional<QualType> replay_exception_specification(sema::Sema& caller, const ast::DeclSema& decl,
+                                                        EntityId function, QualType type, bool compare_primary);
   std::optional<QualType> replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
                                                  std::span<const ast::TemplateArg> args, QualType type) override;
   std::optional<ast::TemplateArg> replay_lambda_value_default(sema::Sema& caller, EntityId tmpl,
@@ -3978,6 +3990,12 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
 
 std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                         EntityId function, QualType type) {
+  return replay_exception_specification(caller, decl, function, type, /*compare_primary=*/false);
+}
+
+std::optional<QualType> AtItem::replay_exception_specification(sema::Sema& caller, const ast::DeclSema& decl,
+                                                              EntityId function, QualType type,
+                                                              bool compare_primary) {
   if (p_->special_member_exception_tokens_.contains(function) ||
       p_->special_member_exception_types_.contains(function)) {
     const EntityId owner = p_->world().entities.rec(function).scope;
@@ -3998,15 +4016,15 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
   }
   const auto slot = p_->member_exceptions_.find(decl.entity);
   if (slot == p_->member_exceptions_.end()) return type;
+  // A specialization declaration comparison needs the primary's specification ([except.spec]).
   if (!slot->second.condition_tokens) {  // bare `noexcept`
-    if (p_->explicitly_specialized(function, p_->end())) return type;
+    if (!compare_primary && p_->explicitly_specialized(function, p_->end())) return type;
     auto& types = p_->world().types;
     const auto f = types.rec(type);
     return types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
   }
   if (caller.in_discarded_constraint_operand) return type;  // [temp.constr.op]
-  // An explicit specialization has its own declaration's ([temp.expl.spec]).
-  if (p_->explicitly_specialized(function, p_->end())) return type;
+  if (!compare_primary && p_->explicitly_specialized(function, p_->end())) return type;
   if (const auto cached = p_->resolved_member_exceptions_.find(function); cached != p_->resolved_member_exceptions_.end())
     return cached->second;
   const auto item = slot->second.item;

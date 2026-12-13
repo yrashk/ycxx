@@ -229,6 +229,10 @@ template specializations preserve bare `noexcept` in their function types.
 Ordinary constructor declarations and definitions check that their concrete exception
 specifications agree.
 
+An explicit specialization of a namespace function template checks its exception specification
+against the primary after substitution. A different specification is diagnosed on the
+specialization's declaration. [#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 Function templates, member function templates and members of class templates, constructors
 included, substitute a dependent exception specification when it is needed. A function
 template's condition can use the nonthrowing construction and assignment traits for arithmetic
@@ -419,6 +423,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- Put a `module example;` implementation unit in the same configuration as its import-free
+  primary interface. It can define the primary's public functions and call supported ordinary
+  functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
   for a supported import-free primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
@@ -663,6 +670,9 @@ names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
+
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
 
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,

@@ -27,7 +27,8 @@ namespace demo {
 }
 int demo::local() { return 8; }
 int demo::hidden() { return 6; }
-export int local_control() { return demo::hidden(); }
+static int outer_hidden(int n) { return n + 1; }
+export int local_control() { return outer_hidden(demo::hidden()); }
 extern "C++" int global_api::value() { return 17; }
 extern "C" int global_api::c_linked() { return 18; }
 extern "C++" int global_value() { return 29; }
@@ -35,6 +36,22 @@ export extern "C" int bridge() { return value(); }
 export extern "C++" int published();
 extern "C++" int published();
 export extern "C++" int published() { return 19; }
+"""
+
+TEXTUAL = """\
+static int outer_hidden(int n) {
+  static volatile int counter = 1;
+  struct Local {
+    int call(int value) { return value + 2; }
+  };
+  Local local;
+  return local.call(n) + counter;
+}
+namespace text {
+  static int hidden();
+}
+int text::hidden() { return 6; }
+int local_control() { return outer_hidden(text::hidden()); }
 """
 
 PARTITION = """\
@@ -93,8 +110,19 @@ def main():
         )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
-        (work / "provider.cppm").write_text('export module sample.source;\nexport int measure(int n) { return n + 1; }\n')
+        (work / "textual.cpp").write_text(TEXTUAL)
+        (work / "provider.cppm").write_text(
+            'export module sample.source;\n'
+            'export int measure(int n);\n'
+            'int measure(int n) { return n + 1; }\n'
+            'export int from_implementation();\n'
+            'namespace detail { int adjust(int n) { return n + 8; } }\n'
+            'static int private_to_file() { return 3; }\n'
+        )
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
+        (work / "implementation.cpp").write_text(
+            'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
+        )
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -113,10 +141,13 @@ def main():
                     ("interface.cppm", {"_ZGIW6sampleW4core", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
                                         "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
-                                        "_ZN4demo6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
+                                        "_ZN4demoL6hiddenEv", "_ZL12outer_hiddeni",
+                                        "_ZN10global_api5valueEv", "_Z12global_valuev",
                                         "_Z9publishedv", "bridge", "c_linked"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
+                    ("textual.cpp", {"_ZN4textL6hiddenEv", "_ZL12outer_hiddeni", "_Z13local_controlv",
+                                     "_ZZL12outer_hiddeniE7counter", "_ZZL12outer_hiddeniEN5Local4callEi"}),
                 ):
                     result = compile_(source, target, mode)
                     assert result.returncode == 0, (source, target, mode, result.stderr)
@@ -133,8 +164,36 @@ def main():
                 for name in ("_ZGIW6sampleW6source", "_ZW6sampleW6source7measurei"):
                     assert consumer.get(prefix + name) is False, (target, mode, consumer)
                     assert provider.get(prefix + name) is True, (target, mode, provider)
+                (work / "implementation.o").unlink(missing_ok=True)
+                implemented = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                              "-c", "provider.cppm", "implementation.cpp"], env=env, cwd=work,
+                                             capture_output=True, text=True, timeout=60)
+                assert implemented.returncode == 0, (target, mode, implemented.stderr)
+                implementation = dict(read_symbols((work / "implementation.o").read_bytes()))
+                assert implementation.get(prefix + "_ZGIW6sampleW6source") is False, implementation
+                assert implementation.get(prefix + "_ZN6detailW6sampleW6source6adjustEi") is False, implementation
+                assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
 
         for mode in ("spec", "gcc", "clang"):
+            for declaration, body, diagnostic in (
+                ('module sample.source;', 'int use() { return private_to_file(); }',
+                 "use of undeclared identifier 'private_to_file'"),
+                ('module sample.source:part;', 'int use() { return measure(2); }',
+                 "use of undeclared identifier 'measure'"),
+                ('import sample.source;', 'int use() { return detail::adjust(2); }',
+                 "'detail' is not a namespace or class"),
+                ('module sample.source;', 'import sample.source;', 'cannot import its own primary interface'),
+                ('module sample.source;', 'int measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'int measure(int);\nint measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int) { return 0; } }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int); }\nint detail::adjust(int) { return 0; }',
+                 'redefinition'),
+            ):
+                (work / "unchecked.cpp").write_text(f'{declaration}\n{body}\n')
+                checked = subprocess.run([ycxx, "cxx", "-std=c++26", f"-fcompat={mode}", "-fsyntax-only",
+                                          "provider.cppm", "unchecked.cpp"], env=env, cwd=work,
+                                         capture_output=True, text=True, timeout=60)
+                assert checked.returncode == 1 and diagnostic in checked.stderr, (mode, body, checked.stderr)
             for code, diagnostic in INVALID:
                 (work / "invalid.cppm").write_text(code)
                 result = compile_("invalid.cppm", targets[0][0], mode)
