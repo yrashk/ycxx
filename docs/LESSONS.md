@@ -2562,6 +2562,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Include the enclosing group in the included region's cache identity, even for nested
   headers with identical file contents and macro inputs. Learned on #3130.
 
+- **An implementation unit also depends on its compiled primary.** Its module declaration
+  obtains the supported exports through the same configured provider resolution as a written
+  import. Check source removal, dependency files and stale object pairing on that implicit edge. (#3947)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
