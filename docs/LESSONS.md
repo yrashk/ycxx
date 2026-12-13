@@ -5073,6 +5073,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
 
+- **Read the expanded `#line` number as a decimal digit sequence.**
+  Validate each apostrophe against its neighboring decimal digits, then parse
+  the entire sequence in base ten and check the directive's range. Keep the
+  expanded token for diagnostics and preserve leading-zero decimal values.
+  [#3848](https://github.com/yrashk/ycxx/issues/3848)
+
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
