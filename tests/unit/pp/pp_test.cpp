@@ -180,7 +180,8 @@ void reconstructed_header_whitespace() {
             "spec and GCC leave the one-space header's macros inactive after include or import");
     }
     if (modes[i] == ast::Compatibility::gcc) {
-      check(whitespace_import.diags.empty() && text(whitespace_import.region).starts_with("import \"\" ;"),
+      check(kinds(whitespace_import) == std::vector{lex::LexDiag::header_unit_unsupported} &&
+                text(whitespace_import.region).starts_with("import \"\" ;"),
             "GCC preprocesses an empty angle header import to an empty quoted operand");
     }
     if (modes[i] == ast::Compatibility::spec) {
