@@ -105,6 +105,61 @@ void module_import_operands() {
         "all header spellings retain their directive and import macros without splicing declarations");
 }
 
+void reconstructed_header_whitespace() {
+  MemHost host;
+  host.files["unit.h"] = "#define HEADER_VALUE 1\n";
+  host.files[" unit.h"] = "#define HEADER_VALUE 2\n";
+  host.files["unit.h "] = "#define HEADER_VALUE 3\n";
+  host.files[" unit.h "] = "#define HEADER_VALUE 4\n";
+  host.files["two spaces.h"] = "#define HEADER_VALUE 5\n";
+  host.files[" leading.h"] = "";
+  host.files["trailing.h "] = "";
+  host.files[" both.h "] = "";
+  struct Case {
+    std::string_view operand;
+    std::array<int, 3> values;
+  };
+  constexpr Case operands[]{
+      {"<unit.h>", {1, 1, 1}}, {"< unit.h>", {1, 2, 2}},
+      {"<unit.h >", {1, 1, 3}}, {"< unit.h >", {1, 2, 4}},
+      {"<two    spaces.h>", {5, 5, 5}}, {"<unit.h>", {1, 1, 1}},
+  };
+  constexpr Case probes[]{
+      {"< leading.h>", {0, 1, 1}}, {"<trailing.h >", {0, 0, 1}}, {"< both.h >", {0, 0, 1}},
+  };
+  constexpr std::array modes{ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang};
+  for (std::size_t i = 0; i < modes.size(); ++i) {
+    pp::Config cfg;
+    cfg.compatibility = modes[i];
+    cfg.angle_dirs = {"."};
+    pp::Session warm(host, cfg);
+    for (const auto& example : operands) {
+      const auto expected = std::format("int value = {} ;", example.values[i]);
+      for (const std::string_view directive : {"#include HEADER", "import HEADER;"}) {
+        const auto source = std::format("#define HEADER {}\n{}\nint value = HEADER_VALUE;\n", example.operand, directive);
+        pp::Session cold(host, cfg);
+        const auto resident = pp::preprocess(warm, source, "whitespace.cpp");
+        const auto fresh = pp::preprocess(cold, source, "whitespace.cpp");
+        check(text(resident.region) == text(fresh.region) && kinds(resident) == kinds(fresh),
+              "header operand edits agree in cold and resident phase four");
+        check(text(resident.region).ends_with(expected), "header reconstruction selects the expected file");
+      }
+    }
+    for (const auto& example : probes) {
+      const auto source = std::format("#define HEADER {}\n#if __has_include(HEADER)\nint value = 1;\n"
+                                      "#else\nint value = 0;\n#endif\n", example.operand);
+      const auto result = pp::preprocess(warm, source, "whitespace.cpp");
+      check(result.diags.empty() && text(result.region) == std::format("int value = {} ;", example.values[i]),
+            "has_include uses the same reconstructed header name");
+    }
+    for (const std::string_view directive : {"#include < unit.h >", "import < unit.h >;"}) {
+      const auto source = std::format("{}\nint value = HEADER_VALUE;\n", directive);
+      const auto result = pp::preprocess(warm, source, "whitespace.cpp");
+      check(text(result.region).ends_with("int value = 4 ;"), "a written header-name token retains both spaces");
+    }
+  }
+}
+
 void header_unit_macros() {
   MemHost host;
   host.files["a.h"] =
@@ -1160,6 +1215,7 @@ void target_versioning_and_environments() {
 int main() {
   includes();
   module_import_operands();
+  reconstructed_header_whitespace();
   header_unit_macros();
   included_module_imports();
   linux_system_includes();

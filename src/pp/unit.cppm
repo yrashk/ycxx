@@ -1391,7 +1391,7 @@ private:
       const auto operands = line.begin() + std::ptrdiff_t(i + 1);
       auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
       std::size_t header_tokens = 0;
-      if (auto spelling = header_spelling(arguments, header_tokens); !spelling.empty()) {
+      if (auto spelling = header_spelling(arguments, header_tokens, s_->config.compatibility); !spelling.empty()) {
         PTok header = arguments.front();
         header.tok.kind = Tk::header_name;
         header.tok.payload = s_->spellings.name(spelling);
@@ -1759,7 +1759,7 @@ private:
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))
       operand = expand_line(f, std::move(operand));
     std::size_t used = 0;
-    std::string spelled = header_spelling(operand, used);
+    std::string spelled = header_spelling(operand, used, s_->config.compatibility);
     if (spelled.empty()) {
       report(f, operand.empty() ? t : operand[0], lex::LexDiag::include_expected);
       return number_token(t, 0);
@@ -2043,9 +2043,10 @@ private:
     }
   }
 
-  // A header name from tokens: a string literal, or the spellings between `<` and `>` joined
-  // where they were apart ([cpp.include]/4); empty if they form none. `used` counts its tokens.
-  std::string header_spelling(const std::vector<PTok>& line, std::size_t& used) {
+  // A header name from tokens, or empty if they form none. `used` counts its tokens.
+  // [cpp.include]/4 leaves whitespace treatment open. Spec keeps internal separators.
+  std::string header_spelling(const std::vector<PTok>& line, std::size_t& used,
+                              ast::Compatibility mode = ast::Compatibility::spec) {
     used = 0;
     if (line.empty()) return {};
     if (line[0].tok.kind == Tk::header_name) {
@@ -2062,10 +2063,11 @@ private:
     std::string spelled = "<";
     std::size_t i = 1;
     for (; i < line.size() && line[i].tok.kind != Tk::greater; ++i) {
-      if (i > 1 && line[i].tok.has(tok_flag::space_before)) spelled += ' ';
+      if ((i > 1 || mode != ast::Compatibility::spec) && line[i].tok.has(tok_flag::space_before)) spelled += ' ';
       spelled += spelling(line[i].tok, s_->spellings);
     }
     if (i == line.size() || i == 1) return {};
+    if (mode == ast::Compatibility::clang && line[i].tok.has(tok_flag::space_before)) spelled += ' ';
     used = i + 1;
     return spelled + '>';
   }
@@ -2366,7 +2368,7 @@ private:
       // [cpp.include]/4: the line is macro-replaced and must form a header name.
       f.pending.push_front(h);
       line = expand_line(f, rest_of_line(f));
-      spelled = header_spelling(line, used);
+      spelled = header_spelling(line, used, s_->config.compatibility);
       if (spelled.size() < 3) {
         report(f, line.empty() ? d : line[0], lex::LexDiag::include_expected);
         return;

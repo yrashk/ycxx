@@ -312,6 +312,8 @@ clauses = ['cpp.pre', 'cpp.include']
 std = 'C++98'
 detect = '(?m)^\s*#\s*include\b'
 status = 'done'
+issues = [3949]
+note = 'Macro-reconstructed angle header names apply the selected whitespace rule for includes, header imports and __has_include.'
 
 [[feature]]
 id = 'cpp-macros'

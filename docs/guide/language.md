@@ -996,6 +996,10 @@ Translation phase 4 supports:
 
 `ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
 paths and command-line options. Imported macro definitions are available after the import.
+With a macro-reconstructed angle header name, spec mode ignores boundary whitespace.
+GCC mode keeps a leading space, and Clang mode keeps a leading and trailing space.
+The same rule applies to textual includes and `__has_include`. [#3949](https://github.com/yrashk/ycxx/issues/3949)
+
 Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers

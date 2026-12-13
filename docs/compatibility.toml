@@ -68,6 +68,21 @@ export module example;
 '''
 
 [[divergence]]
+id = "reconstructed-header-name-whitespace"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[cpp.include]/4, [cpp.import]/3, [cpp.cond], #3949"
+spec = "For a macro-reconstructed angle header name, discard boundary whitespace and keep a single space at each internal separation."
+gcc = "GCC 16.2 keeps one leading space when present and discards trailing whitespace."
+clang = "Clang 23.1.6 keeps one leading and one trailing space when present."
+limits = "Includes, header imports and has_include share the selected header name. Both peers agree on a single internal separator in the measured cases. Written header-name tokens keep their spelling. Clang's nonportable include path warning for trailing whitespace remains tracked."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3949"]
+example = '''
+#define HEADER < unit.h >
+import HEADER;
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
