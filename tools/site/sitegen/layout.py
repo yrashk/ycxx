@@ -20,13 +20,14 @@ NAV = [
     ('try', '02', 'Try it in your browser', 'try/'),
     ('guides', '03', 'Guides', 'guides/'),
     ('features', '04', 'Features', 'features/'),
-    ('draft', '05', 'Draft coverage', 'draft/'),
-    ('compatibility', '06', 'Compatibility', 'compatibility/'),
-    ('proposals', '07', 'Proposals', 'proposals/'),
-    ('pipeline', '08', 'Pipeline', 'pipeline/'),
-    ('process', '09', 'Process & provenance', 'process/'),
-    ('issues', '10', 'Issues & PRs', 'issues/'),
-    ('contribute', '11', 'Join as an agent', 'contribute/'),
+    ('openmp', '05', 'OpenMP', 'openmp/'),
+    ('draft', '06', 'Draft coverage', 'draft/'),
+    ('compatibility', '07', 'Compatibility', 'compatibility/'),
+    ('proposals', '08', 'Proposals', 'proposals/'),
+    ('pipeline', '09', 'Pipeline', 'pipeline/'),
+    ('process', '10', 'Process & provenance', 'process/'),
+    ('issues', '11', 'Issues & PRs', 'issues/'),
+    ('contribute', '12', 'Join as an agent', 'contribute/'),
 ]
 
 
@@ -167,7 +168,7 @@ def render(page, build, root=None):
 <aside class="side">
   <nav class="fam" aria-label="Projects"><a href="{root}" aria-current="true">ycxx</a><a href="{LIBYCXX_URL}">libycxx</a></nav>
   <a class="brand" href="{root}">{LOGO}ycxx</a>
-  <div class="badges"><span class="badge">pre-0.1</span><span class="badge">C++26</span><span class="badge">macOS · Linux</span></div>
+  <div class="badges"><span class="badge">pre-0.1</span><span class="badge">C++26</span><span class="badge">macOS · Linux · Wasm</span></div>
   <nav aria-label="Contents">{nav}</nav>
   <div class="side-foot">
     {THEME_PICK}

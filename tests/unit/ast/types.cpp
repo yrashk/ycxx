@@ -160,6 +160,40 @@ void layouts() {
         "signedness of the character types");
   check(width_of(t, Builtin::bool_) == 1 && width_of(t, Builtin::short_) == 16 && width_of(t, Builtin::char32_t_) == 32,
         "integer widths");
+
+  // WebAssembly targets (#2549): ILP32 on wasm32, LP64 on wasm64, binary128 long double, no float16/bfloat16.
+  for (const Target* w : {&wasm32_unknown, &wasm32_wasip1, &wasm64_unknown, &wasm64_wasip1}) {
+    const u8 word = w->architecture == Architecture::wasm32 ? 4 : 8;
+    check(w->is_wasm() && w->pointer_size == word && w->pointer_align == word &&
+              (*w)[Builtin::long_].size == word && (*w)[Builtin::long_].align == word,
+          "Wasm pointer and long layout match ILP32/LP64");
+    check((*w)[Builtin::long_double].size == 16 && (*w)[Builtin::long_double].align == 16 &&
+              (*w)[Builtin::long_double].format == FloatFormat::binary128,
+          "Wasm long double is 16-byte binary128");
+    check(w->has(Builtin::int128) && w->has(Builtin::float128) &&
+              !w->has(Builtin::float16) && !w->has(Builtin::bfloat16),
+          "Wasm has int128/float128 and omits float16/bfloat16");
+    check(w->va_list == VaList::void_pointer && w->default_new_alignment == 16 && !w->threads && w->no_math_errno,
+          "Wasm va_list, default_new_alignment, single-threaded, and no_math_errno flags");
+    check(member_pointer_layout(*w, false).size == word && member_pointer_layout(*w, true).size == u8(2 * word),
+          "Wasm member pointer layout");
+    check(over_width_bit_field_alignment(*w, Compatibility::clang, 128) == 8 &&
+              over_width_bit_field_alignment(*w, Compatibility::spec, 128) == 16,
+          "Wasm over-width bit-field alignment caps at 8 in clang mode");
+  }
+  check(target_for_triple("wasm32-unknown-unknown") == &wasm32_unknown &&
+            target_for_triple("wasm32") == &wasm32_unknown &&
+            target_for_triple("wasm32-wasip1") == &wasm32_wasip1 &&
+            target_for_triple("wasm32-wasi") == &wasm32_wasip1 &&
+            target_for_triple("wasm32-unknown-wasip1") == &wasm32_wasip1 &&
+            target_for_triple("wasm32-unknown-wasi") == &wasm32_wasip1 &&
+            target_for_triple("wasm64-unknown-unknown") == &wasm64_unknown &&
+            target_for_triple("wasm64") == &wasm64_unknown &&
+            target_for_triple("wasm64-wasip1") == &wasm64_wasip1 &&
+            target_for_triple("wasm64-wasi") == &wasm64_wasip1 &&
+            target_for_triple("wasm64-unknown-wasip1") == &wasm64_wasip1 &&
+            target_for_triple("wasm64-unknown-wasi") == &wasm64_wasip1,
+        "target_for_triple resolves all canonical Wasm triples and aliases");
 }
 
 void ranks() {
@@ -307,7 +341,7 @@ void bit_field_layout() {
 
 // #307: unnamed bit-fields get no offsets; on aarch64-linux-gnu their types align the record.
 void unnamed_bit_field_layout() {
-  for (const Target& target : {aarch64_darwin, x86_64_linux, aarch64_linux}) {
+  for (const Target& target : {aarch64_darwin, x86_64_linux, aarch64_linux, wasm32_unknown, wasm64_unknown}) {
     const bool aapcs64 = target.unnamed_bit_field_alignment;
     auto integer = scalar_placed(target[Builtin::int_].size, target[Builtin::int_].align);
     auto character = scalar_placed(1, 1);
@@ -354,6 +388,10 @@ void object_size_limits_and_overflow() {
   const std::uint64_t clang_max = max_array_bytes(x86_64_linux, Compatibility::clang);
   check(spec_max == (std::uint64_t{1} << 63) - 1, "LP64 spec max array bytes is PTRDIFF_MAX");
   check(clang_max == (std::uint64_t{1} << 61) - 1, "LP64 clang max array bytes is 2^61 - 1");
+  check(max_array_bytes(wasm32_unknown, Compatibility::spec) == (std::uint64_t{1} << 31) - 1,
+        "ILP32 wasm32 spec max array bytes is 2^31 - 1");
+  check(max_array_bytes(wasm64_unknown, Compatibility::spec) == (std::uint64_t{1} << 63) - 1,
+        "LP64 wasm64 spec max array bytes is 2^63 - 1");
 
   const Placed row = array_placed(scalar_placed(1, 1), std::uint64_t{1} << 32, spec_max);
   check(!row.overflow && row.size == (std::uint64_t{1} << 32), "2^32 byte row fits");

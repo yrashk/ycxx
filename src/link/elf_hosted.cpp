@@ -602,6 +602,7 @@ class linker {
   std::expected<void, std::string> add_object(object o);
   std::expected<void, std::string> add_archive(const input& in);
   std::expected<void, std::string> add_shared(const input& in);
+  std::expected<void, std::string> add_manifest(const abi_manifest& manifest, abi_version target_ver);
   std::expected<void, std::string> drain();
   std::expected<void, std::string> resolve();
   std::expected<void, std::string> scan();
@@ -792,6 +793,46 @@ std::expected<void, std::string> linker::add_shared(const input& in) {
   return drain();
 }
 
+std::expected<void, std::string> linker::add_manifest(const abi_manifest& manifest, abi_version target_ver) {
+  if (manifest.elf_machine != 0) {
+    if (auto same = same_machine(manifest.elf_machine, manifest.target_name); !same) return same;
+  }
+  std::vector<std::string> sonames;
+  for (const abi_symbol& sym : manifest.symbols) {
+    if (!sym.available_in(target_ver)) continue;
+    if (!std::ranges::contains(sonames, sym.soname)) sonames.emplace_back(sym.soname);
+  }
+  for (const std::string& soname : sonames) {
+    shared_object lib;
+    lib.name = std::format("<abi-manifest:{}:{}>", manifest.target_name, soname);
+    lib.soname = soname;
+    lib.machine = manifest.elf_machine != 0 ? manifest.elf_machine : em_x86_64;
+    for (const abi_symbol& sym : manifest.symbols) {
+      if (sym.soname != soname || !sym.available_in(target_ver)) continue;
+      shared_symbol ex;
+      ex.name = std::string(sym.name);
+      ex.supported_function = sym.kind == abi_symbol_kind::function;
+      ex.type = sym.kind == abi_symbol_kind::function ? stt_func : stt_object;
+      ex.size = sym.size;
+      ex.version = std::string(sym.version_name);
+      lib.exports.push_back(std::move(ex));
+    }
+    std::ranges::sort(lib.exports, {}, &shared_symbol::name);
+    const auto index = static_cast<std::uint32_t>(libraries_.size());
+    libraries_.push_back({std::move(lib), /*as_needed=*/true, false});
+    for (const auto& e : libraries_.back().library.exports) {
+      auto& g = globals_[intern(e.name)];
+      if (g.st == state::defined || g.st == state::common) g.shadows_shared = true;
+      const bool unfetched_weak = g.st == state::lazy && g.referenced && !g.strong_reference;
+      if (g.st != state::undefined && !unfetched_weak) continue;
+      g.st = state::shared;
+      g.library = index;
+      g.shared = &e;
+    }
+  }
+  return drain();
+}
+
 // The undefined names of a link, sorted, at most 20 of them.
 std::string undefined_message(std::vector<std::string>& missing) {
   std::ranges::sort(missing);
@@ -823,6 +864,10 @@ std::expected<void, std::string> linker::resolve() {
     }
     if (!added) return added;
   }
+  const abi_manifest* manifest = abi_manifest_for(opts_.manifest);
+  if (manifest) {
+    if (auto added = add_manifest(*manifest, opts_.target_version); !added) return added;
+  }
 
   std::vector<std::string> missing;
   for (auto& g : globals_) {
@@ -836,9 +881,23 @@ std::expected<void, std::string> linker::resolve() {
     }
     // A weak reference with no definition is zero. A shared object leaves a default-visible name
     // to the loader, which binds it in the process's other modules.
-    if (!g.strong_reference || (shared_ && g.visibility == stv_default)) g.st = state::undefined;
-    else missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
-        diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+    if (!g.strong_reference || (shared_ && g.visibility == stv_default)) {
+      g.st = state::undefined;
+    } else if (manifest) {
+      auto check = manifest->lookup(g.name, opts_.target_version);
+      if (!check && check.error().status == abi_lookup_status::requires_newer_version && check.error().symbol) {
+        missing.push_back(std::format("symbol {} requires {} {}, but target specifies {} {} (referenced from {})",
+            diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf),
+            manifest->platform_label, check.error().symbol->introduced.format(),
+            manifest->platform_label, opts_.target_version.format(), g.first_reference));
+      } else {
+        missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
+            diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+      }
+    } else {
+      missing.push_back(std::format("undefined {}symbol {} (referenced from {})", shared_ ? "hidden " : "",
+          diagnostics::linker_symbol_text(g.name, diagnostics::CxxSymbolFormat::elf), g.first_reference));
+    }
   }
   if (!missing.empty()) return std::unexpected(undefined_message(missing));
   for (auto& g : globals_) {
@@ -2206,6 +2265,12 @@ std::expected<bytes, std::string> linker::emit() {
 }  // namespace
 
 std::expected<std::vector<std::uint8_t>, std::string> link(std::span<const input> inputs, const options& opts) {
+  if (const abi_manifest* manifest = abi_manifest_for(opts.manifest);
+      !opts.soname && opts.interpreter.empty() && manifest && !manifest->interpreter.empty()) {
+    options effective = opts;
+    effective.interpreter = std::string(manifest->interpreter);
+    return linker(inputs, effective).run();
+  }
   return linker(inputs, opts).run();
 }
 
