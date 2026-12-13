@@ -358,6 +358,23 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
                 raise (Crashed if crashed(r.status) else Failed)(f'{path.name}: object compilation failed (exit {r.status})')
         if not obj.is_file():
             raise Unresolved(f'{step} did not produce an object')
+        if module and cut.name == 'ycxx' and ':' not in module:
+            artifact = work / (module + '.ycmi')
+            previous_error = tr.first_error
+            r = run(tr, f'precompile {path.name}', cut.build(path, artifact, [*compile_flags, '--precompile']),
+                    timeout, cwd=work)
+            if r.status == 0:
+                if not artifact.is_file():
+                    raise Unresolved(f'precompile {path.name} did not produce its module interface')
+                compile_flags = [*compile_flags, f'-fmodule-file={module}={artifact}']
+            elif r.status == 1 and r.stderr.count(': error: ') == 1 and any(line.endswith(
+                    ': error: precompiling requires an import-free primary module interface with supported exports')
+                    for line in r.stderr.splitlines()):
+                # Object compilation still observes the source semantics for this projection.
+                tr.first_error = previous_error
+            else:
+                raise (Crashed if crashed(r.status) else Failed)(
+                    f'{path.name}: interface compilation failed (exit {r.status})')
         if module and cut.name == 'gcc' and not (work / 'gcm.cache' / (module.replace(':', '-') + '.gcm')).is_file():
             raise Unresolved(f'{step} did not produce the declared module {module}')
         objects.append(obj)

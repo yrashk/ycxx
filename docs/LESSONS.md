@@ -2562,6 +2562,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Include the enclosing group in the included region's cache identity, even for nested
   headers with identical file contents and macro inputs. Learned on #3130.
 
+- **Ordered module tests must pass the interface to the importer.** The native provider's object
+  alone left the importer with no configured interface. Precompile supported primary interfaces
+  in order, map their artifacts for the following units, and check the object and importer together
+  in the linked program. (#3946)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
