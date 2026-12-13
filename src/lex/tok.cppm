@@ -332,7 +332,8 @@ constexpr std::optional<Tk> c_keyword(std::string_view s) {
         Tk::kw__Atomic, Tk::kw__BitInt, Tk::kw__Complex, Tk::kw__Decimal128, Tk::kw__Decimal32,
         Tk::kw__Decimal64, Tk::kw__Generic, Tk::kw__Imaginary, Tk::kw__Noreturn,
         // Documented GNU keywords with reserved spellings. Plain asm remains a C identifier.
-        Tk::kw___restrict, Tk::kw___restrict__, Tk::kw___int128, Tk::kw__Float32, Tk::kw__Float64,
+        // libc can typedef _Float32 and _Float64 until C supports the distinct Annex H types.
+        Tk::kw___restrict, Tk::kw___restrict__, Tk::kw___int128,
         Tk::kw___typeof, Tk::kw___extension__,
     };
     std::array<std::pair<std::string_view, Tk>, kinds.size() + 1> t{};

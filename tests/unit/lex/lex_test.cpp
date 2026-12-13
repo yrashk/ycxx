@@ -150,8 +150,11 @@ void c23_keywords() {
   for (std::string_view identifier : {"and", "asm", "char8_t", "class", "import", "module", "template", "Typeof"})
     check(!lex::c_keyword(identifier), "available C23 identifier");
   check(lex::c_keyword("__asm__") == Tk::kw_asm && lex::c_keyword("__typeof__") == Tk::kw___typeof &&
-            lex::c_keyword("__restrict") == Tk::kw___restrict && lex::c_keyword("_Float32") == Tk::kw__Float32,
+            lex::c_keyword("__restrict") == Tk::kw___restrict,
         "documented GNU spellings in C23");
+  check(!lex::c_keyword("_Float32") && !lex::c_keyword("_Float64") &&
+            lex::keyword("_Float32") == Tk::kw__Float32 && lex::keyword("_Float64") == Tk::kw__Float64,
+        "reserve extended floating spellings in C++ and allow libc typedefs in C");
   for (auto i = std::to_underlying(Tk::kw_restrict); i <= std::to_underlying(Tk::kw__Noreturn); ++i) {
     const auto kind = Tk(i);
     check(lex::is_keyword(kind) && lex::c_keyword(lex::spelling(kind)) == kind, "C-only keyword spelling and kind");
