@@ -1,5 +1,5 @@
-// The predefined macros ([cpp.predefined]), as the text of `<built-in>`. What ycxx defines beyond
-// the draft is decided on #112 and recorded in DECISIONS §1.5:
+// The predefined macros (C++ [cpp.predefined], C23 N3220 §6.10.10), as the text of `<built-in>`.
+// What ycxx defines beyond the draft is decided on #112 and recorded in DECISIONS §1.5:
 // - its identity, `__ycxx__` and its version, and `__GNUC__` 4.2.1 as Clang has it (#229, which
 //   revised #112), not `__clang__`;
 // - the target's macros, generated from `ast::Target` (the source of layout), and checked against
@@ -168,8 +168,8 @@ void float_family(std::string& out, std::string_view prefix, FloatFormat f, std:
   def("NORM_MAX", max);
 }
 
-std::string target_macros(const ast::Target& t, ast::Compatibility compatibility,
-                          ast::TargetEnvironment env, ast::TargetVersion version) {
+std::string target_macros_for(const ast::Target& t, ast::Compatibility compatibility,
+                              ast::TargetEnvironment env, ast::TargetVersion version, bool c23) {
   std::string out;
   auto def = [&](std::string_view name, auto value) { out += std::format("#define {} {}\n", name, value); };
   auto bits = [&](Builtin b) { return 8u * t[b].size; };
@@ -183,11 +183,15 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   if (darwin) {
     def("__APPLE__", 1);
     def("__MACH__", 1);
-    for (std::string_view os : {"DRIVERKIT", "EMBEDDED", "FIRMWARE", "IOS", "IPHONE", "LINUX", "MACCATALYST", "NANO",
-                                "SIMULATOR", "TV", "UEFI", "UIKITFORMAC", "UNIX", "VISION", "WATCH", "WIN32", "WINDOWS"})
-      def(std::format("TARGET_OS_{}", os), 0);
-    def("TARGET_OS_MAC", 1);
-    def("TARGET_OS_OSX", 1);
+    // N3220 §6.10.10.1p2 reserves the predefined namespace. Clang also exposes
+    // these unreserved spellings on Darwin in C, so select those in its profile.
+    if (!c23 || compatibility == ast::Compatibility::clang) {
+      for (std::string_view os : {"DRIVERKIT", "EMBEDDED", "FIRMWARE", "IOS", "IPHONE", "LINUX", "MACCATALYST", "NANO",
+                                  "SIMULATOR", "TV", "UEFI", "UIKITFORMAC", "UNIX", "VISION", "WATCH", "WIN32", "WINDOWS"})
+        def(std::format("TARGET_OS_{}", os), 0);
+      def("TARGET_OS_MAC", 1);
+      def("TARGET_OS_OSX", 1);
+    }
     if (!version.empty()) {
       const u32 encoded = version.darwin_min_required_macro();
       def("__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__", encoded);
@@ -213,7 +217,7 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
     def("__wasi__", 1);
     def("__wasip1__", 1);
   }
-  if (t.operating_system == ast::OperatingSystem::linux_ || t.object_format == ast::ObjectFormat::wasm) {
+  if (!c23 && (t.operating_system == ast::OperatingSystem::linux_ || t.object_format == ast::ObjectFormat::wasm)) {
     // GCC 16 and Clang 23 define _GNU_SOURCE for C++ on Linux and WebAssembly, hosted or not
     // (#1914, #2549). Every -fcompat mode: the name is reserved ([lex.name]).
     def("_GNU_SOURCE", 1);
@@ -244,11 +248,14 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
                                    "__wasm_mutable_globals__", "__wasm_nontrapping_fptoint__",
                                    "__wasm_reference_types__", "__wasm_sign_ext__"})
       def(macro, 1);
-    def("__FLOAT128__", 1);
-    def("__BITINT_MAXWIDTH__", 128);
-    for (std::string_view macro : {"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
-                                   "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8"})
-      def(macro, 1);
+    if (!c23) {
+      // C still lacks the frontend support these extensions advertise (#3423).
+      def("__FLOAT128__", 1);
+      def("__BITINT_MAXWIDTH__", 128);
+      for (std::string_view macro : {"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
+                                     "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8"})
+        def(macro, 1);
+    }
   }
   if (t.pointer_size == 4 && t[Builtin::int_].size == 4 && t[Builtin::long_].size == 4) {
     def("_ILP32", 1);
@@ -275,7 +282,7 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   def("__SIZEOF_LONG__", t[Builtin::long_].size);
   def("__SIZEOF_LONG_LONG__", t[Builtin::long_long].size);
   // GCC's and Clang's name for "__int128 is available" (docs/EXTENSIONS.md, #1172).
-  if (t.has(Builtin::int128)) def("__SIZEOF_INT128__", t[Builtin::int128].size);
+  if (!c23 && t.has(Builtin::int128)) def("__SIZEOF_INT128__", t[Builtin::int128].size);
   def("__SIZEOF_POINTER__", t.pointer_size);
   def("__SIZEOF_FLOAT__", t[Builtin::float_].size);
   def("__SIZEOF_DOUBLE__", t[Builtin::double_].size);
@@ -362,12 +369,19 @@ std::string target_macros(const ast::Target& t, ast::Compatibility compatibility
   if (ast::shape_of(t[Builtin::double_].format).precision <= 53) float_family(out, "DBL", t[Builtin::double_].format, "");
   float_family(out, "LDBL", t[Builtin::long_double].format, "L");
   def("__DECIMAL_DIG__", "__LDBL_DECIMAL_DIG__");
-  if (t.has(Builtin::float16)) float_family(out, "FLT16", t[Builtin::float16].format, "F16", true);
-  if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
-    float_family(out, "FLT32", t[Builtin::float32].format, "F32");
-  if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
-    float_family(out, "FLT64", t[Builtin::float64].format, "F64");
+  if (!c23) {
+    if (t.has(Builtin::float16)) float_family(out, "FLT16", t[Builtin::float16].format, "F16", true);
+    if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
+      float_family(out, "FLT32", t[Builtin::float32].format, "F32");
+    if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
+      float_family(out, "FLT64", t[Builtin::float64].format, "F64");
+  }
   return out;
+}
+
+std::string target_macros(const ast::Target& t, ast::Compatibility compatibility,
+                          ast::TargetEnvironment env, ast::TargetVersion version) {
+  return target_macros_for(t, compatibility, env, version, /*c23=*/false);
 }
 
 }  // namespace ycxx::pp
@@ -386,10 +400,12 @@ bool exceptions_macro(const ast::Target& t, bool exceptions) {
 // -fcompat mode and target has the same answer.
 bool rtti_macros(bool rtti) { return rtti; }
 
-// The text of `<built-in>` for a language mode and target.
-std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
-                            bool exceptions, bool rtti, std::optional<ast::TargetEnvironment> env = std::nullopt,
-                            ast::TargetVersion version = {}) {
+}  // namespace ycxx::pp
+
+namespace ycxx::pp {
+
+std::string predefined_text_for(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
+                                bool exceptions, bool rtti, bool c23) {
   std::string s;
   auto def = [&](std::string_view name, auto value) { s += std::format("#define {} {}\n", name, value); };
   def("__ycxx__", 1);
@@ -402,13 +418,16 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
   def("__GNUC__", 4);
   def("__GNUC_MINOR__", 2);
   def("__GNUC_PATCHLEVEL__", 1);
-  if (t.supports(ast::NativeOperation::gnu_atomic32)) {
+  const bool gnu_atomic32 = t.supports(ast::NativeOperation::gnu_atomic32);
+  if (gnu_atomic32) {
     def("__ATOMIC_RELAXED", 0);
     def("__ATOMIC_CONSUME", 1);
     def("__ATOMIC_ACQUIRE", 2);
     def("__ATOMIC_RELEASE", 3);
     def("__ATOMIC_ACQ_REL", 4);
     def("__ATOMIC_SEQ_CST", 5);
+  }
+  if (!c23 && gnu_atomic32) {
     // GCC's and Clang's answers for libycxx's ATOMIC_*_LOCK_FREE: 2 where
     // `__atomic_always_lock_free` is true for the type's size, 0 otherwise. Not
     // `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*` or `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`, which promise
@@ -423,8 +442,23 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
       lock_free(name, t[b].size);
     lock_free("POINTER", t.pointer_size);
   }
-  // [cpp.predefined]/1 and config.tex at tests/draft/PINS. GCC 16 and Clang 23 use 202400L.
-  def("__cplusplus", compatibility == ast::Compatibility::spec ? "202603L" : "202400L");
+  if (c23) {
+    // Mandatory C23 macros (N3220 §6.10.10.2).
+    def("__STDC__", 1);
+    def("__STDC_VERSION__", "202311L");
+    def("__STDC_UTF_16__", 1);
+    def("__STDC_UTF_32__", 1);
+    // Conditional facilities (N3220 §6.10.10.4). Automatic-duration VLAs, C atomics and
+    // complex types, and the <threads.h> provider wait for #3422, #3423 and #3424.
+    def("__STDC_NO_ATOMICS__", 1);
+    def("__STDC_NO_COMPLEX__", 1);
+    def("__STDC_NO_THREADS__", 1);
+    // This opts out of automatic-duration VLAs only; variably modified types are still required.
+    def("__STDC_NO_VLA__", 1);
+  } else {
+    // [cpp.predefined]/1 and config.tex at tests/draft/PINS. GCC 16 and Clang 23 use 202400L.
+    def("__cplusplus", compatibility == ast::Compatibility::spec ? "202603L" : "202400L");
+  }
   def("__STDC_EMBED_NOT_FOUND__", 0);
   def("__STDC_EMBED_FOUND__", 1);
   def("__STDC_EMBED_EMPTY__", 2);
@@ -433,20 +467,42 @@ std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast
     def("__PIC__", level);
     def("__pic__", level);
   }
-  def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", t.default_new_alignment));
-  if (t.threads) def("__STDCPP_THREADS__", 1);
-  // [cpp.predefined]/2: advertise the extended types the compiler and target support.
-  if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
-    def("__STDCPP_FLOAT32_T__", 1);
-  if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
-    def("__STDCPP_FLOAT64_T__", 1);
-  for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
-  if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
-  if (rtti_macros(rtti)) {
-    def("__cpp_rtti", "199711L");
-    def("__GXX_RTTI", 1);
+  if (!c23) {
+    def("__STDCPP_DEFAULT_NEW_ALIGNMENT__", std::format("{}UL", t.default_new_alignment));
+    if (t.threads) def("__STDCPP_THREADS__", 1);
+    // [cpp.predefined]/2: advertise the extended types the compiler and target support.
+    if (ast::supports_extended_float(Builtin::float32, compatibility) && t.has(Builtin::float32))
+      def("__STDCPP_FLOAT32_T__", 1);
+    if (ast::supports_extended_float(Builtin::float64, compatibility) && t.has(Builtin::float64))
+      def("__STDCPP_FLOAT64_T__", 1);
+    for (const FeatureMacro& m : feature_macros) def(m.name, m.value);
+    if (exceptions_macro(t, exceptions)) def("__cpp_exceptions", "199711L");
+    if (rtti_macros(rtti)) {
+      def("__cpp_rtti", "199711L");
+      def("__GXX_RTTI", 1);
+    }
   }
-  return s + target_macros(t, compatibility, env.value_or(ast::default_environment(t)), version);
+  return s;
+}
+
+}  // namespace ycxx::pp
+
+export namespace ycxx::pp {
+
+// Preserve the C++ entry point used by the preprocessor and embedding clients.
+std::string predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
+                            bool exceptions, bool rtti, std::optional<ast::TargetEnvironment> env = std::nullopt,
+                            ast::TargetVersion version = {}) {
+  return predefined_text_for(t, freestanding, pic, compatibility, exceptions, rtti, /*c23=*/false) +
+         target_macros(t, compatibility, env.value_or(ast::default_environment(t)), version);
+}
+
+// The C23 text of `<built-in>` for its target and compatibility profile.
+std::string c23_predefined_text(const ast::Target& t, bool freestanding, u8 pic, ast::Compatibility compatibility,
+                                std::optional<ast::TargetEnvironment> env = std::nullopt,
+                                ast::TargetVersion version = {}) {
+  return predefined_text_for(t, freestanding, pic, compatibility, /*exceptions=*/false, /*rtti=*/false, /*c23=*/true) +
+         target_macros_for(t, compatibility, env.value_or(ast::default_environment(t)), version, /*c23=*/true);
 }
 
 }  // namespace ycxx::pp
