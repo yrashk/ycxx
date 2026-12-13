@@ -12,8 +12,10 @@ from runtime_dir import runtime_root
 PROVIDER = '''\
 export module example.artifact;
 namespace example {
-  export TYPE value(int argument) noexcept { return argument + 1; }
+  export TYPE value(int argument) noexcept;
+  TYPE value(int argument) noexcept { return argument + 1; }
 }
+export int implementation_value();
 export int operator""_amount(unsigned long long argument) { return static_cast<int>(argument); }
 '''
 
@@ -41,6 +43,7 @@ def check(ycxx, scope, resident, mode):
             assert result.returncode == 0, (args, result.stderr)
         else:
             assert result.returncode == 1 and diagnostic in result.stderr, (args, result.stderr)
+        return result
 
     def replace(content):
         stage = artifact.with_suffix('.next')
@@ -56,6 +59,22 @@ def check(ycxx, scope, resident, mode):
         run(cold, '--precompile', '-DTYPE=long', 'provider.cppm', '-o', 'long.ycmi')
         changed = (scope / 'long.ycmi').read_bytes()
         run(cold, '-c', '-DTYPE=short', 'provider.cppm', '-o', 'provider.o')
+        run(cold, '-c', '-DTYPE=long', 'provider.cppm', '-o', 'long-provider.o')
+        (scope / 'provider.cppm').write_text(
+            PROVIDER.replace('  TYPE value(int argument) noexcept { return argument + 1; }\n', ''), encoding='utf-8')
+        run(cold, '--precompile', '-DTYPE=short', 'provider.cppm', '-o', 'declared.ycmi')
+        declaration_only = (scope / 'declared.ycmi').read_bytes()
+        assert declaration_only != original
+        legacy_artifacts = []
+        for unprojected in ('int hidden() { return 7; }',
+                            'using Hidden = int;',
+                            'namespace example { using Deep = long; }'):
+            (scope / 'provider.cppm').write_text(PROVIDER + '\n' + unprojected + '\n', encoding='utf-8')
+            run(cold, '--precompile', '-DTYPE=short', 'provider.cppm', '-o', 'legacy.ycmi')
+            legacy = (scope / 'legacy.ycmi').read_bytes()
+            assert legacy.startswith(b'ycxxBMI\x01')
+            legacy_artifacts.append(legacy)
+        assert original.startswith(b'ycxxBMI\x02')
         (scope / 'provider.cppm').unlink()
 
         alternate = '-fmodule-file=example.artifact=long.ycmi'
@@ -102,6 +121,65 @@ def check(ycxx, scope, resident, mode):
             diagnostic='compatibility mode', mode_='clang' if mode != 'clang' else 'gcc')
         run(resident, '-DTYPE=long', mapping, '-c', '-MD', 'consumer.cpp', '-o', 'consumer.o')
         assert artifact.name.replace(' ', '\\ ') in (scope / 'consumer.d').read_text(encoding='utf-8')
+
+        implementation = scope / 'implementation.cpp'
+        implementation.write_text('''\
+module example.artifact;
+static_assert(__is_same(decltype(example::value(0)), short));
+int implementation_value() { return example::value(41); }
+''', encoding='utf-8')
+        (scope / 'implementation_consumer.cpp').write_text('''\
+import example.artifact;
+int main() { return implementation_value() != 42; }
+''', encoding='utf-8')
+        for env in (resident, cold):
+            run(env, mapping, '-c', '-MD', implementation.name, '-o', 'implementation.o')
+            assert artifact.name.replace(' ', '\\ ') in (scope / 'implementation.d').read_text(encoding='utf-8')
+            run(env, mapping, 'implementation_consumer.cpp', 'implementation.o', 'provider.o', '-o', 'program')
+            subprocess.run([scope / 'program'], cwd=scope, check=True, timeout=15)
+            run(env, mapping, alternate, '-fsyntax-only', implementation.name, diagnostic='ambiguous configured providers')
+
+        replace(changed)
+        for env in (resident, cold):
+            run(env, mapping, '-fsyntax-only', implementation.name, diagnostic='static assertion')
+            run(env, mapping, '-c', 'implementation_consumer.cpp', '-o', 'changed-consumer.o')
+            (scope / 'program').unlink(missing_ok=True)
+            run(env, 'changed-consumer.o', 'implementation.o', 'long-provider.o', '-o', 'program',
+                diagnostic='compiled module interface mismatch')
+            assert not (scope / 'program').exists()
+        artifact.unlink()
+        for env in (resident, cold):
+            run(env, mapping, '-fsyntax-only', implementation.name, diagnostic='cannot read compiled module interface')
+        replace(original)
+        for env in (resident, cold):
+            run(env, mapping, '-fsyntax-only', implementation.name)
+
+        for legacy in legacy_artifacts:
+            replace(legacy)
+            for env in (resident, cold):
+                check_consumer(env)
+                run(env, '-DTYPE=long', mapping, 'consumer.cpp', 'provider.o', '-o', 'legacy-program')
+                assert subprocess.run([scope / 'legacy-program'], cwd=scope, timeout=15).returncode == 0
+                run(env, mapping, '-fsyntax-only', implementation.name,
+                    diagnostic='compiled interface lacks implicit primary binding information')
+
+        for definition in (
+            'namespace example { short value(int) noexcept { return 7; } }',
+            'short example::value(int) noexcept { return 7; }',
+        ):
+            implementation.write_text('module example.artifact;\n' + definition + '\n', encoding='utf-8')
+            for content in (original, declaration_only, original):
+                replace(content)
+                for env in (resident, cold):
+                    run(env, mapping, '-fsyntax-only', implementation.name,
+                        diagnostic='redefinition' if content == original else None)
+
+        implementation.write_text('module example.artifact;\nimport example.artifact;\n', encoding='utf-8')
+        for env in (resident, cold):
+            diagnostic = 'a module unit cannot import its own primary interface by name'
+            result = run(env, mapping, '-fsyntax-only', implementation.name, diagnostic=diagnostic)
+            assert result.stderr.count(': error:') == 1 and f'{implementation.name}:2:1:' in result.stderr, result.stderr
+        assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
 

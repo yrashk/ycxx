@@ -110,11 +110,13 @@ public:
     std::string scope;
     ast::NameId name;
     ast::DeclSema declaration;
+    bool inline_namespace = false;
   };
   struct SourceImport {
     u32 item;
     std::span<const ModuleExport> exports;
     bool cyclic = false;
+    std::optional<ast::NameId> namespace_conflict{};
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
@@ -129,15 +131,34 @@ public:
     for (const auto& source : source_imports_)
       for (const auto& entry : source.exports) {
         namespace_entity(entry.scope);
-        if (entry.declaration.kind == ast::DeclKind::namespace_)
-          namespace_entity(entry.scope.empty() ? std::string(w.ins.names.spelling(entry.name))
-                                              : entry.scope + "::" + std::string(w.ins.names.spelling(entry.name)));
+        if (entry.declaration.kind != ast::DeclKind::namespace_) continue;
+        const std::string name(w.ins.names.spelling(entry.name));
+        const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
+        namespace_entity(path);
+        auto [definition, first] = imported_namespace_definitions_.try_emplace(path, source.item);
+        if (!first) definition->second = std::min(definition->second, source.item);
+        if (!entry.inline_namespace) continue;
+        if (!imported_inline_namespaces_) imported_inline_namespaces_.emplace(ix_->inline_namespaces);
+        auto& children = (*imported_inline_namespaces_)[entry.scope];
+        const auto child = std::ranges::find(children, path, &InlineNamespace::path);
+        if (child == children.end()) children.push_back({path, source.item});
+        else child->item = std::min(child->item, source.item);
       }
   }
 
   const SourceImport* source_import(u32 item) const {
     const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
     return found == source_imports_.end() ? nullptr : &*found;
+  }
+  bool has_imported_definition(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      if (std::ranges::any_of(source.exports, [&](const ModuleExport& entry) {
+            return entry.declaration.entity == entity && (entry.declaration.flags & sema::decl_flag::definition);
+          }))
+        return true;
+    }
+    return false;
   }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
@@ -972,9 +993,7 @@ public:
     for (std::size_t i = 0; i < scopes.size(); ++i) {
       auto own = declared_in(spelling, scopes[i], item, self, /*inhabit=*/true, /*bound_functions=*/true);
       decls.insert(decls.end(), own.begin(), own.end());
-      if (auto children = inline_namespaces_.find(scopes[i]); children != inline_namespaces_.end())
-        for (const InlineNamespace& child : children->second)
-          if (child.item < limit) scopes.push_back(child.path);
+      append_inline_children(scopes, scopes[i], limit);
     }
     // A using-declarator contributes the original declarations. Prefer the latest redeclaration
     // actually found for each function, which also has the defaults known at that declaration.
@@ -990,10 +1009,19 @@ public:
     auto cut = p.rfind("::");
     return cut == std::string::npos ? "" : p.substr(0, cut);
   }
+  const std::map<std::string, std::vector<InlineNamespace>>& inline_namespaces() const {
+    return imported_inline_namespaces_ ? *imported_inline_namespaces_ : ix_->inline_namespaces;
+  }
+  void append_inline_children(std::vector<std::string>& scopes, const std::string& path, u32 limit) const {
+    const auto& namespaces = inline_namespaces();
+    if (auto children = namespaces.find(path); children != namespaces.end())
+      for (const InlineNamespace& child : children->second)
+        if (child.item < limit) scopes.push_back(child.path);
+  }
   bool is_inline_namespace(const std::string& path, u32 limit) const {
     if (path.empty()) return false;
-    auto inlines = inline_namespaces_.find(parent_of(path));
-    if (inlines == inline_namespaces_.end()) return false;
+    auto inlines = inline_namespaces().find(parent_of(path));
+    if (inlines == inline_namespaces().end()) return false;
     auto child = std::ranges::find(inlines->second, path, &InlineNamespace::path);
     return child != inlines->second.end() && child->item < limit;
   }
@@ -1001,8 +1029,12 @@ public:
   // did not ([namespace.def.general]/3: only an original namespace definition can make it inline).
   bool reopened_as_inline(const std::string& path, u32 item) const {
     auto first = ix_->first_definitions.find(path);
-    auto inlines = inline_namespaces_.find(parent_of(path));
-    if (first == ix_->first_definitions.end() || first->second >= item || inlines == inline_namespaces_.end()) return false;
+    auto imported = imported_namespace_definitions_.find(path);
+    const bool defined_before = (first != ix_->first_definitions.end() && first->second < item) ||
+        (imported != imported_namespace_definitions_.end() && imported->second < item);
+    auto inlines = ix_->inline_namespaces.find(parent_of(path));
+    if (!defined_before || inlines == ix_->inline_namespaces.end() || is_inline_namespace(path, item))
+      return false;
     auto child = std::ranges::find(inlines->second, path, &InlineNamespace::path);
     return child != inlines->second.end() && child->item == item;
   }
@@ -2618,7 +2650,8 @@ private:
   const std::unordered_map<std::string_view, std::vector<std::pair<u32, u32>>>& by_name_ = ix_->by_name;
   std::map<std::string, EntityId> ns_entities_;
   std::map<u32, std::string> ns_paths_;           // by namespace entity
-  const std::map<std::string, std::vector<InlineNamespace>>& inline_namespaces_ = ix_->inline_namespaces;
+  std::optional<std::map<std::string, std::vector<InlineNamespace>>> imported_inline_namespaces_;
+  std::map<std::string, u32> imported_namespace_definitions_;
   // The target namespace of a qualified C-linkage function, by (item, declarator ordinal).
   std::map<std::pair<u32, u32>, std::string> qualified_c_functions_;
   std::vector<Directive> directives_ = ix_->directives;  // this Program resolves their targets
@@ -3302,6 +3335,8 @@ public:
   std::optional<bool> replay_destructor_exception(sema::Sema& caller, EntityId cls, u32 at) override;
   std::optional<QualType> replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                  EntityId function, QualType type) override;
+  std::optional<QualType> replay_exception_specification(sema::Sema& caller, const ast::DeclSema& decl,
+                                                        EntityId function, QualType type, bool compare_primary);
   std::optional<QualType> replay_trailing_return(sema::Sema& caller, const ast::DeclSema& tmpl,
                                                  std::span<const ast::TemplateArg> args, QualType type) override;
   std::optional<ast::TemplateArg> replay_lambda_value_default(sema::Sema& caller, EntityId tmpl,
@@ -3978,6 +4013,12 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
 
 std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, const ast::DeclSema& decl,
                                                         EntityId function, QualType type) {
+  return replay_exception_specification(caller, decl, function, type, /*compare_primary=*/false);
+}
+
+std::optional<QualType> AtItem::replay_exception_specification(sema::Sema& caller, const ast::DeclSema& decl,
+                                                              EntityId function, QualType type,
+                                                              bool compare_primary) {
   if (p_->special_member_exception_tokens_.contains(function) ||
       p_->special_member_exception_types_.contains(function)) {
     const EntityId owner = p_->world().entities.rec(function).scope;
@@ -3998,15 +4039,15 @@ std::optional<QualType> AtItem::replay_member_exception(sema::Sema& caller, cons
   }
   const auto slot = p_->member_exceptions_.find(decl.entity);
   if (slot == p_->member_exceptions_.end()) return type;
+  // A specialization declaration comparison needs the primary's specification ([except.spec]).
   if (!slot->second.condition_tokens) {  // bare `noexcept`
-    if (p_->explicitly_specialized(function, p_->end())) return type;
+    if (!compare_primary && p_->explicitly_specialized(function, p_->end())) return type;
     auto& types = p_->world().types;
     const auto f = types.rec(type);
     return types.function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref, true);
   }
   if (caller.in_discarded_constraint_operand) return type;  // [temp.constr.op]
-  // An explicit specialization has its own declaration's ([temp.expl.spec]).
-  if (p_->explicitly_specialized(function, p_->end())) return type;
+  if (!compare_primary && p_->explicitly_specialized(function, p_->end())) return type;
   if (const auto cached = p_->resolved_member_exceptions_.find(function); cached != p_->resolved_member_exceptions_.end())
     return cached->second;
   const auto item = slot->second.item;
