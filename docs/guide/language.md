@@ -229,6 +229,10 @@ template specializations preserve bare `noexcept` in their function types.
 Ordinary constructor declarations and definitions check that their concrete exception
 specifications agree.
 
+An explicit specialization of a namespace function template checks its exception specification
+against the primary after substitution. A different specification is diagnosed on the
+specialization's declaration. [#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 Function templates, member function templates and members of class templates, constructors
 included, substitute a dependent exception specification when it is needed. A function
 template's condition can use the nonthrowing construction and assignment traits for arithmetic
