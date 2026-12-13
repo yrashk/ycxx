@@ -69,9 +69,24 @@ struct undefined_symbol {
   bool operator==(const undefined_symbol&) const = default;
 };
 
+struct definition_input {
+  std::string object;
+  std::uint32_t index;
+  bool operator==(const definition_input&) const = default;
+};
+
+struct duplicate_symbol {
+  std::string name;
+  definition_input first;
+  definition_input second;
+  obj::target architecture;
+  bool operator==(const duplicate_symbol&) const = default;
+};
+
 struct error {
   std::string message;
   std::optional<undefined_symbol> missing_definition;
+  std::optional<duplicate_symbol> competing_definitions;
 
   error(std::string text, std::optional<undefined_symbol> missing = std::nullopt)
       : message(std::move(text)), missing_definition(std::move(missing)) {}
@@ -1111,7 +1126,11 @@ private:
             case reloc_kind::x86_64_rex_gotpcrelx:
             case reloc_kind::prel32:
             case reloc_kind::prel64:
-              fail(std::format("{}: ELF relocation in an arm64 Mach-O object", where));
+            case reloc_kind::wasm_memory_addr_i32:
+            case reloc_kind::wasm_memory_addr_i64:
+            case reloc_kind::wasm_table_index_i32:
+            case reloc_kind::wasm_table_index_i64:
+              fail(std::format("{}: non-Mach-O relocation in an arm64 Mach-O object", where));
               break;
           }
         }

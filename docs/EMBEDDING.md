@@ -58,13 +58,53 @@ The target names are the same. The repository ships
 | CMake target | C++ modules | Start here |
 | --- | --- | --- |
 | `ycxx::engine` | `ycxx.engine` | Own a `ycxx::engine::Db`, register typed inputs with `set`, and evaluate memoized queries with `get`. Queries read dependencies through `Ctx::fetch`. |
+| `ycxx::json` | `ycxx.json`, `ycxx.json.schema` | Parse, serialize, and validate configuration documents with source ranges. |
 | `ycxx::preprocessor` | `ycxx.pp` | Use `pp::Config` and `pp::preprocess_to_text` for expanded text and diagnostics, or `pp::preprocess` for tokens. |
-| `ycxx::frontend` | `ycxx.parse` and its dependencies, including `ycxx.ast` and `ycxx.sema` | Compose the parser and per-item semantic queries directly. For source-level diagnostics on a translation unit, start with `pipeline::TuFront` through the compiler target. |
+| `ycxx::frontend` | `ycxx.parse`, `ycxx.ast`, `ycxx.sema`, and `ycxx.sema.query` | Compose the parser and per-item semantic queries directly, or find nodes in an analyzed tree. For source-level diagnostics on a translation unit, start with `pipeline::TuFront` through the compiler target. |
 | `ycxx::ir` | `ycxx.ir` | Use `ir::Builder` and `ir::verify` for L1 function bodies. Use `ir::parse` and `ir::print` for the text form. |
 | `ycxx::object` | `ycxx.obj`, `ycxx.obj.elf`, `ycxx.obj.macho`, `ycxx.obj.archive` | Work with in-memory objects, read and write x86-64 ELF or arm64 Mach-O objects, or work with archives. |
 | `ycxx::linker` | `ycxx.link`, `ycxx.link.elf` | Link prepared in-memory objects and return image bytes. The ELF API accepts an explicit entry symbol. Use the compiler pipeline for its target startup handling. |
 | `ycxx::compiler` | `ycxx.pipeline` | Keep a `pipeline::Session` across edits. Use `TuFront` for analysis and diagnostics, `Tu` for objects, and `Link` for programs registered with `set_program`. |
 | `ycxx::project_build` | `ycxx.build.inspection`, `ycxx.build.project` | Use `build::show_targets` for the workspace target catalog or `build::show_project` for plan inspection with a rule toolchain. `build::Coordinator` takes a session and host callbacks for project execution. |
+
+## Read JSON configuration
+
+Use `ycxx::json::parse_strict` to parse a configuration document and reject duplicate object
+members. It returns the parsed `Json` or a diagnostic with a byte range. Use `ycxx::json::dump`
+to serialize the value. `ycxx::json::parse` also serves the language server and retains duplicate
+members for callers that handle them separately.
+
+`ycxx::json::validate(instance, schema)` implements a local subset of JSON Schema Draft 2020-12
+for configuration files. It handles boolean schemas, types, `const`, `enum`, object properties
+and dependencies, array tuples and containment, numeric and string constraints, and logical
+and conditional composition. It resolves local JSON Pointer references. A validation failure
+identifies the instance field and byte range. A schema failure sets `SchemaError::invalid_schema`.
+The fixture inventory records coverage and deferred assertions.
+
+[Upstream JSON and JSON Schema fixtures](../tests/unit/json/vectors/README.md)
+
+### Find nodes in analyzed C++
+
+Link `ycxx::frontend` and import `ycxx.sema.query` and `ycxx.json`. Parse a query file with
+`ycxx::json::parse_strict`, then pass its JSON value to
+`ycxx::sema::query::Query::compile`. The compiler validates the query against
+`Query::schema()` and reports errors with JSON Pointers and byte ranges. For a
+valid query, call `find(world, root)` with the semantic world and an
+`ast::Red` cursor over an analyzed subtree. The result gives each match's
+node and item-relative token range in tree order.
+
+For example, this predicate selects calls to `app::poll` inside a while loop.
+
+```json
+{
+  "all": [
+    { "callee": "app::poll" },
+    { "ancestor": { "kind": "while" } }
+  ]
+}
+```
+
+[Semantic node queries](design/node-queries.md)
 
 ## Recompute a query after an edit
 

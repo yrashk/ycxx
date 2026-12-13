@@ -45,13 +45,19 @@ class variant {
 
  public:
   variant(first_t side, First&& value) noexcept : active_(active::first_selected), storage_(side, static_cast<First&&>(value)) {
-    static_assert(noexcept(First(static_cast<First&&>(value))),
-                  "the first alternative of a YCXX Policies variant must support non-throwing construction from an rvalue and destruction");
+    constexpr bool nonthrowing_destruction = noexcept(value.~First());
+    static_assert(nonthrowing_destruction,
+                  "the first alternative of a YCXX Policies variant has a destructor that may throw");
+    static_assert(!nonthrowing_destruction || noexcept(First(static_cast<First&&>(value))),
+                  "constructing the first alternative of a YCXX Policies variant from an rvalue may throw");
   }
 
   variant(second_t side, Second&& value) noexcept : active_(active::second_selected), storage_(side, static_cast<Second&&>(value)) {
-    static_assert(noexcept(Second(static_cast<Second&&>(value))),
-                  "the second alternative of a YCXX Policies variant must support non-throwing construction from an rvalue and destruction");
+    constexpr bool nonthrowing_destruction = noexcept(value.~Second());
+    static_assert(nonthrowing_destruction,
+                  "the second alternative of a YCXX Policies variant has a destructor that may throw");
+    static_assert(!nonthrowing_destruction || noexcept(Second(static_cast<Second&&>(value))),
+                  "constructing the second alternative of a YCXX Policies variant from an rvalue may throw");
   }
 
   variant(const variant&) = delete;

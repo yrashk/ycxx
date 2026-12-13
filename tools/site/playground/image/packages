@@ -18,3 +18,8 @@ tmux
 mc
 less
 sudo
+
+# Transparent x86_64 execution via unkernel's binfmt_misc (/usr/local/libexec/kw-binfmt):
+# pre-installing box64 (with amd64 multiarch libc6/libgcc-s1/libstdc++6) lets cross-compiled
+# x86_64 Linux ELFs run offline in ycxx.org/try without a first-use apt install.
+box64

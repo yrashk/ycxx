@@ -263,9 +263,13 @@ digests, workload, host and run policy.
 ## Sanitizer builds
 
 `-DYCXXC_SANITIZE=<list>` (`address`, `undefined`, `thread`, comma-separated) instruments ycxx's
-targets, the std modules and libycxx itself. `tools/tsan [-j N] [--repeat N]` is the
+targets, the std modules and libycxx itself. The programs ycxx links do not take that libycxx:
+such a build also builds an uninstrumented one in `<build>/deps/libycxx-programs` for them, so they
+link and run as in an ordinary build, with no sanitizer runtime (#3743). `tools/tsan [-j N] [--repeat N]` is the
 ThreadSanitizer build: it configures `build-tsan` with `YCXXC_SANITIZE=thread`, runs the unit and
-daemon tests, then repeats the concurrent ones. Any report fails the test; a false positive gets
+daemon tests, then repeats the concurrent ones. It multiplies the Python tests' subprocess timeouts by
+`YCXX_TEST_TIMEOUT_SCALE` (default 4; `tests/timeout-scale`), since the instrumented compiler is
+slow. Any report fails the test; a false positive gets
 an entry with its reason in `tests/tsan.supp`. It needs Linux (GCC has no ThreadSanitizer on macOS
 arm64), a GCC built with its sanitizer runtimes
 (`deps/libycxx/tools/toolchain/provision --with-sanitizers`) and `vm.mmap_rnd_bits` at most 28.
