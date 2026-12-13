@@ -4,7 +4,9 @@ module ycxx.pipeline:module_interface;
 import std;
 import ycxx.ast;
 import ycxx.engine;
+import ycxx.hash;
 import ycxx.lex;
+import ycxx.obj;
 import ycxx.pp;
 import ycxx.sema;
 import :back;
@@ -13,10 +15,11 @@ import :module_discovery;
 
 namespace ycxx::pipeline {
 
-// Version 1 serves the ordinary-function projection. It contains no session handles,
-// source locations or bodies. The integer fields use the engine serializer's fixed
-// widths and little-endian encoding.
-constexpr std::array<std::uint8_t, 8> module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I', 1};
+// Version 1 stores declarations. Version 2 also records which functions the primary defines.
+// The integer fields use the engine serializer's fixed widths and little-endian encoding.
+constexpr std::array<std::uint8_t, 7> module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I'};
+constexpr std::uint8_t declaration_interface_version = 1;
+constexpr std::uint8_t definition_interface_version = 2;
 
 constexpr auto interface_builtin_names = [] consteval {
   std::array<std::string_view, ast::builtin_count> names{};
@@ -37,6 +40,7 @@ constexpr std::string_view interface_compatibility(ast::Compatibility mode) {
 struct InterfaceType {
   std::string fundamental;
   ast::Cv cv;
+  auto operator<=>(const InterfaceType&) const = default;
 };
 
 struct InterfaceFunction {
@@ -59,12 +63,36 @@ struct ModuleInterface {
   std::vector<InterfaceFunction> functions;
 };
 
-std::vector<std::uint8_t> encode_module_interface(const ModuleInterface& interface) {
+struct StoredModuleInterface {
+  ModuleInterface declarations;
+  std::optional<std::vector<std::uint32_t>> defined_functions;
+};
+
+std::vector<std::uint8_t> encode_module_interface(const StoredModuleInterface& stored) {
   engine::Sink sink;
   sink.raw(std::as_bytes(std::span(module_interface_signature)));
-  engine::serialize(sink, interface);
+  sink.uint(stored.defined_functions ? definition_interface_version : declaration_interface_version);
+  engine::serialize(sink, stored.declarations);
+  if (stored.defined_functions) engine::serialize(sink, *stored.defined_functions);
   return sink.bytes() | std::views::transform([](std::byte byte) { return std::to_integer<std::uint8_t>(byte); }) |
          std::ranges::to<std::vector>();
+}
+
+Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
+  auto namespaces = interface.namespaces;
+  auto functions = interface.functions;
+  std::ranges::sort(namespaces);
+  std::ranges::sort(functions, [](const InterfaceFunction& lhs, const InterfaceFunction& rhs) {
+    return std::tie(lhs.scope, lhs.name, lhs.parameters, lhs.variadic) <
+           std::tie(rhs.scope, rhs.name, rhs.parameters, rhs.variadic);
+  });
+  engine::Sink sink;
+  sink.raw(std::as_bytes(std::span(module_interface_signature)));
+  // Existing provider and importer objects share the declaration-only fingerprint.
+  sink.uint(declaration_interface_version);
+  engine::serialize(sink, namespaces);
+  engine::serialize(sink, functions);
+  return fingerprint128(sink.bytes());
 }
 
 bool valid_interface_type(const InterfaceType& type, bool parameter) {
@@ -79,14 +107,25 @@ bool interface_function_name(std::string_view name) {
   return lex::identifier_spelling(name);
 }
 
-std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
+std::optional<StoredModuleInterface> decode_module_interface(std::string_view bytes) {
   engine::Source source(std::as_bytes(std::span(bytes)));
   if (!std::ranges::equal(source.raw(module_interface_signature.size()),
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
-  auto interface = engine::deserialize<ModuleInterface>(source);
+  const auto version = source.uint<std::uint8_t>();
+  if (version != declaration_interface_version && version != definition_interface_version) return std::nullopt;
+  StoredModuleInterface stored{engine::deserialize<ModuleInterface>(source), std::nullopt};
+  if (version == definition_interface_version)
+    stored.defined_functions = engine::deserialize<std::vector<std::uint32_t>>(source);
+  const auto& interface = stored.declarations;
   if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty())
     return std::nullopt;
+  if (stored.defined_functions && !stored.defined_functions->empty()) {
+    const auto& definitions = *stored.defined_functions;
+    if (definitions.back() >= interface.functions.size() || !std::ranges::is_sorted(definitions) ||
+        std::ranges::adjacent_find(definitions) != definitions.end())
+      return std::nullopt;
+  }
 
   std::set<std::string_view> namespaces;
   for (const auto& name : interface.namespaces)
@@ -111,7 +150,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
     if (!signatures.emplace(function.scope, function.name, std::move(parameters), function.variadic).second)
       return std::nullopt;
   }
-  return interface;
+  return stored;
 }
 
 struct ReadModuleInterface {
@@ -121,7 +160,7 @@ struct ReadModuleInterface {
     bool operator==(const Key&) const = default;
   };
   struct Value {
-    std::optional<ModuleInterface> interface;
+    std::optional<StoredModuleInterface> interface;
     std::string error;
   };
 
@@ -143,6 +182,7 @@ struct ArtifactExportKey {
   bool exceptions;
   bool rtti;
   bool generated;
+  bool implicit = false;
   bool operator==(const ArtifactExportKey&) const = default;
 };
 
@@ -164,8 +204,8 @@ ast::DeclSema module_binding_declaration(sema::World& world, EntityId entity, as
   return result;
 }
 
-std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface,
-                                                                sema::World& world) {
+std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface, sema::World& world,
+                                                                std::span<const std::uint32_t> defined_functions) {
   auto& in = world.ins;
   const auto module = in.names.intern(interface.name);
   const auto no_name = in.names.intern("");
@@ -191,7 +231,8 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
         module_binding_declaration(world, entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
     exports.push_back({std::string(parent), name, declaration});
   }
-  for (const auto& function : interface.functions) {
+  for (std::uint32_t i = 0; i < interface.functions.size(); ++i) {
+    const auto& function = interface.functions[i];
     const auto params = function.parameters | std::views::transform(type) | std::ranges::to<std::vector>();
     const auto function_type = world.types.function(type(function.result), params, function.variadic,
         ast::LangLinkage::cxx, ast::Cv::none, ast::RefQual::none, function.nonthrowing);
@@ -201,6 +242,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
         .named_module = module});
     auto imported = module_binding_declaration(world, entity, function_type, ast::DeclKind::function);
     if (function.variadic) imported.flags |= sema::decl_flag::variadic;
+    if (std::ranges::binary_search(defined_functions, i)) imported.flags |= sema::decl_flag::definition;
     imported.has_written_noexcept = function.written_exception_specifier;
     const auto parameters = params | std::views::transform([&](ast::QualType parameter) {
       return ast::ParamSema{EntityId::none, parameter, no_name, ast::NodeId::none, 0};
@@ -216,12 +258,14 @@ struct ModuleArtifactExports {
   struct Value {
     std::optional<std::vector<parse::Program::ModuleExport>> exports;
     std::string error;
+    std::optional<Fp128> fingerprint{};
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
     const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated});
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
-    const auto& interface = *loaded.interface;
+    const auto& stored = *loaded.interface;
+    const auto& interface = stored.declarations;
     auto& names = universe().in->names;
     const auto target = names.spelling(key.target);
     if (interface.name != names.spelling(key.module))
@@ -234,13 +278,18 @@ struct ModuleArtifactExports {
       co_return Value{std::nullopt, "compiled module interface has a different exceptions setting"};
     if (interface.rtti != key.rtti)
       co_return Value{std::nullopt, "compiled module interface has a different RTTI setting"};
-    co_return Value{restore_module_exports(interface, *universe().world_for(key.world)), {}};
+    if (key.implicit && !stored.defined_functions)
+      co_return Value{std::nullopt, "compiled interface lacks implicit primary binding information"};
+    std::span<const std::uint32_t> definitions;
+    if (key.implicit && stored.defined_functions) definitions = *stored.defined_functions;
+    co_return Value{restore_module_exports(interface, *universe().world_for(key.world), definitions), {},
+                    module_declaration_fingerprint(interface)};
   }
 };
 
 struct CompiledModuleInterface {
   using Key = TuId;
-  using Value = std::optional<std::vector<std::uint8_t>>;
+  using Value = std::optional<StoredModuleInterface>;
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
     const auto file = tu_file(cx, tu);
@@ -248,14 +297,24 @@ struct CompiledModuleInterface {
     if (!scan.complete || scan.directives.size() != 1 ||
         scan.directives.front().kind != ModuleDirectiveKind::interface_unit || scan.directives.front().name.contains(':'))
       co_return std::nullopt;
-    const auto& exports = co_await cx.fetch<PrimaryModuleExports>(tu);
-    if (!exports) co_return std::nullopt;
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    const auto& exports = sema.primary_module_exports;
+    // The persisted namespace paths do not yet encode inline lookup.
+    if (!exports || std::ranges::any_of(*exports, &parse::Program::ModuleExport::inline_namespace))
+      co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);
-    ModuleInterface interface{scan.directives.front().name, ast::format_target_spec(config.target_spec()),
-                              std::string(interface_compatibility(config.compatibility)),
-                              config.exceptions_enabled, config.rtti_enabled, {}, {}};
+    StoredModuleInterface stored{{scan.directives.front().name, ast::format_target_spec(config.target_spec()),
+                                  std::string(interface_compatibility(config.compatibility)),
+                                  config.exceptions_enabled, config.rtti_enabled, {}, {}}, std::nullopt};
+    auto& interface = stored.declarations;
+    std::set<EntityId> definitions;
+    if (sema.primary_module_exports_cover_bindings) {
+      stored.defined_functions.emplace();
+      for (const auto& entry : *sema.primary_module_bindings)
+        if (entry.declaration.flags & sema::decl_flag::definition) definitions.insert(entry.declaration.entity);
+    }
     const auto type_record = [&](ast::QualType type) {
       const auto fundamental = world.types.builtin_of(type);
       contract_assert(fundamental.has_value());  // only builtin types are in the function projection
@@ -267,13 +326,33 @@ struct CompiledModuleInterface {
       if (entry.declaration.kind == ast::DeclKind::namespace_) {
         interface.namespaces.push_back(entry.scope.empty() ? name : entry.scope + "::" + name);
       } else {
+        if (stored.defined_functions && definitions.contains(entry.declaration.entity))
+          stored.defined_functions->push_back(static_cast<std::uint32_t>(interface.functions.size()));
         const auto function = world.types.rec(entry.declaration.type);
         interface.functions.push_back({entry.scope, name, type_record(function.inner),
             function.params | std::views::transform(type_record) | std::ranges::to<std::vector>(),
             function.variadic, function.fn_noexcept, entry.declaration.has_written_noexcept});
       }
     }
-    co_return encode_module_interface(interface);
+    co_return stored;
+  }
+};
+
+struct ModuleObjectDeclarations {
+  using Key = TuId;
+  using Value = std::vector<obj::module_declaration>;
+
+  static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
+    const auto& source = cx.fetch<TuSourceIn>(tu);
+    if (!source.file) co_return Value{};
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    auto records = sema.module_requirements;
+    if (sema.primary_module_exports) {
+      const auto& interface = co_await cx.fetch<CompiledModuleInterface>(tu);
+      if (interface)
+        records.push_back({interface->declarations.name, module_declaration_fingerprint(interface->declarations), true});
+    }
+    co_return records;
   }
 };
 
