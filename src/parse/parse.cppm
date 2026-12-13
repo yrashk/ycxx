@@ -162,6 +162,14 @@ public:
     }
     return false;
   }
+  std::optional<ast::QualType> imported_function_deduction(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      for (const ModuleExport& entry : source.exports)
+        if (entry.declaration.entity == entity && entry.deduced_function_type) return entry.deduced_function_type;
+    }
+    return std::nullopt;
+  }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])
@@ -12799,15 +12807,7 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
   }
   ensure_declared(f, item);
   auto def = definitions_.find(std::to_underlying(f));
-  if (def == definitions_.end()) {
-    for (const auto& source : source_imports_) {
-      if (source.item >= item) break;
-      for (const ModuleExport& entry : source.exports)
-        if (entry.declaration.entity == f && entry.deduced_function_type) return {entry.deduced_function_type};
-    }
-    return {};
-  }
-  if (declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
+  if (def == definitions_.end() || declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
     return c;
   if (specialized_destructor && def->second < explicit_specs_.at(key)) return c;
   u32 k = def->second;
@@ -13107,7 +13107,8 @@ sema::FunctionTypeDeduction Program::deduced_type(EntityId f, u32 item) {
   }
   ensure_declared(f, item);
   auto def = definitions_.find(std::to_underlying(f));
-  if (def == definitions_.end() || declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
+  if (def == definitions_.end()) return {imported_function_deduction(f, item)};
+  if (declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
     return {};
   const Result<ast::BodySema>& body = analyze_body(def->second);
   if (!body.value.deduced) return {};

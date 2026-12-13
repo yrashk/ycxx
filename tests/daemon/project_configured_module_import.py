@@ -187,6 +187,22 @@ cpp.executable "app" {{
                     compare(42)
                 else:
                     compare(diagnostic=('conflicting declaration', 'return type'))
+
+        # A Wasm function-table reference needs the completed signature on the symbol itself.
+        wasm_flags = ('--target=wasm32-unknown-unknown', '-ffreestanding', '-std=c++26', f'-fcompat={mode}')
+        for return_type, value in (('int', '42'), ('float', '42.0F')):
+            for scope, env in scopes:
+                replace_source(scope, 'primary.cppm', 'export module example;\nexport auto read();\n'
+                               f'auto read() {{ return {value}; }}\n')
+                replace_source(scope, 'implementation.cc', 'module example;\nauto read();\n'
+                               f'extern "C" auto lookup() -> {return_type} (*)() {{ return &read; }}\n')
+                compiled = run_client(ycxx, scope, env, 'cxx', *wasm_flags, '-c', 'primary.cppm', 'implementation.cc')
+                assert compiled.returncode == 0, (mode, return_type, compiled.stderr)
+                (scope / 'lookup.wasm').unlink(missing_ok=True)
+                linked = run_client(ycxx, scope, env, 'cxx', *wasm_flags, '-nostdlib', '-Wl,--no-entry',
+                                    '-Wl,--export=lookup', 'primary.o', 'implementation.o', '-o', 'lookup.wasm')
+                assert linked.returncode == 0, (mode, return_type, linked.stderr)
+                assert (scope / 'lookup.wasm').read_bytes().startswith(b'\x00asm')
         assert daemon_identity(ycxx, resident_scope, resident) == daemon
     finally:
         run_client(ycxx, resident_scope, resident, 'ctl', 'shutdown')

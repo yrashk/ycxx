@@ -42,8 +42,10 @@ An ordinary translation unit can use a direct top-level import of a configured
 primary interface that exports ordinary namespace functions with builtin parameter
 and return types. A public definition can deduce the builtin return type. The source projection
 keeps the written placeholder in the declaration and carries the deduced type separately, so a
-same-module redeclaration and a call use the corresponding type. Persisting return deduction in
-a compiled interface follows in [#3990](https://github.com/yrashk/ycxx/issues/3990).
+same-module redeclaration and a call use the corresponding type. The emitted symbol also carries
+the completed function type for an address-only reference. Persisting return deduction and
+checking the declaration digest when linking separately supplied objects follow in
+[#3990](https://github.com/yrashk/ycxx/issues/3990).
 A configured primary interface can import another source primary
 interface in the same set. Its public projection includes supported declarations
 from every transitive re-export, with the original entity and attachment.

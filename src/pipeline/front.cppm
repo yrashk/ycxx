@@ -2366,7 +2366,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     std::string id(ins.names.spelling(r.name));
     if (fn && id == "main" && r.scope == EntityId::none) tu.main = e;  // [basic.start.main]: the global one
     const ast::Linkage linkage = symbol_linkage(d);
-    tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
+    auto type = d.type;
+    if (d.kind == ast::DeclKind::function && !program.source_imports().empty() &&
+        world.types.kind(world.types.rec(type).inner) == sema::TypeKind::placeholder)
+      type = program.imported_function_deduction(e, program.end()).value_or(type);
+    tu.entities.push_back({e, std::move(id), type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
     // A compound type's descriptor carries its type (`sema::compound_type_info_entity`).
     if (special == Special::type_info && r.scope == EntityId::none) emitted.template_args = r.args;
