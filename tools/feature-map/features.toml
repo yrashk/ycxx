@@ -874,8 +874,11 @@ coverage_tests = [
   'own/rtti/dynamic-reference-upcast.reject.cpp',
   'own/rtti/runtime-downcast.run.cpp',
   'own/rtti/polymorphic-typeid.run.cpp',
+  'own/rtti/typeid-types.run.cpp',
+  'own/rtti/typeid-compound.run.cpp',
+  'own/rtti/typeid-compound-interop.run.cpp',
 ]
-note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported.'
+note = 'Pointer and reference upcasts work for accessible unambiguous nonvirtual bases. Linux x86-64 supports some borrowed-pointer RTTI profiles. Standalone runtime downcasts and polymorphic typeid remain unsupported. typeid works for classes, fundamental, enumeration, array and function types, pointers and pointers to data members, with Itanium descriptors GCC and Clang objects share; pointers to incomplete classes, to arrays of unknown bound and to member functions are not supported yet (#3846).'
 probe = '''
 struct B { virtual ~B() {} }; struct D : B {};
 int main() { D d; B* b = &d; return dynamic_cast<D*>(b) == &d ? 0 : 1; }
@@ -2149,9 +2152,10 @@ coverage_tests = [
   'own/local-classes/function-template.run.cpp',
   'own/local-classes/virtual-functions.run.cpp',
   'own/local-classes/odr-use-automatic.reject.cpp',
+  'own/block-enumerators/named-and-scoped.run.cpp',
 ]
 issues = [1155, 1442, 1443]
-note = 'Local classes in functions, lambdas and templates, with members, constructors and destructors. Block-scope enumerations (#1442), member classes defined later in the block (#1443) and virtual functions (#1155) remain.'
+note = 'Local classes in functions, lambdas and templates, with members, constructors and destructors. Named, unnamed and scoped enumerations in the blocks of ordinary functions. Block-scope enumerations in function templates (#1442), member classes defined later in the block (#1443) and virtual functions (#1155) remain.'
 probe = '''
 int main() { struct L { int v; }; L l{0}; return l.v; }
 '''
@@ -2370,6 +2374,13 @@ int main() { int (*p)(long) = f; return (f(1) == 1 && f(1L) == 2 && f("") == 3 &
 status = 'partial'
 issues = [219, 238, 335, 406]
 note = 'function qualifiers, member pointers and template argument targets'
+coverage_tests = [
+  'own/pointer-conversion-ranking/pointer-to-bool.run.cpp',
+  'own/pointer-conversion-ranking/qualification-only.run.cpp',
+  'own/pointer-conversion-ranking/derived-pointers.run.cpp',
+  'own/pointer-conversion-ranking/ambiguous.reject.cpp',
+  'own/pointer-conversion-ranking/reference-qualification.accept.cpp',
+]
 
 [[feature]]
 id = 'over-operators'
@@ -2557,7 +2568,8 @@ std = 'C++11'
 ftm = '__cpp_alias_templates'
 detect = '\btemplate\s*<[^;{]*>\s*using\s+\w+\s*='
 status = 'done'
-note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548).'
+note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548). Member alias templates support folds over their pack in constant template arguments, with enclosing class arguments available at substitution (#3052).'
+issues = [3052]
 
 [[feature]]
 id = 'temp-var'
@@ -2603,7 +2615,7 @@ template<class T> Agg(T) -> Agg<T>;
 int main() { Box b(3); Agg a{4}; return b.v + a.v - 7; }
 '''
 issues = [316]
-note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316). Aggregate and alias template deduction and member deduction-guides remain.'
+note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316); list-initialization tries the initializer-list guides first (#1708), and the guides take default template arguments from every declaration (#3849). Aggregate and alias template deduction and member deduction-guides remain.'
 
 [[feature]]
 id = 'temp-auto-nttp'
@@ -2851,8 +2863,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Interface loading, reachability, private fragments and module-owned classes and templates remain in #319.'
+issues = [319, 2904]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. General reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'
@@ -2862,7 +2874,8 @@ clauses = ['module.import', 'cpp.import']
 std = 'C++20'
 detect = '(?m)^\s*(?:export\s+)?import\s*(?:<|"")'
 status = 'missing'
-issues = [320]
+issues = [320, 3130]
+note = 'Explicit header-unit imports preprocess independently and import macro state. The named module group diagnoses imports from file inclusion in spec mode. Native header-unit declarations and artifact loading remain in #320.'
 
 [[feature]]
 id = 'module-import-std'

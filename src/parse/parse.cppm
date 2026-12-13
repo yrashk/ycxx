@@ -114,6 +114,7 @@ public:
   struct SourceImport {
     u32 item;
     std::span<const ModuleExport> exports;
+    bool cyclic = false;
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
@@ -134,8 +135,9 @@ public:
       }
   }
 
-  bool has_source_import(u32 item) const {
-    return std::ranges::contains(source_imports_, item, &SourceImport::item);
+  const SourceImport* source_import(u32 item) const {
+    const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
+    return found == source_imports_.end() ? nullptr : &*found;
   }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
@@ -1186,6 +1188,10 @@ public:
   // Whether an atom of normal form `c` is among them.
   bool satisfaction_failed(ConstId c) {
     if (c == ConstId::none) return false;
+    if (w_->ins.values.is<ast::VBoundConstraint>(c)) {
+      const auto resolved = bound_satisfaction_.find(c);
+      return resolved != bound_satisfaction_.end() && resolved->second && satisfaction_failed(*resolved->second);
+    }
     if (w_->ins.values.is<ast::VFoldConstraint>(c)) {
       const auto expression = w_->ins.values.get<ast::VFoldConstraint>(c).expression;
       if (expression != ConstId::none && !w_->ins.values.is<ast::VAtom>(expression)) return satisfaction_failed(expression);
@@ -1574,6 +1580,13 @@ public:
   std::optional<QualType> substitute_type_at(QualType type, const sema::Bindings& args, u32 point);
   // Normal form `c` with `args` substituted, its mappings' types looked up at `point`.
   std::optional<ConstId> substitute_constraint_at(ConstId c, const sema::Bindings& args, u32 point);
+  // A class template member's bound requires-clause (`ast::VBoundConstraint`) substituted at
+  // `point`, where the member is used ([temp.inst]/17): in order for its satisfaction, or as
+  // subsumption compares it (`sema::Templates::substitute_member_constraint`). The first is kept,
+  // as an atom's satisfaction is ([temp.constr.atomic]/3).
+  std::optional<ConstId> bound_form(ConstId c, u32 point, bool satisfaction);
+  std::map<ConstId, std::optional<ConstId>> bound_satisfaction_;
+  std::map<ConstId, std::optional<ConstId>> bound_comparison_;
   // A namespace-scope variable as the interpreter sees it at `item`: its type and, if it is usable
   // in constant expressions, its value.
   std::optional<interp::GlobalVar> global(EntityId v, u32 item, std::optional<MemberDemand> member_demand = {},
@@ -2072,8 +2085,9 @@ public:
   // it: what they demand and say, by `synth_` index.
   std::map<std::size_t, std::pair<std::vector<sema::Demand>, std::vector<engine::Diagnostic>>> synth_results_;
   std::map<EntityId, std::size_t> dynamic_synthesized_;  // synthesized constructors by entity: their `synth_` index
-  // A complete class's size, as sema lays it out (`sizeof`).
-  std::optional<u64> class_size(EntityId cls);
+  // A complete class's size, or with `alignment` its alignment, as sema lays it out (`sizeof`,
+  // `alignof`).
+  std::optional<u64> class_size(EntityId cls, bool alignment = false);
   // Its direct bases' offsets, in declaration order (`ast::record_layout`).
   std::optional<std::vector<u64>> base_offsets(EntityId cls);
   // Its virtual bases' offsets, in `VirtualBaseLayout::virtual_bases` order (Itanium C++ ABI §2.4).
@@ -3918,8 +3932,19 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   sema::Sema s(p_->world(), caller.builder(), q, caller.diagnostics(), p_->id(pattern.item), 0);
   s.replaying_type_default = caller.replaying_type_default;
   s.replaying_alias_type_arguments = pattern.call.qualified_type_arguments;
+  const bool member = (alias.flags & sema::decl_flag::member) != 0;
+  if (member) {
+    s.current_class = p_->world().entities.rec(alias.entity).scope;
+    s.template_scopes = p_->enclosing_heads(pattern.item);
+    if (const auto outer = p_->class_args_.find(std::to_underlying(s.current_class)); outer != p_->class_args_.end()) {
+      q.instantiating = s.current_class;
+      s.template_args = outer->second;
+    }
+  }
   s.template_scopes.push_back(p_->world().ins.seqs.elements(alias.template_params));
-  s.template_args = args;
+  if (s.template_args.levels.size() < args.levels.size()) s.template_args.levels.resize(args.levels.size());
+  for (std::size_t i = 0; i < args.levels.size(); ++i)
+    if (!args.levels[i].empty()) s.template_args.levels[i] = args.levels[i];
   // Its lambdas' closure types are this specialization's ([temp.alias]/5), and its generic
   // lambdas are instantiated in it. With dependent arguments they are patterns (#1549).
   s.declaration_part = true;
@@ -3931,6 +3956,8 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   ps.set_questions(q);
   ps.seek(item.begin + pattern.begin);
   ps.namespace_alias_type = pattern.call.class_result;
+  ps.member_alias_type = member;
+  ps.replayed_member_alias_type = member;
   // Substitution stops at an invalid argument before a later argument can instantiate a class.
   ps.substituting_partial_arguments = pattern.call.qualified_type_arguments;
   try {
@@ -5381,11 +5408,17 @@ private:
     return base_clause(key, name, bases, pattern, self);
   }
   // `X<args>` after `template<> class-key X` ([temp.expl.spec]/1): the specialization of class
-  // template X it declares; none, diagnosed, if X is no class template.
-  std::optional<EntityId> explicit_class(NameId name, u32 name_at) {
-    auto tmpl = s_.class_template(name);
+  // template X it declares; none, diagnosed, if X is no class template. With `ns`, X is named
+  // `ns::X`: a member of that namespace, which the declaration's namespace encloses
+  // ([temp.expl.spec]/2, [dcl.meaning.general]/2.3).
+  std::optional<EntityId> explicit_class(NameId name, u32 name_at, std::optional<EntityId> ns = std::nullopt) {
+    auto tmpl = ns ? s_.namespace_class_template(*ns, name) : s_.class_template(name);
     if (!tmpl) {
       s_.diag(name_at, Diag::not_a_template, name);
+      return std::nullopt;
+    }
+    if (ns && !Program::encloses(p_->ns_of(k_), p_->namespace_path(*ns))) {
+      s_.diag(name_at, Diag::specialization_namespace, name);
       return std::nullopt;
     }
     if (!ps_.is(Tk::less)) {
@@ -5401,7 +5434,7 @@ private:
   }
   // `template<> class-key X<args> { … }`: the definition of a class template specialization
   // ([temp.expl.spec]), a class like any other, whose entity is the specialization's.
-  void explicit_class_definition(Tk key, NameId name, u32 name_at);
+  void explicit_class_definition(Tk key, NameId name, u32 name_at, std::optional<EntityId> ns = std::nullopt);
 
   // An alias template ([temp.alias]): its entity is (scope, name, head); a use of it is the type it
   // stands for with the arguments substituted (`Sema::class_template_id`). It is the only
@@ -5448,15 +5481,18 @@ private:
   // A member-declarator's trailing requires-clause ([class.mem.general]), with the function's
   // parameters in scope ([basic.scope.param]). Only a templated function has one
   // ([dcl.decl.general]/4). A non-template member of a class template specialization reads it as
-  // its pattern does, then substitutes the specialization's arguments into its atoms' mappings
-  // ([temp.constr.normal]): nothing in it is checked before the member is used ([temp.inst]/17),
-  // and a mapping that cannot be formed leaves it unsatisfied ([temp.constr.atomic]/3).
+  // its pattern does and keeps it with the specialization's arguments, unsubstituted
+  // (`ast::VBoundConstraint`): nothing in it is substituted or checked before the member is used
+  // ([temp.inst]/17), and a mapping that cannot be formed then leaves it unsatisfied
+  // ([temp.constr.atomic]/3).
   // Each member-declarator has its own ([class.mem.general]). A non-templated function's is
   // diagnosed, then read and dropped, so the member is still declared.
   // `object`: the type of `this` in it, for a non-static member function ([expr.prim.this]/2).
   // `defer_layout`: in a class template's definition, its class's layout is not known yet.
   bool member_requires_clause(const std::vector<parse::Param>& params, std::optional<QualType> object = std::nullopt,
                               bool defer_layout = false);
+  // `c` with each atom spelled in class `from` looked up in class `to` instead.
+  ConstId atoms_looked_up_in(ConstId c, EntityId from, EntityId to);
   // The identity a non-template member's trailing requires-clause gives it ([basic.scope.scope]/4):
   // its own tokens, never a template-head's; none without one.
   sema::Fp128 member_constraints_fp() const {
@@ -6093,9 +6129,14 @@ private:
       s_.diag(at, Diag::virtual_union_member);
       return false;
     }
-    const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
+    const auto& definition = p_->items().items[it_->parent];
+    const bool specialized = !s_.template_scopes.empty() || inst_ || definition.specialization;
+    const bool outside_member_template = definition.template_depth == 1 && !definition.specialization &&
+                                         definition.qualifier_begin < definition.qualifier_end;
+    const EntityId scope = specialized && !outside_member_template ? s_.world().entities.rec(cls).scope
+                                                                   : p_->outermost_class_scope(cls);
     // Its bases' layouts are checked where it is laid out (#1154).
-    if (!p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
+    if (!p_->is_namespace(scope)) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
     }
@@ -7474,7 +7515,7 @@ std::optional<ast::DeclSema> Program::member_declaration(EntityId member) {
   return std::nullopt;
 }
 
-std::optional<u64> Program::class_size(EntityId cls) {
+std::optional<u64> Program::class_size(EntityId cls, bool alignment) {
   const u32 key = std::to_underlying(cls);
   const auto written = class_items_.find(key);
   const auto pattern = class_patterns_.find(key);  // a specialization's
@@ -7486,7 +7527,7 @@ std::optional<u64> Program::class_size(EntityId cls) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  return s.layout_of(w_->types.class_type(cls), false);
+  return s.layout_of(w_->types.class_type(cls), alignment);
 }
 
 std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {
@@ -9128,6 +9169,11 @@ std::optional<engine::Loc> Program::diagnostic_declaration(EntityId entity, std:
 
 std::span<const engine::DiagnosticNote> Program::constraint_failure(ConstId c) {
   if (const auto saved = constraint_failures_.find(c); saved != constraint_failures_.end()) return saved->second;
+  if (w_->ins.values.is<ast::VBoundConstraint>(c)) {
+    const auto resolved = bound_satisfaction_.find(c);
+    return resolved != bound_satisfaction_.end() && resolved->second ? constraint_failure(*resolved->second)
+                                                                     : std::span<const engine::DiagnosticNote>{};
+  }
   if (w_->ins.values.is<ast::VConstraint>(c))
     for (ConstId operand : w_->ins.seqs.elements(w_->ins.values.get<ast::VConstraint>(c).operands))
       if (auto notes = constraint_failure(operand); !notes.empty()) return notes;
@@ -9848,7 +9894,14 @@ void Program::eligible_special_members(u32 item, EntityId cls, sema::ClassRec& r
       const auto a = types.rec(types.canonical(m.type));
       const auto b = types.rec(types.canonical(o.type));
       if (a.params != b.params || a.variadic != b.variadic || a.fn_cv != b.fn_cv || a.fn_ref != b.fn_ref) continue;
-      m.ineligible = t.subsumes(o.constraints, m.constraints) && !t.subsumes(m.constraints, o.constraints);
+      const auto comparable = [&](ConstId c) {
+        if (c == ConstId::none || !w_->ins.values.is<ast::VBoundConstraint>(c)) return c;
+        return bound_form(c, point, false).value_or(
+            w_->ins.intern_value(ast::VConstraint{1, w_->ins.intern_seq(std::span<const ConstId>{})}));
+      };
+      const ConstId mc = comparable(m.constraints);
+      const ConstId oc = comparable(o.constraints);
+      m.ineligible = t.subsumes(oc, mc) && !t.subsumes(mc, oc);
     }
   }
   // [class.dtor]/4: overload resolution among the prospective destructors selects one.

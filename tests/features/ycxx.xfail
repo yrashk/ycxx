@@ -151,7 +151,6 @@ draft/over/over.call.func-1.reject.cpp errors elsewhere: 'struct' not supported 
 draft/over/over.call.object-1.accept.cpp 'operator' is not supported yet
 draft/over/over.ics.list-1.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/over/over.ics.rank-1.accept.cpp preprocessing directives are not supported yet
-draft/over/over.ics.rank-5.accept.cpp overloading 'f' not supported yet
 draft/over/over.ics.rank-9.reject.cpp errors elsewhere: preprocessing directives are not supported yet
 draft/over/over.inc.default-2.reject.cpp errors elsewhere: 'struct' not supported yet
 draft/over/over.match.best.general-2.accept.cpp 'template' not supported yet
@@ -199,7 +198,6 @@ draft/temp/temp.expl.spec-9.reject.cpp errors elsewhere: 'template' not supporte
 draft/temp/temp.friend-1.accept.cpp 'template' not supported yet
 draft/temp/temp.friend-4.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.func.order-6.accept.cpp 'template' not supported yet
-draft/temp/temp.inst-1.accept.cpp 'template' not supported yet
 draft/temp/temp.inst-3.reject.cpp errors elsewhere: 'template' not supported yet
 draft/temp/temp.inst-4.reject.cpp errors elsewhere: 'Inner' does not name a class
 draft/temp/temp.inst-6.reject.cpp errors elsewhere: 'template' not supported yet
@@ -230,7 +228,6 @@ own/three-way-comparison/defaulted-mixed.run.cpp no matching constructor: a conv
 own/block-try-catch/function-try-coroutine.run.cpp a try block in a coroutine body is not lowered yet: coroutine exceptions are #318's slice 6
 own/function-pointers/iota-template-argument.run.cpp function pointers and references as constant template arguments (#406)
 own/unions/anonymous-trivial-default.accept.cpp C++26 default construction of anonymous unions remains unsupported (#203)
-own/local-classes/enclosing-types.run.cpp 'enum' is not supported yet: block-scope enumerations (#1442)
 own/local-classes/nested-class.run.cpp expected a type specifier: a member class defined in the block (#1443)
 own/throw-expression/constexpr-caught-by-caller.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)
 own/throw-expression/constexpr-caught-local.accept.cpp constant evaluation cannot yet lower try blocks and handle exceptions (#89)

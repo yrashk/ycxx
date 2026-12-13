@@ -175,6 +175,7 @@ const std::optional<std::string>* host_overlay_content(const Config& config, std
 // generated contents under the workspace's selected build state directory. A disk
 // view with a host overlay serves its reserved directory from the configuration.
 const std::optional<std::string>& source_content(engine::SyncCtx& cx, const Source& source, std::string_view name);
+bool is_generated_path(const Source& source, std::string_view absolute_path);
 const std::string* peek_source_content(const engine::Db& db, const Source& source, std::string_view name);
 
 // The configuration's target is a pointer to a known target: a `Source` is fingerprinted by the
@@ -588,6 +589,9 @@ std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& 
   std::vector<TextDiagnostic> msgs;
   // Phases 1–4 only: -E stops before phases 5–6 ([lex.phases]).
   for (const auto& [at, d] : flat.diags) {
+    // GCC prints the produced import with -E and diagnoses it when compiling the unit.
+    if (s.config.compatibility == ast::Compatibility::gcc && d.kind == lex::LexDiag::module_import_inclusion)
+      continue;
     const FileId file = flat.files[d.file];
     TextDiagnostic report{message(s, file, s.spellings.name(flat.file_names[d.file]), d), d.kind,
                           {file, d.offset, d.last_token_offset}, std::nullopt};
