@@ -201,6 +201,8 @@ def compile_commands(env):
     a, b = d / 'src' / 'a.cpp', d / 'src' / 'b.cpp'
     a.write_text('#include "x.h"\nint main() { return X - 1; }\n')
     b.write_text('int main() { return Y - 2; }\n')
+    mismatch = d / 'src' / 'mismatch.cpp'
+    mismatch.write_text('int anchored;\n')
     db = Path(os.path.realpath(env.scope)) / 'compile_commands.json'
     ed = Editor(env, d)
     # Without the database: checked alone, the include is not found.
@@ -211,18 +213,33 @@ def compile_commands(env):
         {'directory': str(spelled), 'file': 'src/a.cpp',
          'arguments': ['clang++', '-std=c++17', '-Wall', '-O2', '@flags.rsp', '-c', 'src/a.cpp', '-o', 'a.o']},
         {'directory': str(d), 'file': str(b), 'command': 'g++ -Wextra -DY=2 -c "src/b.cpp" -o b.o'},
+        {'directory': str(d), 'file': str(mismatch),
+         'arguments': ['cc', '-fcompat=spec', '-std=c23', '-include', 'src/m.c', '-c', 'src/mismatch.cpp']},
         {'directory': str(d), 'file': 'include/x.h', 'arguments': ['clang++', '-x', 'c++-header', 'include/x.h']},
-        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c11', '-c', 'src/m.c']},
+        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c23', '-c', 'src/m.c']},
     ]))
     ed.change(a, a.read_text(), 2)
     expect(ed.diagnostics(a, 2, 'a.cpp listed'), [], 'a unit with its `arguments` line, a response file and a linked directory')
     ed.open(b, b.read_text())
     expect(ed.diagnostics(b, 1, 'b.cpp listed'), [], 'a unit with its `command` line')
-    # A header and a C file listed are no units: no error on them.
-    (d / 'src' / 'm.c').write_text('int c_main(void) { return 0; }\n')
-    for path in (d / 'include' / 'x.h', d / 'src' / 'm.c'):
-        ed.open(path, path.read_text())
-        expect(ed.diagnostics(path, 1, f'{path.name} listed'), [], f'a listed {path.suffix} file')
+    ed.open(mismatch, mismatch.read_text())
+    packet = ed.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                     and m['params']['uri'] == mismatch.as_uri() and m['params'].get('version') == 1,
+                     'a source standard mismatch')
+    if packet is not None:
+        diagnostics = packet['params']['diagnostics']
+        expect([(x['message'], x['severity'], x.get('code'), x['range']) for x in diagnostics],
+               [("'-std=c23' matches no c source in this request", 1, 'driver.language_standard_mismatch',
+                 {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}})],
+               'the listed source reports the invocation diagnostic with its code')
+    header, c_source = d / 'include' / 'x.h', d / 'src' / 'm.c'
+    c_source.write_text('int c_main(void) { return 0; }\n')
+    ed.open(header, header.read_text())
+    expect(ed.diagnostics(header, 1, 'x.h listed'), [], 'the unsupported header language is ignored')
+    ed.open(c_source, c_source.read_text())
+    expect(ed.diagnostics(c_source, 1, 'm.c listed'), [(0, 0, 1, 'C23 preprocessing is unavailable')],
+           'the listed C source reaches the C preprocessing guard')
+    for path in (header, c_source):
         ed.notify('textDocument/didClose', {'textDocument': {'uri': path.as_uri()}})
     # The database changes: Y's definition goes, and b.cpp is checked with the new line.
     db.write_text(json.dumps([{'directory': str(d), 'file': 'src/b.cpp', 'arguments': ['c++', '-c', 'src/b.cpp']}]))

@@ -1,0 +1,86 @@
+"""Check guarded C23 source selection in the cold command-line driver (#3416)."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+GUARD = 'C23 preprocessing is unavailable'
+CXX_ONLY = 'selected_cxx'
+CXX_MISMATCH = "'-std=c23' does not apply to c++ source"
+
+
+def expect(result, status, *messages):
+    headers = [line for line in result.stderr.splitlines() if 'error:' in line or 'warning:' in line]
+    assert result.returncode == status and not result.stdout, result
+    assert len(headers) == len(messages), result
+    for header, fragments in zip(headers, messages, strict=True):
+        assert all(fragment in header for fragment in fragments), result
+
+
+def main():
+    (compiler,) = sys.argv[1:]
+    compiler = Path(compiler).resolve()
+    with tempfile.TemporaryDirectory(prefix='ycxx-driver-source-selection-') as temp:
+        root = Path(temp)
+        env = dict(os.environ, LC_ALL='C', NO_COLOR='1', XDG_CACHE_HOME=str(root / 'cache'))
+        env.pop('YCXX_DAEMON', None)
+        env.pop('YCXX_ROOT', None)
+        common = [compiler, 'cxx', '--no-daemon', '--target=x86_64-pc-linux-gnu', '-ffreestanding', '-nostdinc']
+
+        def run(*args, profile='spec', action='-fsyntax-only'):
+            return subprocess.run([*common, f'-fcompat={profile}', action, *args], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=30)
+
+        cpp = '#ifndef __cplusplus\n#error expected_cxx\n#endif\nint selected() { return 6; }\n'
+        for name in ('lower.c', 'upper.C', 'root.h', 'source.o'):
+            (root / name).write_text(cpp, encoding='utf-8')
+        (root / 'alias_c.c').symlink_to('upper.C')
+        (root / 'alias_cpp.C').symlink_to('lower.c')
+        (root / 'shared.h').write_text(f'#ifdef __cplusplus\n#error {CXX_ONLY}\n#endif\n', encoding='utf-8')
+        (root / 'ordered.rsp').write_text('-xc++ lower.c -xnone upper.C lower.c\n', encoding='utf-8')
+
+        for profile in ('spec', 'gcc', 'clang'):
+            expect(run('lower.c', profile=profile), 1, ('lower.c:', GUARD))
+            expect(run('upper.C', profile=profile), 0)
+            expect(run('-xc++', 'lower.c', '-x', 'c++', 'root.h', profile=profile), 0)
+            expect(run('-x', 'c', 'upper.C', profile=profile), 1, ('upper.C:', GUARD))
+            expect(run('-xc', 'source.o', profile=profile), 1, ('source.o:', GUARD))
+            expect(run('alias_c.c', 'alias_cpp.C', profile=profile), 1, ('alias_c.c:', GUARD))
+            expect(run('lower.c', '-std=c2x', profile=profile), 1, ('lower.c:', GUARD))
+            expect(run('@ordered.rsp', profile=profile), 1, ('lower.c:', GUARD))
+            expect(run('-xc', 'shared.h', '-xc++', 'shared.h', profile=profile), 1,
+                   ('shared.h:', GUARD), ('shared.h:', CXX_ONLY))
+            expect(run('-x', 'c++', 'shared.h', '-x', 'c', 'shared.h', profile=profile), 1,
+                   ('shared.h:', CXX_ONLY), ('shared.h:', GUARD))
+
+        expect(run('upper.C', '-std=c23'), 1, ("'-std=c23' matches no c source in this request",))
+        for args in (('-x', 'cc', 'upper.C'), ('-x',)):
+            result = run(*args)
+            assert result.returncode == 1 and not result.stdout and GUARD not in result.stderr, result
+        expect(run('upper.C', '-std=c23', '-pedantic-errors', profile='gcc'), 0,
+               ('upper.C:', 'warning:', CXX_MISMATCH))
+        expect(run('upper.C', '-std=c23', '-Werror', profile='gcc'), 1,
+               ('upper.C:', 'error:', CXX_MISMATCH))
+        for flags in (('-Werror', '-w'), ('-w', '-Werror')):
+            expect(run('upper.C', '-std=c23', *flags, profile='gcc'), 0)
+        expect(run('upper.C', '-std=c23', '-w', profile='clang'), 1,
+               ('upper.C:', 'error:', CXX_MISMATCH))
+        expect(run('lower.c', 'upper.C', '-std=c23', '-std=c++26'), 1, ('lower.c:', GUARD))
+        expect(run('lower.c', 'upper.C', '-std=c23', '-std=c++26', profile='clang'), 1,
+               ('lower.c:', 'error:', "'-std=c++26' does not apply to c source"))
+
+        for flags in (('-Werror', '-w'), ('-w', '-Werror')):
+            emitted = root / 'upper.o'
+            expect(run('lower.c', 'upper.C', '-std=c23', *flags, profile='gcc', action='-c'), 1,
+                   ('lower.c:', GUARD))
+            assert emitted.is_file() and emitted.stat().st_size and not (root / 'lower.o').exists(), list(root.iterdir())
+            emitted.unlink()
+        expect(run('upper.C', 'lower.c', '-std=c23', '-Werror', profile='gcc', action='-c'), 1,
+               ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
+        assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
+
+
+if __name__ == '__main__':
+    main()
