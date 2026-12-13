@@ -6,7 +6,7 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -49,6 +49,126 @@ class C23Fixtures(unittest.TestCase):
             discovered = {test.id for test in discover.discover(tests)}
         self.assertEqual(discovered, {'own/c23/nested/positive.accept.c', 'own/c23/positive.run.c',
                                       'draft/cxx.run.cpp', 'other/cxx.accept.cpp'})
+
+    def test_wg14_c23_discovery_and_containment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tests = repo / 'tests'
+            wg14 = tests / 'wg14' / 'c23'
+            candidates = ('wg14/c23/compatible.accept.c', 'wg14/c23/diagnostics/constraint.reject.c',
+                          'wg14/c23/macros.pp.c', 'wg14/c23/observed.run.c', 'wg14/c23/printed.example.c',
+                          'wg14/c23/cxx.accept.cpp', 'wg14/c23/unsupported.incr',
+                          'wg14/c23-extra/outside.reject.c', 'wg14/other/c23/outside.reject.c',
+                          'draft/c23/old.reject.c', 'draft/cxx.accept.cpp', 'own/c23/case.run.c',
+                          'own/cpp/case.run.cpp', 'own/c23-extra/outside.reject.c')
+            for name in candidates:
+                path = tests / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            external = repo / 'external'
+            external.mkdir()
+            (external / 'outside.reject.c').touch()
+            (wg14 / 'linked-internal.reject.c').symlink_to(wg14 / 'diagnostics' / 'constraint.reject.c')
+            (wg14 / 'linked-external.reject.c').symlink_to(external / 'outside.reject.c')
+            (wg14 / 'linked-directory').symlink_to(external, target_is_directory=True)
+            (tests / 'own/c23/linked-wg14.reject.c').symlink_to(wg14 / 'diagnostics' / 'constraint.reject.c')
+
+            def labels():
+                return {test.id: (test.suite, test.kind, test.standard, test.stage) for test in discover.discover(tests)}
+
+            existing = {'draft/cxx.accept.cpp': ('draft', 'accept', 'c++26', 'core'),
+                        'own/c23/case.run.c': ('own', 'run', 'c23', 'core'),
+                        'own/cpp/case.run.cpp': ('own', 'run', 'c++26', 'core')}
+            self.assertEqual(labels(), existing | {
+                'wg14/c23/compatible.accept.c': ('wg14', 'accept', 'c23', 'core'),
+                'wg14/c23/diagnostics/constraint.reject.c': ('wg14', 'reject', 'c23', 'core'),
+                'wg14/c23/macros.pp.c': ('wg14', 'preprocess', 'c23', 'core'),
+                'wg14/c23/observed.run.c': ('wg14', 'run', 'c23', 'core'),
+            })
+            wg14.rename(repo / 'detached-c23')
+            wg14.symlink_to(external, target_is_directory=True)
+            self.assertEqual(labels(), existing)
+
+    def test_wg14_driver_uses_exact_source_root_and_test_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tests = repo / 'tests'
+            reject = 'wg14/c23/diagnostics/constraint.reject.c'
+            accept = 'wg14/c23/diagnostics/compatible.accept.c'
+            own = 'own/c23/constraint.reject.c'
+            cpp = 'draft/constraint.reject.cpp'
+            for name in (reject, accept, own, cpp, 'wg14/c23-extra/constraint.reject.c'):
+                path = tests / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            compilers = {'ycxx': toolchain.Compiler('ycxx', None)}
+
+            def listed(*what, status=0):
+                prior_directory = Path.cwd()
+                try:
+                    os.chdir(repo)
+                    with (mock.patch.multiple(driver, REPO=repo, TESTS=tests),
+                          mock.patch.object(toolchain, 'discover', return_value=compilers),
+                          mock.patch.dict(os.environ, {'YCXX_TEST_DAEMON': '0'}),
+                          redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr):
+                        actual = driver.main(['--list', '--no-state', '--branch', 'test', *what])
+                finally:
+                    os.chdir(prior_directory)
+                self.assertEqual(actual, status, stderr.getvalue())
+                rows = [line.split('\t')[0] for line in stdout.getvalue().splitlines() if not line.startswith('#')]
+                return rows, stdout.getvalue()
+
+            rows, output = listed('core', 'tests/wg14/c23')
+            self.assertEqual(rows, [accept, reject])
+            self.assertIn('# core: 2 tests', output)
+            self.assertEqual(listed('tests/' + reject)[0], [reject])
+            self.assertEqual(listed('core', 'tests/own/c23')[0], [own])
+            self.assertEqual(listed('core', 'tests/draft')[0], [cpp])
+            self.assertEqual(listed('rest', 'tests/wg14/c23')[0], [])
+            self.assertEqual(listed('tests/wg14/c23-extra', status=driver.EXIT_USAGE)[0], [])
+
+    def test_wg14_diagnostic_preserves_dialect_and_exact_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            tests = repo / 'tests'
+            wg14 = tests / 'wg14/c23/diagnostics'
+            wg14.mkdir(parents=True)
+            incompatible = wg14 / 'incompatible.reject.c'
+            compatible = wg14 / 'compatible.accept.c'
+            dialect = wg14 / 'dialect.accept.c'
+            draft = wg14 / 'draft.accept.c'
+            incompatible.write_text('// REQUIRES: c23-syntax\n// FLAGS: -pedantic-errors\n'
+                                    'int witness;\nint witness[2]; //! error:5\n')
+            compatible.write_text('// FLAGS: -pedantic-errors\nint witness;\nint witness;\n')
+            dialect.write_text('// FLAGS: -std=c17\nint witness;\n')
+            draft.write_text('// DRAFT-PART: unused.cpp\nint witness;\n')
+            found = {test.path.name: test for test in discover.discover(tests)}
+            self.assertEqual(set(found), {incompatible.name, compatible.name, dialect.name, draft.name})
+            compiler = toolchain.Compiler('ycxx', 'compiler-stub', {'syntax'}, standard='c23')
+            ctx = kinds.Ctx(repo, compiler, {'ycxx': compiler}, 'clang', repo / 'work', 1)
+
+            def check(path, result, want):
+                with mock.patch.object(kinds, 'run', return_value=result) as compile_source:
+                    code, output, _ = kinds.execute(found[path.name], ctx)
+                self.assertEqual(code, want, output)
+                compile_source.assert_called_once()
+                self.assertEqual(compile_source.call_args.args[2],
+                                 ['compiler-stub', '-std=c23', '-fsyntax-only', '-pedantic-errors', path])
+
+            check(compatible, Run(0, '', '', 0), 'PASS')
+            check(incompatible, Run(1, '', f'{incompatible}:4:5: error: incompatible declaration\n', 0), 'PASS')
+            check(incompatible, Run(1, '', f'{incompatible}:4:6: error: incompatible declaration\n', 0), 'FAIL')
+
+            compiler.features.clear()
+            controls = ((incompatible, 'UNSUPPORTED', 'cannot do "syntax"'),
+                        (dialect, 'UNRESOLVED', 'must preserve the test dialect'),
+                        (draft, 'UNRESOLVED', 'C23 fixtures do not support DRAFT-PART'))
+            for path, want, reason in controls:
+                with self.subTest(path=path.name), mock.patch.object(kinds, 'run', side_effect=AssertionError):
+                    code, output, steps = kinds.execute(found[path.name], ctx)
+                    self.assertEqual(code, want, output)
+                    self.assertIn(reason, output)
+                    self.assertEqual(steps, [])
 
     def test_preprocessing_tokens_use_the_source_standard(self):
         source = r'R"(x)" "a"suffix <:: ^ ^ ^^ <=> ->* .* [: :] \u00F8'
