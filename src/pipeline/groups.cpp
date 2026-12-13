@@ -372,9 +372,12 @@ std::optional<ast::NameId> accept_imported_namespaces(
     const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
     const auto [same_import, inserted] = incoming.try_emplace(path, entry.inline_namespace);
     const auto prior_import = known.find(path);
-    if ((!inserted && same_import->second != entry.inline_namespace) ||
-        (prior_import != known.end() && prior_import->second != entry.inline_namespace))
+    if (!inserted && same_import->second != entry.inline_namespace)
       return world.ins.names.intern(path);
+    if (prior_import != known.end()) {
+      if (prior_import->second != entry.inline_namespace) return world.ins.names.intern(path);
+      continue;
+    }
     if (const auto first = index.first_definitions.find(path);
         first != index.first_definitions.end() && first->second < item) {
       const auto children = index.inline_namespaces.find(entry.scope);

@@ -5016,6 +5016,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `construct_from_list`, while calls and class template argument deduction already ranked list
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
+
+- **An angle import operand retains its macro argument provenance.** Compare a complete
+  forwarded header operand with delimiters supplied by the macro body. Check the imported
+  macros as well as the directive tokens, and keep the textual include control. (#3945)
+
 - **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,

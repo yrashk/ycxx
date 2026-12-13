@@ -116,6 +116,14 @@ int hidden() { return 7; }
                          'int (*imported)() = &api::leaf;\nint (*added)() = &api::local;\n'
                          'int main() { return imported() + added(); }\n')
         compare(22)
+        edit('hidden.cppm', SOURCES['hidden.cppm'] +
+             'namespace api { inline namespace v1 { export int side() { return 1; } } }\n')
+        edit('main.cpp', 'import witness.root;\n'
+                         'namespace api { namespace v1 { int local() { return 2; } } }\n'
+                         'import witness.hidden;\nint (*added)() = &api::local;\n'
+                         'int main() { return api::leaf() + api::side() + added(); }\n')
+        compare(23)
+        edit('hidden.cppm', SOURCES['hidden.cppm'])
         for expression, diagnostic in (
             ('api::hidden()', "no member named 'hidden' in the namespace"),
             ('v1::leaf()', "'v1' is not a namespace or class"),
