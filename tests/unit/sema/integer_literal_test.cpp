@@ -8,6 +8,7 @@ using namespace ycxx;
 using enum ast::Builtin;
 using enum lex::IntSuffix;
 using sema::ordinary_integer_candidates;
+using sema::select_integer_literal_type;
 using unit::check;
 
 int main() {
@@ -27,23 +28,41 @@ int main() {
   candidates(ll, false, {long_long, unsigned_long_long});
   candidates(ull, true, {unsigned_long_long});
   candidates(ull, false, {unsigned_long_long});
-  candidates(z, true, {});
-  candidates(uz, false, {});
+  for (const auto suffix : {z, uz}) {
+    candidates(suffix, true, {});
+    candidates(suffix, false, {});
+  }
 
-  for (const ast::Target* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
-    const auto choose = [target](lex::IntSuffix suffix, bool decimal, std::uint64_t magnitude) -> std::optional<ast::Builtin> {
-      const auto types = ordinary_integer_candidates(suffix, decimal);
-      const auto first = std::ranges::find_if(types, [&](ast::Builtin type) {
-        return ast::represents(*target, type, static_cast<ast::u32>(std::bit_width(magnitude)), false);
-      });
-      if (first == types.end()) return std::nullopt;
-      return *first;
+  constexpr ast::u64 int_boundary = 1ULL << 31;
+  constexpr ast::u64 unsigned_int_boundary = 1ULL << 32;
+  constexpr ast::u64 signed_boundary = 1ULL << 63;
+  constexpr ast::u64 unsigned_max = std::numeric_limits<ast::u64>::max();
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin, &ast::wasm32_unknown}) {
+    const auto choose = [target](lex::IntSuffix suffix, bool decimal, ast::u64 magnitude) {
+      return select_integer_literal_type(*target, ordinary_integer_candidates(suffix, decimal), magnitude);
     };
-    check(choose(none, true, 2147483648) == long_, "decimal 2^31 uses long");
-    check(choose(none, false, 0x80000000) == unsigned_int, "nondecimal 2^31 uses unsigned int");
-    check(choose(l, false, 0xffffffffffffffff) == unsigned_long, "nondecimal maximal long suffix uses unsigned long");
-    check(choose(ll, false, 0xffffffffffffffff) == unsigned_long_long, "nondecimal maximal long long suffix keeps its rank");
-    check(!choose(none, true, 0x8000000000000000), "ordinary signed decimal list has no type for 2^63");
+    const bool ilp32 = target == &ast::wasm32_unknown;
+    const auto wide_signed = ilp32 ? long_long : long_;
+    const auto wide_unsigned = ilp32 ? unsigned_long_long : unsigned_long;
+    check(choose(none, true, 0) == int_, "zero fits the first signed candidate");
+    check(choose(none, true, int_boundary - 1) == int_, "decimal INT_MAX still uses int");
+    check(choose(none, true, int_boundary) == wide_signed, "decimal 2^31 uses the first wider signed type");
+    check(choose(none, false, int_boundary) == unsigned_int, "nondecimal 2^31 uses unsigned int");
+    check(choose(none, false, unsigned_int_boundary - 1) == unsigned_int, "nondecimal UINT_MAX still uses unsigned int");
+    check(choose(none, false, unsigned_int_boundary) == wide_signed, "nondecimal 2^32 uses the first wider signed type");
+    check(choose(u, true, unsigned_int_boundary - 1) == unsigned_int &&
+          choose(u, true, unsigned_int_boundary) == wide_unsigned,
+          "decimal unsigned suffix advances to a wider unsigned type only above UINT_MAX");
+    check(choose(l, false, unsigned_int_boundary) == wide_signed, "nondecimal long suffix skips narrower candidates");
+    check(choose(l, false, unsigned_max) == wide_unsigned, "nondecimal long suffix chooses the first type fitting UINT64_MAX");
+    check(choose(ll, false, unsigned_max) == unsigned_long_long, "nondecimal maximal long long suffix keeps its rank");
+    check(choose(ull, true, unsigned_max) == unsigned_long_long, "unsigned long long admits UINT64_MAX");
+    check(choose(none, true, signed_boundary - 1) == wide_signed, "signed decimal admits INT64_MAX");
+    check(!choose(none, true, signed_boundary) && !choose(ll, true, signed_boundary),
+          "ordinary signed decimal lists have no type for 2^63");
+    for (const auto suffix : {z, uz}) {
+      check(!choose(suffix, true, 1) && !choose(suffix, false, 1), "language-specific suffixes have no ordinary type");
+    }
   }
   return unit::result("sema.integer_literal");
 }
