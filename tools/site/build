@@ -270,6 +270,7 @@ def main():
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(REPO / 'site', out, ignore=shutil.ignore_patterns('pages'))
+    shutil.copyfile(REPO / 'docs/media/ycxx-watch-ir-codegen.gif', out / pages.DEMO_GIF)
     play = playground.assets(REPO, cache, out, image)
 
     config = tomllib.loads((HERE / 'guides.toml').read_text())

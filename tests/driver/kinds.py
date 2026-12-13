@@ -367,8 +367,9 @@ def run_draft_units(test, ctx, tr, flags, timeout, work):
                 if not artifact.is_file():
                     raise Unresolved(f'precompile {path.name} did not produce its module interface')
                 compile_flags = [*compile_flags, f'-fmodule-file={module}={artifact}']
-            elif r.status == 1 and r.stderr.count(': error: ') == 1 and any(line.endswith(
-                    ': error: precompiling requires an import-free primary module interface with supported exports')
+            elif r.status == 1 and r.stderr.count(': error: ') == 1 and any(line.endswith((
+                    ': error: precompiling requires an import-free primary module interface with supported exports',
+                    ': error: precompiling requires a primary module interface with supported exports and compiled dependencies'))
                     for line in r.stderr.splitlines()):
                 # Object compilation still observes the source semantics for this projection.
                 tr.first_error = previous_error
