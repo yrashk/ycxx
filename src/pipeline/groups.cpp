@@ -552,7 +552,7 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
         // The written import consumes the same declaration projection as an artifact.
         const auto& interface = co_await cx.fetch<CompiledModuleInterface>(id);
         std::optional<Fp128> fingerprint;
-        if (interface) fingerprint = module_declaration_fingerprint(interface->declarations);
+        if (interface) fingerprint = module_declaration_fingerprint(*interface);
         resolved.push_back({name, &*exports, {}, {}, fingerprint});
       }
     }

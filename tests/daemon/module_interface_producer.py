@@ -31,14 +31,14 @@ def main():
         independent = {key: value for key, value in resident.items() if key != 'YCXX_DAEMON'}
         independent['YCXX_NO_DAEMON'] = '1'
 
-        def produce(env, *args):
+        def produce(env, *args, version=2):
             output = scope / 'output.ycmi'
             output.unlink(missing_ok=True)
             result = run_client(ycxx, scope, env, 'cxx', '--precompile', '-std=c++26',
                                 'provider.cppm', '-o', output.name, *args)
             assert result.returncode == 0, result.stderr
             artifact = output.read_bytes()
-            assert artifact.startswith(b'ycxxBMI\x02'), artifact[:8]
+            assert artifact.startswith(b'ycxxBMI' + bytes([version])), artifact[:8]
             return artifact
 
         try:
@@ -65,11 +65,12 @@ def main():
             assert produce(independent, '-fno-exceptions') != first
             assert produce(independent, '-fno-rtti') != first
 
-            replace_source(scope, 'provider.cppm', SOURCE.replace('namespace example', 'inline namespace example'))
-            for env in (resident, independent):
-                invalid = run_client(ycxx, scope, env, 'cxx', '--precompile', 'provider.cppm')
-                assert invalid.returncode == 1 and 'requires an import-free primary module interface' in invalid.stderr
-                assert not (scope / 'provider.ycmi').exists()
+            inline = SOURCE.replace('namespace example', 'inline namespace example')
+            replace_source(scope, 'provider.cppm', inline)
+            with_inline = produce(resident, version=4)
+            assert produce(independent, version=4) == with_inline
+            replace_source(scope, 'provider.cppm', inline.replace('argument + 1', 'argument + 2'))
+            assert produce(resident, version=4) == produce(independent, version=4) == with_inline
             replace_source(scope, 'provider.cppm', SOURCE)
             assert produce(resident) == produce(independent) == first
 

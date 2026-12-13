@@ -6075,6 +6075,12 @@ declaration fingerprints as an artifact consistency rule. GCC and Clang compatib
 follow their measured behavior after a dependency signature change. Compiled re-exports
 continue in #3874.
 
+Compiled primary interfaces preserve inline namespace lookup for the ordinary function
+projection. The inline path participates in the module declaration fingerprint. Spec and GCC
+modes check the fingerprint when loading dependent interfaces. Linking checks the provider
+object in all modes even when the exported function's symbol stays the same.
+[#3960](https://github.com/yrashk/ycxx/issues/3960)
+
 An interface can export an ordinary namespace concept with a using-declaration when the concept
 was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
 and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
