@@ -31,4 +31,13 @@ constexpr std::span<const ast::Builtin> ordinary_integer_candidates(lex::IntSuff
   std::unreachable();
 }
 
+// Pick the first candidate that holds the signless literal's magnitude.
+std::optional<ast::Builtin> select_integer_literal_type(
+    const ast::Target& target, std::span<const ast::Builtin> candidates, ast::u64 magnitude) {
+  const auto width = ast::u32(std::bit_width(magnitude));
+  for (const auto candidate : candidates)
+    if (ast::represents(target, candidate, width, false)) return candidate;
+  return std::nullopt;
+}
+
 }  // namespace ycxx::sema

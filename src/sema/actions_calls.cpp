@@ -4343,24 +4343,10 @@ auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   auto list = ordinary_integer_candidates(lit.int_suffix, lit.base == 10);
   if (lit.int_suffix == lex::IntSuffix::z) list = signed_size;
   if (lit.int_suffix == lex::IntSuffix::uz) list = unsigned_size;
-  Builtin chosen = Builtin::long_long;
-  bool fits = false;
-  for (Builtin k : list) {
-    IntShape s = shape(w_->target, k);
-    u64 max = s.is_signed ? (u64{1} << (s.bits - 1)) - 1 : (s.bits == 64 ? ~u64{0} : (u64{1} << s.bits) - 1);
-    if (!lit.overflow && lit.value <= max) {
-      chosen = k;
-      fits = true;
-      break;
-    }
-  }
-  // A value no listed type holds was diagnosed by the lexer (integer_too_large), or is
-  // ill-formed here; `long long` keeps analysis going.
-  if (!fits) {
-    if (!lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
-    chosen = list.back();
-  }
-  QualType t = builtin(chosen);
+  const auto chosen = lit.overflow ? std::nullopt : select_integer_literal_type(w_->target, list, lit.value);
+  if (!chosen && !lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
+  // Recover with the last candidate when the lexer or this check diagnoses a value that does not fit.
+  QualType t = builtin(chosen.value_or(list.back()));
   return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
 }
 
