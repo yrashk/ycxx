@@ -2570,6 +2570,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   item for its lookup position so the parser never tries to index the provider's source items
   in the consumer. Learned on #2852.
 
+- **Same-module lookup needs the provider's binding and definition state.** A friend first
+  declared in a class can have module linkage without an ordinary namespace binding. A later
+  provider redeclaration can add a reachable definition. Project ordinary bindings and retain
+  their definition state for semantic checks. Emit the imported functions as references in the
+  implementation object. Learned on #2892.
+
+- **An implicit import shares its location with the module declaration.** Saved graph
+  validation needs to allow those two records at one site, check that they describe the same
+  ordinary implementation declaration, and reject two import records at the same site.
+  Learned on #2892.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
@@ -4399,6 +4410,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: exercise scanner rules with self-contained input in unit tests. Use the pinned inventory
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
+
+- **Check local symbol spelling alongside module attachment.** GCC and Clang omit the module
+  component and put `L` on an ordinary namespace static function's unqualified name. A qualified
+  definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
+  its local class members and function-local statics, and the external module names. (#193, #2896)
 
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.

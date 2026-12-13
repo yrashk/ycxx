@@ -419,6 +419,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
   return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+- Put a `module example;` implementation unit in the same configuration as its import-free
+  primary interface. It can define the primary's public functions and call supported ordinary
+  functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
 - An exported `using` declaration makes supported ordinary functions visible in its binding namespace
   to configured source importers. The functions keep their original attachment and object symbols.
   [#2893](https://github.com/yrashk/ycxx/issues/2893)

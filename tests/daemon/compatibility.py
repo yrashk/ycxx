@@ -1852,16 +1852,15 @@ extern "C" int exercise() {
     clang = shutil.which(os.environ.get('YCXX_CLANGXX', 'clang++-23'))
     for mode in MODES:
         invoker = '4_FUN' if mode == 'gcc' else '8__invoke'
-        local = 'L' if mode != 'spec' else ''
         direct = ('3$_0', '3$_1', '3$_2') if mode == 'clang' else ('UliE0_', 'UllE_', 'UliE1_')
         internal = ('3$_1', '3$_0', '3$_2') if mode == 'clang' else direct
         expected = []
-        for owner, components in (('6directi', direct), (local + '8internali', internal)):
+        for owner, components in (('6directi', direct), ('L8internali', internal)):
             for component, parameter in zip(components, 'ili'):
                 expected += [f'_ZZ{owner}EN{component}{invoker}E{parameter}', f'_ZZ{owner}ENK{component}clE{parameter}']
         expected += [
             f'_Z7consumeIZ10needs_typevE{"3$_1" if mode == "clang" else "UliE_"}EiT_',
-            f'_ZZ{local}11file_inlinevENUliE_{invoker}Ei',
+            f'_ZZL11file_inlinevENUliE_{invoker}Ei',
             f'_ZZ{"L" if mode == "clang" else ""}13file_templateIiEPFiiET_ENUliE_{invoker}Ei',
             f'_ZZN3Out6insideEvENUliE_{invoker}Ei',
             f'_ZZN3Out6memberEvEN{"3$_0" if mode == "clang" else "UliE_"}{invoker}Ei',
@@ -1880,7 +1879,7 @@ extern "C" int exercise() {
             for symbol in expected:
                 assert (prefix + symbol).encode() in names, (mode, target, symbol, sorted(n for n in names if b'_ZZ' in n))
             if mode != 'spec':
-                for owner in ('6directi', local + '8internali'):
+                for owner in ('6directi', 'L8internali'):
                     unused = '3$_3' if mode == 'clang' else 'UliE_'
                     assert (prefix + f'_ZZ{owner}ENK{unused}clEi').encode() not in names, (mode, target, names)
             if (target == LINUX and NATIVE_LINUX) or (target == DARWIN and sys.platform == 'darwin'):
