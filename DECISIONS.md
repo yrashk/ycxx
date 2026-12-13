@@ -557,8 +557,7 @@ specified by the accepted [optimization design](docs/design/optimization.md) (#3
     Check both frontends and record any language-dependent inputs in query keys or as
     dependencies validated before reuse. One implementation keeps equivalent operations in sync
     and lets each frontend enforce its own rules. See the
-    [C23 design](docs/design/c23.md#sharing-semantic-operations)
-    ([#3966](https://github.com/yrashk/ycxx/issues/3966)).
+    [C23 design](docs/design/c23.md#sharing-semantic-operations) (#3966).
 
 ## 5. Development process
 
