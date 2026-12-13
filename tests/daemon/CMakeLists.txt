@@ -196,6 +196,10 @@ add_test(NAME daemon.c23_cpp_attribute_probe
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_cpp_attribute_probe.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_cpp_attribute_probe PROPERTIES LABELS "daemon;compat")
 
+add_test(NAME daemon.module_function_linkage_edits
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_function_linkage_edits.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.module_function_linkage_edits PROPERTIES LABELS "compat;daemon")
+
 add_test(NAME daemon.module_interface_pairing
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_pairing.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 

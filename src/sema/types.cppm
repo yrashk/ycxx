@@ -856,6 +856,9 @@ public:
         r.kind == EntityKind::base_object_constructor)
       f = ast::mix(f, types_->fp(types_->canonical(r.type)));
     if (r.kind == EntityKind::variable) f = ast::mix(f, std::to_underlying(r.lang));
+    // Name linkage stays distinct when a compatibility mode merges the function types.
+    if (r.kind == EntityKind::function && r.lang == LangLinkage::c)
+      f = ast::mix(f, ast::seed("ycxx.sema.c-function"));
     // A static local's number among its function's statics of its name ([stmt.dcl]/3).
     if (r.kind == EntityKind::variable && r.head != Fp128{}) f = ast::mix(f, r.head);
     if (r.kind == EntityKind::function_template || r.kind == EntityKind::class_template ||
