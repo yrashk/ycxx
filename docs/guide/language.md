@@ -431,6 +431,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - Put a `module example;` implementation unit in the same configuration as its import-free
   primary interface. It can define the primary's public functions and call supported ordinary
   functions with module linkage from that interface. [#2892](https://github.com/yrashk/ycxx/issues/2892)
+- A module interface can use `export using library::Complete;` for an externally linked concept
+  from a header in its global module fragment. The name is usable in that interface. Importing
+  concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
   for a supported import-free primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.

@@ -2687,7 +2687,8 @@ std = 'C++20'
 ftm = '__cpp_concepts'
 detect = '\bconcept\s+\w+\s*=|\brequires\s*(?:\([^)]*\)\s*)?\{'
 status = 'done'
-issues = [235]
+issues = [235, 3023]
+note = 'A namespace concept has template name linkage, including for an exported using-declaration naming a concept from a global-fragment header. Named import of concept definitions remains in #2893.'
 probe = '''
 template<class T> concept Small = sizeof(T) <= 4 && requires(T t) { t + t; };
 int main() { return (Small<int> && !Small<double>) ? 0 : 1; }
