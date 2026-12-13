@@ -83,6 +83,21 @@ import HEADER;
 '''
 
 [[divergence]]
+id = "angle-header-import-macro-argument"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/3, #3945"
+spec = "Reconstruct the angle header name after argument substitution and introduce its macros at the import point."
+gcc = "Keep the angle operand as ordinary tokens when a function-like macro supplies both delimiters and substitutes its own argument between them. Preprocessing leaves the header macros inactive."
+clang = "Reconstruct the header name and introduce its macros for the covered argument substitutions."
+limits = "Covers nonempty direct argument substitutions, including an argument expanded by another macro. Complete angle and quoted operands, fixed spellings, pasting in the delimiter-providing macro and matching textual includes are controls. Empty substitutions, separately supplied delimiters and additional forwarding shapes remain in #3945."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3945"]
+example = '''
+#define HEADER(name) <name.h>
+import HEADER(unit);
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

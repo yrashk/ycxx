@@ -901,7 +901,7 @@ private:
     u32 ae = static_cast<u32>(f.out.expansions.size());
     TokLoc site = body_loc(def, w, at, w.expansion);
     f.out.expansions.push_back(Expansion{ExpansionKind::argument, def.name, w.expansion, site.file, site.offset, w.file,
-                                         def.offset - w.base, static_cast<u32>(p), 0});
+                                         def.offset - w.base, static_cast<u32>(p), raw});
     Arg& a = args[p];
     if (raw) {
       std::vector<PTok> toks = a.raw;
@@ -1373,6 +1373,24 @@ private:
     return out;
   }
 
+  // GCC leaves an angle import as ordinary tokens when a function-like macro supplies both
+  // delimiters and replaces an argument between them. Raw operands of a paste in the same
+  // replacement list keep their provenance when a paste with a placemarker retains a token.
+  bool gcc_angle_import_argument(const Frame& f, std::span<const PTok> header) const {
+    const u32 enclosing = header.front().loc.expansion;
+    if (header.front().tok.kind != Tk::less || !enclosing ||
+        header.back().loc.expansion != enclosing || f.out.expansions[enclosing].kind != ExpansionKind::function)
+      return false;
+    return std::ranges::any_of(header.subspan(1, header.size() - 2), [&](const PTok& token) {
+      for (u32 at = token.loc.expansion; at && at != enclosing; at = f.out.expansions[at].parent) {
+        const auto& expansion = f.out.expansions[at];
+        if (expansion.kind == ExpansionKind::argument && expansion.parent == enclosing)
+          return !expansion.operand_b;
+      }
+      return false;
+    });
+  }
+
   // [cpp.module], [cpp.import]: a module or import directive's tokens go on to phase 7. The module
   // name is not replaced, and must be followed by `;` or `[`; what follows it is replaced. Header
   // imports load macro definitions and retain their directive for phase 7.
@@ -1393,7 +1411,8 @@ private:
       auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
       std::size_t header_tokens = 0;
       if (auto spelling = header_spelling(arguments, header_tokens, s_->config.compatibility, HeaderUse::header_import);
-          !spelling.empty()) {
+          !spelling.empty() && (s_->config.compatibility != ast::Compatibility::gcc ||
+              !gcc_angle_import_argument(f, std::span(arguments).first(header_tokens)))) {
         PTok header = arguments.front();
         header.tok.kind = Tk::header_name;
         header.tok.payload = s_->spellings.name(spelling);

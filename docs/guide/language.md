@@ -1002,6 +1002,12 @@ With a whitespace-only operand, GCC mode searches for a one-space filename in `_
 rejects the include, and emits an empty quoted import during preprocessing. Clang mode uses a
 one-space filename for all three operations. [#3949](https://github.com/yrashk/ycxx/issues/3949)
 
+Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
+`HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
+and leaves the header macro state inactive. A complete operand such as
+`import <unit.h>;` activates the header macros in every mode.
+[#3945](https://github.com/yrashk/ycxx/issues/3945)
+
 Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
