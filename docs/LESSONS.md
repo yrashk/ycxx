@@ -2257,6 +2257,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Reuse the standard conversion sequence already computed for its result. Exercise the
     chosen overload at runtime and check ambiguity between distinct specializations.
   - Learned on #2714.
+- **A member alias template's fold needs the enclosing class context.** Replaying the alias's
+  type-id needs the lexical class and its arguments as well as the alias template's arguments.
+  Test an enclosing alias in the fold and cover true, false and empty packs. (#3052)
+
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
