@@ -178,6 +178,19 @@ int main() { return value() != 42; }
 '''
 
 [[divergence]]
+id = "module-ordinary-compiled-dependency-replacement"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.import]/7, #3874"
+spec = "The native artifact format verifies the configured ordinary dependency's declaration fingerprint. A body edit retains the declaration fingerprint."
+gcc = "An old facade is accepted after a body-only edit and diagnosed after a dependency signature edit."
+clang = "With a configured dependency map, syntax checking accepts the old facade after both edits. The old facade object still references the prior overload after a signature edit."
+gcc_observed = "GCC 16.2 preserves the leaf artifact bytes for the body edit. A signature edit yields a leaf CRC mismatch."
+clang_observed = "Clang 23.1.6 changes the leaf PCM for the body edit and accepts the old facade. Its explicit module map and prebuilt search path both accept the stale facade for syntax checking after the signature edit."
+limits = "This covers supported ordinary primary-to-primary imports and function exports. Re-exported declarations and persisted aliases remain in #3874."
+evidence = ["tests/daemon/module_interface_dependency.py", "https://github.com/yrashk/ycxx/issues/3874#issuecomment-7658654432"]
+
+[[divergence]]
 id = "module-import-empty-initializer-reference"
 status = "partial"
 mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
@@ -4969,3 +4982,17 @@ clang = "Use the supplied message and severity for an active shortfall or the st
 clang_observed = "Clang 23.1.7 reports the supplied warning on strict false-condition requests and active shortfalls. The runtime can still report the thread limit when it serializes an enabled request. See #3402."
 limits = "Standalone parallel regions with an ordinary narrow string literal message."
 evidence = ["tests/own/openmp/parallel-message.run.cpp", "tests/own/openmp/parallel-message-clang.run.cpp", "tests/own/openmp/parallel-message-gcc.reject.cpp"]
+
+[[divergence]]
+id = "conflicting-module-inline-namespace"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[namespace.def.general]/3 and [module.interface]/2"
+prior = "The configured source loader rejected interfaces exporting an inline namespace."
+spec = "Preserve the inline lookup set at the import point and diagnose attempts to reopen a reachable non-inline namespace as inline. Diagnose conflicting inline namespace definitions across configured source inputs."
+gcc = "Same as spec."
+clang = "Preserve the inline lookup set for a provider with consistent namespace definitions. Conflicting inline definitions currently diagnose at the import."
+gcc_observed = "GCC 16.2 diagnoses incompatible definitions of a namespace in two imports at the second import in either order. It also diagnoses an imported inline definition following a non-inline textual definition."
+clang_observed = "Clang 23.1.6 keeps only the inline provider's member visible in its enclosing namespace, and reports ambiguity when the importer explicitly names the conflicting namespace. A preceding non-inline textual definition does not acquire enclosing-namespace visibility through the conflicting import."
+limits = "Clang-compatible lookup for conflicting definitions is tracked in #3961. The current native BMI format omits inline namespace metadata."
+evidence = ["tests/daemon/project_primary_reexports.py", "https://github.com/yrashk/ycxx/issues/3960", "https://github.com/yrashk/ycxx/issues/3961"]

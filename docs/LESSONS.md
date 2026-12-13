@@ -901,6 +901,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
   preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
+- **A compiled interface and its object can outlive different dependency edits.** Both
+  pinned peers load an old facade after the leaf function body changes. After a signature
+  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
+  mapped leaf, while the old facade object still references the old symbol. Test artifact
+  admission and the provider object link independently. (#3874)
+
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -2549,6 +2555,18 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **Test integer constant types across bases and suffixes.** The first
+  representable builtin type can differ across decimal and nondecimal
+  spellings of the same value. Assert type identity because `long` and
+  `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
+
+- **Keep builtin classification independent of the diagnostic location.**
+  The common classifier resolves an unordered multiset and distinguishes
+  repetition from incompatible specifiers. C++ uses that result after the
+  declaration specifier sequence. A C caller can locate the first invalid
+  prefix because every nonempty subset of a valid ordinary multiset is valid.
+  [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
@@ -2615,6 +2633,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   cell's execution count. A trace label or an outcome other than `executed` is insufficient
   evidence of reuse because a cutoff also runs the query. Learned on #2903.
 
+- **Verify mapped fixture sources before enabling their test stage.** Compare the
+  original blobs and validate their clause IDs against the pinned draft. Record
+  a multi-source case as unmeasured until the runner registers and executes it,
+  even when all its companion files are present. (#3425)
+
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
   fix, and only main's binary could tell whether they were new: that took checking `src` out of
@@ -2646,10 +2669,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Put the code that should trigger the diagnostic on a separate line and exercise a valid
     use of the same mechanism. Learned on #2349.
 
+- **Keep printed example counts independent of runnable fixture counts.** One WG14
+  marker can introduce several independent fragments, alternatives, or a resource.
+  Keep one catalogue entry per marker and attach each selected fragment or adapter
+  to that entry's ID. Read the full printed interval before deciding whether it needs
+  separate translations. Record typographic changes in the runnable adaptation and
+  preserve the archived spelling. [#3772](https://github.com/yrashk/ycxx/issues/3772)
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
+
+- **Check inventory identity before resolving a fixture.** A parent-path component
+  can turn a second reference into the same fixture. Validate canonical IDs before
+  filesystem lookup and reject symbolic aliases that the fixture runner skips.
+  Enforce a passive schema's empty observations so its configured matrix cannot
+  acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
+
+- **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
+  found a correct GCC rejection followed by another error when the fixture used the invalid
+  declaration. Keep a single-constraint fixture independent of the failed declaration so its
+  marked error locations check the language rule across compilers.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -3420,6 +3461,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     value. Any cached field that is not in the fingerprint needs its own update rule and test.
   - Learned on #14.
 
+- **Change the source standard without editing the source bytes.** Reuse the resident input
+  slot, compare its diagnostics and cache selection, then restore the original standard.
+  Check new fingerprint tags and serialized byte positions independently. WASI added a flag
+  byte even though its single-threaded targets share the fingerprint for both flag settings.
+  Learned on #3417.
+
 - **A `std::tuple` over a long type list is a compile-time trap with GCC 16.** The AST spike stored
   240 node kinds as `std::tuple<std::vector<Ts>...>`; `std::get` on it cost over 50 s of front-end
   time, while the reflection-derived code for all 240 kinds took about 2 s.
@@ -3721,6 +3768,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   object in the cold and reused linker reports. Compare the visible labels when deciding whether
   to add ordinals. A raw filename byte and its written escape can display identically.
   - Learned on #2926.
+
+- **Check operand order when changing how the driver represents source files.** Exercise an
+  archive before and after the source that introduces an undefined symbol. Compare the default
+  object names, dependency files and link results between cold and resident requests.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
@@ -5031,3 +5083,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)
+
+- **Cross-check printed paragraph markers by PDF position.** A layout text scan
+  can mistake left-margin footer numbers for paragraphs and skip a lowercase
+  heading such as `void`. Compare marker sequences page by page against PDF
+  coordinates and preserve each draft's own raw anchors. (#3913)

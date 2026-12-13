@@ -100,6 +100,34 @@ unreaped. If unrelated compiler and daemon jobs fail with `EAGAIN`, check for zo
 under PID 1. The supervisor checks child ownership with `waitid` and reaps during the
 run so incremental tests can observe each daemon PID disappear (#1079).
 
+### Independent C23 fixtures
+
+The driver discovers regular `.accept.c`, `.reject.c`, `.pp.c` and `.run.c`
+fixtures under `tests/own/c23/`, including subdirectories. Use the same relative
+layout in a scratch runner. External C suites have their own harnesses.
+The driver uses `-std=c23` and selects the C oracle binaries through
+`YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
+The usual result checks apply, including located `//! error` annotations
+for rejection and optional exact `PP-EXPECT` tokens for preprocessing.
+C23 identifier and preprocessing number spellings compare by designated
+characters using pinned Unicode 17.0 identifier tables. The matcher preserves
+string and character literal spellings. The default peer comparison also uses
+C23 tokens. `PP-COMPARE: exact` compares the preprocessed lines without line markers.
+C23 fixture flags admit a limited set of settings for the single source,
+including `-D NAME=value`, `-I dir`, `-include header.h`, warning options such
+as `-Werror`, and optimization options such as `-O2`. The runner supplies the
+compiler, dialect, stage, source and output. Set target and sysroot on
+`tools/test` and use dedicated driver tests for command-line selection.
+The test driver accepts C and C++ fixture selections together.
+
+YCXX C23 fixtures require the matching stage in `tests/features/ycxx.txt`
+(`c23-syntax`, `c23-preprocess` or `c23-run`). Before a stage is enabled its
+fixtures appear as UNSUPPORTED. The JSON report records each source
+standard, and reports the configured C oracle separately when C23 cases
+are selected. This slice covers a single C translation unit per fixture.
+Mixed-input, ABI and incremental cases are tracked in the
+[C23 epic](https://github.com/yrashk/ycxx/issues/3414).
+
 ### Published OpenMP examples
 
 Run the [OpenMP ARB Examples v6.1](https://github.com/OpenMP/Examples/tree/v6.1) host corpus

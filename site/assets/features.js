@@ -8,10 +8,18 @@
   const q = document.getElementById('fq'), group = document.getElementById('fg'), order = document.getElementById('fs');
   const sum = document.getElementById('fsum');
   const st = { status: new Set(), std: new Set() };
+  const map = document.querySelector('#fb .tm-fig');
+  const list = document.querySelector('.fb-list');
+  const modes = document.querySelectorAll('.view-mode button');
+  const reset = document.querySelector('.map-count button');
+  const filters = document.querySelector('.fb-filters');
+  document.querySelector('.map-controls').hidden = filters.hidden = false;
   function readHash() {
     const p = new URLSearchParams(location.hash.slice(1));
     st.status = new Set((p.get('status') || '').split(',').filter(Boolean));
     st.std = new Set((p.get('std') || '').split(',').filter(Boolean));
+    const view = p.get('view');
+    map.hidden = view === 'list' || (!view && (p.has('q') || p.has('order') || matchMedia('(max-width: 700px)').matches));
     q.value = p.get('q') || ''; group.value = p.get('group') || ''; order.value = p.get('order') || 'rank';
   }
   function writeHash() {
@@ -21,10 +29,17 @@
     if (q.value.trim()) p.set('q', q.value.trim());
     if (group.value) p.set('group', group.value);
     if (order.value !== 'rank') p.set('order', order.value);
+    if (map.hidden) p.set('view', 'list');
+    else if (p.has('q') || p.has('order') || matchMedia('(max-width: 700px)').matches) p.set('view', 'map');
     const h = p.toString();
     history.replaceState(null, '', h ? '#' + h : location.pathname);
   }
   function update() {
+    list.hidden = !map.hidden;
+    modes[0].setAttribute('aria-pressed', String(!map.hidden));
+    modes[1].setAttribute('aria-pressed', String(map.hidden));
+    order.parentNode.hidden = !map.hidden;
+    reset.hidden = !(q.value || group.value || st.status.size || st.std.size || order.value !== 'rank');
     const words = q.value.trim().toLowerCase().replace(/^\[|\]$/g, '').split(/\s+/).filter(Boolean);
     const shown = new Set();
     const c = { done: 0, partial: 0, missing: 0 };
@@ -45,6 +60,17 @@
   document.querySelector('.fb-filters').addEventListener('click', e => {
     const b = e.target.closest('.chip'); if (!b) return;
     const s = st[b.dataset.f]; s.has(b.dataset.v) ? s.delete(b.dataset.v) : s.add(b.dataset.v); update();
+  });
+  modes.forEach((button, i) => button.addEventListener('click', () => {
+    map.hidden = i === 1;
+    update();
+  }));
+  reset.addEventListener('click', () => {
+    st.status.clear(); st.std.clear();
+    q.value = group.value = '';
+    order.value = 'rank';
+    update();
+    q.focus();
   });
   q.addEventListener('input', update); group.addEventListener('change', update); order.addEventListener('change', update);
   addEventListener('hashchange', () => { readHash(); update(); });

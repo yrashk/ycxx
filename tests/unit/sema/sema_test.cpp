@@ -451,6 +451,74 @@ int test_bitint_locals(_BitInt(16) a) {
   }
 }
 
+void builtin_type_specifiers() {
+  // [dcl.type.general] and [dcl.type.simple]: the written order leaves the type unchanged.
+  using ast::Cv;
+  constexpr struct {
+    std::string_view spelling;
+    Builtin builtin;
+    Cv cv = Cv::none;
+  } valid[] = {
+      {"unsigned int long long", Builtin::unsigned_long_long},
+      {"long const unsigned long volatile int", Builtin::unsigned_long_long, Cv::const_volatile},
+      {"int long long signed", Builtin::long_long},
+      {"int long unsigned", Builtin::unsigned_long},
+      {"signed long", Builtin::long_},
+      {"int unsigned short", Builtin::unsigned_short},
+      {"short int signed", Builtin::short_},
+      {"unsigned", Builtin::unsigned_int},
+      {"signed", Builtin::int_},
+      {"double long", Builtin::long_double},
+      {"long double", Builtin::long_double},
+      {"float", Builtin::float_},
+      {"double", Builtin::double_},
+      {"void", Builtin::void_},
+      {"char", Builtin::char_},
+      {"char signed", Builtin::signed_char},
+      {"unsigned char", Builtin::unsigned_char},
+      {"bool", Builtin::bool_},
+      {"wchar_t", Builtin::wchar_t_},
+      {"char8_t", Builtin::char8_t_},
+      {"char16_t", Builtin::char16_t_},
+      {"char32_t", Builtin::char32_t_},
+      {"signed __int128", Builtin::int128},
+      {"__int128 unsigned", Builtin::unsigned_int128},
+      {"_Float16", Builtin::float16},
+  };
+  for (const auto& [spelling, builtin, cv] : valid) {
+    Analysed a(std::format("extern {}* value;", spelling));
+    const bool valid_declaration = a.pre.diags.empty() && a.diags().empty();
+    check(valid_declaration && a.decl(0).type == ast::pointer_to(a.ins, ast::builtin(a.ins, builtin, cv)), spelling);
+  }
+
+  Analysed extensions(R"cpp(
+extern long _Complex double complex_value;
+extern _BitInt(17) unsigned bit_value;
+extern signed _BitInt(17) signed_bit_value;
+static_assert(__is_same(decltype(complex_value), long double _Complex));
+static_assert(__is_same(decltype(bit_value), unsigned _BitInt(17)));
+static_assert(__is_same(decltype(signed_bit_value), _BitInt(17)));
+)cpp");
+  check(extensions.pre.diags.empty() && extensions.diags().empty(), "complex and bit-precise type extensions");
+
+  for (std::string_view invalid : {"int const int", "unsigned unsigned int", "long long long", "long double long",
+                                  "long long double", "unsigned signed int", "short long int", "float int",
+                                  "unsigned char16_t", "char32_t long", "long __int128", "__int128 __int128"}) {
+    Analysed a(std::format("extern {} broken;\nextern double long following;\n"
+                           "static_assert(__is_same(decltype(following), long double));", invalid));
+    const auto diagnostics = a.diags();
+    check(diagnostics.size() == 1 && diagnostics.front().id == sema::diag_id(sema::Diag::conflicting_specifiers) &&
+              a.p->byte_offset(diagnostics.front().at) == 0,
+          invalid);
+  }
+
+  Analysed duplicate("extern int const const value;\nstatic_assert(__is_same(decltype(value), const int));");
+  const auto diagnostics = duplicate.diags();
+  check(diagnostics.size() == 1 && diagnostics.front().id == sema::diag_id(sema::Diag::duplicate_specifier) &&
+            duplicate.p->byte_offset(diagnostics.front().at) == 17,
+        "diagnose the second const and recover the qualified type");
+}
+
 void gnu_pointer_qualifiers() {
   Analysed a(R"cpp(
 #define HEADER_RESTRICT __restrict
@@ -1149,6 +1217,7 @@ int main() {
   parenthesized_annotation_payloads();
   invalid_declaration_annotations();
   unsupported_bit_fields();
+  builtin_type_specifiers();
   gnu_pointer_qualifiers();
   constants();
   assignments();

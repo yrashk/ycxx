@@ -422,7 +422,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - Put the source of a primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
-  return types. [#2852](https://github.com/yrashk/ycxx/issues/2852)
+  return types. An export from an inline namespace also participates in lookup in its
+  enclosing namespace. [#2852](https://github.com/yrashk/ycxx/issues/2852) ·
+  [#3960](https://github.com/yrashk/ycxx/issues/3960)
 - Use `export import example;` in a configured source primary interface to make
   the supported namespace functions from `example` visible to its importers. Keep the
   source of every dependency in the same configuration. An ordinary `import example;`
@@ -439,10 +441,16 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   from a header in its global module fragment. The name is usable in that interface. Importing
   concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
 - `ycxx cxx --precompile example.cppm -o example.ycmi` writes the compiled interface
-  for a supported import-free primary source. Compile the provider to `example.o`, then
+  for a supported primary source. Compile the provider to `example.o`, then
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- A primary interface can ordinarily import another compiled primary interface in this
+  function subset. Supply the dependency mapping when building the derived interface and
+  when consuming it. Pass every provider object at link time. The same mappings work in a
+  native project's `module_files`. Each dependency stays outside the importer’s ordinary
+  lookup until the importer names it directly.
+  [#3874](https://github.com/yrashk/ycxx/issues/3874)
 - Write imports directly in named module purview. Spec mode diagnoses an import introduced by
   including a file there. GCC mode reports it when compiling, and Clang mode permits it.
   [#3130](https://github.com/yrashk/ycxx/issues/3130)

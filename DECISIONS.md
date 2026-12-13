@@ -548,6 +548,17 @@ specified by the accepted [optimization design](docs/design/optimization.md) (#3
     places them against its current source snapshot. The CLI, editor, and trace consume the same
     placed diagnostics. Terminal presentation and warning selection belong to the request.
 
+13. **Shared C and C++ semantic operations.** Reuse the existing operation when its contract
+    holds. Normalize inputs after language-specific analysis where needed. Generalize with explicit
+    parameters when a small difference fits the same contract. Introduce a new primitive only
+    when the existing contract cannot express the required semantics. Revisit existing C paths
+    and replace equivalent operations with the ones already used by C++. Keep materially different
+    rules in language-specific analysis and preserve their effects in shared representations.
+    Check both frontends and record any language-dependent inputs in query keys or as
+    dependencies validated before reuse. One implementation keeps equivalent operations in sync
+    and lets each frontend enforce its own rules. See the
+    [C23 design](docs/design/c23.md#sharing-semantic-operations) (#3966).
+
 ## 5. Development process
 
 libycxx's process (`deps/libycxx/DECISIONS.md` §6) applies, adapted:
