@@ -585,9 +585,8 @@ def try_page(repo, info):
     preview = info['preview']
     meta = info.get('meta', {})
     if preview:
-        notice = ('<div class="notice"><b>Preview.</b> The playground image, with ycxx, GCC 16, vim, emacs, tmux and the samples, '
-                  f'is not published yet (<a href="{REPO_URL}/issues/1990">#1990</a>), so this boots unkernel\'s own Alpine Linux. '
-                  'The terminals, layouts and keys work; the steps below need the image.</div>')
+        notice = ('<div class="notice"><b>Preview build.</b> Browse the samples and use the Alpine Linux terminal. '
+                  'Compiling and running the samples requires the full ycxx image.</div>')
     else:
         built = escape(meta.get('commit', '')[:10])
         notice = ('<div class="notice ok">The image was built by CI from '
@@ -607,15 +606,14 @@ def try_page(repo, info):
                    f'<span class="step-count">{len(g["step"])}</span></a>')
         groups.append(f'<div class="step-group" id="steps-{gid}" role="tabpanel" aria-labelledby="tab-{gid}"><h3>{escape(g["title"])}</h3>'
                       f'<p>{inline(g["text"])}</p><ol class="steps-list" start="{first}">{"".join(steps)}</ol></div>')
-    body = f'''<div class="label">Try it</div>
-<h1>ycxx in your browser</h1>
-<p class="lede">A Linux machine runs in this page: <a href="{UNKERNEL_SITE}">unkernel</a> boots an AArch64 Linux kernel compiled to
-WebAssembly, with ycxx, GCC 16, vim, emacs and tmux on it. Nothing is installed and nothing leaves your browser; each load starts a
-fresh machine, and your changes last until you reload or close the page.</p>
+    body = f'''<div class="play-intro">
+<div><div class="label">Playground</div><h1>ycxx in your browser</h1>
+<p class="lede">Explore C++ samples in a Linux machine running locally with <a href="{UNKERNEL_SITE}">unkernel</a>. Reloading resets your files.</p></div>
+<img src="../assets/terminal.svg" width="320" height="213" alt="">
+</div>
 {notice}
 <section id="samples" class="sb-lead-sec">
-<div class="sec-head"><span class="no">Explorer</span><h2>Browse, edit &amp; inspect <code>~/samples</code></h2><a class="more" href="#terminal">Full Linux terminal ↓</a></div>
-<p>Edit any sample in CodeMirror (Normal or Vim mode; edits auto-save straight to <code>~/samples/</code> inside the live VM), choose a target, and inspect L1 IR, L2 IR, assembly / WebAssembly WAT, diagnostics, policy checks, and incremental engine traces.</p>
+<div class="sec-head"><h2>Sample explorer</h2><a class="more" href="#terminal">Linux terminal ↓</a></div>
 {render_samples_browser(repo, cfg, info)}
 <div id="pg-bridge" class="pg-bridge" data-open="false"></div>
 </section>
