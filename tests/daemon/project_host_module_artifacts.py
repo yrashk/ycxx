@@ -8,6 +8,8 @@ import sys
 import tempfile
 
 from project_build import daemon_identity, env_for, run_client, traced_build
+from project_native_host_witness import prepare as prepare_witness
+from project_staged_witness import check_observation_reuse, score_value
 from project_targets import AARCH64_LINUX, DARWIN, LINUX, executable, namespace
 from runtime_dir import runtime_root
 
@@ -16,6 +18,17 @@ SCAN = r'''\
 "$1"
 score=$?
 printf '#define SCANNED_SCORE %s\n' "$score" > "$2"
+'''
+
+
+def copy_producer(generator, name, extension):
+    return f'''\
+generate "{generator}" {{
+    tool = "/bin/cp"
+    args = [input("file"), output("file")]
+    inputs = {{ file = "{name}.{extension}" }}
+    outputs = {{ file = "provider.{extension}" }}
+}}
 '''
 
 
@@ -31,14 +44,7 @@ def manifest(mode, *, host_disk=False):
     module_files = [{{ name = "configured", file = "host.ycmi" }}]
     link_inputs = [{host_archive}]
 ''' if host_disk else '    sources = ["scanner.cpp"]\n    deps = ["shared"]\n'
-    definition = ''.join(f'''\
-generate "{generator}" {{
-    tool = "/bin/cp"
-    args = [input("file"), output("file")]
-    inputs = {{ file = "{name}.{extension}" }}
-    outputs = {{ file = "provider.{extension}" }}
-}}
-''' for generator, name, extension in (
+    definition = ''.join(copy_producer(generator, name, extension) for generator, name, extension in (
         ('host_interface', 'host', 'ycmi'), ('host_object', 'host', 'a'),
         ('target_interface', 'target', 'ycmi'), ('target_object', 'target', 'a'),
     ) if not (host_disk and generator == 'host_interface'))
@@ -158,14 +164,73 @@ def check(ycxx, ar, scope, resident, mode, host):
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
 
 
+def check_witness(ycxx, scope, providers, resident, host):
+    prepare_witness(scope)
+    definition = scope / 'build.ycxx'
+    manifest_text = definition.read_text(encoding='utf-8')
+    source_field = 'sources = ["scanner.cc"]'
+    assert manifest_text.count(source_field) == 1
+    config = source_field + '''\
+
+    module_files = [{ name = "configured", file = "host.ycmi" }]
+    link_inputs = [artifact("host_object", "file")]
+'''
+    definition.write_text(manifest_text.replace(source_field, config) + copy_producer('host_object', 'host', 'a'),
+                          encoding='utf-8')
+    (scope / 'scanner.cc').write_text('import configured;\nint main() { return result(); }\n', encoding='utf-8')
+    original = (providers / 'host.ycmi').read_bytes()
+    bmi = scope / 'host.ycmi'
+    bmi.write_bytes(original)
+    (scope / 'host.a').write_bytes((providers / 'host.a').read_bytes())
+    provider = scope / 'provider.cppm'
+    provider.write_text('export module configured;\nexport short result() { return 17; }\n'
+                        'export namespace extra {}\n', encoding='utf-8')
+    cold = {key: value for key, value in resident.items() if key != 'YCXX_DAEMON'}
+    cold['YCXX_NO_DAEMON'] = '1'
+    alternate = run_client(ycxx, scope, cold, 'cxx', '-std=c++26', '--precompile', provider.name, '-o', 'alternate.ycmi')
+    assert alternate.returncode == 0, alternate.stderr
+    provider.unlink()
+    updated = (scope / 'alternate.ycmi').read_bytes()
+    assert updated != original
+
+    options = ('--target', host)
+
+    def exports_score():
+        result = run_client(ycxx, scope, resident, 'show', 'app', *options, '--format=json')
+        assert result.returncode == 0, result.stderr
+        facts = json.loads(result.stdout)['facts']
+        return any(row['kind'] == 'value-export' and row['value'] == score_value(17) for row in facts)
+
+    try:
+        traced_build(ycxx, scope, resident, 'publish host BMI witness', *options, output=executable(host))
+        assert exports_score()
+        replace(bmi, updated)
+        assert not exports_score(), 'show retained observations of the replaced host BMI'
+        _, events = traced_build(ycxx, scope, resident, 'refresh disk BMI witness with equal host image', *options,
+                                 output=executable(host))
+        check_observation_reuse(events)
+        assert exports_score()
+        bmi.unlink()
+        assert not exports_score(), 'show retained observations of the removed host BMI'
+        summary, _ = traced_build(ycxx, scope, resident, 'detect a removed witness BMI', *options, succeeds=False)
+        assert any('cannot read compiled module interface' in entry for entry in summary['diagnostics']), summary
+        replace(bmi, original)
+        traced_build(ycxx, scope, resident, 'restore host BMI witness', *options, output=executable(host))
+        assert exports_score()
+    finally:
+        run_client(ycxx, scope, resident, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     host = {('linux', 'x86_64'): LINUX, ('linux', 'aarch64'): AARCH64_LINUX, ('linux', 'arm64'): AARCH64_LINUX,
             ('darwin', 'arm64'): DARWIN}[sys.platform, platform.machine().lower()]
     with tempfile.TemporaryDirectory(prefix='ycxx-host-module-') as temporary, \
          tempfile.TemporaryDirectory(prefix='yh', dir=runtime_root('yh')) as runtime:
+        root = Path(temporary).resolve()
         for mode in ('spec', 'gcc', 'clang'):
-            check(ycxx, sys.argv[2], Path(temporary).resolve() / mode, env_for(runtime), mode, host)
+            check(ycxx, sys.argv[2], root / mode, env_for(runtime), mode, host)
+        check_witness(ycxx, root / 'witness', root / 'spec', env_for(runtime), host)
 
 
 if __name__ == '__main__':
