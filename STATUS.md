@@ -4638,6 +4638,10 @@ session's.*
   A comma after a name that is no type ends no grouped declarator either, so
   `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
   a function declaration (#3820).
+- A standalone `decltype(e)` specifier works in parenthesized and braced functional conversions,
+  including dependent operands such as `decltype(value / factor){}`. Parenthesized direct
+  initializers accept these casts when the operand cannot be a declarator. A function parameter
+  with type `decltype(0)(int)` still adjusts to a function pointer (#1455).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).

@@ -671,6 +671,9 @@ names its materialized temporary.
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
 
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
+
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,
 `s::value_t<I> v(x);` declares `v` when the alias template names a dependent member type.
