@@ -99,6 +99,22 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-inline-exposure"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[basic.link]/13–17, #3372"
+spec = "Diagnose an internal-linkage function named by a non-TU-local inline namespace function's body in module interface or partition purview, including a member of its lookup overload set."
+gcc = "Accept syntax-only checks. Reject object and interface emission for evaluated references to the selected internal-linkage function, excluding discarded statements."
+clang = "Warn for references to the selected internal-linkage function, including unevaluated and discarded references. Accept the source under the default warning policy."
+limits = "Covers ordinary namespace function bodies, including non-exported declarations and earlier inline declarations. Variable values, dependent declarations and cross-unit references remain in #3372. Projection of exported inline bodies into artifacts remains in #2893."
+evidence = ["tests/daemon/module_inline_exposure.py", "https://github.com/yrashk/ycxx/issues/3372#issuecomment-7657464058"]
+example = '''
+export module sample;
+static int helper() { return 42; }
+export inline int answer() { return helper(); }
+'''
+
+[[divergence]]
 id = "module-implementation-redefinition"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

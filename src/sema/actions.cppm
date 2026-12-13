@@ -4524,6 +4524,8 @@ public:
   // Whether the function whose body is analysed is inline ([dcl.inline]): its closures' members
   // are then defined in every unit that defines it. Set by the body's analysis.
   bool function_inline = false;
+  // The non-TU-local namespace function whose inline body is checked by [basic.link]/14, /17.
+  std::optional<NameId> module_inline_exposure_owner;
   // Inside an unevaluated operand (`sizeof`, `decltype`, [expr.context]/1).
   u32 unevaluated = 0;
   u32 decltype_unevaluated = 0;  // the depth of the innermost decltype operand, or zero
@@ -8928,6 +8930,7 @@ public:
                            engine::DiagnosticRange{diagnostic_location(callee.begin), end - callee.begin}});
       auto kt = deduced_function(selected, selected_type, callee.begin, end);
       if (!kt) return {NodeId::none, begin, end};
+      diagnose_module_inline_reference(selected, callee.begin);
       ExprInfo ci{*kt, ValueCategory::lvalue, 0};
       callee = node(ast::DeclRef{ci, selected}, callee.begin, callee.end, ci);
       defaults = k.defaults;
@@ -8982,6 +8985,7 @@ public:
     Ex named = unparenthesized(callee);  // `(f)()` takes f's default arguments too ([expr.call]/1)
     const auto declaration = types().is_function(ft) ? as<ast::DeclRef>(named) : std::nullopt;
     const EntityId default_source = declaration ? declaration->entity : EntityId::none;
+    if (declaration && named.id == callee.id) diagnose_module_inline_reference(default_source, callee.begin);
     if (declaration && defaults.empty()) {
       defaults = defaults_of(named, default_source, args.size());
       default_origin = DefaultArgumentOrigin::interned;
@@ -9502,6 +9506,8 @@ private:
   Ex initializer_list_object(const InitializerListBacking& b, bool extended);
   std::map<u32, QualType> declared_types_;  // by DeclRef node: the declared type of what it names
   std::map<u32, std::vector<ast::DeclSema>> overloads_;  // by draft overload-set DeclRef
+  void diagnose_module_inline_reference(EntityId entity, u32 at);
+  void diagnose_module_inline_overloads(std::span<const ast::DeclSema> candidates, u32 at);
   std::set<u32> parenthesized_overloads_;  // draft overload-set / bound-member nodes wrapped in `(...)`
   std::map<u32, std::vector<TemplateArg>> explicit_args_;  // by draft overload-set DeclRef
   std::map<u32, std::vector<ast::DeclSema>> unqualified_;  // by draft DeclRef named by an unqualified-id

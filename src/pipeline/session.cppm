@@ -600,7 +600,12 @@ engine::query_task<Built> Build::run(engine::Ctx& cx, RequestId r) {
       const FrontResult& f = fronts[j++];
       u.messages = f.messages;
       u.front_failed = f.has_errors();
-      all = all && !f.has_errors();
+      if (k.until != Until::syntax && !f.emission_errors.empty()) {
+        u.messages.append_range(f.emission_errors);
+        std::ranges::stable_sort(u.messages, {}, &Message::token);
+        u.front_failed = true;
+      }
+      all = all && !u.front_failed;
     }
   }
   if (const auto* checkpoint = Session::worker_checkpoint_; checkpoint && first) {

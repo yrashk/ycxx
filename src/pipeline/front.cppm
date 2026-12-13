@@ -65,6 +65,7 @@ struct SemaDiagnosticDetails {
   std::string code;
   std::string clause;
   std::string help{};
+  bool emission_error = false;
   bool operator==(const SemaDiagnosticDetails&) const = default;
 };
 
@@ -100,6 +101,8 @@ struct SemaResult {
 
 struct FrontResult {
   std::vector<Message> messages;  // in order of position in the unit
+  // GCC module diagnostics that do not apply to a syntax-only request.
+  std::vector<Message> emission_errors;
   Shapes shapes;                  // its classes and enumerations, for `layout` (#115)
   // For an editor (#170), with errors or not: each entity's first declaration in the unit (its
   // declarator, else its item's start), in item order, and the analysed function bodies.
@@ -4156,7 +4159,12 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       if (source && source->editable)
         placed.insertion = DiagnosticInsertion{source->file, source->end, source->end_utf16, insert->text};
     }
-    out.messages.push_back(std::move(placed));
+    if (m.details.emission_error) {
+      placed.error = true;
+      out.emission_errors.push_back(std::move(placed));
+    } else {
+      out.messages.push_back(std::move(placed));
+    }
   }
   std::ranges::stable_sort(out.messages, {}, &Message::token);
   out.shapes = sema.shapes;

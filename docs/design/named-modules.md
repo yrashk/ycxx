@@ -12,6 +12,14 @@ specifications preserve global module attachment. Internal-linkage declarations 
 translation-unit-local. GCC and Clang use the same `W` name components for module-owned
 namespace functions and objects.
 
+The exposure check for an ordinary non-TU-local inline function at namespace scope is
+active in interface and partition purview. In spec mode, a written name can expose a TU-local
+function anywhere in its lookup overload set. Clang mode diagnoses references to the
+selected entity as a warning. GCC mode checks evaluated references to the selected
+entity and reports its errors during object or interface emission. The resident front
+end retains those findings separately so a syntax-only request can reuse the analysis.
+Other forms of exposure and references across units are tracked in #3372.
+
 An import-free unit with no dynamic initialization emits an empty initializer. In the
 GCC 16.2 and Clang 23.1 object probes, the initializer for `sample.core:one.two` is
 `_ZGIW6sampleW4coreWP3oneW3two`. The first partition component starts with `WP`. Later

@@ -6083,6 +6083,11 @@ module names even when they share a path. Provider objects travel through the no
 link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
 and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
+Named interfaces and partitions check the bodies of ordinary inline functions at namespace scope
+for exposure of internal-linkage functions (#3372). Spec mode checks at lookup, including the overload set.
+GCC mode diagnoses evaluated references to the selected function at object or interface emission.
+Clang mode warns about the selected function under `-WTU-local-entity-exposure`.
+
 `ModuleProviders` resolves written and implicit primary imports within the reachable module
 graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.

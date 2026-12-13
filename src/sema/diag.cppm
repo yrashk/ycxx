@@ -113,6 +113,9 @@ enum class Diag : std::uint32_t {
   module_export_after_unexported [[=message{Severity::error, "cannot export '{0:n}' after a non-exported declaration"}]],
   module_export_using_linkage [[=message{Severity::error, "an exported using-declaration names '{0:n}' without external linkage"}]],
   module_attachment_conflict [[=message{Severity::error, "declaration of '{0:n}' has different module attachment from its previous declaration"}]],
+  module_inline_exposure [[=message{Severity::error, "inline function '{1:n}' exposes TU-local function '{0:n}'"}]],
+  module_inline_exposure_clang [[=message{Severity::warning, "inline function '{1:n}' exposes TU-local function '{0:n}'", lex::Warning::tu_local_entity_exposure}]],
+  module_inline_exposure_gcc [[=message{Severity::warning, "inline function '{1:n}' exposes TU-local function '{0:n}'"}]],
   module_declaration_kind_unsupported [[=message{Severity::error, "this kind of declaration in a named module is not supported yet"}]],
   module_main [[=message{Severity::error, "'main' cannot be attached to a named module"}]],
   openmp_directive [[=message{Severity::error, "this OpenMP directive is not supported yet"}]],
@@ -899,6 +902,9 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::module_export_after_unexported: return {"module.export_after_unexported", "module.interface"};
     case Diag::module_export_using_linkage: return {"module.export_using_linkage", "module.interface"};
     case Diag::module_attachment_conflict: return {"module.attachment_conflict", "basic.link"};
+    case Diag::module_inline_exposure:
+    case Diag::module_inline_exposure_clang:
+    case Diag::module_inline_exposure_gcc: return {"module.inline_exposure", "basic.link"};
     case Diag::module_declaration_kind_unsupported: return {"module.declaration_kind_unsupported", "module.unit"};
     case Diag::module_main: return {"module.main", "basic.start.main"};
     case Diag::openmp_flush_extra_tokens:

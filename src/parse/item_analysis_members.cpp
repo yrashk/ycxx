@@ -3909,6 +3909,10 @@ auto BodyAnalysis::analyse() -> Result<ast::BodySema> {
       at_->from = p_->namespace_path(scope);
     }
     if (generic_) return generic_body();
+    if (!keeps && !inst_ && p_->in_global_scope(k_) && f->linkage != ast::Linkage::internal &&
+        (p_->is_module_interface(k_) || p_->is_module_partition(k_)) &&
+        (s_.function_inline || p_->inline_declared(f->entity, k_)))
+      s_.module_inline_exposure_owner = p_->world().entities.rec(f->entity).name;
     at_->checking_template_body = keeps;
     p_->running_bodies_.push_back({f->entity, k_, inst_});
     struct Pop {
