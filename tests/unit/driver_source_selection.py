@@ -19,7 +19,7 @@ def expect(result, status, *messages):
         assert all(fragment in header for fragment in fragments), result
 
 
-def object_output_collisions(root, run):
+def source_output_collisions(root, run):
     contents = b'int preserved_source() { return 19; }\n'
     source = root / 'collision.o'
     source.write_bytes(contents)
@@ -63,6 +63,20 @@ def object_output_collisions(root, run):
            ("dependency output 'dep-source.d' would overwrite source input 'dep-source.d'",))
     assert dep_source.read_bytes() == contents and dep_object.read_bytes() == original_object
 
+    executable = root / 'a.out'
+    main_source = b'int main() { return 17; }\n'
+    executable.write_bytes(main_source)
+    expect(run('-nostdlib', '-xc++', executable.name, action=None), 1,
+           ("link output 'a.out' would overwrite source input 'a.out'",))
+    assert executable.read_bytes() == main_source
+
+    interface = root / 'report.ycmi'
+    module_source = b'export module report;\nexport int report_value() { return 17; }\n'
+    interface.write_bytes(module_source)
+    expect(run('-xc++', interface.name, action='--precompile'), 1,
+           ("interface output 'report.ycmi' would overwrite source input 'report.ycmi'",))
+    assert interface.read_bytes() == module_source
+
 
 def main():
     (compiler,) = sys.argv[1:]
@@ -75,7 +89,8 @@ def main():
         common = [compiler, 'cxx', '--no-daemon', '--target=x86_64-pc-linux-gnu', '-ffreestanding', '-nostdinc']
 
         def run(*args, profile='spec', action='-fsyntax-only'):
-            return subprocess.run([*common, f'-fcompat={profile}', action, *args], cwd=root, env=env,
+            arguments = (action, *args) if action is not None else args
+            return subprocess.run([*common, f'-fcompat={profile}', *arguments], cwd=root, env=env,
                                   capture_output=True, text=True, timeout=30)
 
         cpp = '#ifndef __cplusplus\n#error expected_cxx\n#endif\nint selected() { return 6; }\n'
@@ -125,7 +140,7 @@ def main():
         expect(run('upper.C', 'lower.c', '-std=c23', '-Werror', profile='gcc', action='-c'), 1,
                ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
         assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
-        object_output_collisions(root, run)
+        source_output_collisions(root, run)
 
 
 if __name__ == '__main__':
