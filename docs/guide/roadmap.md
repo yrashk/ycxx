@@ -47,7 +47,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   a project's configured module files.
   An ordinary implementation unit implicitly loads its configured source primary interface.
   General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
-  Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Source header units expose supported ordinary external function declarations. Broader header
+  declarations, compiled header units, and the standard library modules follow in
+  [#320](https://github.com/yrashk/ycxx/issues/320).
   Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
   continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
   continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).

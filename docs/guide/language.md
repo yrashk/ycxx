@@ -997,7 +997,8 @@ Translation phase 4 supports:
 
 `ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
 paths and command-line options. Imported macro definitions are available after the import.
-Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
+See [Header unit declarations](#header-unit-declarations) for the supported source forms.
+Broader declarations and compiled artifacts are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
 ### Targets and system headers
 

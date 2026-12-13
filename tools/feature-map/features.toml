@@ -2875,7 +2875,7 @@ std = 'C++20'
 detect = '(?m)^\s*(?:export\s+)?import\s*(?:<|"")'
 status = 'partial'
 issues = [320, 2898, 3130]
-note = 'Explicit header-unit imports preprocess independently and import macro state. Ordinary translation units can import ordinary external namespace function declarations from source headers. Broader declaration forms, re-exports and compiled header artifacts remain in #2898.'
+note = 'Explicit header-unit imports preprocess independently and import macro state. Spec mode diagnoses imports from file inclusion in the named module group. Ordinary translation units can import ordinary external namespace function declarations from source headers. Broader declaration forms, re-exports and compiled header artifacts remain in #2898.'
 
 [[feature]]
 id = 'module-import-std'
