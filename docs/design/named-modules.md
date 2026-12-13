@@ -38,9 +38,13 @@ preprocessing file stays the same. Units without named imports keep their ordina
 identity. The declaration-group cache uses a source-only key, so configured importers
 currently bypass that cache until the key can account for imported declarations.
 
-An ordinary translation unit can use a direct top-level import of a configured,
-import-free primary interface that exports ordinary namespace functions with builtin
-parameter and return types.
+An ordinary translation unit can use a direct top-level import of a configured
+primary interface that exports ordinary namespace functions with builtin parameter
+and return types. A configured primary interface can import another source primary
+interface in the same set. Its public projection includes supported declarations
+from every transitive re-export, with the original entity and attachment.
+An ordinary import stays visible inside the importing interface and to its same-module
+implementation unit. Outside importers see the declarations carried by its re-exports.
 Lookup reads the provider's exported declarations after the written import. The
 consumer uses the provider's original module-attached entity and emits a startup call
 to its module initializer. Repeated imports of the same interface share that call.
@@ -50,6 +54,9 @@ Both peers reference the same initializer entry when the provider has required d
 initialization. The startup work is tracked in #2897.
 The interface projection is a separate query, so provider body edits can rebuild the
 object and reuse the importer's semantics when the exported declarations agree.
+Interfaces with dependencies use the configured provider identity for that query.
+The provider graph prevents semantic requests into a cycle. A primary with no
+local dynamic initializers calls its direct dependencies from the module initializer.
 Exported using-declarations, namespace aliases, and reachable default arguments need
 more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
 Imports in linkage specifications are part of the remaining import forms in #319.
@@ -63,6 +70,13 @@ environment and deployment version, compatibility mode, exceptions and RTTI sett
 namespace bindings and complete supported function types. The payload identifies builtin
 types by name. Function bodies and source positions are absent from the payload, so edits
 to those alone preserve its bytes.
+
+Version 2 records which exported functions already have definitions when the ordinary projection
+also covers the primary's implicit bindings. Implementation units use this information to check
+redeclarations at their module declaration's import point. Version 1 supplies the supported
+declarations for explicit imports. Version 3 adds the names and declaration fingerprints of ordinary
+direct compiled dependencies for explicit imports. Object pairing retains the declaration-only
+fingerprint across all three versions.
 
 `-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
 module graph used for source imports. The reader checks the file format, module name,

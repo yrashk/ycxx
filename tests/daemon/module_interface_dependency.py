@@ -30,6 +30,8 @@ def check(ycxx, ar, scope, resident, mode):
     (scope / 'direct.cpp').write_text('import ordinary_facade;\nimport ordinary_leaf;\n'
                                       'int use() { return adjust(40); }\n', encoding='utf-8')
     (scope / 'relay.cpp').write_text('import ordinary_relay;\nint use() { return relay(); }\n', encoding='utf-8')
+    (scope / 'late.cppm').write_text('export module late;\nint previous;\nimport ordinary_leaf;\n',
+                                    encoding='utf-8')
     (scope / 'build.ycxx').write_text(f'''\
 generate "objects" {{
     tool = "/bin/cp"
@@ -69,6 +71,7 @@ cpp.executable "generated" {{
             assert result.returncode == 0, (args, result.stderr)
         else:
             assert result.returncode == 1 and diagnostic in result.stderr, (args, result.stderr)
+        return result
 
     def produce(name, source, *dependencies):
         path = scope / f'{name}.cppm'
@@ -143,7 +146,8 @@ int main() { return count; }
         assert content[at - 8:at] == count
         self_reference = content[:at] + encoded_name('ordinary_facade') + content[-16:]
         duplicate = content[:at - 8] + (2).to_bytes(8, 'little') + content[at:] * 2
-        for broken in (content[:-1], self_reference, duplicate):
+        wrong_version = content[:7] + b'\x02' + content[8:]
+        for broken in (content[:-1], self_reference, duplicate, wrong_version):
             replace_artifact(facade, broken)
             for env in (resident, cold):
                 check_syntax(env, diagnostic='invalid compiled module interface', options=(leaf_mapping,))
@@ -165,6 +169,9 @@ int main() { return count; }
                 'export int relay() { return call_leaf(); }\n', facade_mapping, leaf_mapping)
         archive_objects()
         baseline = facade.read_bytes()
+        assert baseline.startswith(b'ycxxBMI\x03')
+        assert leaf.read_bytes().startswith(b'ycxxBMI\x02')
+        (scope / 'implementation.cpp').write_text('module ordinary_facade;\n', encoding='utf-8')
         for env in (resident, cold):
             check_runtime(env, 41)
             check_project(env, 41)
@@ -173,6 +180,12 @@ int main() { return count; }
             check_syntax(env, 'direct.cpp', options=(leaf_mapping,))
             check_syntax(env, diagnostic="no configured compiled module dependency 'ordinary_leaf'")
             run(env, relay_mapping, facade_mapping, leaf_mapping, '-fsyntax-only', 'relay.cpp')
+            run(env, facade_mapping, leaf_mapping, '-fsyntax-only', 'implementation.cpp',
+                diagnostic='compiled interface lacks implicit primary binding information')
+            placement = run(env, '-fmodule-file=ordinary_leaf=missing.ycmi', '-fsyntax-only', 'late.cppm',
+                            diagnostic='a module import must appear at global namespace scope')
+            errors = [line for line in placement.stderr.splitlines() if ': error:' in line]
+            assert len(errors) == 1 and 'precede other module declarations' in errors[0], placement.stderr
         daemon = daemon_identity(ycxx, scope, resident)
         assert daemon is not None
         duplicate = leaf.with_suffix('.other.ycmi')
