@@ -56,6 +56,25 @@ void prototype_parameters_are_not_body_locals() {
         "only the actual parameter belongs to the enclosing body");
 }
 
+void namespace_concept_linkage() {
+  Analysed a("int unrelated;\n"
+             "template<class T> concept Public = true;\n"
+             "namespace { template<class T> concept Hidden = Public<T>; }\n");
+  check(a.diags().empty(), "both namespace concepts are valid");
+  const auto outer = a.its.top.at(1);
+  const auto inner = a.its.items[a.its.top.at(2)].members.at(0);
+  const auto visible = a.decl(outer);
+  const auto hidden = a.decl(inner);
+  check(visible.kind == ast::DeclKind::concept_ && visible.linkage == ast::Linkage::external,
+        "an ordinary namespace concept has external linkage");
+  check(hidden.kind == ast::DeclKind::concept_ && hidden.linkage == ast::Linkage::internal,
+        "a concept in an unnamed namespace has internal linkage");
+  const auto& record = a.w.entities.rec(hidden.entity);
+  check(record.linkage == ast::Linkage::internal && record.first.item == a.p->id(inner) &&
+            record.first.ord == ast::make_decl_ord(ast::DeclClass::syntactic, 0),
+        "the internal concept identity uses its own defining declaration");
+}
+
 void conversions_and_locals() {
   Analysed a("int f(int a, long b) { return a + b; }");
   check(a.diags().empty(), "no diagnostics");
@@ -1123,6 +1142,7 @@ int main() {
   conversions_and_locals();
   prototype_parameters_are_not_body_locals();
   redeclarations_and_linkage();
+  namespace_concept_linkage();
   destructor_specialization_declarations();
   declaration_annotations();
   qualified_template_annotation();
