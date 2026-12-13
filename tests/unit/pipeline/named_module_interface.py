@@ -39,6 +39,13 @@ export extern "C" int bridge() { return value(); }
 export extern "C++" int published();
 extern "C++" int published();
 export extern "C++" int published() { return 19; }
+export extern "" "C" {
+  int c_wrapper() { return 1; }
+  extern "C++" { int cpp_nested() { return 2; } }
+}
+export extern "C++" {
+  int cpp_wrapper() { return 3; }
+}
 """
 
 TEXTUAL = """\
@@ -156,7 +163,8 @@ def main():
                                         "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
                                         "_ZN4demoL6hiddenEv", "_ZL12outer_hiddeni",
                                         "_ZN10global_api5valueEv", "_Z12global_valuev",
-                                        "_Z9publishedv", "bridge", "c_linked"}),
+                                        "_Z9publishedv", "_Z10cpp_nestedv", "_Z11cpp_wrapperv", "bridge", "c_linked",
+                                        "c_wrapper"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
                     ("textual.cpp", {"_ZN4textL6hiddenEv", "_ZL12outer_hiddeni", "_Z13local_controlv",
@@ -200,6 +208,12 @@ def main():
                 assert downstream.get(prefix + "_ZW6sampleW6source7measurei") is False, downstream
 
         for mode in ("spec", "gcc", "clang"):
+            if mode != "clang":
+                (work / "internal_block.cppm").write_text(
+                    'export module invalid;\nexport extern "C++" { static int hidden() { return 1; } }\n'
+                )
+                result = compile_("internal_block.cppm", targets[0][0], mode)
+                assert result.returncode == 1 and "internal linkage" in result.stderr, (mode, result.stderr)
             for declaration, body, diagnostic in (
                 ('module sample.source;', 'int use() { return private_to_file(); }',
                  "use of undeclared identifier 'private_to_file'"),

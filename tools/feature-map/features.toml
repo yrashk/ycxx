@@ -1694,6 +1694,7 @@ int plus_one(int x) { return x + 1; }
 int api::twice(int x) { return 2 * x; }
 int main() { return api::plus_one(api::twice(abs(-3))) == 7 ? 0 : 1; }
 '''
+note = 'Named module providers emit the global C and C++ symbols of ordinary functions in directly exported linkage blocks. Native import of those declarations remains in #2896.'
 
 [[feature]]
 id = 'dcl-default-delete'

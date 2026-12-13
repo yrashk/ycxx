@@ -419,6 +419,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   namespace objects can use `export`, including inside an export block.
 - A partition can use the same forms supported for its interface or implementation unit.
   Its declarations use the containing module's symbol names.
+- Providers can emit objects for directly exported linkage blocks such as `export extern "C" { ... }`
+  and `export extern "C++" { ... }`. The declarations retain their explicit language linkage and
+  global module attachment. Native import of those declarations is tracked in [#2896](https://github.com/yrashk/ycxx/issues/2896).
 - Put the source of a primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and

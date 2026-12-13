@@ -2640,6 +2640,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Record syntax, interface or object emission, and separate consumption at the stage that
     ran. Name the exact declarations or macros used in a probe. Learned on #2864.
 
+- **The language string ends immediately before a linkage block's opening brace.** A preceding
+  `export` shifts the string away from the first token of the declaration. Use the brace from
+  the splitter and walk back across the concatenated string tokens. Learned on #3952.
+
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.

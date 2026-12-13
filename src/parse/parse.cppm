@@ -5134,10 +5134,14 @@ private:
 
   // The language linkage of the enclosing linkage-specifications ([dcl.link]): the innermost.
   std::optional<LangLinkage> enclosing_linkage() {
+    const auto& region = p_->region();
     for (u32 j = it_->parent; j != items::none; j = p_->items().items[j].parent) {
       const items::Item& outer = p_->items().items[j];
-      if (outer.kind == ItemKind::linkage_block)
-        if (auto l = linkage_named(p_->region(), outer.declaration_begin() + 1)) return *l;
+      if (outer.kind != ItemKind::linkage_block) continue;
+      // The splitter finds the opening brace after the linkage string, including a concatenated run.
+      u32 literal = outer.brace_begin - 1;
+      while (region.tokens[literal].has(lex::tok_flag::continued)) --literal;
+      if (auto l = linkage_named(region, literal)) return *l;
     }
     return std::nullopt;
   }

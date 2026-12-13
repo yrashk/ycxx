@@ -83,6 +83,20 @@ import HEADER(unit);
 '''
 
 [[divergence]]
+id = "export-internal-linkage-block"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "[module.interface]/3 and /8, #2896, #3952"
+spec = "Diagnose a static function declaration inherited from an exported C++ linkage block."
+gcc = "GCC 16.2 also rejects the declaration."
+clang = "Current Clang mode diagnoses the declaration. Clang 23.1.6 accepts it inside a linkage block and diagnoses it under a direct export or an exported named namespace."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "https://github.com/yrashk/ycxx/issues/3952"]
+example = '''
+export module example;
+export extern "C++" { static int hidden() { return 1; } }
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
