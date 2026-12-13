@@ -47,6 +47,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   a project's configured module files.
   An ordinary implementation unit implicitly loads its configured source primary interface.
   General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
+  Interfaces can export ordinary namespace concepts from global-fragment headers with using-declarations.
+  Loading those concepts in importers follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
   Source header units expose supported ordinary external function declarations. Broader header
   declarations, compiled header units, and the standard library modules follow in
   [#320](https://github.com/yrashk/ycxx/issues/320).
