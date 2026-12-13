@@ -3201,7 +3201,8 @@ public:
   // instantiating the specialization.
   std::optional<std::vector<TemplateArg>> deduce_declaration(const ast::DeclSema& tmpl, std::optional<QualType> target,
                                                              std::span<const TemplateArg> explicit_args,
-                                                             bool address = false) {
+                                                             bool address = false,
+                                                             bool compare_exception = true) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
@@ -3211,8 +3212,13 @@ public:
     // [temp.deduct.funcaddr]: without a target there are no types to compare. Explicit
     // and default arguments must provide all arguments that the specialization needs.
     if (!target) return complete(tmpl, params, std::move(out.arguments));
-    const QualType type = *target;
-    QualType pattern = tmpl.type;
+    const auto comparison_type = [&](QualType type) {
+      if (compare_exception) return type;
+      const TypeRec f = types().rec(type);
+      return types().function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref);
+    };
+    const QualType type = comparison_type(*target);
+    QualType pattern = comparison_type(tmpl.type);
     TypeRec f = types().rec(pattern);
     const bool deduced_result = address && types().has_placeholder(f.inner);
     if (deduced_result) {
@@ -3224,7 +3230,7 @@ public:
     auto full = complete(tmpl, params, std::move(out.arguments));
     if (!full || deduced_result) return full;
     auto t = specialization_type(tmpl, *full);
-    if (!t || types().canonical(*t) != types().canonical(type)) return std::nullopt;
+    if (!t || types().canonical(comparison_type(*t)) != types().canonical(type)) return std::nullopt;
     return full;
   }
 

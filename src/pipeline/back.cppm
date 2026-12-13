@@ -5082,6 +5082,16 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return record && record->named_module && record->linkage != ast::Linkage::internal
         ? in.names.spelling(*record->named_module) : std::string_view{};
   };
+  // The peers agree on L for ordinary static C++ names outside unnamed namespaces.
+  const auto ordinary_static_name = [&](const Entity& entity) {
+    if (!entity.namespace_static || entity.template_type || entity.lang != ast::LangLinkage::cxx) return false;
+    for (EntityId scope = entity.scope; scope != EntityId::none;) {
+      const auto* owner = closure_world ? closure_world->entities.find(scope) : nullptr;
+      if (!owner || in.names.spelling(owner->name) == "(anonymous)") return false;
+      scope = owner->scope;
+    }
+    return true;
+  };
   std::map<EntityId, std::uint32_t> written_closure_numbers;
   if (closure_world) {
     std::map<Fp128, std::uint32_t> signature_counts;
@@ -5230,7 +5240,7 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
         n.local = std::make_shared<const LocalFunction>(LocalFunction{
             fname, fe.type, fe.scope, fe.special != Special::none, fe.template_type ? std::optional(spec_of(fe)) : std::nullopt,
-            false, false, {}, fe.explicit_object, std::string(named_module(fe.id))});
+            ordinary_static_name(fe), false, {}, fe.explicit_object, std::string(named_module(fe.id))});
       }
     } else if (r.kind == sema::EntityKind::class_ && n.name.empty() && !n.unnamed_type_ordinal &&
                (r.scope != EntityId::none || written != written_closure_numbers.end() || r.lambda_signature != Fp128{})) {
@@ -5257,9 +5267,10 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
         if (fe.is_function) {
           std::string fname = fe.special == Special::constructor ? "C1" : fe.special == Special::destructor ? "D1" : fe.name;
           const bool namespace_function = fe.scope == EntityId::none || w->entities.rec(fe.scope).kind == sema::EntityKind::namespace_;
-          const bool internal_name = namespace_function &&
-              ((compatibility == ast::Compatibility::gcc && !fe.template_type && fe.linkage == ast::Linkage::internal) ||
-               (compatibility == ast::Compatibility::clang && fe.namespace_static));
+          const bool internal_name = ordinary_static_name(fe) ||
+              (namespace_function &&
+               ((compatibility == ast::Compatibility::gcc && !fe.template_type && fe.linkage == ast::Linkage::internal) ||
+                (compatibility == ast::Compatibility::clang && fe.namespace_static)));
           const bool c_name = compatibility != ast::Compatibility::spec &&
                               (fe.lang == ast::LangLinkage::c || fe.id == tu.main);
           n.local = std::make_shared<const LocalFunction>(LocalFunction{
@@ -5290,7 +5301,8 @@ engine::query_task<TuValue> Tu::run(engine::Ctx& cx, Key k) {
     return symbol_name(in, name, entity.type, entity.is_function, entity.lang, names, entity.scope,
                        entity.special != Special::none, entity.template_type ? &spec : nullptr, macho,
                        function_names, object_names, compatibility, target, entity.trailing_constraint,
-                       entity.explicit_object, entity.inherited_base, named_module(entity.id));
+                       entity.explicit_object, entity.inherited_base, named_module(entity.id),
+                       ordinary_static_name(entity));
   };
 
   // Checked policy records can require a definition, and raw linker names can refer to

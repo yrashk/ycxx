@@ -46,6 +46,7 @@ struct Expansion {
   u16 definition_file = 0;
   u32 definition_offset = 0;
   u32 operand_a = 0;
+  // For an argument expansion, whether substitution used the raw tokens of a paste operand.
   u32 operand_b = 0;
   bool operator==(const Expansion&) const = default;
 };
