@@ -78,7 +78,8 @@ def check(ycxx, scope, resident, mode):
                 for env in (resident, cold):
                     checked = run(env, '-fsyntax-only', 'named.cppm', 'main.cpp', diagnostic=diagnostic)
                     if diagnostic:
-                        assert 'main.cpp:2:' in checked.stderr, checked.stderr
+                        assert any('main.cpp:2:' in line and diagnostic in line for line in checked.stderr.splitlines()), (
+                            checked.stderr)
 
         replace_source(scope, 'api.hpp', header('int', 37))
         replace_source(scope, 'main.cpp', 'int early() { return probe::read(0); }\nimport "api.hpp";\n')
