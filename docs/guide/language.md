@@ -998,7 +998,9 @@ Translation phase 4 supports:
 paths and command-line options. Imported macro definitions are available after the import.
 With a macro-reconstructed angle header name, spec mode ignores boundary whitespace.
 GCC mode keeps a leading space, and Clang mode keeps a leading and trailing space.
-The same rule applies to textual includes and `__has_include`. [#3949](https://github.com/yrashk/ycxx/issues/3949)
+With a whitespace-only operand, GCC mode searches for a one-space filename in `__has_include`,
+rejects the include, and emits an empty quoted import during preprocessing. Clang mode uses a
+one-space filename for all three operations. [#3949](https://github.com/yrashk/ycxx/issues/3949)
 
 Compiling declarations from header units is tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 

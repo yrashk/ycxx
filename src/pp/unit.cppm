@@ -576,7 +576,8 @@ private:
     for (;;) {
       const bool after_probe = header_probes && out.size() >= 2 && out.back().tok.kind == Tk::l_paren &&
                                (is_name(out[out.size() - 2], "__has_embed") ||
-                                is_name(out[out.size() - 2], "__has_include"));
+                                is_name(out[out.size() - 2], "__has_include") ||
+                                is_name(out[out.size() - 2], "__has_include_next"));
       PTok t = lex_next(f, after_probe);
       if (!same_line(t)) {
         f.pending.push_front(t);
@@ -1391,13 +1392,20 @@ private:
       const auto operands = line.begin() + std::ptrdiff_t(i + 1);
       auto arguments = expand_line(f, std::vector<PTok>(operands, line.end()));
       std::size_t header_tokens = 0;
-      if (auto spelling = header_spelling(arguments, header_tokens, s_->config.compatibility); !spelling.empty()) {
+      if (auto spelling = header_spelling(arguments, header_tokens, s_->config.compatibility, HeaderUse::header_import);
+          !spelling.empty()) {
         PTok header = arguments.front();
         header.tok.kind = Tk::header_name;
         header.tok.payload = s_->spellings.name(spelling);
-        if (spelling.size() < 3) report(f, header, lex::LexDiag::include_expected);
-        else if (arguments.back().tok.kind == Tk::semi) header_import(f, header, spelling);
-        else report(f, header, lex::LexDiag::header_import_semicolon);
+        if (spelling.size() < 3) {
+          // GCC emits an empty quoted operand for an empty angle reconstruction.
+          if (s_->config.compatibility != ast::Compatibility::gcc || arguments.front().tok.kind != Tk::less)
+            report(f, header, lex::LexDiag::include_expected);
+        } else if (arguments.back().tok.kind == Tk::semi) {
+          header_import(f, header, spelling);
+        } else {
+          report(f, header, lex::LexDiag::header_import_semicolon);
+        }
         arguments.front() = header;
         arguments.erase(arguments.begin() + 1, arguments.begin() + std::ptrdiff_t(header_tokens));
       }
@@ -1759,7 +1767,7 @@ private:
     if (operand.empty() || (operand[0].tok.kind != Tk::string_lit && operand[0].tok.kind != Tk::less))
       operand = expand_line(f, std::move(operand));
     std::size_t used = 0;
-    std::string spelled = header_spelling(operand, used, s_->config.compatibility);
+    std::string spelled = header_spelling(operand, used, s_->config.compatibility, HeaderUse::probe);
     if (spelled.empty()) {
       report(f, operand.empty() ? t : operand[0], lex::LexDiag::include_expected);
       return number_token(t, 0);
@@ -2043,10 +2051,12 @@ private:
     }
   }
 
+  enum class HeaderUse { include, header_import, probe };
+
   // A header name from tokens, or empty if they form none. `used` counts its tokens.
-  // [cpp.include]/4 leaves whitespace treatment open. Spec keeps internal separators.
+  // [cpp.include]/7 leaves whitespace treatment open. Spec keeps internal separators.
   std::string header_spelling(const std::vector<PTok>& line, std::size_t& used,
-                              ast::Compatibility mode = ast::Compatibility::spec) {
+                              ast::Compatibility mode = ast::Compatibility::spec, HeaderUse use = HeaderUse::include) {
     used = 0;
     if (line.empty()) return {};
     if (line[0].tok.kind == Tk::header_name) {
@@ -2066,8 +2076,16 @@ private:
       if ((i > 1 || mode != ast::Compatibility::spec) && line[i].tok.has(tok_flag::space_before)) spelled += ' ';
       spelled += spelling(line[i].tok, s_->spellings);
     }
-    if (i == line.size() || i == 1) return {};
-    if (mode == ast::Compatibility::clang && line[i].tok.has(tok_flag::space_before)) spelled += ' ';
+    if (i == line.size()) return {};
+    const bool trailing_space = line[i].tok.has(tok_flag::space_before);
+    const bool keep_trailing = mode == ast::Compatibility::clang ||
+                               (mode == ast::Compatibility::gcc && use == HeaderUse::probe && i == 1);
+    if (keep_trailing && trailing_space) spelled += ' ';
+    if (spelled.size() == 1) {
+      if (mode != ast::Compatibility::gcc || use != HeaderUse::header_import) return {};
+      used = i + 1;
+      return "\"\"";
+    }
     used = i + 1;
     return spelled + '>';
   }
@@ -2365,7 +2383,7 @@ private:
       line = rest_of_line(f);
       extra_tokens(f, line, 0);
     } else {
-      // [cpp.include]/4: the line is macro-replaced and must form a header name.
+      // [cpp.include]/7: the line is macro-replaced and must form a header name.
       f.pending.push_front(h);
       line = expand_line(f, rest_of_line(f));
       spelled = header_spelling(line, used, s_->config.compatibility);

@@ -115,6 +115,9 @@ void reconstructed_header_whitespace() {
   host.files[" leading.h"] = "";
   host.files["trailing.h "] = "";
   host.files[" both.h "] = "";
+  host.files[" "] = "#define HEADER_VALUE 6\n";
+  host.files["inc1/next.h"] = "#if __has_include_next(< next.h >)\n#define FOUND_NEXT 1\n#endif\n";
+  host.files["inc2/ next.h "] = "";
   struct Case {
     std::string_view operand;
     std::array<int, 3> values;
@@ -131,7 +134,7 @@ void reconstructed_header_whitespace() {
   for (std::size_t i = 0; i < modes.size(); ++i) {
     pp::Config cfg;
     cfg.compatibility = modes[i];
-    cfg.angle_dirs = {"."};
+    cfg.angle_dirs = {".", "inc1", "inc2"};
     pp::Session warm(host, cfg);
     for (const auto& example : operands) {
       const auto expected = std::format("int value = {} ;", example.values[i]);
@@ -156,6 +159,36 @@ void reconstructed_header_whitespace() {
       const auto source = std::format("{}\nint value = HEADER_VALUE;\n", directive);
       const auto result = pp::preprocess(warm, source, "whitespace.cpp");
       check(text(result.region).ends_with("int value = 4 ;"), "a written header-name token retains both spaces");
+    }
+    const auto includes_next = pp::preprocess(warm, "#include <next.h>\nint value = FOUND_NEXT;\n", "whitespace.cpp");
+    check(includes_next.diags.empty() && text(includes_next.region) == "int value = 1 ;",
+          "a written header-name token keeps both spaces in has_include_next");
+
+    const auto whitespace_include = pp::preprocess(warm,
+        "#define HEADER < >\n#include HEADER\nint value = HEADER_VALUE;\n", "whitespace.cpp");
+    const auto whitespace_import = pp::preprocess(warm,
+        "#define HEADER < >\nimport HEADER;\nint value = HEADER_VALUE;\n", "whitespace.cpp");
+    const auto whitespace_probe = pp::preprocess(warm,
+        "#define HEADER < >\n#if __has_include(HEADER)\nint found;\n#endif\n", "whitespace.cpp");
+    if (modes[i] == ast::Compatibility::clang) {
+      check(whitespace_include.diags.empty() && text(whitespace_include.region) == "int value = 6 ;" &&
+                text(whitespace_import.region).ends_with("int value = 6 ;"),
+            "Clang selects a one-space header name for include and import");
+    } else {
+      check(kinds(whitespace_include) == std::vector{lex::LexDiag::include_expected} &&
+                text(whitespace_import.region).ends_with("int value = HEADER_VALUE ;"),
+            "spec and GCC leave the one-space header's macros inactive after include or import");
+    }
+    if (modes[i] == ast::Compatibility::gcc) {
+      check(whitespace_import.diags.empty() && text(whitespace_import.region).starts_with("import \"\" ;"),
+            "GCC preprocesses an empty angle header import to an empty quoted operand");
+    }
+    if (modes[i] == ast::Compatibility::spec) {
+      check(kinds(whitespace_probe) == std::vector{lex::LexDiag::include_expected} && text(whitespace_probe.region).empty(),
+            "spec rejects a reconstructed angle operand with no non-whitespace spelling");
+    } else {
+      check(whitespace_probe.diags.empty() && text(whitespace_probe.region) == "int found ;",
+            "GCC and Clang find a one-space header name in has_include");
     }
   }
 }
