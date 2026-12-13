@@ -66,18 +66,15 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The static inventory and its validator work before #3502. The existing runner
-discovers the C++ control while its C fixture selection remains pending #3502.
-The C23 results below use the separately reviewed runner revision.
+The [standalone runner][#3502] discovers 55 C23 cases and one C++26
+control. YCXX reports each C case as unsupported until the corresponding
+[compiler stage](TESTING.md#independent-c23-fixtures) is enabled.
 
-The inventory maps 55 C23 fixtures to 74 clause entries. The standalone runner
-from [#3502] discovers 55 standalone C23 cases and one C++26 control. One of the
-standalone cases covers the hosted atomic library and is listed separately below.
-The C-to-C link case is mapped in the core inventory, has two companion
-sources and awaits its ordered runner entry in [#3448].
-The standalone report covers 54 of the mapped cases. The hosted atomic
-library case is tracked separately, and a standalone report leaves the
-mapped C-to-C case unmeasured.
+The inventory maps 55 C23 fixtures to 74 clause entries. Of these fixtures,
+54 run as standalone tests. The remaining fixture links two C sources and
+awaits ordered execution in [#3448]. The runner's 55th standalone C case
+covers the hosted atomic library, which is tracked separately below.
+
 The [preprocessing cases](../tests/own/c23/preprocess/README.md),
 [line-splicing cases](../tests/own/c23/preprocess/phase2/README.md),
 [identifier cases](../tests/own/c23/preprocess/identifiers/README.md), and
