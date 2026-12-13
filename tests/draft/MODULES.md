@@ -20,8 +20,9 @@ failures, and pinned Clang records 19 passes and one expected failure. The nativ
 compiler emits provider objects that link and run with both pinned peer importers
 in all three native modes.
 Configured source imports for ordinary functions landed in #3796. Separate-invocation
-interface production and loading landed in #3802 and #3807. The source dependency and
-ordinary implementation-unit work continues in #2892.
+interface production and loading landed in #3802 and #3807. Implicit imports of the
+configured source primary in ordinary implementation units landed in #3836. Other
+source dependency forms continue in #2892.
 
 ## Pinned requirements
 
@@ -32,11 +33,11 @@ ordinary implementation-unit work continues in #2892.
 | 1 | `module.unit-1`, project named directive discovery, `daemon.module_attributes` on #2966 | Check module classification and reserved module names, including the libycxx standard library modules. The staged check rejects misplaced standard attributes in spec and Clang modes and accepts them in GCC mode. |
 | 2 | `module.unit-1`, project provider conflict reporting | Exactly one primary interface, including zero and duplicate cases with correct diagnostic policy. |
 | 3 | `module.unit-1`, `module.import-1` | Unique partitions, direct or indirect export of every interface partition, partition identity and outside access. |
-| 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
+| 4 | `module.unit-1` passed in cold and resident native runs on #2892 and with both pinned peers. #3836 covers the ordinary implementation unit's primary dependency. | Verify the full ordered partition example on main. |
 | 5 | #2844 phase-four module placement | Purview and private fragment boundaries as consumed by later rules. |
 | 6 | #2844 global fragment and attachment | Compare global declarations from plain TUs and textual includes against module declarations. |
 | 7 | #2844 mixed-object C++ linkage probe, #3437 namespace redeclarations, #2896 qualified-friend probe | Keep attachment separate from name linkage and language linkage. Both pinned peers reject qualified and unqualified definitions attached to a named module that would redeclare a global-fragment namespace member, including the inherited C and internal-linkage cases. An explicit linkage specification preserves global attachment. The qualified-friend probe passes with pinned Clang and diagnoses an attachment conflict with pinned GCC. Verify the friend case when the native class projection is available. |
-| 8 | `module.unit-2` passed in cold and resident native runs with #2893 and #2897 together and with both pinned peers. `module.import-2` passed on #2892. | Verify on main after the import, variable projection and startup changes land. |
+| 8 | `unit.named_module_interface`, `daemon.project_configured_module_import` and project graph checks in landed #3836 cover the implicit source primary for an ordinary implementation unit. `module.unit-2` passed in cold and resident native runs with #2893 and #2897 together and with both pinned peers. | Verify the full ordered example on main with partitions, variable projection and startup. |
 
 ### [module.interface]
 
@@ -61,9 +62,9 @@ ordinary implementation-unit work continues in #2892.
 | 4 | `module.unit-2`, `module.import-1` | Test same-module partition resolution, declaration ordering and outside rejection. |
 | 5 | `unit.pp` and `header-unit-macro.incr` in #2887, `daemon.header_unit_external_functions` and `daemon.header_unit_declarations` on #2898 | Landed native checks cover independent preprocessing with isolated importer macro and counter state. The first staged semantic fixture checks ordinary external function declarations after import, repeated resolved paths, before-import diagnostics, and cold and resident header edits. Both pinned peers run the qualified function control. Library importable headers and physical file identity remain. |
 | 6 | `daemon.header_unit_declarations` on #2898, pinned peer probes | Native and both peers reject non-inline external function and object definitions. Direct imports share initialized arithmetic and array storage for repeated resolved paths and diagnose later conflicting declarations. Additional internal definitions and cross-unit ODR cases remain in #2898 and #2896. |
-| 7 | `basic.lookup.general-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2898 and #2937 | Checks cover ordinary partition edges, nested headers and named re-exports. GCC mode exposes the names of an ordinary named dependency of a header unit to its importer. Spec and Clang modes keep them hidden. For re-exported arithmetic storage, spec uses one hidden backing definition and each peer mode uses separate local objects. Cold and resident builds relink the spec provider after an initializer edit with the old consumers. Verify persisted header imports under #2878 and #2904. |
+| 7 | `daemon.project_primary_reexports`, `basic.lookup.general-1`, `daemon.module_import_sets` on #2892, `daemon.header_unit_declarations` on #2898 and #2937 | A configured diamond retains the originating primary's binding across both paths. Its ordinary import is visible to an implementation unit and hidden from outside lookup. Checks cover ordinary partition edges, nested headers and named re-exports. GCC mode exposes the names of an ordinary named dependency of a header unit to its importer. Spec and Clang modes keep them hidden. For re-exported arithmetic storage, spec uses one hidden backing definition and each peer mode uses separate local objects. Cold and resident builds relink the spec provider after an initializer edit with the old consumers. Verify persisted header imports under #2878 and #2904. |
 | 8 | `module.import-1` in #2857 and `daemon.module_import_sets` on #2892 | Spec and Clang reject the implementation-partition re-export. Pinned GCC accepts it without a diagnostic. Both peers compile, link and run the interface-partition control. Verify the ordered fixture on main. |
-| 9 | `module.import-2` passed in cold and resident native runs on #2892 and with both pinned peers | Verify on main after the source dependency work lands. |
+| 9 | `unit.named_module_interface` in landed #3836 rejects an explicit import of the implementation unit's own primary. `module.import-2` passed in cold and resident native runs on #2892 and with both pinned peers. | Verify the ordered fixture on main under #3319. |
 | 10 | `daemon.module_dependency_cycle` in #3851, `daemon.project_module_graph`, `module.import-3` on #3319, `daemon.project_module_providers` on #2937 | Landed native driver syntax checks cover each named-primary cycle edge and verify that the cycle verdict disappears cold and resident after removing one edge. Read-only project inspection checks changes to the resolved cycle graph. Both pinned dependency scanners report all three named cycle edges and both peers compile after removing the closing edge. The ordered pinned example is pending in #3319. Partition and mixed header-unit cycles remain in #2874. |
 
 ### [module.global.frag]
