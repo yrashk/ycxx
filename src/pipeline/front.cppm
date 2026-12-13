@@ -684,26 +684,10 @@ ast::DeclSema module_initializer(sema::World& world, QualType type, std::string_
   return declaration;
 }
 
-// Both peer ABIs call this entry from importers. A module with no dynamic
-// initialization and no imports has no work to perform at the entry.
 template <class Declare>
-void empty_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
-                              Declare& declare) {
-  const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
-  const auto declaration = module_initializer(world, type, index.module_name, index.module_partition);
-  const ast::ItemId item = index.ids[index.module_declaration];
-  declare(declaration, ast::Loc{item, 0});
-  ast::Builder builder(world.ins);
-  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list({})}, 0), 0});
-  init_function_def(world, tu, declaration.entity, type, root.id, item);
-}
-
-template <class Declare>
-void imported_module_initializers(sema::World& world, TranslationUnit& tu,
-                                  std::span<const SourceModuleInitializer> imports, Declare& declare) {
-  if (imports.empty()) return;
+ast::Child module_initializer_calls(sema::World& world, QualType type,
+                                    std::span<const SourceModuleInitializer> imports, Declare& declare) {
   const auto void_type = world.types.builtin(sema::Builtin::void_);
-  const auto type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
   ast::Builder builder(world.ins);
   std::vector<ast::Child> statements;
   for (const auto& entry : imports) {
@@ -714,7 +698,29 @@ void imported_module_initializers(sema::World& world, TranslationUnit& tu,
                                               builder.list({})}, 0), 0};
     statements.push_back({builder.add(ast::ExprStmt{call}, 0), 0});
   }
-  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+  return builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+}
+
+// Both peer ABIs call this entry from importers. With no local dynamic
+// initialization, an interface only calls its direct dependencies' entries.
+template <class Declare>
+void module_import_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
+                               std::span<const SourceModuleInitializer> imports, Declare& declare) {
+  const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
+  const auto declaration = module_initializer(world, type, index.module_name, index.module_partition);
+  const ast::ItemId item = index.ids[index.module_declaration];
+  declare(declaration, ast::Loc{item, 0});
+  const auto root = module_initializer_calls(world, type, imports, declare);
+  init_function_def(world, tu, declaration.entity, type, root.id, item);
+}
+
+template <class Declare>
+void imported_module_initializers(sema::World& world, TranslationUnit& tu,
+                                  std::span<const SourceModuleInitializer> imports, Declare& declare) {
+  if (imports.empty()) return;
+  const auto void_type = world.types.builtin(sema::Builtin::void_);
+  const auto type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
+  const auto root = module_initializer_calls(world, type, imports, declare);
   ast::DeclSema wrapper{};
   wrapper.kind = ast::DeclKind::function;
   wrapper.type = type;
@@ -3991,7 +3997,7 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
   } else if (dynamic.empty()) {
     if (index.interface_unit || !index.module_partition.empty())
-      empty_module_initializer(world, tu, index, declare);
+      module_import_initializer(world, tu, index, imports, declare);
     else
       imported_module_initializers(world, tu, imports, declare);
   } else {

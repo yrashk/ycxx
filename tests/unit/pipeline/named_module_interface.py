@@ -134,6 +134,8 @@ def main():
         (work / "implementation.cpp").write_text(
             'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
         )
+        (work / "forward.cppm").write_text('export module sample.forward;\nexport import sample.source;\n')
+        (work / "forward_consumer.cpp").write_text('import sample.forward;\nint measured() { return measure(41); }\n')
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -184,6 +186,18 @@ def main():
                 assert implementation.get(prefix + "_ZGIW6sampleW6source") is False, implementation
                 assert implementation.get(prefix + "_ZN6detailW6sampleW6source6adjustEi") is False, implementation
                 assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
+                (work / "forward.o").unlink(missing_ok=True)
+                (work / "forward_consumer.o").unlink(missing_ok=True)
+                forwarded = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                            "-c", "provider.cppm", "forward.cppm", "forward_consumer.cpp"],
+                                           env=env, cwd=work, capture_output=True, text=True, timeout=60)
+                assert forwarded.returncode == 0, (target, mode, forwarded.stderr)
+                forward = dict(read_symbols((work / "forward.o").read_bytes()))
+                downstream = dict(read_symbols((work / "forward_consumer.o").read_bytes()))
+                assert forward.get(prefix + "_ZGIW6sampleW7forward") is True, forward
+                assert forward.get(prefix + "_ZGIW6sampleW6source") is False, forward
+                assert downstream.get(prefix + "_ZGIW6sampleW7forward") is False, downstream
+                assert downstream.get(prefix + "_ZW6sampleW6source7measurei") is False, downstream
 
         for mode in ("spec", "gcc", "clang"):
             for declaration, body, diagnostic in (

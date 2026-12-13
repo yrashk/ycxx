@@ -46,6 +46,7 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   That subset can also load a separately built native interface from the command line or
   a project's configured module files.
   An ordinary implementation unit implicitly loads its configured source primary interface.
+  Configured source primaries can import and transitively re-export supported namespace functions.
   General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
   Interfaces can export ordinary namespace concepts from global-fragment headers with using-declarations.
   Loading those concepts in importers follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).

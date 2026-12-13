@@ -159,6 +159,9 @@ add_test(NAME daemon.module_inline_exposure
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_inline_exposure.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.module_inline_exposure PROPERTIES LABELS "compat;daemon")
 
+add_test(NAME daemon.project_primary_reexports
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_primary_reexports.py $<TARGET_FILE:ycxxc>)
+
 add_test(NAME daemon.module_interface_producer
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_producer.py $<TARGET_FILE:ycxxc>)
 
