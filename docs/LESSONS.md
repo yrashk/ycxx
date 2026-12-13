@@ -2620,6 +2620,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   cell's execution count. A trace label or an outcome other than `executed` is insufficient
   evidence of reuse because a cutoff also runs the query. Learned on #2903.
 
+- **Verify mapped fixture sources before enabling their test stage.** Compare the
+  original blobs and validate their clause IDs against the pinned draft. Record
+  a multi-source case as unmeasured until the runner registers and executes it,
+  even when all its companion files are present. (#3425)
+
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
   fix, and only main's binary could tell whether they were new: that took checking `src` out of
@@ -2662,6 +2667,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
+
+- **Check inventory identity before resolving a fixture.** A parent-path component
+  can turn a second reference into the same fixture. Validate canonical IDs before
+  filesystem lookup and reject symbolic aliases that the fixture runner skips.
+  Enforce a passive schema's empty observations so its configured matrix cannot
+  acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
 
 - **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
   found a correct GCC rejection followed by another error when the fixture used the invalid
