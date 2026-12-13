@@ -91,6 +91,7 @@ struct SemaResult {
   std::vector<PolicyAnnotationSite> policy_annotations;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
+  bool primary_module_exports_cover_bindings = false;
   std::vector<std::string> module_dependencies;
   std::vector<obj::module_declaration> module_requirements;
   bool has_errors() const {
