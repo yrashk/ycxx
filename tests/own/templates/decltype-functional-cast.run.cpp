@@ -14,6 +14,9 @@ template<class T> constexpr auto zero(T v) { return decltype(v * v){}; }
 struct Token { static constexpr int value = 17; };
 static_assert(decltype(Token{})::value == 17);
 
+int function(decltype(0)(int));
+static_assert(__is_same(decltype(&function), int (*)(int (*)(int))));
+
 int main() {
   int evaluations = 0;
   decltype(0)(++evaluations);
@@ -25,8 +28,6 @@ int main() {
   int incremented(decltype(0)(++operand));
   int complemented(decltype(0)(~operand));
   int decremented(decltype(0)(--operand));
-  int function(decltype(0)(int));
-  static_assert(__is_same(decltype(&function), int (*)(int (*)(int))));
   return zero(1L) == 0 && declared == 8 && evaluations == 2 &&
          list_initialized == 7 && paren_initialized == 8 &&
          incremented == 7 && complemented == -8 && decremented == 6 ? 0 : 1;
