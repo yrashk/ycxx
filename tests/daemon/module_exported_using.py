@@ -127,6 +127,12 @@ def check(ycxx, scope, resident, mode):
         replace_source(scope, 'consumer.cpp', IMPORT + 'import second_using;\n' + exact_definition)
         diagnoses = {'gcc': "no member named 'measure'", 'spec': 'ambiguous'}
         compare(diagnoses.get(mode), sources)
+        (scope / 'other.cppm').write_text('module;\n#include "original.hpp"\nexport module other_using;\n'
+                                         'namespace versioned { export using ::origin::measure; }\n',
+                                         encoding='utf-8')
+        replace_source(scope, 'consumer.cpp', 'import other_using;\n' + exact_definition)
+        compare({'gcc': "no member named 'measure'", 'spec': "conflicting declaration of 'measure'"}.get(mode),
+                ('other.cppm', 'exact-provider.cppm', 'exact.cpp'))
         replace_source(scope, 'consumer.cpp', IMPORT + 'import second_using;\n' +
                        exact_definition.removeprefix('import exact_using;\n'))
         compare("no member named 'measure'" if mode == 'gcc' else 'ambiguous', sources)

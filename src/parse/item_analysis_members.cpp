@@ -3100,11 +3100,16 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
     // [namespace.udecl]/10: a reachable function introduced by an imported using-declaration
     // can conflict with a declaration in the binding scope that denotes another entity.
     const auto scope = d.qualified ? p_->namespace_path(*d.scope.ns) : p_->ns_of(k_);
+    const bool clang = s_.compatibility() == ast::Compatibility::clang;
+    // Qualified lookup has already selected the direct member that Clang prefers over using
+    // bindings here, even when the import exposing that member comes later.
+    const bool clang_direct_definition = clang && definition && d.qualified &&
+                                         p_->world().entities.rec(sem.entity).scope == *d.scope.ns;
     for (DeclId prior : p_->used_in(p_->world().ins.names.spelling(d.name), scope, k_)) {
       const auto* binding = p_->imported_binding(prior);
       if (binding && binding->using_binding && binding->declaration.entity != sem.entity &&
           same_function_parameters(binding->declaration.type, sem.type)) {
-        if (s_.compatibility() == ast::Compatibility::clang && p_->declaration(sem.entity, p_->index(prior.item)))
+        if (clang_direct_definition || (clang && p_->declaration(sem.entity, p_->index(prior.item))))
           continue;
         s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
         return false;
