@@ -2117,6 +2117,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     member call, address), and only after selection ([over.over], [except.spec]/13); test a
     specialization that is both called and has its address taken, with a static local.
 
+- **Check Unicode identifier boundaries in both language modes.** Compare the generated C23
+  identifier sets with the pinned Unicode XID properties. Test C++ mathematical compatibility
+  characters in the initial and continuing positions and keep positive controls for XID and
+  fixed-width UCNs. Learned on #3439.
+
 - **Unicode tables from Python, plus one UCD file.** Python's `unicodedata` (Unicode 17.0 in the
   pinned Python) gives categories, combining classes, decompositions, normalization and names;
   `str.isidentifier` implements XID_Start/XID_Continue. It cannot enumerate name aliases. The
