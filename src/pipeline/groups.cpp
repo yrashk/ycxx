@@ -578,72 +578,77 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const bool primary = index->interface_unit && index->module_partition.empty();
   std::vector<parse::Program::SourceImport> imports;
   std::vector<std::optional<HeaderDeclarations>> headers(region.header_units.size());
-  if (index->module_declaration == items::none && index->global_fragment == items::none) {
-    for (const auto& header : region.header_imports) {
-      const auto site = std::ranges::find(items.top, header.token, [&](std::uint32_t item) {
-        return items.items[item].declaration_begin();
-      });
-      if (site == items.top.end() || items.items[*site].kind != items::ItemKind::module_directive) continue;
-      const auto directive = items::module_directive(region, header.token);
-      if (!directive || !directive->header_name || directive->exported) continue;
-      auto& selected = headers[header.unit];
+  std::vector<std::span<const parse::Program::ModuleExport>> reexports;
+  std::vector<SourceModuleInitializer> initializers;
+  NamedImportEdges cyclic;
+  std::vector<ResolvedSourceImport> resolved;
+  if (src.module_inputs) {
+    cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
+    if (implicit || ordinary || primary)
+      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, implicit, primary);
+  }
+  std::set<std::string> seen;
+  std::map<std::string, bool> imported_namespaces;
+  const auto import_items = src.module_inputs || (ordinary && !region.header_imports.empty())
+      ? std::span<const std::uint32_t>{items.top} : std::span<const std::uint32_t>{};
+  for (const auto k : import_items) {
+    if (items.items[k].kind != items::ItemKind::module_directive) continue;
+    const auto begin = items.items[k].declaration_begin();
+    const auto directive = items::module_directive(region, begin);
+    if (!directive) continue;
+    if (directive->header_name) {
+      if (!ordinary || directive->exported) continue;
+      const auto header = std::ranges::find(region.header_imports, begin, &pp::Region::HeaderImport::token);
+      if (header == region.header_imports.end()) continue;
+      auto& selected = headers[header->unit];
       const bool first = !selected;
-      if (first) selected = load_header_declarations(world, unit_source.config, region.header_units[header.unit]);
-      imports.push_back({.item = *site,
+      if (first) selected = load_header_declarations(world, unit_source.config, region.header_units[header->unit]);
+      if (first && !selected->error) {
+        if (auto conflict = accept_imported_namespaces(selected->bindings, *index, k, world, imported_namespaces)) {
+          imports.push_back({.item = k, .exports = {}, .namespace_conflict = conflict});
+          continue;
+        }
+      }
+      imports.push_back({.item = k,
                          .exports = first ? std::span<const parse::Program::ModuleExport>{selected->bindings}
                                           : std::span<const parse::Program::ModuleExport>{},
                          .header_error = selected->error});
+      continue;
     }
-  }
-  std::vector<std::span<const parse::Program::ModuleExport>> reexports;
-  std::vector<SourceModuleInitializer> initializers;
-  if (src.module_inputs) {
-    const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
-    std::vector<ResolvedSourceImport> resolved;
-    if (implicit || ordinary || primary)
-      resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, implicit, primary);
-    std::set<std::string> seen;
-    std::map<std::string, bool> imported_namespaces;
-    for (const auto k : items.top) {
-      if (items.items[k].kind != items::ItemKind::module_directive) continue;
-      const auto directive = items::module_directive(region, items.items[k].declaration_begin());
-      if (!directive || directive->header_name) continue;
-      if (directive->kind == items::ModuleDirectiveKind::import) {
-        const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
-        if (cyclic.contains({kind, directive->name})) {
-          imports.push_back({k, {}, true});
-          continue;
-        }
-      }
-      if ((!primary && directive->exported) ||
-          (primary && k <= index->module_declaration) ||
-          (implicit ? k != index->module_declaration : directive->kind != items::ModuleDirectiveKind::import))
+    if (!src.module_inputs) continue;
+    if (directive->kind == items::ModuleDirectiveKind::import) {
+      const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
+      if (cyclic.contains({kind, directive->name})) {
+        imports.push_back({k, {}, true});
         continue;
-      const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
-      if (found == resolved.end()) continue;
-      const bool first = seen.insert(directive->name).second;
-      if (first && found->exports) {
-        if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
-          imports.push_back({k, {}, false, conflict});
-          continue;
-        }
-        imports.push_back({k, *found->exports});
-        initializers.push_back({directive->name, index->ids[k]});
-        if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
-        if (found->fingerprint) out.module_requirements.push_back({directive->name, *found->fingerprint, false});
-      } else {
-        imports.push_back({k, {}});
-        if (first)
-          out.messages.push_back({true, found->artifact_path.empty() ? found->error
-                                  : std::format("{}: {}", found->artifact_path, found->error),
-                                  items.items[k].declaration_begin()});
       }
-      // An export can follow an ordinary import of the same interface. Its bindings
-      // are already visible here, and become visible to our importers at the export.
-      if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
     }
+    if ((!primary && directive->exported) ||
+        (primary && k <= index->module_declaration) ||
+        (implicit ? k != index->module_declaration : directive->kind != items::ModuleDirectiveKind::import))
+      continue;
+    const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
+    if (found == resolved.end()) continue;
+    const bool first = seen.insert(directive->name).second;
+    if (first && found->exports) {
+      if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
+        imports.push_back({k, {}, false, conflict});
+        continue;
+      }
+      imports.push_back({k, *found->exports});
+      initializers.push_back({directive->name, index->ids[k]});
+      if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
+      if (found->fingerprint) out.module_requirements.push_back({directive->name, *found->fingerprint, false});
+    } else {
+      imports.push_back({k, {}});
+      if (first)
+        out.messages.push_back({true, found->artifact_path.empty() ? found->error
+                                : std::format("{}: {}", found->artifact_path, found->error), begin});
+    }
+    // An export can follow an ordinary import of the same interface. Its bindings
+    // are already visible here, and become visible to our importers at the export.
+    if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
   }
-  std::ranges::sort(imports, {}, &parse::Program::SourceImport::item);
   if (primary) {
     out.primary_module_exports.emplace();
     out.primary_module_bindings.emplace();

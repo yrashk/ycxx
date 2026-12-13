@@ -46,6 +46,7 @@ def check(ycxx, scope, resident, mode):
             assert result.returncode == 0, (mode, args, result.stderr)
         else:
             assert result.returncode == 1 and diagnostic in result.stderr, (mode, args, result.stderr)
+        return result
 
     def check_runtime(value):
         for env in (resident, cold):
@@ -64,6 +65,22 @@ def check(ycxx, scope, resident, mode):
             run(env, 'main.cpp', 'definition.cpp', 'named.cppm', '-o', 'mixed_imports')
             result = subprocess.run([scope / 'mixed_imports'], cwd=scope, timeout=15)
             assert result.returncode == 49, (mode, result.returncode)
+
+        replace_source(scope, 'api.hpp', 'namespace probe { namespace v1 { int ordinary(); } }\n')
+        named_inline = ('export module named;\n'
+                        'namespace probe { inline namespace v1 { export int value() { return 42; } } }\n')
+        named_ordinary = named_inline.replace('inline namespace', 'namespace')
+        conflict = "import reaches incompatible inline definitions of namespace 'probe::v1'"
+        for imports in ('import named;\nimport "api.hpp";\n', 'import "api.hpp";\nimport named;\n'):
+            replace_source(scope, 'main.cpp', imports + 'int main() { return probe::v1::value() != 42; }\n')
+            for provider, diagnostic in ((named_inline, conflict), (named_ordinary, None), (named_inline, conflict)):
+                replace_source(scope, 'named.cppm', provider)
+                for env in (resident, cold):
+                    checked = run(env, '-fsyntax-only', 'named.cppm', 'main.cpp', diagnostic=diagnostic)
+                    if diagnostic:
+                        assert 'main.cpp:2:' in checked.stderr, checked.stderr
+
+        replace_source(scope, 'api.hpp', header('int', 37))
         replace_source(scope, 'main.cpp', 'int early() { return probe::read(0); }\nimport "api.hpp";\n')
         for env in (resident, cold):
             run(env, '-fsyntax-only', 'main.cpp', diagnostic="'probe' is not a namespace or class")

@@ -617,9 +617,11 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_import_position);
       else if (directive->header_name) {
         const auto* source = p_->source_import(k_);
-        if (source && !source->header_error) return;
-        s_.diag(0, source ? *source->header_error : Diag::module_header_import_unsupported,
-                s_.ins().names.intern(directive->name));
+        if (source && source->namespace_conflict)
+          s_.diag(0, Diag::module_namespace_inline_conflict, *source->namespace_conflict);
+        else if (source && !source->header_error) return;
+        else s_.diag(0, source ? *source->header_error : Diag::module_header_import_unsupported,
+                     s_.ins().names.intern(directive->name));
       } else if (directive->name.starts_with(':') && !p_->in_module_purview(k_))
         s_.diag(0, Diag::module_partition_import_position);
       else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
