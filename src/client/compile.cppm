@@ -1562,37 +1562,75 @@ std::string_view output_kind(Options::Stop stop) {
   std::unreachable();
 }
 
-std::optional<pipeline::Message> output_source_collision(const Request& r, const Options& opts,
-                                                         const std::string& output, std::string_view kind) {
-  const std::filesystem::path target = in_cwd(r, output);
-  const auto target_entry = output_destination(target);
-  for (const auto& source : opts.sources) {
-    const std::filesystem::path input = in_cwd(r, source.path);
-    const auto input_entry = output_destination(input);
-    std::error_code ec;
-    if (target == input || (target_entry && input_entry && *target_entry == *input_entry) ||
-        std::filesystem::equivalent(target, input, ec))
-      return pipeline::Message{.offset = std::nullopt,
-          .text = std::format("{} output '{}' would overwrite source input '{}'", kind, output, source.path),
-          .where = "ycxx", .code = std::format("driver.{}_overwrites_source", kind)};
+class SourcePaths {
+ public:
+  SourcePaths(const Request& r, std::span<const SourceInput> sources) {
+    std::set<std::filesystem::path> seen;
+    auto remember = [&](const std::filesystem::path& path, std::string_view spelling) {
+      if (!seen.insert(path).second) return;
+      if (!entries_.try_emplace(output_destination(path).value_or(path), spelling).second) return;
+      if (const auto id = identity(path)) identities_.try_emplace(*id, spelling);
+    };
+    for (const auto& source : sources) {
+      // Session::absolute normalizes the unit's path before reading. Preserve the written
+      // alias too for paths that walk through a symlink before reaching a '..' component.
+      remember(absolute_in(r, source.path), source.path);
+      remember(in_cwd(r, source.path), source.path);
+    }
   }
-  return std::nullopt;
-}
+
+  std::optional<pipeline::Message> collision(const Request& r, const std::string& output, std::string_view kind) {
+    // Publication uses the destination as written. Resolve the parent and follow the leaf
+    // for the identity check, so both a directory entry and an alias of its file are protected.
+    const std::filesystem::path target = in_cwd(r, output);
+    const auto [probe, inserted] = destinations_.try_emplace(target);
+    if (inserted) probe->second = find_source(target);
+    if (!probe->second) return std::nullopt;
+    return pipeline::Message{.offset = std::nullopt,
+        .text = std::format("{} output '{}' would overwrite source input '{}'", kind,
+                            diagnostics::display_diagnostic_text(output),
+                            diagnostics::display_diagnostic_text(*probe->second)),
+        .where = "ycxx", .code = std::format("driver.{}_overwrites_source", kind)};
+  }
+
+ private:
+  using FileIdentity = std::pair<dev_t, ino_t>;
+
+  static std::optional<FileIdentity> identity(const std::filesystem::path& path) {
+    struct stat status{};
+    if (::stat(path.c_str(), &status) != 0) return std::nullopt;
+    return FileIdentity{status.st_dev, status.st_ino};
+  }
+
+  std::optional<std::string_view> find_source(const std::filesystem::path& target) const {
+    const auto entry = entries_.find(output_destination(target).value_or(target));
+    if (entry != entries_.end()) return entry->second;
+    if (const auto id = identity(target)) {
+      const auto source = identities_.find(*id);
+      if (source != identities_.end()) return source->second;
+    }
+    return std::nullopt;
+  }
+
+  std::map<std::filesystem::path, std::string_view> entries_;
+  std::map<FileIdentity, std::string_view> identities_;
+  std::map<std::filesystem::path, std::optional<std::string_view>> destinations_;
+};
 
 std::optional<pipeline::Message> request_source_output_collision(const Request& r, const Options& opts) {
   const auto kind = output_kind(opts.stop);
   if (kind.empty() || opts.sources.empty()) return std::nullopt;
-  if (opts.stop == Options::Stop::link) {
-    if (std::ranges::any_of(opts.sources, [&](const auto& source) { return rejects_source_standard(opts, source); }))
-      return std::nullopt;
-    return output_source_collision(r, opts, opts.output.value_or("a.out"), kind);
-  }
+  if (opts.stop == Options::Stop::link &&
+      std::ranges::any_of(opts.sources, [&](const auto& source) { return rejects_source_standard(opts, source); }))
+    return std::nullopt;
+  SourcePaths sources(r, opts.sources);
+  if (opts.stop == Options::Stop::link) return sources.collision(r, opts.output.value_or("a.out"), kind);
   for (const auto& source : opts.sources) {
     if (rejects_source_standard(opts, source)) continue;
     const auto output = unit_output_name(opts, source);
-    auto collision = output_source_collision(r, opts, output, kind);
+    auto collision = sources.collision(r, output, kind);
     if (!collision && opts.dependencies)
-      collision = output_source_collision(r, opts, dependency_output_name(opts, output), "dependency");
+      collision = sources.collision(r, dependency_output_name(opts, output), "dependency");
     if (collision) return collision;
   }
   return std::nullopt;
@@ -2786,10 +2824,11 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
   const auto kind = options ? output_kind(options->stop) : std::string_view{};
   std::vector<pipeline::Message> failures;
   // The destination may have acquired an alias after a resident compile started.
-  if (!kind.empty()) {
+  if (!kind.empty() && !options->sources.empty()) {
+    SourcePaths sources(r, options->sources);
     for (const Output& o : d.outputs) {
-      auto error = output_source_collision(r, *options, o.path, kind);
-      if (!error && o.dependency_file) error = output_source_collision(r, *options, o.dependency_file->path, "dependency");
+      auto error = sources.collision(r, o.path, kind);
+      if (!error && o.dependency_file) error = sources.collision(r, o.dependency_file->path, "dependency");
       if (error) failures.push_back(std::move(*error));
     }
   }
