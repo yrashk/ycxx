@@ -620,6 +620,17 @@ EntityId type_info_entity(World& world, EntityId cls) {
                                 ast::Linkage::external, {}, cls});
 }
 
+// The descriptor of `type`, a canonical cv-unqualified enumeration, array, function, pointer or
+// pointer to data member type, which each unit naming it defines with vague linkage (Itanium C++
+// ABI §2.9.5): a type_info entity without a class, whose single argument is the type. The back
+// end derives its layout from the type (`compound_type_info_shape`).
+EntityId compound_type_info_entity(World& world, QualType type) {
+  EntityRec r{.kind = EntityKind::type_info, .name = world.ins.names.intern("typeinfo"),
+              .type = world.types.builtin(Builtin::unsigned_char)};
+  r.args.push_back({ast::TemplateArgKind::type, type, ConstId::none});
+  return world.entities.entity(std::move(r));
+}
+
 // Itanium C++ ABI §3.2.6: the entry of a pure virtual function in a table.
 EntityId pure_virtual_handler(World& world) {
   const auto lang = LangLinkage::c;
@@ -987,11 +998,28 @@ public:
     return named_template(name, ast::DeclKind::class_, at);
   }
   // The class template `name` names where its name alone can be a placeholder for a deduced class
-  // type ([dcl.type.class.deduct]); none for anything else, a template template parameter included.
+  // type ([dcl.type.class.deduct]): a class template, or the class template a type template
+  // template parameter is bound to ([dcl.type.simple]/3); none for anything else.
   EntityId deducible_template(NameId name) {
-    if (template_param(name)) return EntityId::none;
+    if (const ast::TemplateParamSema* p = template_param(name)) {
+      if (p->kind != ast::TemplateArgKind::template_ || p->concept_template) return EntityId::none;
+      auto a = bound_arg(*p);
+      return a && a->kind == ast::TemplateArgKind::template_ && a->templ != EntityId::none &&
+                     w_->entities.rec(a->templ).kind == EntityKind::class_template
+                 ? a->templ
+                 : EntityId::none;
+    }
     auto c = class_template(name);
     return c ? c->entity : EntityId::none;
+  }
+  // Whether `name` is a type template template parameter whose template is not known yet: as a
+  // placeholder for a deduced class type it gives a dependent type ([dcl.type.simple]/3,
+  // [temp.dep.type]), deduced once the parameter is bound.
+  bool dependent_deducible_param(NameId name) {
+    const ast::TemplateParamSema* p = template_template_param(name);
+    if (!p) return false;
+    auto a = bound_arg(*p);
+    return !a || a->kind != ast::TemplateArgKind::template_ || a->templ == EntityId::none;
   }
   // A template-name that names a type with its arguments ([temp.names]): a class template, or an
   // alias template ([temp.alias]).
@@ -5931,43 +5959,63 @@ public:
   }
 
   // An implicit conversion sequence's ranking ([over.ics.rank]): exact match, promotion,
-  // conversion, then a tie-break among exact matches (an added qualification, or a reference
-  // to a more cv-qualified type, is worse); `viable` false when there is none.
+  // conversion, then the tie-breaks `better_ics` applies; `viable` false when there is none.
   struct Ics {
     static constexpr int user_defined = 3;
     static constexpr int ellipsis = 4;
     bool viable = false;
     int rank = 0;
-    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.5)
+    int sub = 0;              // a qualification conversion among exact matches ([over.ics.rank]/3.2.1)
     bool ref = false;         // a reference binding: the tie-breaks of /3.2.3 and /3.2.6 apply
     bool rvalue_ref = false;  // binding an rvalue reference
     bool to_rvalue = false;   // to an rvalue
     int ref_cv = 0;           // the cv-qualifiers the referred-to type adds
-    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.4)
+    int base_depth = 0;       // a derived-to-base conversion's distance ([over.ics.rank]/4.5)
     bool function_ref = false;  // binding to a function lvalue ([over.ics.rank]/3.2.4)
     bool equal_float_rank = false;  // a floating conversion between types of equal rank
+    bool pointer_to_bool = false;   // a boolean conversion of a pointer ([over.ics.rank]/4.1)
+    bool to_void_pointer = false;   // a pointer conversion to cv void* ([over.ics.rank]/4.4)
     u8 result_rank = 0;      // rank of the conversion function's result to the parameter type
+    // The canonical pointer type a standard conversion sequence yields, for a reference binding
+    // the cv-unqualified referenced type: the qualification tie-break ([over.ics.rank]/3.2.5)
+    // compares two of them. None when the sequence ends otherwise, or in a null pointer
+    // conversion, which no qualification conversion follows.
+    std::optional<QualType> yield = std::nullopt;
     EntityId conversion_function = EntityId::none;
     ast::SeqId<TemplateArg> conversion_arguments{};
     QualType conversion_result{};
-    bool operator<(const Ics& o) const {
-      if (rank != o.rank) return rank < o.rank;
-      // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
-      // the same conversion function or template specialization.
-      if (conversion_function != o.conversion_function || conversion_arguments != o.conversion_arguments) return false;
-      if (result_rank != o.result_rank) return result_rank < o.result_rank;
-      if (equal_float_rank != o.equal_float_rank) return equal_float_rank;
-      if (base_depth && o.base_depth && base_depth != o.base_depth) return base_depth < o.base_depth;
-      if (ref && o.ref) {
-        if (function_ref && o.function_ref && sub != o.sub) return sub < o.sub;
-        if (to_rvalue && o.to_rvalue && rvalue_ref != o.rvalue_ref) return rvalue_ref;  // /3.2.3
-        if (function_ref && o.function_ref && rvalue_ref != o.rvalue_ref) return !rvalue_ref;  // /3.2.4
-        return ref_cv < o.ref_cv;                                                         // /3.2.6
-      }
-      if (!ref && !o.ref) return sub < o.sub;
-      return false;
-    }
   };
+  // Whether `s1` is a better conversion sequence than `s2` for the same argument ([over.ics.rank]).
+  bool better_ics(const Ics& s1, const Ics& s2) {
+    if (s1.rank != s2.rank) return s1.rank < s2.rank;
+    // Under [over.ics.rank]/3.3, comparing the second standard conversions requires
+    // the same conversion function or template specialization.
+    if (s1.conversion_function != s2.conversion_function || s1.conversion_arguments != s2.conversion_arguments)
+      return false;
+    if (s1.result_rank != s2.result_rank) return s1.result_rank < s2.result_rank;
+    // The tie-breaks of one rank ([over.ics.rank]/4), then those of /3.2.1 and /3.2.3 to /3.2.6.
+    if (s1.pointer_to_bool != s2.pointer_to_bool) return s2.pointer_to_bool;                  // /4.1
+    if (s1.equal_float_rank != s2.equal_float_rank) return s1.equal_float_rank;              // /4.3
+    if (s1.to_void_pointer != s2.to_void_pointer && (s1.base_depth || s2.base_depth))         // /4.4
+      return s2.to_void_pointer;
+    if (s1.base_depth && s2.base_depth && s1.base_depth != s2.base_depth) return s1.base_depth < s2.base_depth;  // /4.5
+    if (!s1.ref && !s2.ref && s1.sub != s2.sub) return s1.sub < s2.sub;                      // /3.2.1
+    if (s1.ref && s2.ref) {
+      if (s1.function_ref && s2.function_ref && s1.sub != s2.sub) return s1.sub < s2.sub;
+      if (s1.to_rvalue && s2.to_rvalue && s1.rvalue_ref != s2.rvalue_ref) return s1.rvalue_ref;     // /3.2.3
+      if (s1.function_ref && s2.function_ref && s1.rvalue_ref != s2.rvalue_ref) return !s1.rvalue_ref;  // /3.2.4
+    }
+    // /3.2.5: the sequences differ only in their qualification conversion when, from the same
+    // argument, they yield distinct similar types, one convertible to the other by it. Clang 23
+    // does not compare a reference binding with a sequence that binds none this way.
+    if (s1.yield && s2.yield && *s1.yield != *s2.yield &&
+        (s1.ref == s2.ref || compatibility() != ast::Compatibility::clang)) {
+      if (qualification_convertible(*s1.yield, *s2.yield)) return true;
+      if (qualification_convertible(*s2.yield, *s1.yield)) return false;
+    }
+    if (s1.ref && s2.ref) return s1.ref_cv < s2.ref_cv;                                      // /3.2.6
+    return false;
+  }
   static Ics binding(Ics v, bool rvalue_ref, bool to_rvalue, int cv) {
     v.ref = true;
     v.rvalue_ref = rvalue_ref;
@@ -6095,11 +6143,11 @@ public:
 
   // No answer when the conversion sequences are indistinguishable, so the caller
   // can apply candidate tie-breaks ([over.match.best.general]).
-  static std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
+  std::optional<bool> better_conversions(std::span<const Ics> left, std::span<const Ics> right) {
     bool some = false;
     for (std::size_t i = 0; i < left.size(); ++i) {
-      if (right[i] < left[i]) return false;
-      some = some || left[i] < right[i];
+      if (better_ics(right[i], left[i])) return false;
+      some = some || better_ics(left[i], right[i]);
     }
     if (some) return true;
     return std::nullopt;
@@ -6480,17 +6528,7 @@ public:
   // ------------------------------------------------------------ constructors and references
 
   Ex construct_from_list(QualType t, const Braced& b, Construction form,
-                         ConstructorDestination destination = ConstructorDestination::object) {
-    std::vector<Ex> args;
-    for (const Braced::Clause& c : b.clauses) {
-      if (c.list || c.designated) {
-        diag(c.begin, Diag::not_supported, lex::Tk::l_brace);  // nested lists as constructor arguments
-        return {NodeId::none, b.begin, b.end};
-      }
-      args.push_back(c.expr);
-    }
-    return construct(t, std::move(args), b.begin, b.end, form, destination);
-  }
+                         ConstructorDestination destination = ConstructorDestination::object);
 
   // Initializes a `t` by a constructor from `args` ([over.match.ctor], [dcl.init.general]/17.6):
   // the class's constructors and, where they are implicit, its default and copy constructors.
@@ -7656,8 +7694,8 @@ public:
   // [expr.typeid]/1, /7: `const std::type_info`, which <typeinfo> declares.
   std::optional<QualType> typeid_result(u32 at_);
   // The Itanium descriptor of `t`, a cv-unqualified non-reference type, or none where ycxx does
-  // not emit or import one yet.
-  EntityId type_info_object(QualType t);
+  // not emit or import one yet. The descriptors it names are used as `type_info` objects too.
+  EntityId type_info_object(QualType t, QualType type_info);
 
   // [except.handle]: no void, rvalue reference, or incomplete object, with the cv void* exception.
   bool check_handler_type(QualType type, u32 at_) {
@@ -7759,21 +7797,40 @@ public:
     return false;
   }
 
-  Ex usual_allocation_call(Ex size, u32 begin, bool array = false) {
-    const auto f = w_->allocation_function(AllocationFunction::allocate, array);
-    q_->use_allocation_function(f.entity);
+  // [expr.new]/19: a type with new-extended alignment passes its alignment as a second argument,
+  // of type `std::align_val_t`, to the global aligned allocation function.
+  Ex usual_allocation_call(Ex size, u32 begin, bool array = false, std::optional<u64> alignment = std::nullopt) {
+    const auto f = w_->allocation_function(alignment ? AllocationFunction::allocate_aligned : AllocationFunction::allocate, array);
+    q_->use_allocation_function(f.entity, alignment.has_value());
     ExprInfo fn_info{f.type, ValueCategory::lvalue, 0};
     Ex callee = node(ast::DeclRef{fn_info, f.entity}, begin, begin, fn_info);
     ExprInfo call_info{types().rec(f.type).inner, ValueCategory::prvalue, 0};
-    Child sizes[] = {at(size, begin)};
-    return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(sizes)}, begin, begin, call_info);
+    std::vector<Child> args{at(size, begin)};
+    if (alignment) {
+      const Ex value = alignment_argument(*alignment, begin);
+      if (!value.ok()) return {NodeId::none, begin, begin};
+      args.push_back(at(value, begin));
+    }
+    return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(std::span<const Child>(args))}, begin, begin, call_info);
   }
 
-  // The class objects a new- or delete-expression can allocate and release: none with
-  // new-extended alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
-  bool supported_class_allocation(QualType t) {
+  // The `std::align_val_t` prvalue an allocation or deallocation function receives for an
+  // alignment ([expr.new]/19, [expr.delete]/11).
+  Ex alignment_argument(u64 alignment, u32 begin) {
+    const auto f = w_->allocation_function(AllocationFunction::allocate_aligned);
+    q_->use_allocation_function(f.entity, true);
+    const QualType size_type = builtin(w_->target.size_type);
+    const Ex value = literal(size_type, w_->values.integer(size_type, alignment), ValueCategory::prvalue, begin, begin);
+    return static_cast_to(value, types().rec(f.type).params[1], begin);
+  }
+
+  // The alignment of a class `t` when it is new-extended ([basic.align]/3), above the target's
+  // `__STDCPP_DEFAULT_NEW_ALIGNMENT__`; none for any other type.
+  std::optional<u64> new_extended_alignment(QualType t) {
+    if (!types().is_class(t)) return std::nullopt;
     const auto alignment = layout_of(t, true);
-    return alignment && *alignment <= w_->target.default_new_alignment;
+    if (!alignment || *alignment <= w_->target.default_new_alignment) return std::nullopt;
+    return alignment;
   }
 
   // [dcl.init.general]/8: default-initialization of a const `t` initializes it, by a

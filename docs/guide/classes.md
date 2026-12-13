@@ -80,11 +80,11 @@ On macOS:
 - `a <=> b` works on arithmetic, enumeration and object pointer operands and with a
   user-declared `operator<=>`.
 - `!=`, reversed `==`, `<`, `<=`, `>` and `>=` are rewritten from `==` and `<=>`.
+- A class that defaults `operator<=>` and declares no `operator==` gets one implicitly, so
+  `a == b` and `a != b` work too.
 
-The `==` a defaulted `<=>` declares implicitly, and conversions between comparison categories,
-are not done yet.
-[#295](https://github.com/yrashk/ycxx/issues/295) · [#1196](https://github.com/yrashk/ycxx/issues/1196) ·
-[#339](https://github.com/yrashk/ycxx/issues/339)
+Conversions between comparison categories are not done yet.
+[#295](https://github.com/yrashk/ycxx/issues/295) · [#339](https://github.com/yrashk/ycxx/issues/339)
 
 ## Unions
 
@@ -132,7 +132,7 @@ ordinary unpacked, non-template classes without bases.
   and Clang lay them out on each target. They are not members: aggregate initialization and
   defaulted comparison skip them.
 
-Class-head `alignas` requests up to 16 bytes are supported on:
+Class-head `alignas` requests up to 128 bytes are supported on:
 
 - ordinary named namespace-scope classes and structs;
 - namespace-scope class templates and their partial specializations, with dependent requests
@@ -140,14 +140,21 @@ Class-head `alignas` requests up to 16 bytes are supported on:
 - named member classes and local classes, including those of class templates and function
   templates, with dependent requests evaluated when the member or local class is instantiated.
 
-Non-static object members support leading `alignas` in the same range, including dependent
+Non-static object members support leading `alignas` up to 16 bytes, including dependent
 requests evaluated during class instantiation. Any of these can be a pack expansion,
 `alignas(T...)`, one request per element. The alignment applies to layout and storage on
 both targets. Variables (`alignas(16) char buffer[64];`) do not accept `alignas` yet.
-[#303](https://github.com/yrashk/ycxx/issues/303)
+[#303](https://github.com/yrashk/ycxx/issues/303) · [#3905](https://github.com/yrashk/ycxx/issues/3905)
+
+A class aligned above 16 bytes lays out, and objects of it with static storage duration or from
+`new` are placed, at its alignment. An automatic object of it, or one passed or returned by value,
+is diagnosed on x86-64 and AArch64, except an x86-64 result returned straight into the caller's
+storage. So is one in a coroutine's frame, on every target, because the frame's storage is aligned
+only to 16. [#2149](https://github.com/yrashk/ycxx/issues/2149) ·
+[#2026](https://github.com/yrashk/ycxx/issues/2026) · [#3911](https://github.com/yrashk/ycxx/issues/3911)
 
 A lone GNU `__attribute__((aligned(N)))` after such a class's closing brace, as the macOS SDK
-writes it, raises the class's alignment to N and never lowers it.
+writes it, raises the class's alignment to N, up to 128 bytes, and never lowers it.
 [#1830](https://github.com/yrashk/ycxx/issues/1830)
 
 ## Special member functions
@@ -400,9 +407,11 @@ fixed underlying types and definitions inside `extern "C"` blocks.
   qualifier. [#731](https://github.com/yrashk/ycxx/issues/731)
 - Qualified elaborated specifiers such as `enum Box::State` find the enum despite a same-name
   enumerator. [#761](https://github.com/yrashk/ycxx/issues/761)
-- In an ordinary function body, an unnamed enum can read enclosing constants and earlier
+- In an ordinary function body, an enum can read enclosing constants and earlier
   enumerators. The completed enumerators are visible through the end of the declaring block.
-  [#1442](https://github.com/yrashk/ycxx/issues/1442)
+  A named or scoped enum there (`enum class Mode : unsigned char { off, on };`) works too: its
+  name is visible through the end of the block, and a scoped enum's enumerators are named
+  `Mode::on`. [#1442](https://github.com/yrashk/ycxx/issues/1442)
 
 Initializers in a nested enumeration can use preceding enclosing class members by unqualified
 name. Earlier enumerators take precedence over enclosing class names within their enumeration.
@@ -560,8 +569,9 @@ and run. On those targets:
   RTTI in each unit, local to it.
 - `typeid` gives the type_info object of a type, or of a polymorphic object's dynamic type, and
   `typeid(*p)` with a null `p` throws `std::bad_typeid`. The objects are those GCC and Clang name.
-  Pointers to classes, enumerations, arrays, functions and pointers to members are not supported
-  yet ([#3747](https://github.com/yrashk/ycxx/issues/3747)).
+  This covers enumerations, arrays, functions, pointers and pointers to data members too. Pointers
+  to incomplete classes, to arrays of unknown bound and to member functions are not supported yet
+  ([#3846](https://github.com/yrashk/ycxx/issues/3846)).
 - On Linux x86-64, `dynamic_cast` from a polymorphic class to a pointer or reference to another
   class checks the object at run time: downcasts, cross-casts and casts from a secondary base. A
   failed pointer cast gives null, and a failed reference cast throws `std::bad_cast`. The other
@@ -643,8 +653,8 @@ It can be:
 
 Its members use the block's types and constants, and the function's access. They can read
 enclosing scalar constants and scalar members of supported record constants in non-odr-uses.
-Each specialization of a templated function has its own local class. Named and scoped local enums,
-local enums in templated function bodies, and local classes with virtual functions remain open.
+Each specialization of a templated function has its own local class. Local enums in templated
+function bodies and local classes with virtual functions remain open.
 [#117](https://github.com/yrashk/ycxx/issues/117) · [#1447](https://github.com/yrashk/ycxx/issues/1447) ·
 [#1442](https://github.com/yrashk/ycxx/issues/1442) ·
 [#1155](https://github.com/yrashk/ycxx/issues/1155)

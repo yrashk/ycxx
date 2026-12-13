@@ -1,0 +1,23 @@
+// ACTION: preprocess
+// [cpp.import]/4–6: an importer follows changes through a separately preprocessed header unit.
+--- main.cpp
+#define IMPORTER_ONLY
+import "bridge.h";
+int value = VALUE;
+--- bridge.h
+import "values.h";
+#ifdef IMPORTER_ONLY
+#error importer macros must not enter a header unit
+#endif
+--- values.h
+#define VALUE 5
+=== edit
+--- values.h
+#define VALUE 17
+=== edit
+--- bridge.h
+import "values.h";
+#undef VALUE
+=== edit
+--- bridge.h
+import "values.h";

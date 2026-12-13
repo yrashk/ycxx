@@ -15,7 +15,8 @@ export namespace ycxx::unit {
 // T1 int, T2 bool, T3 long, T4 unsigned, T5 char (signed on arm64 macOS), T6 const char*,
 // T7 int*, T8 char[16], T9 char(*)[16], T10 unsigned char, T11 struct { int a; long b; },
 // T12 T11*, T13 short, T14 unsigned long, T15 const char**, T16 bool*, T17 long*, T18 int(*)(int),
-// T20 char[40000], T21 char(*)[40000], T22 __int128, T23 __int128*, T24 short*.
+// T20 char[40000], T21 char(*)[40000], T22 __int128, T23 __int128*, T24 short*,
+// T25 struct alignas(64) { char c; }.
 struct TestLayout {
   ir::TypeLayout type(ir::QualType t) const {
     using enum ir::TypeKind;
@@ -44,11 +45,13 @@ struct TestLayout {
       case 22: return {integer, 16, 16, true, {}};
       case 23: return {pointer, 8, 8, false, ir::QualType(22)};
       case 24: return {pointer, 8, 8, false, ir::QualType(13)};
+      case 25: return {record, 64, 64, false, {}};
       default: return {};
     }
   }
   ir::SubObject step(ir::QualType t, ir::PathStep s) const {
     if (ir::raw(t) == 8 || ir::raw(t) == 20) return {s.index, ir::QualType(5)};
+    if (ir::raw(t) == 25) return {0, ir::QualType(5)};
     if (ir::raw(t) == 11) return s.index == 0 ? ir::SubObject{0, ir::QualType(1)} : ir::SubObject{8, ir::QualType(3)};
     return {};
   }

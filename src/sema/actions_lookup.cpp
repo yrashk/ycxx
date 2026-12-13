@@ -2095,10 +2095,10 @@ auto Sema::conversion_function_initialization(const Ex& object, QualType target,
     viable.push_back({candidate, object_rank, result_rank});
   }
   if (viable.empty()) return std::nullopt;
-  const auto better = [](const Viable& a, const Viable& b) {
-    if (a.object < b.object) return true;
-    if (b.object < a.object) return false;
-    return a.result < b.result;
+  const auto better = [this](const Viable& a, const Viable& b) {
+    if (better_ics(a.object, b.object)) return true;
+    if (better_ics(b.object, a.object)) return false;
+    return better_ics(a.result, b.result);
   };
   const Viable* best = nullptr;
   for (const Viable& v : viable)

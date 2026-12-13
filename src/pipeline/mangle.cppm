@@ -1619,6 +1619,18 @@ class Mangler {
         if (!e) return e;
         return "nt" + *e;
       }
+      // `a && b` over dependent variable-template-ids, kept as a conjunction (#3748): `aa`, as
+      // the operator `&&` is written (§5.1.6).
+      if (op.op == ast::DepOp::logical_and) {
+        std::string encoded = "aa";
+        for (const ast::TemplateArg& operand : operands) {
+          if (operand.kind != ast::TemplateArgKind::value) return std::unexpected("a type operand of '&&'");
+          auto e = expression(operand.value);
+          if (!e) return e;
+          encoded += *e;
+        }
+        return encoded;
+      }
       return std::unexpected("a dependent type-trait operation as a template argument");
     }
     return std::unexpected("a dependent operation as a template argument");
@@ -2237,11 +2249,14 @@ class Mangler {
   // the arguments after the <template-prefix> `Q::n`. Each prefix is a candidate, the template
   // prefix keyed apart from the template-name argument `Q::template n`, which is a <type>.
   std::expected<std::string, std::string> dep_prefix(ast::QualType q) {
-    ast::QualType bare = ast::without_cv(in_.canonical(q));
-    if (!in_.types.is<ast::TDepName>(in_.types.canon(bare)) || ast::Cv(std::to_underlying(in_.canonical(q)) & 3) != ast::Cv::none)
-      return type(q);
+    q = in_.canonical(q);
+    if (ast::cv_of(q) != ast::Cv::none) return type(q);
+    const ast::QualType bare = in_.types.canon(q);
+    // A class qualifier already sits inside the dependent name's delimiters.
+    if (in_.types.is<ast::TClass>(bare)) return prefix(in_.types.get<ast::TClass>(bare).entity);
+    if (!in_.types.is<ast::TDepName>(bare)) return type(q);
     if (auto s = find(full_key(bare))) return *s;
-    auto d = in_.types.get<ast::TDepName>(in_.types.canon(bare));
+    auto d = in_.types.get<ast::TDepName>(bare);
     std::string r;
     auto prefix_and_name = [&]() -> std::expected<std::string, std::string> {
       auto p = dep_prefix(d.qualifier);

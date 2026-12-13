@@ -88,6 +88,7 @@ struct SemaResult {
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
+  std::vector<std::string> module_dependencies;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
   }
@@ -2255,6 +2256,19 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     default: return false;
     }
   };
+  // Whether a compound type names a class or enumeration local to the unit, whose descriptors are
+  // local too (Itanium C++ ABI §2.9.5, [basic.link]/4).
+  const auto internal_component = [&](this auto&& self, QualType t) -> bool {
+    const sema::TypeRec r = world.types.rec(t);
+    switch (r.kind) {
+    case sema::TypeKind::class_: return internal_class(r.entity);
+    case sema::TypeKind::enum_: return world.entities.rec(r.entity).linkage == ast::Linkage::internal;
+    case sema::TypeKind::pointer: case sema::TypeKind::reference: case sema::TypeKind::array: return self(r.inner);
+    case sema::TypeKind::member_pointer: return self(r.member_owner) || self(r.inner);
+    case sema::TypeKind::function: return self(r.inner) || std::ranges::any_of(r.params, self);
+    default: return false;
+    }
+  };
   // The linkage of the symbol of the entity `d` declares.
   auto symbol_linkage = [&](const ast::DeclSema& d) -> ast::Linkage {
     // A member of a class local to the unit is local too.
@@ -2276,6 +2290,9 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
           return names_tu_local(program, arg, /*include_value_types=*/false);
         })) linkage = ast::Linkage::internal;
     if (linkage == ast::Linkage::external && fn && tu_local_class_friend(e)) linkage = ast::Linkage::internal;
+    if (linkage == ast::Linkage::external && r.kind == sema::EntityKind::type_info && !r.args.empty() &&
+        internal_component(r.args.front().type))
+      linkage = ast::Linkage::internal;
     // The table, VTT and descriptor of a class local to the unit are local too, as its
     // constructors are below: one per unit, never shared by name ([basic.link]/4, #1155).
     if (!fn && r.kind != sema::EntityKind::variable && linkage == ast::Linkage::external &&
@@ -2329,6 +2346,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
     const ast::Linkage linkage = symbol_linkage(d);
     tu.entities.push_back({e, std::move(id), d.type, fn, r.lang, linkage, false, at, r.scope, special});
     Entity& emitted = tu.entities.back();
+    // A compound type's descriptor carries its type (`sema::compound_type_info_entity`).
+    if (special == Special::type_info && r.scope == EntityId::none) emitted.template_args = r.args;
     emitted.explicit_object = fn && d.explicit_object;
     emitted.non_static_member = world.target.is_wasm() && fn && (d.flags & sema::decl_flag::member) &&
                                 !(d.flags & sema::decl_flag::static_) && !d.explicit_object;
@@ -2660,7 +2679,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   auto deleting_entry = [&](const FunctionDef& f, const sema::ClassRec& owner) {
     const auto& entity = world.entities.rec(f.entity);
     const auto size = program.class_size(entity.scope);
-    if (!size) {
+    const auto alignment = program.class_size(entity.scope, /*alignment=*/true);
+    // A class with new-extended alignment releases through the aligned function, which the
+    // deleting entry does not call yet (#2149).
+    if (!size || !alignment || *alignment > world.target.default_new_alignment) {
       block_virtual_emission(tu, program, owner);
       return false;
     }
@@ -3104,7 +3126,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   std::vector<std::size_t> on_use;
   const auto emit_synthesized = [&](std::size_t i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     declare(s.decl, std::nullopt);
     tu.functions.push_back({s.decl.entity, s.decl, program.synthesized_body(i), program.id(s.item), 0, program.this_type(s.decl)});
     tu.functions.back().vague = true;
@@ -3121,7 +3143,7 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   };
   for (std::size_t i = 0; i < program.synthesized().size(); ++i) {
     const parse::Program::Synthesized& s = program.synthesized()[i];
-    const EntityId cls = world.entities.rec(s.decl.entity).scope;
+    const EntityId cls = program.synthesized_class(s);
     // A class template's current instantiation is not code ([temp.dep.type]).
     if (world.types.is_dependent(world.types.class_type(cls))) continue;
     // A deleted implicit constructor of a dynamic class has no body (`validate_dynamic_constructors`).
@@ -3390,7 +3412,8 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   // A class `typeid` names has its descriptor where its table is, or a weak one here
   // ([expr.typeid], Itanium C++ ABI §2.9.5), on every target.
   for (EntityId e : program.type_info_uses())
-    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info) describe(r.scope);
+    if (const auto& r = world.entities.rec(e); r.kind == sema::EntityKind::type_info && r.scope != EntityId::none)
+      describe(r.scope);
   if (describes_classes)
     for (const FunctionDef& f : tu.functions) {
       if (f.body.tree == ast::NodeId::none) continue;

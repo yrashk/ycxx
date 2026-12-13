@@ -800,6 +800,8 @@ public:
         f = ast::mix(ast::mix(f, ast::seed("ycxx.sema.constrained-partial")), r.constraints);
     }
     if (r.kind == EntityKind::template_parameter_object) f = mix_arg(f, r.args.front());
+    // A compound type's descriptor is the one of its type ([expr.typeid], `compound_type_info_entity`).
+    if (r.kind == EntityKind::type_info && !r.args.empty()) f = mix_arg(f, r.args.front());
     if (r.kind == EntityKind::this_adjusting_entry) f = ast::mix(ast::mix(f, u64(r.ordinal)), u64(r.vcall_offset));
     f = ast::mix(f, std::to_underlying(r.linkage));
     if (r.linkage == ast::Linkage::internal)
@@ -916,9 +918,10 @@ struct MemberDeclRec {
   // Its first parameter is its explicit object parameter ([dcl.fct]/6): the call's object
   // expression is its first argument ([over.match.funcs.general]/4, [expr.call]/7).
   bool explicit_object = false;
-  // A non-template member function's trailing requires-clause in normal form, the specialization's
-  // in a class template specialization; none without one ([class.mem.general]). A candidate only
-  // while satisfied ([over.match.viable]/3).
+  // A non-template member function's trailing requires-clause in normal form, in a class template
+  // specialization the pattern's with the specialization's arguments, substituted where the member
+  // is used (`ast::VBoundConstraint`, [temp.inst]/17); none without one ([class.mem.general]). A
+  // candidate only while satisfied ([over.match.viable]/3).
   ast::ConstId constraints = ast::ConstId::none;
   // A special member that is not eligible ([special]/6): its constraints are not satisfied, or
   // another of its kind is more constrained. Still user-declared, it is no candidate and does not
