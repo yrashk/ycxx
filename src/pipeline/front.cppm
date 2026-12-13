@@ -12,6 +12,7 @@ import ycxx.ast;
 import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.ir.lower;
+import ycxx.obj;
 import ycxx.pp;
 import ycxx.items;
 import ycxx.sema;
@@ -88,7 +89,9 @@ struct SemaResult {
   std::vector<PolicySite> policy_aliases;
   std::vector<PolicyAnnotationSite> policy_annotations;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
+  std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
   std::vector<std::string> module_dependencies;
+  std::vector<obj::module_declaration> module_requirements;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
   }
@@ -127,6 +130,18 @@ struct PrimaryModuleExports {
     const auto& sema = co_await cx.fetch<TuSema>(tu);
     if (sema.has_errors()) co_return std::nullopt;
     co_return sema.primary_module_exports;
+  }
+};
+
+// A same-module implementation sees the primary's supported module-linkage
+// functions in addition to the declarations visible to outside importers.
+struct PrimaryModuleBindings {
+  using Key = TuId;
+  using Value = PrimaryModuleExports::Value;
+  static engine::query_task<Value> run(engine::Ctx& cx, Key tu) {
+    const auto& sema = co_await cx.fetch<TuSema>(tu);
+    if (sema.has_errors()) co_return std::nullopt;
+    co_return sema.primary_module_bindings;
   }
 };
 
@@ -666,26 +681,10 @@ ast::DeclSema module_initializer(sema::World& world, QualType type, std::string_
   return declaration;
 }
 
-// Both peer ABIs call this entry from importers. A module with no dynamic
-// initialization and no imports has no work to perform at the entry.
 template <class Declare>
-void empty_module_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
-                              Declare& declare) {
-  const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
-  const auto declaration = module_initializer(world, type, index.module_name, index.module_partition);
-  const ast::ItemId item = index.ids[index.module_declaration];
-  declare(declaration, ast::Loc{item, 0});
-  ast::Builder builder(world.ins);
-  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list({})}, 0), 0});
-  init_function_def(world, tu, declaration.entity, type, root.id, item);
-}
-
-template <class Declare>
-void imported_module_initializers(sema::World& world, TranslationUnit& tu,
-                                  std::span<const SourceModuleInitializer> imports, Declare& declare) {
-  if (imports.empty()) return;
+ast::Child module_initializer_calls(sema::World& world, QualType type,
+                                    std::span<const SourceModuleInitializer> imports, Declare& declare) {
   const auto void_type = world.types.builtin(sema::Builtin::void_);
-  const auto type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
   ast::Builder builder(world.ins);
   std::vector<ast::Child> statements;
   for (const auto& entry : imports) {
@@ -696,7 +695,29 @@ void imported_module_initializers(sema::World& world, TranslationUnit& tu,
                                               builder.list({})}, 0), 0};
     statements.push_back({builder.add(ast::ExprStmt{call}, 0), 0});
   }
-  const auto root = builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+  return builder.commit(ast::Child{builder.add(ast::Compound{builder.list(statements)}, 0), 0});
+}
+
+// Both peer ABIs call this entry from importers. With no local dynamic
+// initialization, an interface only calls its direct dependencies' entries.
+template <class Declare>
+void module_import_initializer(sema::World& world, TranslationUnit& tu, const parse::Program::Index& index,
+                               std::span<const SourceModuleInitializer> imports, Declare& declare) {
+  const auto type = world.types.function(world.types.builtin(sema::Builtin::void_), {}, false, ast::LangLinkage::c);
+  const auto declaration = module_initializer(world, type, index.module_name, index.module_partition);
+  const ast::ItemId item = index.ids[index.module_declaration];
+  declare(declaration, ast::Loc{item, 0});
+  const auto root = module_initializer_calls(world, type, imports, declare);
+  init_function_def(world, tu, declaration.entity, type, root.id, item);
+}
+
+template <class Declare>
+void imported_module_initializers(sema::World& world, TranslationUnit& tu,
+                                  std::span<const SourceModuleInitializer> imports, Declare& declare) {
+  if (imports.empty()) return;
+  const auto void_type = world.types.builtin(sema::Builtin::void_);
+  const auto type = world.types.function(void_type, {}, false, ast::LangLinkage::c);
+  const auto root = module_initializer_calls(world, type, imports, declare);
   ast::DeclSema wrapper{};
   wrapper.kind = ast::DeclKind::function;
   wrapper.type = type;
@@ -3210,8 +3231,11 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   for (const auto& source_import : program.source_imports())
     if (first <= source_import.item && source_import.item < end)
       for (const auto& entry : source_import.exports)
-        if (entry.declaration.kind == ast::DeclKind::function)
-          declare(entry.declaration, ast::Loc{program.id(source_import.item), 0});
+        if (entry.declaration.kind == ast::DeclKind::function) {
+          auto declaration = entry.declaration;
+          declaration.flags &= ~sema::decl_flag::definition;
+          declare(declaration, ast::Loc{program.id(source_import.item), 0});
+        }
   // The tables of the dynamic classes this unit defines: strong where the key function is
   // defined here and not inline; weak where it has none (or an inline one) and a constructor or
   // destructor emitted here installs it (Itanium C++ ABI §5.2.3). A derived descriptor names
@@ -3969,7 +3993,10 @@ TranslationUnit finish_unit(std::vector<UnitPart>& parts, sema::World& world, st
     imported_module_initializers(world, tu, imports, declare);
     init_function(world, tu, dynamic, var_init_priorities, declare, runtime, source);
   } else if (dynamic.empty()) {
-    empty_module_initializer(world, tu, index, declare);
+    if (index.interface_unit || !index.module_partition.empty())
+      module_import_initializer(world, tu, index, imports, declare);
+    else
+      imported_module_initializers(world, tu, imports, declare);
   } else {
     tu.module_dynamic_initialization = ast::Loc{dynamic.front().item, 0};
   }

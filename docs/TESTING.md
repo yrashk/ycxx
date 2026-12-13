@@ -334,7 +334,9 @@ or reject test with any warning marker must get warnings exactly at its warning 
   checks each unit's diagnostic markers, and links the objects for a run test. The primary
   file lists the units and reports their one shared result. List a sibling `.h` with
   `@include` for a textual header or `@header` for a user header unit built before its importer.
-  Textual headers are checked through their including source file.
+  Textual headers are checked through their including source file. Native tests precompile supported
+  primary interfaces and map each artifact for the units that follow. Providers outside that artifact
+  projection are still checked by their object compilation.
 - An ordered `.pp.cpp` test uses `DRAFT-UNIT` with `PP-MODULES`. Each source with
   `PP-EXPECT` is preprocessed before the driver builds any artifact it provides. Native tests
   load the header source during preprocessing. GCC and Clang prepare the listed module

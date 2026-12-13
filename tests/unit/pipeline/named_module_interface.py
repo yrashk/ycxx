@@ -12,9 +12,12 @@ from string_builtin_symbols import elf_symbols, macho_symbols
 INTERFACE = """\
 module;
 #include "global.h"
+#include "concepts.h"
 export module sample.core;
 export {}
 export ;
+export using library::Complete;
+static_assert(Complete<int>);
 int helper() { return 4; }
 export {
   const int base = 9;
@@ -90,6 +93,8 @@ INVALID = (
      "different module attachment"),
     ("export module invalid;\nnamespace api { int hidden(); }\nexport using api::hidden;\n",
      "names 'hidden' without external linkage"),
+    ('module;\n#include "concepts.h"\nexport module invalid;\nexport using library::Hidden;\n',
+     "names 'Hidden' without external linkage"),
     ("export module invalid;\nexport namespace N { export int value(); }\n", "in another export declaration"),
     ("export module invalid;\nint value();\nimport other;\n", "a module import must appear"),
     ("export module invalid;\nimport invalid;\n", "cannot import its own primary interface"),
@@ -108,11 +113,29 @@ def main():
             'extern "C++" int global_value();\n'
             'namespace global_api { int value(); extern "C" int c_linked(); static int internal(); }\n'
         )
+        (work / "concepts.h").write_text(
+            'namespace library {\n'
+            'template<class T> concept Complete = requires { sizeof(T); };\n'
+            'namespace { template<class T> concept Hidden = true; }\n'
+            '}\n'
+        )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
         (work / "textual.cpp").write_text(TEXTUAL)
-        (work / "provider.cppm").write_text('export module sample.source;\nexport int measure(int n) { return n + 1; }\n')
+        (work / "provider.cppm").write_text(
+            'export module sample.source;\n'
+            'export int measure(int n);\n'
+            'int measure(int n) { return n + 1; }\n'
+            'export int from_implementation();\n'
+            'namespace detail { int adjust(int n) { return n + 8; } }\n'
+            'static int private_to_file() { return 3; }\n'
+        )
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
+        (work / "implementation.cpp").write_text(
+            'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
+        )
+        (work / "forward.cppm").write_text('export module sample.forward;\nexport import sample.source;\n')
+        (work / "forward_consumer.cpp").write_text('import sample.forward;\nint measured() { return measure(41); }\n')
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -154,8 +177,48 @@ def main():
                 for name in ("_ZGIW6sampleW6source", "_ZW6sampleW6source7measurei"):
                     assert consumer.get(prefix + name) is False, (target, mode, consumer)
                     assert provider.get(prefix + name) is True, (target, mode, provider)
+                (work / "implementation.o").unlink(missing_ok=True)
+                implemented = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                              "-c", "provider.cppm", "implementation.cpp"], env=env, cwd=work,
+                                             capture_output=True, text=True, timeout=60)
+                assert implemented.returncode == 0, (target, mode, implemented.stderr)
+                implementation = dict(read_symbols((work / "implementation.o").read_bytes()))
+                assert implementation.get(prefix + "_ZGIW6sampleW6source") is False, implementation
+                assert implementation.get(prefix + "_ZN6detailW6sampleW6source6adjustEi") is False, implementation
+                assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
+                (work / "forward.o").unlink(missing_ok=True)
+                (work / "forward_consumer.o").unlink(missing_ok=True)
+                forwarded = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                            "-c", "provider.cppm", "forward.cppm", "forward_consumer.cpp"],
+                                           env=env, cwd=work, capture_output=True, text=True, timeout=60)
+                assert forwarded.returncode == 0, (target, mode, forwarded.stderr)
+                forward = dict(read_symbols((work / "forward.o").read_bytes()))
+                downstream = dict(read_symbols((work / "forward_consumer.o").read_bytes()))
+                assert forward.get(prefix + "_ZGIW6sampleW7forward") is True, forward
+                assert forward.get(prefix + "_ZGIW6sampleW6source") is False, forward
+                assert downstream.get(prefix + "_ZGIW6sampleW7forward") is False, downstream
+                assert downstream.get(prefix + "_ZW6sampleW6source7measurei") is False, downstream
 
         for mode in ("spec", "gcc", "clang"):
+            for declaration, body, diagnostic in (
+                ('module sample.source;', 'int use() { return private_to_file(); }',
+                 "use of undeclared identifier 'private_to_file'"),
+                ('module sample.source:part;', 'int use() { return measure(2); }',
+                 "use of undeclared identifier 'measure'"),
+                ('import sample.source;', 'int use() { return detail::adjust(2); }',
+                 "'detail' is not a namespace or class"),
+                ('module sample.source;', 'import sample.source;', 'cannot import its own primary interface'),
+                ('module sample.source;', 'int measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'int measure(int);\nint measure(int) { return 0; }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int) { return 0; } }', 'redefinition'),
+                ('module sample.source;', 'namespace detail { int adjust(int); }\nint detail::adjust(int) { return 0; }',
+                 'redefinition'),
+            ):
+                (work / "unchecked.cpp").write_text(f'{declaration}\n{body}\n')
+                checked = subprocess.run([ycxx, "cxx", "-std=c++26", f"-fcompat={mode}", "-fsyntax-only",
+                                          "provider.cppm", "unchecked.cpp"], env=env, cwd=work,
+                                         capture_output=True, text=True, timeout=60)
+                assert checked.returncode == 1 and diagnostic in checked.stderr, (mode, body, checked.stderr)
             for code, diagnostic in INVALID:
                 (work / "invalid.cppm").write_text(code)
                 result = compile_("invalid.cppm", targets[0][0], mode)
