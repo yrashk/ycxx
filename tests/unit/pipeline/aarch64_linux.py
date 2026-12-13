@@ -207,7 +207,8 @@ def main():
         # exception objects (#2050), run here with GCC's peer.
         local_unwind = Path(__file__).resolve().parent / 'linux_local_unwind'
         for name in ('obligations.cpp', 'obligations_peer.cpp', 'throws.cpp', 'throws_peer.cpp', 'arrays.cpp',
-                     'arrays_peer.cpp', 'class_throws.hpp', 'class_throws.cpp', 'class_throws_peer.cpp'):
+                     'arrays_peer.cpp', 'class_throws.hpp', 'class_throws.cpp', 'class_throws_peer.cpp',
+                     'throwing_destructor.cpp'):
             (scope / name).write_bytes((local_unwind / name).read_bytes())
         ycxx = [options.ycxx, 'cxx', TARGET, '-std=c++26']
 
@@ -321,11 +322,9 @@ def main():
         # A constructor's landing pads destroy its local and its initialized member (#1932).
         run([*ycxx, '-c', 'unwind_constructor.cpp', '-o', 'unwind_constructor.o'], scope, env)
         check_frames(scope / 'unwind_constructor.o')
-        # What this slice does not do is refused, not miscompiled. Shared objects are
-        # unit.aarch64_linux_shared's. A call whose exception would need a cleanup no landing pad
-        # expresses (#1991, as on x86-64):
-        run([*ycxx, '-c', 'unwind_refused_destructor.cpp', '-o', 'unwind_refused_destructor.o'], scope, env, status=1,
-            error='a potentially throwing call with an unsupported local unwind cleanup')
+        # A potentially throwing destructor during unwinding has a terminating landing pad.
+        run([*ycxx, '-c', 'throwing_destructor.cpp', '-o', 'throwing_destructor.o'], scope, env)
+        check_frames(scope / 'throwing_destructor.o')
 
         if not options.peer:
             print('No GCC for aarch64-linux-gnu: the mixed-object checks are skipped', flush=True)

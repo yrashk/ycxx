@@ -23,6 +23,7 @@
 // under a relocation are ignored by the linker; the Mach-O writer stores implicit addends there.
 export module ycxx.obj;
 
+export import :wasm;
 import std;
 
 export namespace ycxx::obj {
@@ -85,11 +86,16 @@ enum class reloc_kind : std::uint8_t {
   x86_64_rex_gotpcrelx,  // signed RIP-relative displacement to a relaxable GOT load
   prel32,         // signed 32-bit word: S + A - P (ELF R_AARCH64_PREL32)
   prel64,         // 64-bit word: S + A - P (ELF R_AARCH64_PREL64)
+  wasm_memory_addr_i32,  // 4-byte LE linear-memory address + addend (R_WASM_MEMORY_ADDR_I32)
+  wasm_memory_addr_i64,  // 8-byte LE linear-memory address + addend (R_WASM_MEMORY_ADDR_I64)
+  wasm_table_index_i32,  // 4-byte LE indirect function table index (R_WASM_TABLE_INDEX_I32)
+  wasm_table_index_i64,  // 8-byte LE indirect function table index (R_WASM_TABLE_INDEX_I64)
 };
 
 // The bytes a relocation of `kind` patches.
 constexpr std::uint32_t reloc_width(reloc_kind kind) noexcept {
-  return kind == reloc_kind::abs64 || kind == reloc_kind::prel64 ? 8 : 4;
+  return kind == reloc_kind::abs64 || kind == reloc_kind::prel64 ||
+         kind == reloc_kind::wasm_memory_addr_i64 || kind == reloc_kind::wasm_table_index_i64 ? 8 : 4;
 }
 
 struct reloc {
@@ -163,6 +169,7 @@ public:
   symbol_name() = default;
   symbol_name(std::string name) : storage_(std::move(name)) {}
   symbol_name(const char* name) : symbol_name(std::string(name)) {}
+  symbol_name(const char* name, std::size_t length) : storage_(std::string(name, length)) {}
   symbol_name(std::shared_ptr<const std::string> table, std::size_t offset, std::size_t length)
     pre(table && offset <= table->size() && length <= table->size() - offset)
     : storage_(table_slice{std::move(table), offset, length}) {}
@@ -192,11 +199,12 @@ struct symbol {
   bool operator==(const symbol&) const = default;
 };
 
-enum class target : std::uint8_t { aarch64_macos, x86_64_linux, aarch64_linux };
+enum class target : std::uint8_t { aarch64_macos, x86_64_linux, aarch64_linux, wasm32, wasm64 };
 
-// Whether objects of `t` are ELF (else Mach-O), and whether its code is AArch64 (else x86-64).
+// Object format and architecture predicates on `target`.
 constexpr bool is_elf(target t) noexcept { return t == target::x86_64_linux || t == target::aarch64_linux; }
 constexpr bool is_aarch64(target t) noexcept { return t == target::aarch64_macos || t == target::aarch64_linux; }
+constexpr bool is_wasm(target t) noexcept { return t == target::wasm32 || t == target::wasm64; }
 
 // An ELF COMDAT group. On input, relocation sections have been attached to their targets.
 struct comdat_group {
@@ -213,6 +221,7 @@ struct object {
   std::vector<symbol> symbols;
   std::vector<comdat_group> comdat_groups;
   std::optional<std::uint32_t> elf_x86_feature_1_and = std::nullopt;  // GNU property, if present
+  std::optional<wasm::module> wasm = std::nullopt;                    // WebAssembly module payload, if wasm32/wasm64
 
   std::uint32_t add_section(section s) {
     sections.push_back(std::move(s));
