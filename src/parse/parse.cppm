@@ -821,7 +821,10 @@ public:
     };
     for (const Directive& d : directives_) {
       if (!d.target && !d.alias && d.item < item) item_sema(d.item);  // resolves it
-      if (!d.alias && d.item < item && d.target && encloses(d.at, from)) add(d.at, *d.target);
+      if (d.alias || d.item >= item || !d.target || !encloses(d.at, from)) continue;
+      if (!clang_namespaces_.empty() &&
+          local_namespace_lookup_entity(d.at, d.item) != local_namespace_lookup_entity(d.at, item)) continue;
+      add(d.at, *d.target);
     }
     for (EntityId t : block) add(from, t);
     auto declarations = [&](const std::string& path, EntityId selected) {
@@ -1083,6 +1086,18 @@ public:
       if (auto local = clang_local_namespaces_.find({enclosing, path}); local != clang_local_namespaces_.end())
         return local->second;
     return variants->second.inlined <= item && variants->second.ordinary > item;
+  }
+  bool namespace_view_matches(EntityId view, auto&& namespace_is_inline) const {
+    const auto* requested = namespace_lookup_profile(view);
+    if (!requested) return true;
+    for (std::string scope = namespace_path(view); !scope.empty(); scope = parent_of(scope)) {
+      const auto known = clang_namespaces_.find(scope);
+      if (known == clang_namespaces_.end() ||
+          known->second.ordinary == items::none || known->second.inlined == items::none)
+        continue;
+      if (std::ranges::contains(*requested, scope) != namespace_is_inline(scope)) return false;
+    }
+    return true;
   }
   // Whether `item` is the first to define namespace `path` as inline although an earlier definition
   // did not ([namespace.def.general]/3: only an original namespace definition can make it inline).

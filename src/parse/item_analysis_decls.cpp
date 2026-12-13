@@ -159,8 +159,12 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
       const std::string scope = scopes[i];
       for (const Directive& d : directives_) {
         if (d.alias || d.item >= item || d.at != scope) continue;
-        if (scope == path && namespace_lookup_profile(view) && local_namespace_lookup_entity(scope, d.item) != view)
-          continue;
+        if (!clang_namespaces_.empty()) {
+          auto local_inline = [&](const std::string& name) { return local_namespace_inline(name, d.item); };
+          std::string enclosing = scope;
+          while (enclosing != path && local_inline(enclosing)) enclosing = parent_of(enclosing);
+          if (enclosing != path || !namespace_view_matches(view, local_inline)) continue;
+        }
         if (!d.target) item_sema(d.item);
         if (d.target) nominate(namespace_path(*d.target), *d.target);
       }
@@ -186,18 +190,6 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   auto visible_in_enclosing_scope = [&](std::string scope, auto&& namespace_is_inline) {
     while (scope != lookup_scope && !scope.empty() && namespace_is_inline(scope)) scope = parent_of(scope);
     return scope == lookup_scope;
-  };
-  const auto* requested = namespace_lookup_profile(namespace_view);
-  auto matches_view = [&](auto&& namespace_is_inline) {
-    if (!requested) return true;
-    for (std::string scope(lookup_scope); !scope.empty(); scope = parent_of(scope)) {
-      const auto known = clang_namespaces_.find(scope);
-      if (known == clang_namespaces_.end() ||
-          known->second.ordinary == items::none || known->second.inlined == items::none)
-        continue;
-      if (std::ranges::contains(*requested, scope) != namespace_is_inline(scope)) return false;
-    }
-    return true;
   };
   std::vector<std::string> binding_scopes;
   auto add = [&](DeclId declaration, const std::string& ns) {
@@ -235,7 +227,7 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
       return local_namespace_inline(scope, j) || (!inhabit && scope.ends_with("(anonymous)"));
     };
     if ((clang_scope_selection && (!inhabit || inline_from) && !visible_in_enclosing_scope(ns, local_inline)) ||
-        !matches_view(local_inline))
+        !namespace_view_matches(namespace_view, local_inline))
       continue;
     if (in_class_[j] && !n.member_elaborated_candidate) continue;
     // A typedef declarator after a class's braces is outside the class's lookup prefix,
@@ -291,7 +283,7 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   }
   for (const Directive& d : directives_)
     if (d.alias && d.item < limit && d.at == path && w_->ins.names.spelling(*d.alias) == name &&
-        matches_view([&](const std::string& scope) { return local_namespace_inline(scope, d.item); }))
+        namespace_view_matches(namespace_view, [&](const std::string& scope) { return local_namespace_inline(scope, d.item); }))
       add({ids_[d.item], ast::make_decl_ord(ast::DeclClass::syntactic, 0)}, path);
   for (const SourceImport& source : source_imports_) {
     if (source.item >= limit) break;
@@ -311,7 +303,7 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
           return is_inline_namespace(scope, limit);
         });
       }
-      if (found && matches_view(imported_inline))
+      if (found && namespace_view_matches(namespace_view, imported_inline))
         add({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)}, entry.scope);
     }
   }

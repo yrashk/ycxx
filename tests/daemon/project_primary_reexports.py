@@ -203,6 +203,19 @@ int hidden() { return 7; }
             edit('main.cpp', other + alias + imported +
                  'int main() { return ver::leaf(); }\n')
             compare(diagnostic="no member named 'leaf' in the namespace")
+            nested_directive = (
+                'namespace support { int value() { return 3; } }\n'
+                'namespace api { inline namespace v1 { inline namespace child {\n'
+                'using namespace ::support;\n'
+                '} } }\n'
+            )
+            edit('main.cpp', other + alias + imported + nested_directive +
+                 'int main() { return ver::value(); }\n')
+            compare(diagnostic="no member named 'value' in the namespace")
+            edit('main.cpp', other + alias + imported + nested_directive +
+                 'int main() { return api::value(); }\n')
+            compare(3)
+
             directive = 'using namespace api::v1;\n'
             edit('main.cpp', imported + directive + other + 'int main() { return leaf(); }\n')
             compare(20)
