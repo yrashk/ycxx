@@ -6065,6 +6065,10 @@ supported namespace functions with module linkage (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
+An interface can export an ordinary namespace concept with a using-declaration when the concept
+was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
+and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
+
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
 Project inspection reports the manifest location, and graph comparisons distinguish configured

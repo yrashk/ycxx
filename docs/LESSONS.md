@@ -2845,6 +2845,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the example has no valid compilation order.
   - Learned on #2372.
 
+- **A namespace concept has template name linkage.** Use the namespace's linkage for its concept
+  even though no function or object symbol is emitted. Check both an ordinary concept exported
+  from a global-fragment header and an unnamed-namespace concept in the same header. Learned on #3023.
+
 - **Keep the first TLS probes independent of the thread library.** The compiler can link
   some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
   A test that includes `<thread>` or `<pthread.h>` can fail on unrelated header syntax
