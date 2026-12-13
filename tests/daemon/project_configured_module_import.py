@@ -108,6 +108,25 @@ def check(ycxx, root, resident, mode):
                                                 'export namespace api = detail;\n')
             replace_source(path, 'main.cc', 'import test.answer;\nusing namespace detail;\nint main() { return 0; }\n')
         compare('second', diagnostic="loading named module 'test.answer' is not supported")
+
+        # The provider's return type can change while its written declaration stays identical.
+        for path in (scope, independent):
+            replace_source(path, 'main.cc', 'import test.answer;\n'
+                           'int check(int n) { return n == 42 ? 42 : 1; }\n'
+                           'int check(long n) { return n == 4294967303L ? 43 : 2; }\n'
+                           'int main() { auto selected = &value; return check(selected()); }\n')
+        for placeholder in ('auto', 'decltype(auto)'):
+            for literal, expected in (('42', 42), ('4294967303L', 43), ('42', 42)):
+                for path in (scope, independent):
+                    replace_source(path, 'second.cppm', 'export module test.answer;\n'
+                                   f'export {placeholder} value();\n'
+                                   f'{placeholder} value() {{ return {literal}; }}\n')
+                compare('second', expected)
+        for path, env in ((scope, resident), (independent, cold)):
+            artifact = run_client(ycxx, path, env, 'cxx', '-std=c++26', f'-fcompat={mode}',
+                                  '--precompile', 'second.cppm', '-o', 'deduced.ycmi')
+            assert artifact.returncode == 1 and 'supported exports' in artifact.stderr, (mode, artifact.stderr)
+            assert not (path / 'deduced.ycmi').exists()
         assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
@@ -155,6 +174,19 @@ cpp.executable "app" {{
         for scope, _ in scopes:
             replace_source(scope, 'primary.cppm', primary(41))
         compare(41)
+
+        for placeholder, other in (('auto', 'decltype(auto)'), ('decltype(auto)', 'auto')):
+            for scope, _ in scopes:
+                replace_source(scope, 'primary.cppm', 'export module example;\nexport int answer();\n'
+                               f'export {placeholder} read();\n{placeholder} read() {{ return 42; }}\n')
+            for spelling in (placeholder, 'int', other, placeholder):
+                for scope, _ in scopes:
+                    replace_source(scope, 'implementation.cc', 'module example;\n'
+                                   f'{spelling} read();\nint answer() {{ return read(); }}\n')
+                if spelling == placeholder:
+                    compare(42)
+                else:
+                    compare(diagnostic=('conflicting declaration', 'return type'))
         assert daemon_identity(ycxx, resident_scope, resident) == daemon
     finally:
         run_client(ycxx, resident_scope, resident, 'ctl', 'shutdown')

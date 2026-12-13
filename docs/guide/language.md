@@ -422,9 +422,11 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
 - Put the source of a primary interface and an ordinary importer in the same
   project target or compiler invocation. A top-level `import example;` makes supported exported
   namespace functions visible after the import. This covers ordinary functions with builtin parameter and
-  return types. An export from an inline namespace also participates in lookup in its
+  return types, including a return type deduced from a public definition. A same-module
+  redeclaration uses the original `auto` or `decltype(auto)` spelling. A compiled interface
+  requires an explicitly typed return. An export from an inline namespace also participates in lookup in its
   enclosing namespace. [#2852](https://github.com/yrashk/ycxx/issues/2852) ·
-  [#3960](https://github.com/yrashk/ycxx/issues/3960)
+  [#3960](https://github.com/yrashk/ycxx/issues/3960) · [#3990](https://github.com/yrashk/ycxx/issues/3990)
 - Use `export import example;` in a configured source primary interface to make
   the supported namespace functions from `example` visible to its importers. Keep the
   source of every dependency in the same configuration. An ordinary `import example;`

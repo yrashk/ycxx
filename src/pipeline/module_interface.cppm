@@ -299,8 +299,10 @@ struct CompiledModuleInterface {
       co_return std::nullopt;
     const auto& sema = co_await cx.fetch<TuSema>(tu);
     const auto& exports = sema.primary_module_exports;
-    // The persisted namespace paths do not yet encode inline lookup.
-    if (!exports || std::ranges::any_of(*exports, &parse::Program::ModuleExport::inline_namespace))
+    // The persisted interface does not encode inline lookup or return type deduction yet.
+    if (!exports || std::ranges::any_of(*exports, [](const auto& entry) {
+          return entry.inline_namespace || entry.deduced_function_type.has_value();
+        }))
       co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;

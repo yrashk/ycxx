@@ -58,6 +58,7 @@ struct GroupResult {
   std::vector<parse::Program::ModuleExport> module_exports;
   std::vector<parse::Program::ModuleExport> module_bindings;
   std::set<EntityId> unprojectable_module_functions;
+  std::map<EntityId, ast::QualType> module_function_deductions;
   std::set<EntityId> primary_function_definitions;
   std::set<EntityId> primary_interface_bindings;
   bool unsupported_export = false;
@@ -73,7 +74,8 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
   constexpr auto unavailable = sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_ |
                                sema::decl_flag::template_ | sema::decl_flag::specialization | sema::decl_flag::member |
                                sema::decl_flag::deleted | sema::decl_flag::lang_c;
-  return !(declaration.flags & unavailable) && type.kind == sema::TypeKind::function && builtin(type.inner) &&
+  return !(declaration.flags & unavailable) && type.kind == sema::TypeKind::function &&
+         (builtin(type.inner) || world.types.kind(type.inner) == sema::TypeKind::placeholder) &&
          std::ranges::all_of(type.params, builtin) && !world.ins.seqs.size(declaration.attributes) &&
          std::ranges::none_of(world.ins.seqs.elements(declaration.params), [](const ast::ParamSema& parameter) {
            return parameter.default_arg != ast::NodeId::none;
@@ -580,6 +582,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       const bool primary_purview = index->module_partition.empty() && program.is_module_interface(k);
       const bool module_export = primary_purview && program.exported(k);
       const ast::ItemSema& is = *analysed;
+      const ast::BodySema* body = program.analysed_body(k);
       const std::vector<ast::DeclSema> decls = world.ins.seqs.elements(is.decls);
       const bool interface_scope = primary_purview && !program.in_class(k) && it.local_owner == items::none &&
                                    !parse::Program::unnamed(program.ns_of(k));
@@ -614,7 +617,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         }
         if (primary_purview && decls[i].kind == ast::DeclKind::function) {
           if (!projectable_module_function(world, decls[i])) r.unprojectable_module_functions.insert(decls[i].entity);
-          if (decls[i].flags & sema::decl_flag::definition) r.primary_function_definitions.insert(decls[i].entity);
+          if (decls[i].flags & sema::decl_flag::definition) {
+            r.primary_function_definitions.insert(decls[i].entity);
+            if (body && body->deduced && world.types.builtin_of(world.types.rec(body->deduced_type).inner))
+              r.module_function_deductions.emplace(decls[i].entity, body->deduced_type);
+          }
           // A friend first declared in a class has no ordinary namespace binding.
           if (decls[i].linkage == ast::Linkage::module && !program.in_class(k) &&
               !collect_module_binding(program, k, decls[i], r.module_bindings))
@@ -630,7 +637,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
                                             location, annotation.width});
         }
       }
-      if (const ast::BodySema* body = program.analysed_body(k); body && body->tree != ast::NodeId::none && it.has_body())
+      if (body && body->tree != ast::NodeId::none && it.has_body())
         r.bodies.push_back({program.id(k), it.decl_length(), body->tree});
     }
     for (const engine::Diagnostic& d : program.diagnostics(first, end)) {
@@ -809,6 +816,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   std::map<MessageKey, PriorMessage> said;
   std::set<EntityId> exported_entities;
   std::set<EntityId> unprojectable_module_functions;
+  std::map<EntityId, ast::QualType> module_function_deductions;
   std::set<EntityId> primary_function_definitions;
   std::set<EntityId> primary_interface_bindings;
   bool unsupported_implicit_artifact_binding = false;
@@ -837,6 +845,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     out.policy_aliases.append_range(r.policy_aliases);
     out.policy_annotations.append_range(r.policy_annotations);
     unprojectable_module_functions.insert(r.unprojectable_module_functions.begin(), r.unprojectable_module_functions.end());
+    module_function_deductions.insert(r.module_function_deductions.begin(), r.module_function_deductions.end());
     primary_function_definitions.insert(r.primary_function_definitions.begin(), r.primary_function_definitions.end());
     primary_interface_bindings.insert(r.primary_interface_bindings.begin(), r.primary_interface_bindings.end());
     unsupported_implicit_artifact_binding |= r.unsupported_implicit_artifact_binding;
@@ -996,8 +1005,18 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         for (const auto& entry : entries)
           if (exported_entities.insert(entry.declaration.entity).second)
             out.primary_module_exports->push_back(entry);
+    auto project_deduction = [&](parse::Program::ModuleExport& entry) {
+      if (entry.declaration.kind != ast::DeclKind::function || entry.deduced_function_type ||
+          world.types.kind(world.types.rec(entry.declaration.type).inner) != sema::TypeKind::placeholder)
+        return true;
+      const auto found = module_function_deductions.find(entry.declaration.entity);
+      if (found == module_function_deductions.end()) return false;
+      entry.deduced_function_type = found->second;
+      return true;
+    };
     if (out.primary_module_exports &&
-        (std::ranges::any_of(unprojectable_module_functions, [&](EntityId entity) { return exported_entities.contains(entity); }) ||
+        (!std::ranges::all_of(*out.primary_module_exports, project_deduction) ||
+         std::ranges::any_of(unprojectable_module_functions, [&](EntityId entity) { return exported_entities.contains(entity); }) ||
          std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
            return exported_entities.contains(symbol.id) && (!symbol.asm_label.empty() || !symbol.export_name.empty() ||
                                                            !symbol.import_name.empty() || !symbol.import_module.empty());
@@ -1011,7 +1030,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       std::erase_if(bindings, [&](const auto& entry) {
         return exported_entities.contains(entry.declaration.entity) || !seen.insert(entry.declaration.entity).second;
       });
-      if (std::ranges::any_of(bindings, [&](const auto& entry) {
+      if (!std::ranges::all_of(bindings, project_deduction) || std::ranges::any_of(bindings, [&](const auto& entry) {
             return unprojectable_module_functions.contains(entry.declaration.entity);
           }) || std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
             return seen.contains(symbol.id) && (!symbol.asm_label.empty() || !symbol.export_name.empty() ||

@@ -111,6 +111,8 @@ public:
     ast::NameId name;
     ast::DeclSema declaration;
     bool inline_namespace = false;
+    // Keep the declared placeholder for redeclarations and the completed type for uses.
+    std::optional<ast::QualType> deduced_function_type{};
   };
   struct SourceImport {
     u32 item;
@@ -12797,7 +12799,15 @@ interp::Callee Program::function_ir(EntityId f, u32 item, bool* diagnosed_failur
   }
   ensure_declared(f, item);
   auto def = definitions_.find(std::to_underlying(f));
-  if (def == definitions_.end() || declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
+  if (def == definitions_.end()) {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      for (const ModuleExport& entry : source.exports)
+        if (entry.declaration.entity == f && entry.deduced_function_type) return {entry.deduced_function_type};
+    }
+    return {};
+  }
+  if (declared_at(def->second) > item || (def->second >= item && local_class_item(def->second) == items::none) || !friend_body_ready(def->second) || !member_body_ready(def->second))
     return c;
   if (specialized_destructor && def->second < explicit_specs_.at(key)) return c;
   u32 k = def->second;

@@ -6056,9 +6056,11 @@ functions and statically initialized objects (#319). The front end tracks their 
 and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
 functions with builtin parameter and return types from a configured source primary
-interface (#2852). Lookup begins at the import and an importer references the provider's
-module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
-across invocations, including when the provider source has been removed (#2878). The compiler
+interface (#2852). Source imports carry a builtin return deduced from a public definition and
+keep the written placeholder for same-module redeclarations (#3990). Lookup begins at the import
+and an importer references the provider's module initializer. `--precompile` and
+`-fmodule-file=NAME=PATH` produce and load the explicitly typed subset across invocations,
+including when the provider source has been removed (#2878). The compiler
 tracks the artifact in the resident file table and in object dependency files. An ordinary
 implementation unit implicitly imports a configured source primary interface and sees
 supported namespace functions with module linkage and bindings from the primary's
