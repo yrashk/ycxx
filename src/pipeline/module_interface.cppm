@@ -299,9 +299,11 @@ struct CompiledModuleInterface {
       co_return std::nullopt;
     const auto& sema = co_await cx.fetch<TuSema>(tu);
     const auto& exports = sema.primary_module_exports;
-    if (!exports) co_return std::nullopt;
-    // The persisted function projection reconstructs names in their binding scope with the provider's attachment.
-    if (std::ranges::any_of(*exports, &parse::Program::ModuleExport::using_binding)) co_return std::nullopt;
+    // Persisted namespace paths currently omit inline lookup and the origin of a using binding.
+    if (!exports || std::ranges::any_of(*exports, [](const auto& entry) {
+          return entry.inline_namespace || entry.using_binding;
+        }))
+      co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);

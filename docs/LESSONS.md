@@ -5030,3 +5030,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Test two visible scopes, one hidden origin namespace, and address equality with a textual
   translation unit. Repeat the identity check through a re-export and a same-module
   implementation's implicit import. (#2893)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)
