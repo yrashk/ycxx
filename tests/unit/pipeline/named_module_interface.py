@@ -12,9 +12,12 @@ from string_builtin_symbols import elf_symbols, macho_symbols
 INTERFACE = """\
 module;
 #include "global.h"
+#include "concepts.h"
 export module sample.core;
 export {}
 export ;
+export using library::Complete;
+static_assert(Complete<int>);
 int helper() { return 4; }
 export {
   const int base = 9;
@@ -90,6 +93,8 @@ INVALID = (
      "different module attachment"),
     ("export module invalid;\nnamespace api { int hidden(); }\nexport using api::hidden;\n",
      "names 'hidden' without external linkage"),
+    ('module;\n#include "concepts.h"\nexport module invalid;\nexport using library::Hidden;\n',
+     "names 'Hidden' without external linkage"),
     ("export module invalid;\nexport namespace N { export int value(); }\n", "in another export declaration"),
     ("export module invalid;\nint value();\nimport other;\n", "a module import must appear"),
     ("export module invalid;\nimport invalid;\n", "cannot import its own primary interface"),
@@ -107,6 +112,12 @@ def main():
         (work / "global.h").write_text(
             'extern "C++" int global_value();\n'
             'namespace global_api { int value(); extern "C" int c_linked(); static int internal(); }\n'
+        )
+        (work / "concepts.h").write_text(
+            'namespace library {\n'
+            'template<class T> concept Complete = requires { sizeof(T); };\n'
+            'namespace { template<class T> concept Hidden = true; }\n'
+            '}\n'
         )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)

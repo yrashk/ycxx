@@ -522,6 +522,11 @@ public:
       return after == Tk::semi || after == Tk::equal || after == Tk::comma || after == Tk::l_square ||
              after == Tk::l_paren || after == Tk::l_brace;
     }
+    if (statement && is(Tk::kw_decltype) && kind(1) == Tk::l_paren) {
+      const u32 next = past_parentheses(1);
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return grouped_declaration_ahead(next, statement);
+    }
     if (statement && is(Tk::kw_typename) && qualified_type_ahead(1)) {
       const bool saved_half = qualified_half_;
       auto q = qualified_type(1);
@@ -3001,6 +3006,9 @@ public:
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
       if (complex_ahead(first) || bitint_ahead(first)) return true;
       const Tk k = kind(first), next = kind(first + 1);
+      const auto decltype_end = k == Tk::kw_decltype && next == Tk::l_paren
+          ? std::optional{past_parentheses(first + 1)} : std::nullopt;
+      const bool unqualified_decltype = decltype_end && kind(*decltype_end) != Tk::coloncolon;
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
         ++after_type;
@@ -3012,8 +3020,10 @@ public:
         qualified_half_ = saved_half;
         if (!q) return true;  // diagnose a bad typename-specifier in the declaration
         after_type += q->second;
+      } else if (unqualified_decltype) {
+        after_type = *decltype_end;
       } else if (!simple_type_keyword(k)) {
-        const bool computed = decltype_qualifier_ahead(first);
+        const bool computed = decltype_end.has_value();
         if (k == Tk::r_paren || k == Tk::ellipsis || (starts_decl_specifier(k) && !computed)) return true;
         if ((k == Tk::identifier && next == Tk::coloncolon) || k == Tk::coloncolon || computed) {
           bool dependent_member = false;  // `N::S`, `C::E`, `::S`, `decltype(e)::S`
@@ -3039,17 +3049,18 @@ public:
       Tk following = kind(after_type);
       if (following == Tk::l_brace) return false;  // `T{args}` is a functional conversion.
       if (following != Tk::l_paren) return true;
-      if (statement && k != Tk::kw_typename)
+      if (statement && k != Tk::kw_typename && !unqualified_decltype)
         // An unnamed grouped pointer such as `int (*)(int)` cannot be a cast operand.
         return function_pointer_declarator_ahead(after_type, PointerLookahead::abstract);
 
-      // `T(1)` and `T(-1)` cannot be parameter declarations. Keep the declaration reading for
+      // Literals and expression-only unary operators cannot start parameter declarations. Keep the reading for
       // `T()` and `T(name)`, where the parentheses can form part of a declarator.
       u32 operand = after_type + 1;
       while (kind(operand) == Tk::l_paren) ++operand;
       Tk first_operand = kind(operand);
       if (lex::is_literal(first_operand) || first_operand == Tk::kw_true || first_operand == Tk::kw_false ||
-          first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus)
+          first_operand == Tk::kw_nullptr || first_operand == Tk::plus || first_operand == Tk::minus ||
+          first_operand == Tk::plusplus || first_operand == Tk::minusminus || first_operand == Tk::tilde)
         return false;
       // Nor can `T(static_cast<U>(e))` or `T(sizeof x)`: no declarator begins with these keywords
       // or with `!` ([dcl.decl.general], [dcl.ambig.res], #2598).
@@ -3076,7 +3087,7 @@ public:
       // can settle the entire list, as in `Holder value(T(name), 2)`.
       const u32 after_group = past_parentheses(after_type);
       if (kind(after_group) == Tk::star) return false;  // `T(name) * rhs` can only be an expression.
-      if (k == Tk::kw_typename) {
+      if (k == Tk::kw_typename || unqualified_decltype) {
         if (kind(after_group) == Tk::period || kind(after_group) == Tk::arrow) return false;
         // Parentheses around an abstract function declarator can enclose its whole parameter list.
         u32 parameter_open = after_type;
@@ -5068,9 +5079,10 @@ public:
   bool starts_type_id(bool template_argument = false, bool* trial = nullptr) {
     if (bitint_ahead() || complex_ahead()) return true;
     if (transform_trait_ahead()) return true;
-    if (template_argument && simple_type_keyword(kind())) {
-      if (kind(1) == Tk::l_brace) return false;
-      if (kind(1) == Tk::l_paren) return function_type_argument_ahead(1, trial);
+    if (template_argument && (simple_type_keyword(kind()) || (is(Tk::kw_decltype) && kind(1) == Tk::l_paren))) {
+      const u32 next = is(Tk::kw_decltype) ? past_parentheses(1) : 1;
+      if (kind(next) == Tk::l_brace) return false;
+      if (kind(next) == Tk::l_paren) return function_type_argument_ahead(next, trial);
     }
     // `typename N::T{1}` and `typename N::T(2)` are functional casts too ([expr.type.conv]/1).
     if (template_argument && is(Tk::kw_typename)) {
@@ -7567,11 +7579,18 @@ public:
       if (!allocation_operator_ahead(1)) return qualified_id(begin, before_lambda_front_attributes);
       bump();
       return allocation_function_id(begin);
-    case Tk::kw_decltype:
-      if (kind(1) == Tk::l_paren && kind(past_parentheses(1)) == Tk::coloncolon)
-        return qualified_id(begin, before_lambda_front_attributes);
+    case Tk::kw_decltype: {
+      if (kind(1) == Tk::l_paren) {
+        const Tk after = kind(past_parentheses(1));
+        if (after == Tk::coloncolon) return qualified_id(begin, before_lambda_front_attributes);
+        if (after == Tk::l_paren || after == Tk::l_brace) {
+          if (auto type = decltype_expression_type()) return type_conversion(*type, begin);
+          return {NodeId::none, begin, pos()};
+        }
+      }
       s_->diag(begin, Diag::expected_expression);
       return {NodeId::none, begin, begin};
+    }
     case Tk::kw_this: bump(); return s_->this_expr(begin, pos());
     case Tk::kw_requires: return requires_expression();
     case Tk::kw_auto:
