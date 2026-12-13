@@ -5050,3 +5050,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
   and removal of the inline specifier in a resident build. (#3960)
+
+- **Cross-check printed paragraph markers by PDF position.** A layout text scan
+  can mistake left-margin footer numbers for paragraphs and skip a lowercase
+  heading such as `void`. Compare marker sequences page by page against PDF
+  coordinates and preserve each draft's own raw anchors. (#3913)
