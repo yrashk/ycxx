@@ -68,6 +68,21 @@ export module example;
 '''
 
 [[divergence]]
+id = "angle-header-import-macro-argument"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/3, #3945"
+spec = "Reconstruct the angle header name after argument substitution and introduce its macros at the import point."
+gcc = "Keep the angle operand as ordinary tokens when a function-like macro supplies both delimiters and substitutes its own argument between them. Preprocessing leaves the header macros inactive."
+clang = "Reconstruct the header name and introduce its macros for the covered argument substitutions."
+limits = "Covers nonempty direct argument substitutions, including an argument expanded by another macro. Complete angle and quoted operands, fixed spellings, pasting in the delimiter-providing macro and matching textual includes are controls. Empty substitutions, separately supplied delimiters and additional forwarding shapes remain in #3945."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3945"]
+example = '''
+#define HEADER(name) <name.h>
+import HEADER(unit);
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -81,6 +96,27 @@ example = '''
 export module example;
 extern "C++" int value();
 export extern "C++" int value() { return 42; }
+'''
+
+[[divergence]]
+id = "module-implementation-redefinition"
+status = "partial"
+mode_status = { spec = "supported", gcc = "pending", clang = "supported" }
+reference = "[basic.def.odr], [module.unit]/8, #2892, #2896"
+spec = "Diagnose a second ordinary function definition when the primary definition is reachable through the implicit import."
+gcc = "Use the draft diagnostic until GCC's treatment of the duplicate definition is implemented in #2896."
+gcc_observed = "GCC 16.2 accepts the second definition in syntax and object compilation, emits no second definition and links the primary definition."
+clang = "Diagnose the second definition during syntax and object compilation."
+limits = "Measured on an exported ordinary function and a namespace function with module linkage, both in a configured import-free primary interface."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "https://github.com/yrashk/ycxx/issues/2892"]
+example = '''
+// Primary interface
+export module sample;
+export int value();
+int value() { return 42; }
+// Implementation unit
+module sample;
+int value() { return 43; }
 '''
 
 [[divergence]]
@@ -155,6 +191,23 @@ example = '''
 // Provider: export module sample;
 import sample;
 int main() { return 0; }
+'''
+
+[[divergence]]
+id = "module-object-declaration-pairing"
+status = "partial"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "[basic.link], [basic.def.odr], Itanium C++ ABI §5.1, #2903"
+spec = "The native link diagnoses different declaration fingerprints when both a compiled-interface importer and a selected provider object carry native module metadata."
+gcc = "GCC 16.2 links an old importer to a rebuilt provider after the exported function's return type changes from short to long. The mangled symbol stays the same."
+clang = "Clang 23.1.6 links the same mismatched source and separately compiled consumers."
+limits = "All three native modes enforce known pairs on ELF and Mach-O. Unstamped objects, including objects produced by pinned GCC and Clang, follow ordinary symbol resolution. The recorded control covers an import-free primary interface with ordinary namespace functions."
+evidence = ["tests/daemon/module_interface_pairing.py", "https://github.com/yrashk/ycxx/issues/2903"]
+example = '''
+// Provider before producing the interface for the consumer
+export module pairing;
+export short result() { return 7; }
+// Rebuild only the provider with long result() before linking the old consumer.
 '''
 
 [[divergence]]
@@ -591,7 +644,7 @@ status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[basic.def.odr], Itanium C++ ABI §5.1.8–9"
 prior = "Use the structural Ul encoding and a per-signature closure ordinal, including for translation-unit-local functions."
-spec = "Use ycxx's structural encoding. The ABI leaves private closure names implementation-defined."
+spec = "Use ycxx's structural encoding. An ordinary namespace-scope static C++ function contributes its local symbol name. The ABI leaves private closure names implementation-defined."
 gcc = "Use Ul with a per-signature declaration ordinal. An unused same-signature closure can increment the ordinal without emitting a member."
 clang = "Use $_ followed by a per-function ordinal for closures in ordinary non-inline functions. Use the first native reference to the closure member or its type to allocate the ordinal. Inline and templated scopes retain the structural encoding."
 limits = "Covers the call operator and static invoker of nongeneric lambdas, including namespace-scope static, ordinary in-class and out-of-class function owners, C linkage, and closure types in function template arguments. Both compiler modes omit unreferenced members of the tested private closures. Generic conversion signatures have a separate entry."
@@ -1200,6 +1253,20 @@ gcc = "In the tested nested function template symbols, omit the entire template-
 clang = "Same as spec for the tested functions in named and unnamed namespaces, in ordinary classes, and in class templates."
 probe = 'namespace N { template<class T> requires (sizeof(T) > 0) int f(T n) { return n; } }'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary ELF with -fabi-compat-version=0 and upstream Clang 23.1.6 ELF and Mach-O symbols for global, namespace and class members, written headings and trailing clauses, and constrained, placeholder, and template template parameters"]
+
+[[divergence]]
+id = "ordinary-static-function-symbol"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[basic.link], [module.unit], Itanium C++ ABI §5.1.2, #193, #2896"
+prior = "Omit the local L component in the emitted function name."
+spec = "Give ordinary static C++ namespace functions a local L component in named namespaces and at global scope. An attached internal function's symbol has no module component."
+gcc = "Use the agreed local spelling for those cases. The L component for ordinary functions in unnamed namespaces is pending."
+clang = "Use the agreed local spelling for those cases and retain the current spelling in unnamed namespaces. The mangled name for a static function declared with C language linkage is pending."
+gcc_observed = "GCC 16.2 emits L for ordinary functions in unnamed namespaces, with or without static. A static function with a C linkage specification emits its unmangled identifier."
+clang_observed = "Clang 23.1.6 omits L for ordinary functions in unnamed namespaces, with or without static. A static function with a C linkage specification in a named namespace uses the mangled local name."
+limits = "This slice covers emitted ordinary C++ function definitions, including inherited static linkage from a first declaration. Template, object and dependent function name forms are tracked in #193."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "GCC 16.2 ELF and Clang 23.1.6 ELF and Mach-O object symbol probes, with textual and module purview controls"]
 
 [[divergence]]
 id = "constraint-lambda-expression-symbol"
@@ -2134,6 +2201,20 @@ clang = "Use the strictest nonzero alignment. Diagnose different alignments even
 clang_observed = "On x86-64 Linux and AArch64 Darwin, accepts a leading alignas(0) on a forward declaration followed by a definition with a different request. A zero-only definition mismatches a preceding request greater than one. A zero-only redeclaration after an aligned definition is accepted. A zero and a nonzero request on successive opaque declarations cause a compiler failure. ycxx diagnoses the mismatch."
 probe = "struct alignas(16) alignas(8) alignas(0) X { char value; }; static_assert(alignof(X) == 8);"
 evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/own/layout/alignas/member-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
+
+[[divergence]]
+id = "aligned-cleanup-deallocation"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/28, [expr.delete]/10, /11, #2149"
+prior = "A class with new-extended alignment could not be allocated by a new-expression."
+spec = "When the initialization of a new-extended-aligned class object throws, release the storage with the unsized operator delete(void*, std::align_val_t). A delete-expression uses the sized aligned function. A default-aligned object's cleanup stays sized. [expr.delete]/10 leaves sized or unsized unspecified for a global function."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux calls operator delete(void*, std::align_val_t) for the cleanup and operator delete(void*, std::size_t, std::align_val_t) for delete, at -O0."
+clang_observed = "Clang 23 does the same on x86-64 Linux."
+probe = 'struct alignas(128) B { char c[130]; B(int c) { if (c) throw 1; } }; void f() { try { new B(1); } catch (int) {} }'
+evidence = ["tests/own/aligned-allocation/new-extended-release.run.cpp", "tests/own/aligned-allocation/new-extended-replaced.run.cpp"]
 
 [[divergence]]
 id = "class-head-zero-forward-weaken"
@@ -4887,3 +4968,17 @@ clang = "Use the supplied message and severity for an active shortfall or the st
 clang_observed = "Clang 23.1.7 reports the supplied warning on strict false-condition requests and active shortfalls. The runtime can still report the thread limit when it serializes an enabled request. See #3402."
 limits = "Standalone parallel regions with an ordinary narrow string literal message."
 evidence = ["tests/own/openmp/parallel-message.run.cpp", "tests/own/openmp/parallel-message-clang.run.cpp", "tests/own/openmp/parallel-message-gcc.reject.cpp"]
+
+[[divergence]]
+id = "conflicting-module-inline-namespace"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[namespace.def.general]/3 and [module.interface]/2"
+prior = "The configured source loader rejected interfaces exporting an inline namespace."
+spec = "Preserve the inline lookup set at the import point and diagnose attempts to reopen a reachable non-inline namespace as inline. Diagnose conflicting inline namespace definitions across configured source inputs."
+gcc = "Same as spec."
+clang = "Preserve the inline lookup set for a provider with consistent namespace definitions. Conflicting inline definitions currently diagnose at the import."
+gcc_observed = "GCC 16.2 diagnoses incompatible definitions of a namespace in two imports at the second import in either order. It also diagnoses an imported inline definition following a non-inline textual definition."
+clang_observed = "Clang 23.1.6 keeps only the inline provider's member visible in its enclosing namespace, and reports ambiguity when the importer explicitly names the conflicting namespace. A preceding non-inline textual definition does not acquire enclosing-namespace visibility through the conflicting import."
+limits = "Clang-compatible lookup for conflicting definitions is tracked in #3961. The current native BMI format omits inline namespace metadata."
+evidence = ["tests/daemon/project_primary_reexports.py", "https://github.com/yrashk/ycxx/issues/3960", "https://github.com/yrashk/ycxx/issues/3961"]

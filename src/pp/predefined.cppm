@@ -30,6 +30,7 @@ struct FeatureMacro {
 // the pinned draft.
 inline constexpr std::array feature_macros{
     FeatureMacro{"__cpp_binary_literals", "201304L"},           // ycxx.lex
+    FeatureMacro{"__cpp_char8_t", "202207L"},                   // [dcl.init.string]
     FeatureMacro{"__cpp_decltype_auto", "201304L"},             // θ step 1 (#279)
     FeatureMacro{"__cpp_generic_lambdas", "201304L"},           // θ step 3 (#281): not yet requires-clauses (#350)
     FeatureMacro{"__cpp_hex_float", "201603L"},                 // ycxx.lex

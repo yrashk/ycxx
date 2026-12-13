@@ -4638,6 +4638,10 @@ session's.*
   A comma after a name that is no type ends no grouped declarator either, so
   `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
   a function declaration (#3820).
+- A standalone `decltype(e)` specifier works in parenthesized and braced functional conversions,
+  including dependent operands such as `decltype(value / factor){}`. Parenthesized direct
+  initializers accept these casts when the operand cannot be a declarator. A function parameter
+  with type `decltype(0)(int)` still adjusts to a function pointer (#1455).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).
@@ -6051,13 +6055,26 @@ Native compilation accepts import-free named interfaces and partitions with ordi
 functions and statically initialized objects (#319). The front end tracks their module attachment
 and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
-functions with builtin parameter and return types from a configured, import-free primary
+functions with builtin parameter and return types from a configured source primary
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
-tracks the artifact in the resident file table and in object dependency files. Further import
+tracks the artifact in the resident file table and in object dependency files. An ordinary
+implementation unit implicitly imports a configured source primary interface and sees
+supported namespace functions with module linkage and bindings from the primary's
+ordinary imports. A configured primary can re-export supported functions from other
+source primaries. Their names retain the originating interface's attachment (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+An interface can export an ordinary namespace concept with a using-declaration when the concept
+was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
+and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
+
+An ordinary implementation unit can implicitly load the supported exports of a configured
+compiled primary even after provider source removal. The artifact carries function definition
+presence when the ordinary projection covers the primary's implicit bindings. Dependency files
+and declaration pairing cover the implicit import (#3947).
 
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
@@ -6066,8 +6083,8 @@ module names even when they share a path. Provider objects travel through the no
 link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
 and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
-`ModuleProviders` resolves written imports within the reachable module
-graph before native compilation (#1353). It reports missing, unique and
+`ModuleProviders` resolves written and implicit primary imports within the reachable module
+graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.
 `ModuleProviderReport` and read-only inspection add physical import and
 provider locations. A location-only edit can update the report while
@@ -7289,6 +7306,10 @@ static argument tracked in #1301 and #209.
   inside the class's), kept in `ClassRec::alias_templates` and never among the nested types, so it
   is a type only with arguments. A class template specialization's instantiation declares its own,
   with the class's arguments bound.
+- **Fold arguments:** When a member alias template's constant argument needs replay, the type-id
+  is read in the owning class with both the enclosing class arguments and the member alias
+  arguments. The value-pack and concept-fold tests include true, false and empty packs.
+  [#3052](https://github.com/yrashk/ycxx/issues/3052)
 - **Named** as `C::M<args>` and `C::template M<args>` ([temp.names]/4), by its own name in the
   class and in classes derived from it, before `::`, in a functional conversion, and as a
   template template argument (`C::M`, `C::template M`).
@@ -7998,6 +8019,12 @@ member template deferred.
 Selected member function template specializations preserve bare `noexcept`
 for calls and for selection against a static function-pointer target.
 
+An explicit specialization of an ordinary function template matches the primary by its
+signature, then checks the primary's substituted exception specification at the declaration.
+This covers bare, false and dependent `noexcept` specifications. Exception specifications
+inside a function-pointer parameter type still participate in matching.
+[#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 ## The address of an overload set, ι (#313, #337, 2026-11-19)
 
 - A pointer or reference target picks a free or static member function by its function type
@@ -8172,8 +8199,9 @@ for calls and for selection against a static function-pointer target.
   redeclarations use the same scoped enum with the target's size type as its underlying type.
   Source lookup of the enum spelling requires a declaration. The aligned fixtures exercise typed
   allocation address selection, direct deallocation calls, and a Linux peer providing all three
-  symbols. Over-aligned storage and expression dispatch are tracked in
-  [#293](https://github.com/yrashk/ycxx/issues/293) and [#303](https://github.com/yrashk/ycxx/issues/303).
+  symbols. Expression dispatch for classes aligned above 16 bytes is in "Classes aligned above
+  16 bytes" below; the class-specific, placement and array forms are tracked in
+  [#293](https://github.com/yrashk/ycxx/issues/293).
 - Written nonthrowing global scalar and array allocation and deallocation overloads can take a
   final `const Tag&`, with an optional preceding `std::align_val_t`. The tag can be a named
   incomplete class or union, including `std::nothrow_t`. These declarations enter ordinary
@@ -8247,8 +8275,9 @@ for calls and for selection against a static function-pointer target.
   entry of the dynamic type's table slot when the operand is non-null, so `delete this` in a
   virtual member works; the static type's usual deallocator is still checked for access and
   deletion (#3141, `owned-virtual-delete.run.cpp`, `virtual-delete-static-checks.reject.cpp`).
-  `::delete` or a throwing destructor through a virtual destructor, over-aligned classes, class
-  arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
+  `::delete` or a throwing destructor through a virtual destructor, over-aligned classes with their
+  own allocation functions, placement or a virtual destructor, class arrays and a braced argument
+  inside parentheses are diagnosed as not supported yet (#293, #2149).
 - Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
   static members, templates and constrained ones included. Without a leading `::`, a
   single-object `new` or `delete` of class type uses the class's own, declared in it or a base,
@@ -8297,6 +8326,36 @@ for calls and for selection against a static function-pointer target.
   [Cookie-free deletion](docs/design/cookie-free-array-delete.md)
   A file-scope scalar initializer still needs lowered code to qualify for dynamic initialization.
   Type checking covers function-local expressions and unevaluated operands.
+
+## Classes aligned above 16 bytes (#2149, 2026-12-12)
+
+- Class-head `alignas` and GNU `aligned` on a class accept requests up to 128 bytes, the largest
+  power of two the `u8` alignment records hold (`max_class_alignment` in
+  `src/parse/item_analysis_decls.cpp`). Members stay at 16 (`max_field_alignment`); both limits
+  are #3905. Layout, arrays, enclosing and derived classes, block-scope classes and class
+  templates follow the request; ELF and Mach-O data and zero-fill sections carry it. GCC 16.2 and
+  Clang 23 agree on every tested size, alignment and offset.
+- [expr.new]/19: a single-object `new` of a class whose alignment exceeds
+  `__STDCPP_DEFAULT_NEW_ALIGNMENT__` calls `operator new(std::size_t, std::align_val_t)` with the
+  size and the alignment (`Sema::usual_allocation_call`, `alignment_argument`). `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)` ([expr.delete]/10, /11). The release
+  when the initialization throws calls the unsized `operator delete(void*, std::align_val_t)`.
+  Sized or not is unspecified there; both oracles choose this (`aligned-cleanup-deallocation` in
+  `docs/compatibility.toml`). `ast::DeleteObject::arguments` holds the arguments after the
+  storage, and `ast::NewObject::release` (`ast::UsualRelease`) names the release's form.
+- Not yet, diagnosed: such a class's own allocation or deallocation functions, placement `new`
+  of it, `delete` through its virtual destructor and its deleting destructor (#293, #2149), arrays
+  of it (#293); an automatic object of it, which needs frame realignment on x86-64 and AArch64
+  (#2149); passing it by value, on x86-64 (#2149) and AArch64 (#2026). An x86-64 function
+  returning it through the hidden pointer interoperates with GCC and Clang callers. WebAssembly
+  already realigns its function frames. A thrown one is #2185.
+- A coroutine frame whose promise or object needs more than the frame allocation's 16 bytes is
+  diagnosed on every target (`LowerConfig::coroutine_frame_alignment`, `unit.lower`). Realigning
+  the frame is #3911. GCC 16.2 aligns such a local; Clang 23 does not.
+- Tests: `tests/own/layout/class-head-alignas/class-extended{.accept,-storage.run}.cpp`,
+  `tests/own/aligned-allocation/new-extended-{replaced,release}.run.cpp`,
+  `over-aligned-scalar.run.cpp` and `coroutines/handle-peer-wide.run.cpp` (no longer XFAIL); the
+  header sweep's `new` program.
 
 ## Qualified template functional conversions (#697)
 
@@ -8866,7 +8925,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 - This is `__empty_array_storage` (`deps/libycxx/include/ycxx/core/array.hpp:13`, `:16`) on the
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
-  specialization, a member class template, or a union template; requests above 16 bytes.
+  specialization, a member class template, or a union template. Class requests above 128 bytes
+  and member requests above 16 bytes are #3905.
   Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.

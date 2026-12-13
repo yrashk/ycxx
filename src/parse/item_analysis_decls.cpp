@@ -93,11 +93,6 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
   auto hiding = filter == LookupNames::immediate_call ? HideTags::functions : HideTags::none;
   if (expression_lookup) hiding = HideTags::ordinary;
   const u32 limit = item + (self ? 1 : 0);
-  auto append_inline_children = [&](std::vector<std::string>& scopes, const std::string& scope) {
-    if (auto children = inline_namespaces_.find(scope); children != inline_namespaces_.end())
-      for (const InlineNamespace& child : children->second)
-        if (child.item < limit) scopes.push_back(child.path);
-  };
   auto candidates = [&](const std::string& path) {
     if (!direct_first) {
       auto declarations = declared_in(name, path, item, self, /*inhabit=*/false, /*bound_functions=*/false, hiding);
@@ -112,7 +107,7 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
       auto own = declared_in(name, scope, item, self, /*inhabit=*/true, /*bound_functions=*/false, hiding);
       filter_lookup(own, filter);
       declarations.insert(declarations.end(), own.begin(), own.end());
-      append_inline_children(scopes, scope);
+      append_inline_children(scopes, scope, limit);
     }
     return declarations;
   };
@@ -136,7 +131,7 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
         if (d.target) nominate(*d.target);
       }
       // The fallback searches directives in the entire inline namespace set ([namespace.qual]).
-      append_inline_children(scopes, scope);
+      append_inline_children(scopes, scope, limit);
       if (!direct_first) continue;
       if (auto children = ix_->unnamed_namespaces.find(scope); children != ix_->unnamed_namespaces.end())
         for (const InlineNamespace& child : children->second)
@@ -150,6 +145,7 @@ auto Program::qualified_decls(std::string_view name, const std::string& ns, u32 
 auto Program::declared_in(std::string_view name, const std::string& path, u32 item, bool self,
                            bool inhabit, bool bound_functions, HideTags hide_tags) -> std::vector<DeclId> {
   std::vector<DeclId> r;
+  const u32 limit = item + (self ? 1 : 0);
   std::vector<std::string> binding_scopes;
   auto add = [&](DeclId declaration, const std::string& ns) {
     r.push_back(declaration);
@@ -160,9 +156,25 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
   // namespace such as `std` is reopened in each header (#1653).
   const Index::Scoped& scoped = inhabit ? ix_->by_scope : ix_->by_visible_scope;
   const auto entries = scoped.find({name, path});
-  const auto passing = entries == scoped.end() ? std::span<const std::pair<u32, u32>>{} : std::span(entries->second);
+  auto passing = entries == scoped.end() ? std::span<const std::pair<u32, u32>>{} : std::span(entries->second);
+  std::vector<std::pair<u32, u32>> extended;
+  if (!inhabit && imported_inline_namespaces_) {
+    std::vector<std::string> scopes{path};
+    for (std::size_t i = 0; i < scopes.size(); ++i) append_inline_children(scopes, scopes[i], limit);
+    if (scopes.size() > 1) {
+      extended.append_range(passing);
+      // The lexical index has no import edges. A textual extension of an imported inline
+      // namespace is indexed under that namespace until lookup follows its imported edge.
+      for (const auto& scope : scopes | std::views::drop(1))
+        if (const auto child = scoped.find({name, scope}); child != scoped.end())
+          extended.append_range(child->second);
+      std::ranges::sort(extended);
+      extended.erase(std::ranges::unique(extended).begin(), extended.end());
+      passing = extended;
+    }
+  }
   for (auto [j, k] : passing) {
-    if (j >= item + (self ? 1 : 0)) break;
+    if (j >= limit) break;
     const items::Item& it = items_->items[j];
     const items::DeclName& n = it.names[k];
     const std::string& ns = name_ns(j, k);
@@ -222,12 +234,17 @@ auto Program::declared_in(std::string_view name, const std::string& path, u32 it
     if (d.alias && d.item < item + (self ? 1 : 0) && d.at == path && w_->ins.names.spelling(*d.alias) == name)
       add({ids_[d.item], ast::make_decl_ord(ast::DeclClass::syntactic, 0)}, path);
   for (const SourceImport& source : source_imports_) {
-    if (source.item >= item + (self ? 1 : 0)) break;
+    if (source.item >= limit) break;
     for (u32 i = 0; i < source.exports.size(); ++i) {
       const ModuleExport& entry = source.exports[i];
-      if (entry.scope == path && w_->ins.names.spelling(entry.name) == name &&
-          (!bound_functions || entry.declaration.kind == ast::DeclKind::function))
-        add({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)}, path);
+      if (w_->ins.names.spelling(entry.name) != name ||
+          (bound_functions && entry.declaration.kind != ast::DeclKind::function))
+        continue;
+      std::string scope = entry.scope;
+      if (!inhabit)
+        while (scope != path && is_inline_namespace(scope, limit)) scope = parent_of(scope);
+      if (scope == path)
+        add({ids_[source.item], ast::make_decl_ord(ast::DeclClass::injected, i)}, entry.scope);
     }
   }
   if (hide_tags == HideTags::none || r.size() < 2) return r;
@@ -577,9 +594,14 @@ void ItemAnalysis::analyse_module_directive() {
         s_.diag(0, Diag::module_repeated_declaration);
       else if (facts.global_fragment == items::none && k_ != p_->items().unlogged().top.front())
         s_.diag(0, Diag::module_declaration_position);
-      else if (!directive->exported && facts.module_partition.empty())
-        s_.diag(0, Diag::module_implicit_import_unsupported, s_.ins().names.intern(directive->name));
-      else return;
+      else if (!directive->exported && facts.module_partition.empty()) {
+        const auto* source = p_->source_import(k_);
+        if (!source)
+          s_.diag(0, Diag::module_implicit_import_unsupported, s_.ins().names.intern(directive->name));
+        else if (source->namespace_conflict)
+          s_.diag(0, Diag::module_namespace_inline_conflict, *source->namespace_conflict);
+        else return;
+      } else return;
       break;
     case Kind::global_fragment:
       if (facts.global_fragment == k_ && facts.module_declaration != items::none) return;
@@ -598,8 +620,11 @@ void ItemAnalysis::analyse_module_directive() {
       else if (facts.module_partition.empty() && directive->name == p_->module_name(k_))
         s_.diag(0, Diag::module_self_import);
       else if (const auto* source = p_->source_import(k_)) {
-        if (!source->cyclic) return;
-        s_.diag(0, Diag::module_import_cycle, s_.ins().names.intern(directive->name));
+        if (source->cyclic)
+          s_.diag(0, Diag::module_import_cycle, s_.ins().names.intern(directive->name));
+        else if (source->namespace_conflict)
+          s_.diag(0, Diag::module_namespace_inline_conflict, *source->namespace_conflict);
+        else return;
       } else
         s_.diag(0, Diag::module_import_unsupported, s_.ins().names.intern(directive->name));
       break;
@@ -2205,12 +2230,15 @@ auto ItemAnalysis::concept_definition() -> void {
       return bad();
     }
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
-  sema::EntityRec e{sema::EntityKind::concept_, name, {}, LangLinkage::cxx, ast::Linkage::none, {}, ns_entity()};
+  // A concept is a template ([temp.pre]), so its namespace name has linkage ([basic.link]).
+  const auto linkage = Program::unnamed(p_->ns_of(k_)) ? ast::Linkage::internal : ast::Linkage::external;
+  const auto ord = ast::make_decl_ord(ast::DeclClass::syntactic, static_cast<u32>(decls_.size()));
+  sema::EntityRec e{sema::EntityKind::concept_, name, {}, LangLinkage::cxx, linkage, {p_->id(k_), ord}, ns_entity()};
   e.head = head_fp(head);
   ast::DeclSema sem = class_decl(s_.world().entities.entity(e), true);
   sem.kind = ast::DeclKind::concept_;
   sem.type = s_.builtin(sema::Builtin::bool_);
-  sem.linkage = ast::Linkage::none;
+  sem.linkage = linkage;
   sem.flags = u16(sema::decl_flag::template_ | sema::decl_flag::definition);
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(head));
   sem.constraints = nf;
@@ -2327,8 +2355,15 @@ static AlignmentOperand read_alignment_operand(Parser& ps, sema::Sema& s, u32 at
   return out;
 }
 
-// A validated alignment value: zero or a power of two up to the 16 bytes the native frame
-// layouts on both targets support. None after a diagnostic.
+// The strictest class alignment ycxx represents: the largest power of two its `u8` alignment
+// records hold. A member's alignment stays within the 16 bytes the native frame layouts on both
+// targets support (#2149). An automatic object of a more strictly aligned class is diagnosed when
+// its frame is laid out.
+constexpr u64 max_class_alignment = 128;
+constexpr u64 max_field_alignment = 16;
+
+// A validated alignment value: zero or a power of two up to `max_class_alignment`, or for a
+// member `max_field_alignment`. None after a diagnostic.
 static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, const Ex& e, u32 at, bool field) {
   const auto value = s.types().is_integral(e.type()) ? sema::Evaluator(s, q).evaluate(e).value : std::nullopt;
   if (!value || !s.ins().values.is<ast::VInt>(*value)) {
@@ -2340,7 +2375,7 @@ static std::optional<u8> alignment_value(sema::Sema& s, sema::Questions& q, cons
     s.diag(at, field ? Diag::field_alignment_invalid : Diag::class_alignment_invalid);
     return std::nullopt;
   }
-  if (bits.lo > 16) {
+  if (bits.lo > (field ? max_field_alignment : max_class_alignment)) {
     s.diag(at, field ? Diag::field_alignment_unsupported : Diag::class_alignment_unsupported);
     return std::nullopt;
   }
@@ -2429,8 +2464,7 @@ auto ItemAnalysis::trailing_gnu_alignment(std::optional<Program::ClassAlignment>
     s_.diag(at, Diag::gnu_alignment_invalid);
     return restore(false);
   }
-  // The native frame layouts on both targets support object alignment up to 16 bytes.
-  if (bits.lo > 16) {
+  if (bits.lo > max_class_alignment) {
     s_.diag(at, Diag::class_alignment_unsupported);
     return restore(false);
   }
@@ -2626,7 +2660,7 @@ auto ItemAnalysis::class_definition() -> void {
             s_.diag(attr_at, Diag::gnu_alignment_invalid);
             return bad();
           }
-          if (bits.lo > 16) {
+          if (bits.lo > max_class_alignment) {
             s_.diag(attr_at, Diag::class_alignment_unsupported);
             return bad();
           }
@@ -4209,13 +4243,21 @@ auto ItemAnalysis::member_declaration() -> void {
         return bad();
       }
       ps_.bump();
+      const u32 begin = ps_.pos();
       ps_.member_alias_type = true;
+      ps_.replayed_member_alias_type = true;
       auto t = [&] {
         const Parser::GccSignatureScope spelling{ps_};
         return ps_.type_id();
       }();
+      ps_.replayed_member_alias_type = false;
       ps_.member_alias_type = false;
       if (!t || !member_alias(c, n, at, *t, /*alias_template=*/true)) return bad();
+      if (!s_.templates().structural_operand(*t)) {
+        sema::AliasCallPattern pattern;
+        pattern.kind = sema::AliasCallPattern::Kind::unrepresented;
+        p_->alias_call_patterns_.emplace(decls_.back().entity, Program::AliasCallPattern{k_, begin, ps_.pos(), pattern});
+      }
       if (!ps_.expect(Tk::semi)) bad();
       return;
     }
@@ -5128,13 +5170,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     return bad();
   };
   if (!ps_.is(Tk::kw_friend) || (ps_.kind(1) != Tk::kw_class && ps_.kind(1) != Tk::kw_struct)) return unsupported();
-  // The name, after a nested-name-specifier naming a namespace, if any.
+  // The name, after a namespace or an enclosing class if it is qualified.
   u32 next = 2;
   std::optional<EntityId> ns;
+  std::optional<EntityId> member_owner;
   if (ps_.kind(2) != Tk::identifier || ps_.kind(3) == Tk::coloncolon) {
     auto scope = ps_.nested_name(2, next);
-    if (!scope || !scope->ns || scope->type) return unsupported();
-    ns = *scope->ns;
+    if (!scope) return unsupported();
+    if (scope->ns && !scope->type) {
+      ns = scope->ns;
+    } else if (scope->type && s_.types().is_class(*scope->type)) {
+      const EntityId owner = s_.types().class_of(*scope->type);
+      if (!s_.encloses_current_class(owner)) return unsupported();
+      member_owner = owner;
+    } else {
+      return unsupported();
+    }
   }
   if (ps_.kind(next) != Tk::identifier || ps_.kind(next + 1) != Tk::semi) return unsupported();
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
@@ -5154,7 +5205,7 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
     for (const ast::TemplateParamSema& outer : s_.template_scopes[h]) {
       const bool shadowed = h + 1 < s_.template_scopes.size() &&
                             std::ranges::any_of(head, [&](const ast::TemplateParamSema& own) { return own.name == outer.name; });
-      if (outer.name != s_.no_name() && (shadowed || (!ns && outer.name == name))) {
+      if (outer.name != s_.no_name() && (shadowed || (!ns && !member_owner && outer.name == name))) {
         s_.diag(shadowed ? at : name_at, Diag::redeclared_local, outer.name);
         return bad();
       }
@@ -5162,8 +5213,15 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
   // A using-directive contributes at its common ancestor ([namespace.udir]), which can
   // be outside the innermost namespace that unqualified friend lookup may consider.
   // The elaborated name is looked up as a type ([basic.lookup.elab]).
-  const std::vector<ast::DeclSema> found =
-      ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  std::vector<ast::DeclSema> found;
+  if (member_owner) {
+    auto member = s_.member_alias_template(*member_owner, name);
+    if (!member) member = q_.enclosing_earlier_member(*member_owner, name, /*type_only=*/true, nullptr);
+    if (member && member->entity != EntityId::none && s_.world().entities.rec(member->entity).scope == *member_owner)
+      found.push_back(*member);
+  } else {
+    found = ns ? q_.namespace_members(*ns, name, /*type_only=*/true) : q_.friend_namespace_decls(ns_entity(), name);
+  }
   EntityId templ = EntityId::none;
   for (const ast::DeclSema& prior : found) {
     if (prior.entity == EntityId::none || (prior.flags & sema::decl_flag::friend_) ||
@@ -5179,15 +5237,22 @@ auto ItemAnalysis::friend_class_template_rest(u32 at) -> void {
       s_.diag(name_at, Diag::ambiguous_name, name);
       return bad();
     }
-    auto match = same_template_head(s_.world().ins.seqs.elements(prior.template_params), head);
+    const auto prior_head = s_.world().ins.seqs.elements(prior.template_params);
+    auto match = same_template_head(prior_head, head);
     if (match != true) {
       s_.diag(name_at, match ? Diag::conflicting_declaration : Diag::friend_template_head_not_supported, name);
+      return bad();
+    }
+    if (member_owner &&
+        (!std::ranges::equal(prior_head, head, {}, &ast::TemplateParamSema::type_constraint,
+                            &ast::TemplateParamSema::type_constraint) || prior.constraints != associated_constraints())) {
+      s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
     templ = prior.entity;
   }
   if (templ == EntityId::none) {
-    if (ns) {
+    if (ns || member_owner) {
       s_.diag(name_at, Diag::no_friend_match, name);
       return bad();
     }
