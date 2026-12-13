@@ -596,7 +596,7 @@ status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
 reference = "[basic.def.odr], Itanium C++ ABI §5.1.8–9"
 prior = "Use the structural Ul encoding and a per-signature closure ordinal, including for translation-unit-local functions."
-spec = "Use ycxx's structural encoding. The ABI leaves private closure names implementation-defined."
+spec = "Use ycxx's structural encoding. An ordinary namespace-scope static C++ function contributes its local symbol name. The ABI leaves private closure names implementation-defined."
 gcc = "Use Ul with a per-signature declaration ordinal. An unused same-signature closure can increment the ordinal without emitting a member."
 clang = "Use $_ followed by a per-function ordinal for closures in ordinary non-inline functions. Use the first native reference to the closure member or its type to allocate the ordinal. Inline and templated scopes retain the structural encoding."
 limits = "Covers the call operator and static invoker of nongeneric lambdas, including namespace-scope static, ordinary in-class and out-of-class function owners, C linkage, and closure types in function template arguments. Both compiler modes omit unreferenced members of the tested private closures. Generic conversion signatures have a separate entry."
@@ -1205,6 +1205,20 @@ gcc = "In the tested nested function template symbols, omit the entire template-
 clang = "Same as spec for the tested functions in named and unnamed namespaces, in ordinary classes, and in class templates."
 probe = 'namespace N { template<class T> requires (sizeof(T) > 0) int f(T n) { return n; } }'
 evidence = ["tests/daemon/compatibility.py", "GCC 16.2 primary ELF with -fabi-compat-version=0 and upstream Clang 23.1.6 ELF and Mach-O symbols for global, namespace and class members, written headings and trailing clauses, and constrained, placeholder, and template template parameters"]
+
+[[divergence]]
+id = "ordinary-static-function-symbol"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "[basic.link], [module.unit], Itanium C++ ABI §5.1.2, #193, #2896"
+prior = "Omit the local L component in the emitted function name."
+spec = "Give ordinary static C++ namespace functions a local L component in named namespaces and at global scope. An attached internal function's symbol has no module component."
+gcc = "Use the agreed local spelling for those cases. The L component for ordinary functions in unnamed namespaces is pending."
+clang = "Use the agreed local spelling for those cases and retain the current spelling in unnamed namespaces. The mangled name for a static function declared with C language linkage is pending."
+gcc_observed = "GCC 16.2 emits L for ordinary functions in unnamed namespaces, with or without static. A static function with a C linkage specification emits its unmangled identifier."
+clang_observed = "Clang 23.1.6 omits L for ordinary functions in unnamed namespaces, with or without static. A static function with a C linkage specification in a named namespace uses the mangled local name."
+limits = "This slice covers emitted ordinary C++ function definitions, including inherited static linkage from a first declaration. Template, object and dependent function name forms are tracked in #193."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "GCC 16.2 ELF and Clang 23.1.6 ELF and Mach-O object symbol probes, with textual and module purview controls"]
 
 [[divergence]]
 id = "constraint-lambda-expression-symbol"
@@ -2141,6 +2155,20 @@ probe = "struct alignas(16) alignas(8) alignas(0) X { char value; }; static_asse
 evidence = ["tests/own/layout/class-head-alignas/class-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-missing-definition-alignment.reject.cpp", "tests/own/layout/class-head-alignas/class-opaque-alignments.accept.cpp", "tests/own/layout/class-head-alignas/class-template-repeated.accept.cpp", "tests/own/layout/class-head-alignas/class-template-too-weak.reject.cpp", "tests/own/layout/alignas/member-too-weak.reject.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "aligned-cleanup-deallocation"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[expr.new]/28, [expr.delete]/10, /11, #2149"
+prior = "A class with new-extended alignment could not be allocated by a new-expression."
+spec = "When the initialization of a new-extended-aligned class object throws, release the storage with the unsized operator delete(void*, std::align_val_t). A delete-expression uses the sized aligned function. A default-aligned object's cleanup stays sized. [expr.delete]/10 leaves sized or unsized unspecified for a global function."
+gcc = "Same as spec."
+clang = "Same as spec."
+gcc_observed = "GCC 16.2 on x86-64 Linux calls operator delete(void*, std::align_val_t) for the cleanup and operator delete(void*, std::size_t, std::align_val_t) for delete, at -O0."
+clang_observed = "Clang 23 does the same on x86-64 Linux."
+probe = 'struct alignas(128) B { char c[130]; B(int c) { if (c) throw 1; } }; void f() { try { new B(1); } catch (int) {} }'
+evidence = ["tests/own/aligned-allocation/new-extended-release.run.cpp", "tests/own/aligned-allocation/new-extended-replaced.run.cpp"]
+
+[[divergence]]
 id = "class-head-zero-forward-weaken"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
@@ -2832,6 +2860,20 @@ clang_observed = "Clang 23 rejects the AND, OR and XOR forms on a pointer object
 limits = "The gcc mode does not yet accept the bitwise forms or a pointer offset on a pointer object, and it still converts a function for the value of __atomic_exchange_n, which GCC rejects (#328)."
 probe = 'int* p; void f() { __atomic_fetch_and(&p, 1, 0); __atomic_fetch_add(&p, p, 0); }'
 evidence = ["GCC 16.2.0 and upstream Clang 23.1.6 Linux x86-64 strict C++26 syntax probes", "tests/own/builtins/gnu-atomics-pointer-bitwise.reject.cpp", "tests/own/builtins/gnu-atomics-pointer.run.cpp"]
+
+[[divergence]]
+id = "gnu-atomic-bool-storage"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "supported", clang = "pending" }
+reference = "GNU __atomic builtins (https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html), #1922"
+prior = "Reject bool operands and fail to lower a bool-backed enumeration."
+spec = "Use byte storage for load, store, exchange and compare-exchange on bool and bool-backed enumerations."
+gcc = "Same as spec for the tested boolean and enumeration operands."
+clang = "Accept the four operations on bool and reject a bool-backed enumeration operand."
+gcc_observed = "GCC 16.2 accepts the four operations on both operand types and rejects the tested arithmetic and bitwise operations on bool."
+clang_observed = "Clang 23.1.6 accepts the four operations on bool, rejects the bool-backed enumeration, and accepts the tested arithmetic and bitwise operations on bool."
+limits = "ycxx Clang mode still rejects arithmetic and bitwise update operations on bool (#1922)."
+evidence = ["tests/own/builtins/gnu-atomics-bool.run.cpp", "tests/own/builtins/gnu-atomics-bool-enum.run.cpp", "GCC 16.2.0 and Clang 23.1.6 Linux x86-64 syntax and runtime probes"]
 
 [[divergence]]
 id = "gnu-checked-overflow-result-type"

@@ -1991,6 +1991,25 @@ auto Sema::deduce_class_type(EntityId templ, std::vector<Ex> args, const Braced*
   return Types::unqualified(result);
 }
 
+auto Sema::construct_from_list(QualType t, const Braced& b, Construction form, ConstructorDestination destination) -> Ex {
+  std::vector<Ex> args;
+  // A nested braced-init-list is an argument of its own ([over.match.list]/1.2), which
+  // copy-list-initializes its parameter ([dcl.init.list]/3.7); held until the call is built.
+  std::vector<Ex> nested;
+  for (const Braced::Clause& c : b.clauses) {
+    if (c.designated) {
+      diag(c.begin, Diag::not_supported, lex::Tk::l_brace);
+      for (const Ex& a : nested) take_braced_list(a);
+      return {NodeId::none, b.begin, b.end};
+    }
+    if (c.list) nested.push_back(braced_argument(copy_braced(*c.list)));
+    args.push_back(c.list ? nested.back() : c.expr);
+  }
+  Ex r = construct(t, std::move(args), b.begin, b.end, form, destination);
+  for (const Ex& a : nested) take_braced_list(a);
+  return r;
+}
+
 auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Construction form, ConstructorDestination destination) -> Ex {
   Ex fail{NodeId::none, begin, end};
   const InheritedTarget only = std::exchange(inherited_target_, {});
@@ -2255,6 +2274,28 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       return fail;
     }
   }
+  // [over.best.ics]/4: list-initialization whose list has exactly one element, itself a list,
+  // considers no user-defined conversion of it to the first parameter of a constructor of the
+  // class when that parameter is the class or a reference to it: `X{{…}}` copies or moves an X
+  // only when the inner list holds one.
+  if (list && args.size() == 1 && is_braced(args[0])) {
+    const Braced& inner = *braced_list(args[0]);
+    std::vector<Candidate> kept;
+    std::map<std::size_t, InheritedPaths> kept_paths;
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+      const auto ps = types().rec(cands[i].type).params;
+      if (!ps.empty()) {
+        const QualType p = ps.front();
+        const QualType target = Types::unqualified(types().canonical(types().is_reference(p) ? types().referee(p) : p));
+        if (target == ut)
+          if (auto ics = list_ics(inner, p); ics && ics->viable && ics->rank >= Ics::user_defined) continue;
+      }
+      if (const auto path = inherited.find(i); path != inherited.end()) kept_paths.emplace(kept.size(), path->second);
+      kept.push_back(cands[i]);
+    }
+    cands = std::move(kept);
+    inherited = std::move(kept_paths);
+  }
   if (only.ctor != EntityId::none) {
     // An inheriting constructor's body calls the constructor selected where it was used.
     std::vector<Candidate> kept;
@@ -2275,7 +2316,11 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
   // [over.best.ics]/4). Copy-initialization's converting constructors cannot (/4.4); a nested list
   // is ranked by `list_ics`.
   constructor_argument_conversions_ = form != Construction::copy;
-  auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, {}, false, paren_aggregate);
+  // A braced-init-list argument (a list's nested one) is ranked by [over.ics.list].
+  std::vector<const Braced*> lists;
+  if (std::ranges::any_of(args, [&](const Ex& a) { return is_braced(a); }))
+    for (const Ex& a : args) lists.push_back(braced_list(a));
+  auto chosen = resolve(cands, args, begin, no_name(), std::nullopt, ut, lists, false, paren_aggregate);
   if (!chosen) {
     // The deleted implicit copy stands in for an implicit move that a volatile member's own move
     // constructor makes usable (#244).
@@ -2379,6 +2424,14 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     diag(begin, Diag::defaulted_copy_unsupported, ut);
     return fail;
   }
+  // The implicit copy or move from a nested braced-init-list: the list initializes a temporary
+  // the parameter binds to ([dcl.init.list]/3.7), then the copy.
+  if (!lists.empty() && lists[0] && !fr.params.empty() &&
+      (k.entity == EntityId::none || (copy == CopyState::trivial && !trivial_call))) {
+    Ex src = braced_parameter(fr.params[0], *lists[0]);
+    if (!src.ok()) return fail;
+    return convert_node(src, ast::ConversionKind::lvalue_to_rvalue, ut);
+  }
   if (copy == CopyState::trivial && !trivial_call) {
     Ex src = bind_reference(args[0], fr.params[0], args[0].begin);
     return src.ok() ? convert_node(src, ast::ConversionKind::lvalue_to_rvalue, ut) : fail;
@@ -2423,6 +2476,10 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
     const Ex& arg = args[i];
     Ex a;
     if (i >= fr.params.size()) {
+      if (braced_list(arg)) {
+        diag(arg.begin, Diag::not_supported, lex::Tk::l_brace);  // [expr.call]/12: no list for an ellipsis
+        return fail;
+      }
       a = variadic_argument(arg);
     } else {
       const QualType p = fr.params[i];
@@ -2431,7 +2488,8 @@ auto Sema::construct(QualType t, std::vector<Ex> args, u32 begin, u32 end, Const
       const bool class_ref = polymorphic_base && arg.glvalue() && types().is_class(arg.type()) &&
                              types().is_reference(p) && types().is_class(types().referee(p));
       const bool narrow = list && (!polymorphic_base || (i < supplied && !class_ref));
-      a = narrow ? list_element(p, arg) : convert(arg, p, arg.begin);
+      if (const Braced* nested = i < supplied ? braced_list(arg) : nullptr) a = braced_parameter(p, *nested);
+      else a = narrow ? list_element(p, arg) : convert(arg, p, arg.begin);
     }
     if (!a.ok()) return fail;
     // A parameter of class type: a temporary the caller initializes and destroys ([expr.call]/7).
@@ -3317,9 +3375,14 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     // aligned. A pointer's address arithmetic counts bytes, as `uintptr_t` would, and its
     // bitwise operations are refused as Clang refuses them (docs/compatibility.toml).
     const bool pointer = types().is_pointer(element);
-    const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element)) || pointer;
-    const auto size = scalar ? layout_of(element, false) : std::nullopt;
+    const bool enumeration = types().is_enum(element) && !deferred_enum_layout(element);
+    const auto underlying = enumeration ? enum_underlying(types().enum_of(element)) : std::nullopt;
+    const bool bool_enum = underlying && types().is(*underlying, Builtin::bool_);
+    const bool boolean = bool_enum || types().is(element, Builtin::bool_);
+    const bool unsupported_boolean = boolean && ((operation == ast::AtomicOp::rmw && update != Rmw::xchg) ||
+                                                 (bool_enum && compatibility() == ast::Compatibility::clang));
+    const bool scalar = types().is_integral(element) || enumeration || pointer;
+    const auto size = scalar && !unsupported_boolean ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
       return invalid;

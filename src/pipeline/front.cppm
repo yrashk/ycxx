@@ -2728,7 +2728,10 @@ TranslationUnit unit_of(parse::Program& program, sema::World& world, const parse
   auto deleting_entry = [&](const FunctionDef& f, const sema::ClassRec& owner) {
     const auto& entity = world.entities.rec(f.entity);
     const auto size = program.class_size(entity.scope);
-    if (!size) {
+    const auto alignment = program.class_size(entity.scope, /*alignment=*/true);
+    // A class with new-extended alignment releases through the aligned function, which the
+    // deleting entry does not call yet (#2149).
+    if (!size || !alignment || *alignment > world.target.default_new_alignment) {
       block_virtual_emission(tu, program, owner);
       return false;
     }
