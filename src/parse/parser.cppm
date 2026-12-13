@@ -2659,6 +2659,9 @@ public:
     for (u32 first = open + 1;;) {
       if (past_attributes(first) != first) return true;  // a parameter's attributes ([dcl.fct]/3)
       const Tk k = kind(first), next = kind(first + 1);
+      const auto decltype_end = k == Tk::kw_decltype && next == Tk::l_paren
+          ? std::optional{past_parentheses(first + 1)} : std::nullopt;
+      const bool unqualified_decltype = decltype_end && kind(*decltype_end) != Tk::coloncolon;
       u32 after_type = first + 1;
       if (constrained_auto_ahead(first)) {
         ++after_type;
@@ -2670,8 +2673,10 @@ public:
         qualified_half_ = saved_half;
         if (!q) return true;  // diagnose a bad typename-specifier in the declaration
         after_type += q->second;
+      } else if (unqualified_decltype) {
+        after_type = *decltype_end;
       } else if (!simple_type_keyword(k)) {
-        const bool computed = decltype_qualifier_ahead(first);
+        const bool computed = decltype_end.has_value();
         if (k == Tk::r_paren || k == Tk::ellipsis || (starts_decl_specifier(k) && !computed)) return true;
         if ((k == Tk::identifier && next == Tk::coloncolon) || k == Tk::coloncolon || computed) {
           bool dependent_member = false;  // `N::S`, `C::E`, `::S`, `decltype(e)::S`
@@ -2697,7 +2702,7 @@ public:
       Tk following = kind(after_type);
       if (following == Tk::l_brace) return false;  // `T{args}` is a functional conversion.
       if (following != Tk::l_paren) return true;
-      if (statement && k != Tk::kw_typename)
+      if (statement && k != Tk::kw_typename && !unqualified_decltype)
         // An unnamed grouped pointer such as `int (*)(int)` cannot be a cast operand.
         return function_pointer_declarator_ahead(after_type, PointerLookahead::abstract);
 
@@ -2731,7 +2736,7 @@ public:
       // can settle the entire list, as in `Holder value(T(name), 2)`.
       const u32 after_group = past_parentheses(after_type);
       if (kind(after_group) == Tk::star) return false;  // `T(name) * rhs` can only be an expression.
-      if (k == Tk::kw_typename) {
+      if (k == Tk::kw_typename || unqualified_decltype) {
         if (kind(after_group) == Tk::period || kind(after_group) == Tk::arrow) return false;
         // Parentheses around an abstract function declarator can enclose its whole parameter list.
         u32 parameter_open = after_type;

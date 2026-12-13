@@ -19,5 +19,10 @@ int main() {
   decltype(0)(++evaluations);
   decltype(0){++evaluations};
   decltype(0)(declared) = 8;
-  return zero(1L) == 0 && declared == 8 && evaluations == 2 ? 0 : 1;
+  int list_initialized(decltype(0){7});
+  int paren_initialized(decltype(0)(8));
+  int function(decltype(0)(int));
+  static_assert(__is_same(decltype(&function), int (*)(int (*)(int))));
+  return zero(1L) == 0 && declared == 8 && evaluations == 2 &&
+         list_initialized == 7 && paren_initialized == 8 ? 0 : 1;
 }
