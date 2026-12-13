@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Check the ordered C draft paragraph locators against the pinned public PDFs."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from hashlib import sha256
+from itertools import zip_longest
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+@dataclass(frozen=True)
+class Draft:
+    name: str
+    pdf_hash: str
+    layout_hash: str
+    chapter_counts: tuple
+    toc_count: int
+    core_pages: tuple
+    heading_like_prose: int
+    numbered_footers: tuple
+
+
+DRAFTS = (
+    Draft('N3096',
+          'a1262b7d5d2ab0e496e94cb0fe6fab7ec511f29e6aeee669b2d1b16020f30fe4',
+          '87afd2c2d1b4b97640ab649ea035cc16e536128487a47f23326be3fa4485bd49',
+          ((1, 9), (25, 124), (159, 995)), 93, (27, 208), 6988, (2361, 10122)),
+    Draft('N3220',
+          'bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113',
+          '336ca3f904394fd9ee2ba093585b76189193316f1581f0affb3921f864124f44',
+          ((1, 10), (29, 133), (176, 1012)), 99, (22, 203), 6906, ()),
+)
+INDEX = Path(__file__).resolve().parent.parent / 'docs/c23-core-paragraphs.tsv'
+HEADER = ('id', 'text_role', 'pdf_page', 'layout_line', 'end_layout_line_exclusive',
+          'byte_start', 'byte_end_exclusive', 'marker_sha256', 'interval_sha256')
+
+SECTION = r'([456]\.|[56](?:\.[0-9]+)+)'
+HEADING = re.compile(r'^ {4,6}' + SECTION + r' +(\S.*?)$')
+HEADING_TITLE = re.compile(r'(?:[A-Z#_].*|void|nullptr_t|(?:limit|suffix|prefix|if_empty) parameter)')
+TOC = re.compile(r'^\s*([56](?:\.[0-9]+)+)\s+(.+?)\s+(?:\.\s*){3,}\d+$')
+PARAGRAPH = re.compile(r'^([0-9]+)(?: {2,}|$)')
+NOTE = re.compile(r'^NOTE\b')
+EXAMPLE = re.compile(r'^EXAMPLE\b')
+FOOTER = re.compile(r'^(?:§\s+[456](?:\.\d+)*|[0-9]+)\s{3,}'
+                    r'(?:Conformance|Environment|Language)\s{3,}'
+                    r'(?:§\s+[456](?:\.\d+)*|[0-9]+)\s*$')
+BBOX_MARKER = re.compile(
+    rb'<word xMin="([^"]+)" yMin="([^"]+)" xMax="[^"]+" yMax="[^"]+">([0-9]+)</word>'
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(data):
+    return sha256(data).hexdigest()
+
+
+def extract_text(pdf, *options):
+    return subprocess.run(
+        ['pdftotext', *options, '-enc', 'UTF-8', '-eol', 'unix', '-', '-'],
+        input=pdf, stdout=subprocess.PIPE, check=True,
+    ).stdout
+
+
+def coordinate_markers(pdf, draft):
+    first, last = draft.core_pages
+    output = extract_text(pdf, '-f', str(first), '-l', str(last), '-bbox-layout')
+    pages = output.split(b'<page width=')[1:]
+    require(len(pages) == last - first + 1 and output.count(b'</page>') == len(pages),
+            f'{draft.name}: unexpected number of coordinate pages')
+    for page, text in enumerate(pages, first):
+        # The drafts alternate left text margins. Some numerals sit two points inside.
+        left = 56.951 if page % 2 else 66.474
+        marks = [(float(y), int(number)) for x, y, number in BBOX_MARKER.findall(text)
+                 if 68 < float(y) < 780 and -0.02 <= float(x) - left <= 2.1]
+        require(len(marks) == len({y for y, _ in marks}),
+                f'{draft.name}: ambiguous numbered rows on PDF page {page}')
+        yield page, [number for _, number in sorted(marks)]
+
+
+def body_headings(lines, begin, end, draft):
+    excluded_lines = []
+    titles = {}
+    result = []
+    for index in range(begin, end):
+        match = HEADING.fullmatch(lines[index].rstrip())
+        if not match:
+            continue
+        section, title = match[1].rstrip('.'), ' '.join(match[2].split())
+        if not HEADING_TITLE.fullmatch(title):
+            excluded_lines.append(index + 1)
+            continue
+        require(section not in titles, f'{draft.name}: repeated heading {section}')
+        titles[section] = title
+        result.append((index, section))
+    # Each draft has one left-indented prose continuation formatted like a heading.
+    require(excluded_lines == [draft.heading_like_prose], f'{draft.name}: candidate heading set changed')
+    toc = [(m[1], ' '.join(m[2].split())) for text in lines[:begin] if (m := TOC.fullmatch(text.rstrip()))]
+    require(len(toc) == len(set(section for section, _ in toc)) == draft.toc_count
+            and set(toc) <= titles.items(), f'{draft.name}: body headings differ from contents')
+    return result
+
+
+def section_markers(lines, begin, end, footers):
+    for index in range(begin + 1, end):
+        line = lines[index]
+        match = PARAGRAPH.match(line)
+        if not match:
+            continue
+        if FOOTER.fullmatch(line):
+            footers.append(index + 1)
+            continue
+        wording = line[match.end():]
+        role = 'example' if EXAMPLE.match(wording) else 'note' if NOTE.match(wording) else 'numbered-text'
+        yield index, int(match[1]), role
+
+
+def paragraphs(draft, pdf_path):
+    pdf = pdf_path.read_bytes()
+    require(digest(pdf) == draft.pdf_hash, f'{draft.name}: PDF SHA-256 does not match the pin')
+    layout = extract_text(pdf, '-layout')
+    require(digest(layout) == draft.layout_hash, f'{draft.name}: Poppler layout SHA-256 does not match the pin')
+    lines, offsets, page_numbers = [], [0], []
+    page = 1
+    for raw_line in layout.split(b'\n'):
+        lines.append(raw_line.lstrip(b'\x0c').decode('utf-8'))
+        offsets.append(offsets[-1] + len(raw_line) + 1)
+        page += raw_line.count(b'\x0c')
+        page_numbers.append(page)
+    try:
+        begin, = (i for i, line in enumerate(lines) if line.strip() == '4. Conformance')
+        end, = (i for i, line in enumerate(lines) if line.strip() == '7. Library')
+    except ValueError:
+        raise ValueError(f'{draft.name}: expected one boundary each for clauses 4 and 7') from None
+    require((page_numbers[begin], page_numbers[end] - 1) == draft.core_pages,
+            f'{draft.name}: unexpected core PDF page span')
+
+    headings = body_headings(lines, begin, end, draft)
+    heading_counts, paragraph_counts = Counter(), Counter()
+    page_markers = defaultdict(list)
+    footers, rows = [], []
+    for (first, section), (last, _) in zip(headings, headings[1:] + [(end, '')]):
+        chapter = int(section[0])
+        heading_counts[chapter] += 1
+        markers = list(section_markers(lines, first, last, footers))
+        paragraph_counts[chapter] += len(markers)
+        for ordinal, ((index, number, role), (stop, _, _)) in enumerate(
+                zip(markers, markers[1:] + [(last, 0, '')]), start=1):
+            require(number == ordinal, f'{draft.name}:{section}: out-of-order paragraph number {number}')
+            page = page_numbers[index]
+            start_byte, end_byte = offsets[index], offsets[stop]
+            page_markers[page].append(number)
+            rows.append((f'{draft.name}:{section}p{number}', role, page, index + 1, stop + 1,
+                         start_byte, end_byte, digest(layout[start_byte:offsets[index+1]]),
+                         digest(layout[start_byte:end_byte])))
+    counts = tuple((heading_counts[chapter], paragraph_counts[chapter]) for chapter in (4, 5, 6))
+    require(counts == draft.chapter_counts, f'{draft.name}: clause heading or paragraph counts changed')
+    require(tuple(footers) == draft.numbered_footers, f'{draft.name}: numbered footer set changed')
+    for page, marks in coordinate_markers(pdf, draft):
+        require(marks == page_markers[page],
+                f'{draft.name}: numbered markers disagree with coordinates on PDF page {page}')
+    return rows
+
+
+def index_bytes(rows):
+    return ''.join('\t'.join(map(str, row)) + '\n' for row in rows).encode('ascii')
+
+
+def verify_index(path, rows):
+    expected = index_bytes(rows)
+    actual = path.read_bytes()
+    if actual == expected:
+        return
+    for number, (found, wanted) in enumerate(
+            zip_longest(actual.splitlines(keepends=True), expected.splitlines(keepends=True)), start=1):
+        if found != wanted:
+            identity = f' (expected {rows[number-1][0]})' if wanted else ' (unexpected extra row)'
+            raise ValueError(f'index differs at TSV line {number}{identity}; regenerate with --emit')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--n3096', type=Path, required=True, help='authenticated cached N3096 PDF')
+    parser.add_argument('--n3220', type=Path, required=True, help='authenticated cached N3220 PDF')
+    parser.add_argument('--index', type=Path, default=INDEX, help='TSV to verify')
+    parser.add_argument('--emit', action='store_true', help='write regenerated TSV to standard output')
+    args = parser.parse_args()
+    try:
+        groups = [paragraphs(draft, path)
+                  for draft, path in zip(DRAFTS, (args.n3096, args.n3220))]
+        rows = [HEADER] + [row for group in groups for row in group]
+        if args.emit:
+            sys.stdout.buffer.write(index_bytes(rows))
+        else:
+            verify_index(args.index, rows)
+            for draft, group in zip(DRAFTS, groups):
+                print(f'{draft.name}: {len(group)} numbered paragraphs')
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'{parser.prog}: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
