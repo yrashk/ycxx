@@ -211,6 +211,14 @@ struct Config {
   std::string sysroot;
   // An opted-in disk view reserves .ycxx/host/virtual for these exact bytes.
   std::shared_ptr<const HostOverlay> host_overlay;
+  // The including translation unit selects the standard for every file it reads.
+  lex::SourceStandard standard = lex::SourceStandard::cxx26;
+
+  // Keep requested options in the source identity. These proposals rewrite C++ input only.
+  constexpr ycxx::proposals::Set source_proposals() const {
+    if (lex::source_language(standard) == lex::SourceLanguage::cxx) return proposals;
+    return {};
+  }
 
   ast::TargetEnvironment effective_target_env() const noexcept {
     if (target_env) return *target_env;
@@ -259,6 +267,7 @@ struct Config {
       h.uint(u8(13)).uint(std::to_underlying(env));
     if (!target_version.empty())
       h.uint(u8(14)).uint(target_version.major).uint(target_version.minor).uint(target_version.patch);
+    if (standard != lex::SourceStandard::cxx26) h.uint(u8(15)).uint(std::to_underlying(standard));
     return h.finish();
   }
 };
