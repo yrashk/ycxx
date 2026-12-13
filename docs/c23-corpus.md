@@ -89,12 +89,13 @@ tools/test --cxx clang --require-oracles core own/c23
 tools/test --cxx ycxx --require-oracles core own/c23
 ```
 
-On x86-64 Linux, a replay of the complete standalone set with runner
-`63f960ec81eb700e8f2a6d1bf92f19dfcb2cc197` gives GCC 16.2.0 and Clang 23.1.6
-54 C23 passes and one C++26 pass each. Both report one expected C23
-failure because they splice across a tab before the newline as an extension.
-In the earlier 26-case C23 subset, YCXX `336a85343` reported all C23 cases
-unsupported and passed the C++26 control. Native C23 results by target and
+On x86-64 Linux at `be2a7cdf6671ae52620e03d515d10d7f749e6d10`, all three
+compilers passed the C++26 control. GCC 16.2.0 and Clang 23.1.6 each passed
+54 of 55 C23 cases. Both recorded one expected failure in
+`preprocess/phase2/space-before-newline.pp.c` because they splice across a
+tab before the newline as an extension. YCXX reported all 55 C cases
+unsupported (29 syntax, 15 execution and 11 preprocessing). The runner
+skipped these before invoking YCXX. Native results by target and
 compatibility mode remain pending in this inventory.
 
 [#3448]: https://github.com/yrashk/ycxx/issues/3448
