@@ -89,8 +89,9 @@ inline namespace use the configured source path until the format carries that pr
 Version 2 records which exported functions already have definitions when the ordinary projection
 also covers the primary's implicit bindings. Implementation units use this information to check
 redeclarations at their module declaration's import point. Version 1 supplies the supported
-declarations for explicit imports. Object pairing retains the declaration-only fingerprint across
-both versions.
+declarations for explicit imports. Version 3 adds the names and declaration fingerprints of ordinary
+direct compiled dependencies for explicit imports. Object pairing retains the declaration-only
+fingerprint across all three versions.
 
 `-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
 module graph used for source imports. The reader checks the file format, module name,

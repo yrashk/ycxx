@@ -11,6 +11,7 @@ import std;
 import ycxx.ast;
 import ycxx.diagnostics;
 import ycxx.engine;
+import ycxx.hash;
 import ycxx.ir.lower;
 import ycxx.obj;
 import ycxx.pp;
@@ -77,6 +78,11 @@ struct SemaMessage {
   SemaDiagnosticDetails details{};
 };
 
+struct ModuleArtifactDependency {
+  std::string module;
+  Fp128 declaration_fingerprint;
+};
+
 // The analysis of a unit (#947, slice 0): what `TuFront` was, less placing messages in files.
 struct SemaResult {
   std::vector<SemaMessage> messages;  // in order of position in the unit
@@ -92,6 +98,7 @@ struct SemaResult {
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
   bool primary_module_exports_cover_bindings = false;
   std::vector<std::string> module_dependencies;
+  std::vector<ModuleArtifactDependency> primary_module_artifact_imports;
   std::vector<obj::module_declaration> module_requirements;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });

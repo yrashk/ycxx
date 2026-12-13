@@ -44,8 +44,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 - Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
   translation unit can import supported namespace functions from a configured primary interface.
   Supported functions with explicitly typed returns can also load from a separately built native
-  interface, from the command line or a project's configured module files. Source imports can use
-  builtin returns deduced in the interface. BMI transport for those types follows in
+  interface, from the command line or a project's configured module files. A compiled primary can
+  use ordinary compiled dependencies in that subset. Source imports can use builtin returns
+  deduced in the interface. BMI transport for those types follows in
   [#3990](https://github.com/yrashk/ycxx/issues/3990).
   An ordinary implementation unit implicitly loads its configured source primary or a compiled
   primary whose implicit bindings fit the supported ordinary function projection.

@@ -2864,8 +2864,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319, 2892, 2904, 3947, 3990]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup, builtin deduced return types and transitive primary re-exports. An ordinary implementation unit implicitly loads its configured source primary or a compiled primary whose implicit bindings fit the ordinary function projection (#3947). Compiled transport for deduced returns, general reachability, private fragments and module-owned classes and templates remain open.'
+issues = [319, 2892, 2904, 3874, 3947, 3960, 3990]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup, builtin deduced return types and transitive primary re-exports. Compiled interfaces can record ordinary named dependencies. An ordinary implementation unit implicitly loads its configured source primary or a compiled primary whose implicit bindings fit the ordinary function projection. Compiled transport for deduced returns, general reachability, private fragments and module-owned classes and templates remain open.'
 
 [[feature]]
 id = 'module-header-units'
