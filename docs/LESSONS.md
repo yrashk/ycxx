@@ -2651,6 +2651,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Put the code that should trigger the diagnostic on a separate line and exercise a valid
     use of the same mechanism. Learned on #2349.
 
+- **Keep printed example counts independent of runnable fixture counts.** One WG14
+  marker can introduce several independent fragments, alternatives, or a resource.
+  Keep one catalogue entry per marker and attach each selected fragment or adapter
+  to that entry's ID. Read the full printed interval before deciding whether it needs
+  separate translations. Record typographic changes in the runnable adaptation and
+  preserve the archived spelling. [#3772](https://github.com/yrashk/ycxx/issues/3772)
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
