@@ -47,6 +47,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   a project's configured module files. General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
   TU-local type and value exposure, instantiation and cross-unit checks follow in [#3372](https://github.com/yrashk/ycxx/issues/3372).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
+  continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
+  continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).
 
 - Native C23, beginning with per-source language selection, resident cache isolation and
   an independent conformance corpus. The first executable milestone uses the existing native

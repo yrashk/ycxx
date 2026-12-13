@@ -998,11 +998,28 @@ public:
     return named_template(name, ast::DeclKind::class_, at);
   }
   // The class template `name` names where its name alone can be a placeholder for a deduced class
-  // type ([dcl.type.class.deduct]); none for anything else, a template template parameter included.
+  // type ([dcl.type.class.deduct]): a class template, or the class template a type template
+  // template parameter is bound to ([dcl.type.simple]/3); none for anything else.
   EntityId deducible_template(NameId name) {
-    if (template_param(name)) return EntityId::none;
+    if (const ast::TemplateParamSema* p = template_param(name)) {
+      if (p->kind != ast::TemplateArgKind::template_ || p->concept_template) return EntityId::none;
+      auto a = bound_arg(*p);
+      return a && a->kind == ast::TemplateArgKind::template_ && a->templ != EntityId::none &&
+                     w_->entities.rec(a->templ).kind == EntityKind::class_template
+                 ? a->templ
+                 : EntityId::none;
+    }
     auto c = class_template(name);
     return c ? c->entity : EntityId::none;
+  }
+  // Whether `name` is a type template template parameter whose template is not known yet: as a
+  // placeholder for a deduced class type it gives a dependent type ([dcl.type.simple]/3,
+  // [temp.dep.type]), deduced once the parameter is bound.
+  bool dependent_deducible_param(NameId name) {
+    const ast::TemplateParamSema* p = template_template_param(name);
+    if (!p) return false;
+    auto a = bound_arg(*p);
+    return !a || a->kind != ast::TemplateArgKind::template_ || a->templ == EntityId::none;
   }
   // A template-name that names a type with its arguments ([temp.names]): a class template, or an
   // alias template ([temp.alias]).
@@ -6513,17 +6530,7 @@ public:
   // ------------------------------------------------------------ constructors and references
 
   Ex construct_from_list(QualType t, const Braced& b, Construction form,
-                         ConstructorDestination destination = ConstructorDestination::object) {
-    std::vector<Ex> args;
-    for (const Braced::Clause& c : b.clauses) {
-      if (c.list || c.designated) {
-        diag(c.begin, Diag::not_supported, lex::Tk::l_brace);  // nested lists as constructor arguments
-        return {NodeId::none, b.begin, b.end};
-      }
-      args.push_back(c.expr);
-    }
-    return construct(t, std::move(args), b.begin, b.end, form, destination);
-  }
+                         ConstructorDestination destination = ConstructorDestination::object);
 
   // Initializes a `t` by a constructor from `args` ([over.match.ctor], [dcl.init.general]/17.6):
   // the class's constructors and, where they are implicit, its default and copy constructors.
@@ -7792,21 +7799,40 @@ public:
     return false;
   }
 
-  Ex usual_allocation_call(Ex size, u32 begin, bool array = false) {
-    const auto f = w_->allocation_function(AllocationFunction::allocate, array);
-    q_->use_allocation_function(f.entity);
+  // [expr.new]/19: a type with new-extended alignment passes its alignment as a second argument,
+  // of type `std::align_val_t`, to the global aligned allocation function.
+  Ex usual_allocation_call(Ex size, u32 begin, bool array = false, std::optional<u64> alignment = std::nullopt) {
+    const auto f = w_->allocation_function(alignment ? AllocationFunction::allocate_aligned : AllocationFunction::allocate, array);
+    q_->use_allocation_function(f.entity, alignment.has_value());
     ExprInfo fn_info{f.type, ValueCategory::lvalue, 0};
     Ex callee = node(ast::DeclRef{fn_info, f.entity}, begin, begin, fn_info);
     ExprInfo call_info{types().rec(f.type).inner, ValueCategory::prvalue, 0};
-    Child sizes[] = {at(size, begin)};
-    return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(sizes)}, begin, begin, call_info);
+    std::vector<Child> args{at(size, begin)};
+    if (alignment) {
+      const Ex value = alignment_argument(*alignment, begin);
+      if (!value.ok()) return {NodeId::none, begin, begin};
+      args.push_back(at(value, begin));
+    }
+    return node(ast::Call{call_info, f.entity, at(callee, begin), b_->list(std::span<const Child>(args))}, begin, begin, call_info);
   }
 
-  // The class objects a new- or delete-expression can allocate and release: none with
-  // new-extended alignment, which would select the `std::align_val_t` overloads ([expr.new]/19).
-  bool supported_class_allocation(QualType t) {
+  // The `std::align_val_t` prvalue an allocation or deallocation function receives for an
+  // alignment ([expr.new]/19, [expr.delete]/11).
+  Ex alignment_argument(u64 alignment, u32 begin) {
+    const auto f = w_->allocation_function(AllocationFunction::allocate_aligned);
+    q_->use_allocation_function(f.entity, true);
+    const QualType size_type = builtin(w_->target.size_type);
+    const Ex value = literal(size_type, w_->values.integer(size_type, alignment), ValueCategory::prvalue, begin, begin);
+    return static_cast_to(value, types().rec(f.type).params[1], begin);
+  }
+
+  // The alignment of a class `t` when it is new-extended ([basic.align]/3), above the target's
+  // `__STDCPP_DEFAULT_NEW_ALIGNMENT__`; none for any other type.
+  std::optional<u64> new_extended_alignment(QualType t) {
+    if (!types().is_class(t)) return std::nullopt;
     const auto alignment = layout_of(t, true);
-    return alignment && *alignment <= w_->target.default_new_alignment;
+    if (!alignment || *alignment <= w_->target.default_new_alignment) return std::nullopt;
+    return alignment;
   }
 
   // [dcl.init.general]/8: default-initialization of a const `t` initializes it, by a

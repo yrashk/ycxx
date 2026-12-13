@@ -303,6 +303,12 @@ The facts in this section apply on macOS unless they name another platform.
 - Single objects of class type, also in templates and with placement `new`, are constructed by
   `new` with each form of initialization and destroyed by `delete`, except through a virtual
   destructor.
+- `new` of a class aligned above `__STDCPP_DEFAULT_NEW_ALIGNMENT__` (16) calls
+  `operator new(std::size_t, std::align_val_t)` with its size and alignment, and `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)`. A throwing constructor releases the
+  storage through `operator delete(void*, std::align_val_t)`, as GCC and Clang do. Such a
+  class's own allocation functions, placement `new` of it and a virtual destructor are not
+  supported yet. [#2149](https://github.com/yrashk/ycxx/issues/2149) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 On Linux, when the initializer throws, scalar or class, the storage is released before the
 exception propagates ([#1135](https://github.com/yrashk/ycxx/issues/1135)). On arm64 Darwin the
@@ -372,7 +378,8 @@ them.
   releases the storage through the class's own `operator delete`.
 
 The remaining allocation work covers destroying `operator delete`, `delete` through a virtual
-destructor in ycxx code, class arrays and over-aligned classes.
+destructor in ycxx code, class arrays, and the class-specific and placement forms for classes
+aligned above 16 bytes.
 [#931](https://github.com/yrashk/ycxx/issues/931) · [#293](https://github.com/yrashk/ycxx/issues/293)
 
 [#293](https://github.com/yrashk/ycxx/issues/293) · [#854](https://github.com/yrashk/ycxx/issues/854)
