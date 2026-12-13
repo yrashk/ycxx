@@ -19,6 +19,51 @@ def expect(result, status, *messages):
         assert all(fragment in header for fragment in fragments), result
 
 
+def object_output_collisions(root, run):
+    contents = b'int preserved_source() { return 19; }\n'
+    source = root / 'collision.o'
+    source.write_bytes(contents)
+    symlink = root / 'read-alias.o'
+    symlink.symlink_to(source.name)
+    hardlink = root / 'hard-alias.o'
+    os.link(source, hardlink)
+
+    for operand, output in ((source, source), (symlink, source), (source, symlink), (source, hardlink)):
+        flags = () if operand == source and output == source else ('-o', output.name)
+        expect(run('-xc++', operand.name, *flags, action='-c'), 1,
+               (f"object output '{output.name}' would overwrite source input '{operand.name}'",))
+        assert all(path.read_bytes() == contents for path in (source, symlink, hardlink)), (operand, output)
+        assert symlink.is_symlink() and hardlink.samefile(source), (operand, output)
+
+    other = root / 'other.cpp'
+    other.write_bytes(b'int other_source() { return 23; }\n')
+    for flags in (('other.cpp', '-xc++', source.name), ('-xc++', source.name, '-xnone', 'other.cpp')):
+        expect(run(*flags, action='-c'), 1, ("object output 'collision.o' would overwrite source input 'collision.o'",))
+        assert source.read_bytes() == contents and not (root / 'other.o').exists(), flags
+
+    # The output from the first source names the second input through an alias.
+    # Each source has its own distinct input and output names.
+    sibling = root / 'sibling.input'
+    sibling.write_bytes(contents)
+    output = root / 'other.o'
+    output.symlink_to(sibling.name)
+    for flags in (('other.cpp', '-xc++', sibling.name), ('-xc++', sibling.name, '-xnone', 'other.cpp')):
+        expect(run(*flags, action='-c'), 1, ("object output 'other.o' would overwrite source input 'sibling.input'",))
+        assert sibling.read_bytes() == contents and not (root / 'sibling.o').exists(), flags
+        assert output.is_symlink() and output.samefile(sibling), flags
+
+    expect(run('-xc++', source.name, '-o', 'separate.o', action='-c'), 0)
+    assert (root / 'separate.o').stat().st_size and source.read_bytes() == contents
+
+    dep_source, dep_object = root / 'dep-source.d', root / 'dep-source.o'
+    dep_source.write_bytes(contents)
+    original_object = b'preexisting object output\n'
+    dep_object.write_bytes(original_object)
+    expect(run('-xc++', dep_source.name, '-MD', action='-c'), 1,
+           ("dependency output 'dep-source.d' would overwrite source input 'dep-source.d'",))
+    assert dep_source.read_bytes() == contents and dep_object.read_bytes() == original_object
+
+
 def main():
     (compiler,) = sys.argv[1:]
     compiler = Path(compiler).resolve()
@@ -80,6 +125,7 @@ def main():
         expect(run('upper.C', 'lower.c', '-std=c23', '-Werror', profile='gcc', action='-c'), 1,
                ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
         assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
+        object_output_collisions(root, run)
 
 
 if __name__ == '__main__':
