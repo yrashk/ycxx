@@ -12,6 +12,7 @@ import ycxx.ast;
 import ycxx.diagnostics;
 import ycxx.engine;
 import ycxx.ir.lower;
+import ycxx.obj;
 import ycxx.pp;
 import ycxx.items;
 import ycxx.sema;
@@ -90,6 +91,7 @@ struct SemaResult {
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_exports;
   std::optional<std::vector<parse::Program::ModuleExport>> primary_module_bindings;
   std::vector<std::string> module_dependencies;
+  std::vector<obj::module_declaration> module_requirements;
   bool has_errors() const {
     return lex_errors || std::ranges::any_of(messages, [](const SemaMessage& m) { return m.error; });
   }

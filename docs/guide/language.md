@@ -229,6 +229,10 @@ template specializations preserve bare `noexcept` in their function types.
 Ordinary constructor declarations and definitions check that their concrete exception
 specifications agree.
 
+An explicit specialization of a namespace function template checks its exception specification
+against the primary after substitution. A different specification is diagnosed on the
+specialization's declaration. [#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 Function templates, member function templates and members of class templates, constructors
 included, substitute a dependent exception specification when it is needed. A function
 template's condition can use the nonthrowing construction and assignment traits for arithmetic
@@ -671,6 +675,9 @@ names its materialized temporary.
 
 Named `reinterpret_cast` converts between object and function pointers, between pointers and
 pointer-width integers, and between object glvalues of different types, in templates too.
+
+A standalone `decltype(e)` can name the target of a parenthesized or braced functional cast.
+A template can use `decltype(value / factor){}` to value-initialize the result type.
 
 Qualified functional casts check access to aliases and typedefs declared directly in an ordinary
 class. A statement that can be a declaration is one: `N::T(x);` declares `x`. In a template,
