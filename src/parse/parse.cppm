@@ -139,6 +139,16 @@ public:
     const auto found = std::ranges::find(source_imports_, item, &SourceImport::item);
     return found == source_imports_.end() ? nullptr : &*found;
   }
+  bool has_imported_definition(EntityId entity, u32 item) const {
+    for (const auto& source : source_imports_) {
+      if (source.item >= item) break;
+      if (std::ranges::any_of(source.exports, [&](const ModuleExport& entry) {
+            return entry.declaration.entity == entity && (entry.declaration.flags & sema::decl_flag::definition);
+          }))
+        return true;
+    }
+    return false;
+  }
   std::span<const SourceImport> source_imports() const { return source_imports_; }
 
   // ------------------------------------------------------------ namespaces ([basic.namespace])
@@ -2085,8 +2095,9 @@ public:
   // it: what they demand and say, by `synth_` index.
   std::map<std::size_t, std::pair<std::vector<sema::Demand>, std::vector<engine::Diagnostic>>> synth_results_;
   std::map<EntityId, std::size_t> dynamic_synthesized_;  // synthesized constructors by entity: their `synth_` index
-  // A complete class's size, as sema lays it out (`sizeof`).
-  std::optional<u64> class_size(EntityId cls);
+  // A complete class's size, or with `alignment` its alignment, as sema lays it out (`sizeof`,
+  // `alignof`).
+  std::optional<u64> class_size(EntityId cls, bool alignment = false);
   // Its direct bases' offsets, in declaration order (`ast::record_layout`).
   std::optional<std::vector<u64>> base_offsets(EntityId cls);
   // Its virtual bases' offsets, in `VirtualBaseLayout::virtual_bases` order (Itanium C++ ABI §2.4).
@@ -3931,8 +3942,19 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   sema::Sema s(p_->world(), caller.builder(), q, caller.diagnostics(), p_->id(pattern.item), 0);
   s.replaying_type_default = caller.replaying_type_default;
   s.replaying_alias_type_arguments = pattern.call.qualified_type_arguments;
+  const bool member = (alias.flags & sema::decl_flag::member) != 0;
+  if (member) {
+    s.current_class = p_->world().entities.rec(alias.entity).scope;
+    s.template_scopes = p_->enclosing_heads(pattern.item);
+    if (const auto outer = p_->class_args_.find(std::to_underlying(s.current_class)); outer != p_->class_args_.end()) {
+      q.instantiating = s.current_class;
+      s.template_args = outer->second;
+    }
+  }
   s.template_scopes.push_back(p_->world().ins.seqs.elements(alias.template_params));
-  s.template_args = args;
+  if (s.template_args.levels.size() < args.levels.size()) s.template_args.levels.resize(args.levels.size());
+  for (std::size_t i = 0; i < args.levels.size(); ++i)
+    if (!args.levels[i].empty()) s.template_args.levels[i] = args.levels[i];
   // Its lambdas' closure types are this specialization's ([temp.alias]/5), and its generic
   // lambdas are instantiated in it. With dependent arguments they are patterns (#1549).
   s.declaration_part = true;
@@ -3944,6 +3966,8 @@ std::optional<QualType> AtItem::replay_alias_calls(sema::Sema& caller, const ast
   ps.set_questions(q);
   ps.seek(item.begin + pattern.begin);
   ps.namespace_alias_type = pattern.call.class_result;
+  ps.member_alias_type = member;
+  ps.replayed_member_alias_type = member;
   // Substitution stops at an invalid argument before a later argument can instantiate a class.
   ps.substituting_partial_arguments = pattern.call.qualified_type_arguments;
   try {
@@ -6115,9 +6139,14 @@ private:
       s_.diag(at, Diag::virtual_union_member);
       return false;
     }
-    const bool specialized = !s_.template_scopes.empty() || inst_ || p_->items().items[it_->parent].specialization;
+    const auto& definition = p_->items().items[it_->parent];
+    const bool specialized = !s_.template_scopes.empty() || inst_ || definition.specialization;
+    const bool outside_member_template = definition.template_depth == 1 && !definition.specialization &&
+                                         definition.qualifier_begin < definition.qualifier_end;
+    const EntityId scope = specialized && !outside_member_template ? s_.world().entities.rec(cls).scope
+                                                                   : p_->outermost_class_scope(cls);
     // Its bases' layouts are checked where it is laid out (#1154).
-    if (!p_->is_namespace(specialized ? s_.world().entities.rec(cls).scope : p_->outermost_class_scope(cls))) {
+    if (!p_->is_namespace(scope)) {
       s_.diag(at, Diag::not_supported, Tk::kw_virtual);
       return false;
     }
@@ -7496,7 +7525,7 @@ std::optional<ast::DeclSema> Program::member_declaration(EntityId member) {
   return std::nullopt;
 }
 
-std::optional<u64> Program::class_size(EntityId cls) {
+std::optional<u64> Program::class_size(EntityId cls, bool alignment) {
   const u32 key = std::to_underlying(cls);
   const auto written = class_items_.find(key);
   const auto pattern = class_patterns_.find(key);  // a specialization's
@@ -7508,7 +7537,7 @@ std::optional<u64> Program::class_size(EntityId cls) {
   ast::Builder b(w_->ins, &arena_);
   std::vector<engine::Diagnostic> diags;
   sema::Sema s(*w_, b, q, diags, id(item), 0);
-  return s.layout_of(w_->types.class_type(cls), false);
+  return s.layout_of(w_->types.class_type(cls), alignment);
 }
 
 std::optional<std::vector<u64>> Program::base_offsets(EntityId cls) {

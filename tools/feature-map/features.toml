@@ -2568,7 +2568,8 @@ std = 'C++11'
 ftm = '__cpp_alias_templates'
 detect = '\btemplate\s*<[^;{]*>\s*using\s+\w+\s*='
 status = 'done'
-note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548).'
+note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548). Member alias templates support folds over their pack in constant template arguments, with enclosing class arguments available at substitution (#3052).'
+issues = [3052]
 
 [[feature]]
 id = 'temp-var'
@@ -2862,8 +2863,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319, 2904, 3874]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Compiled interfaces support ordinary named dependencies in the ordinary-function subset. General reachability, private fragments and module-owned classes and templates remain in #319.'
+issues = [319, 2892, 2904, 3874]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. An ordinary implementation unit implicitly loads its configured source primary interface. Compiled interfaces support ordinary named dependencies in the ordinary-function subset. General reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'
