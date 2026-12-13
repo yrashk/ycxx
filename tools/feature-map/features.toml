@@ -1991,13 +1991,15 @@ coverage_tests = [
   'own/classes/explicit-bool-runtime.run.cpp',
   'own/classes/explicit-bool-copy-initialization.reject.cpp',
   'own/explicit-conversions/explicit-bool-over-implicit-int.run.cpp',
+  'own/explicit-conversions/explicit-specifier.run.cpp',
+  'own/explicit-conversions/explicit-specifier.reject.cpp',
 ]
 probe = '''
 struct S { explicit(false) S(int) {} };
 int main() { S s = 1; (void)s; return 0; }
 '''
 issues = [339, 316]
-note = 'Constructors and constructor templates of ordinary classes and class templates, with a condition that is not dependent, dependent on the class template, or value-dependent on the constructor template and evaluated after deduction (#715). Conversion functions (#339) remain; deduction-guides take it (#316).'
+note = 'Constructors, conversion functions and their templates accept nondependent conditions, conditions evaluated at class template instantiation, and conditions substituted after function template deduction (#715, #1723). Namespace-scope deduction guides also accept the specifier (#316). Explicit conversion to a class type in direct-initialization remains (#2824).'
 
 [[feature]]
 id = 'class-delegating-ctor'

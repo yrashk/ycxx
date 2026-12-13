@@ -2776,7 +2776,7 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   is kept as an atom and read again after deduction, once the template's constraints are
   satisfied. A substitution failure there fails deduction, and an explicit specialization leaves
   copy-initialization ([temp.deduct.general], [over.match.funcs.general]). Conversion functions
-  (#339) do not take the specifier yet; deduction-guides do (#316).
+  and deduction guides also accept the specifier (#1723, #316).
 - Constructor templates take part in overload resolution only when their associated
   constraints are satisfied ([temp.deduct.general]/5, #1398). An atom spelled in a member of a
   class template specialization, such as a member template's constraint, reads the enclosing

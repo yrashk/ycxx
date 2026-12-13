@@ -1,4 +1,4 @@
-// CHECKS: explicit-true-cast explicit-false-copy explicit-expression-bool class-template-true class-template-false template-bare-cast template-condition-copy template-condition-cast template-condition-bool constrained-class-copy
+// CHECKS: explicit-true-cast explicit-false-copy explicit-expression-bool class-template-true class-template-false template-bare-cast template-condition-copy template-condition-cast template-condition-bool constrained-class-copy template-condition-substitution
 #include "../coverage-checks.h"
 // #1723: `explicit(constant-expression)` on a conversion function ([dcl.fct.spec]/3,
 // [class.conv.fct]/2). A true condition makes it explicit, a candidate only in
@@ -33,9 +33,15 @@ template<int Bytes> struct Mask {
   constexpr explicit(sizeof(U) != Bytes) operator V<U>() const noexcept { return {U(sizeof(U))}; }
 };
 
+struct Fallback {
+  template<class U>
+  explicit(sizeof(U) == sizeof(int) ? 2 : 0) operator U() const { return U(3); }
+  operator short() const { return 42; }
+};
+
 template<class X> constexpr bool truthy(const X& x) { return x ? true : false; }
 
-using Coverage = ycxx_test::Checks<10>;
+using Coverage = ycxx_test::Checks<11>;
 
 static int exercise(Coverage& checks) {
   A a;
@@ -55,6 +61,9 @@ static int exercise(Coverage& checks) {
   checks.fail_if("template-condition-bool", (!truthy(M<1>{}) || !M<4>{}) ? true : false);
   V<int> v = Mask<4>{};
   checks.fail_if("constrained-class-copy", (v.t != 4) ? true : false);
+  int fallback = Fallback{};  // The exact-match specialization narrows its explicit condition.
+  char specialized = Fallback{};
+  checks.fail_if("template-condition-substitution", (fallback != 42 || specialized != 3) ? true : false);
   return 0;
 }
 
