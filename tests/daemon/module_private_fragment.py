@@ -88,6 +88,7 @@ def check(ycxx, scope, resident, mode):
         provider.write_text(PROVIDER, encoding='utf-8')
         run(cold, '--precompile', provider.name, '-o', artifact.name)
         original = artifact.read_bytes()
+        assert original.startswith(b'ycxxBMI\x01'), (mode, original[:8])
         for value in (41, 29, 41):
             provider.write_text(PROVIDER.replace('return 41;', f'return {value};'), encoding='utf-8')
             for env in (resident, cold):

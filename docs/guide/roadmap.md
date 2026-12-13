@@ -45,7 +45,8 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   translation unit can import supported namespace functions from a configured primary interface.
   That subset can also load a separately built native interface from the command line or
   a project's configured module files.
-  An ordinary implementation unit implicitly loads its configured source primary interface.
+  An ordinary implementation unit implicitly loads its configured source primary or a compiled
+  primary whose implicit bindings fit the supported ordinary function projection.
   Configured source primaries can import and transitively re-export supported namespace functions.
   General reachability and partition dependencies follow in [#319](https://github.com/yrashk/ycxx/issues/319).
   Private imports and class and template definitions behind the private boundary follow in

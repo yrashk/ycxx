@@ -2571,6 +2571,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   alone left the importer with no configured interface. Precompile supported primary interfaces
   in order, map their artifacts for the following units, and check the object and importer together
   in the linked program. (#3946)
+
+- **An implementation unit also depends on its compiled primary.** Its module declaration
+  obtains the supported exports through the same configured provider resolution as a written
+  import. Check source removal, dependency files and stale object pairing on that implicit edge. (#3947)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
