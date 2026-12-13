@@ -299,7 +299,9 @@ struct CompiledModuleInterface {
       co_return std::nullopt;
     const auto& sema = co_await cx.fetch<TuSema>(tu);
     const auto& exports = sema.primary_module_exports;
-    if (!exports) co_return std::nullopt;
+    // The persisted namespace paths do not yet encode inline lookup.
+    if (!exports || std::ranges::any_of(*exports, &parse::Program::ModuleExport::inline_namespace))
+      co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);
