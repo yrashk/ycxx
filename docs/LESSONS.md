@@ -2549,6 +2549,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **Test integer constant types across bases and suffixes.** The first
+  representable builtin type can differ across decimal and nondecimal
+  spellings of the same value. Assert type identity because `long` and
+  `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
+
 - **A private definition can change the object while leaving its interface intact.** Keep the
   public declaration in the BMI and the ordinary definition in the provider object. Edit the
   private body, compare BMI bytes and link the unchanged consumer to the new object. Learned on
@@ -2655,6 +2660,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
+
+- **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
+  found a correct GCC rejection followed by another error when the fixture used the invalid
+  declaration. Keep a single-constraint fixture independent of the failed declaration so its
+  marked error locations check the language rule across compilers.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -5029,3 +5039,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)

@@ -110,11 +110,13 @@ public:
     std::string scope;
     ast::NameId name;
     ast::DeclSema declaration;
+    bool inline_namespace = false;
   };
   struct SourceImport {
     u32 item;
     std::span<const ModuleExport> exports;
     bool cyclic = false;
+    std::optional<ast::NameId> namespace_conflict{};
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).
@@ -129,9 +131,18 @@ public:
     for (const auto& source : source_imports_)
       for (const auto& entry : source.exports) {
         namespace_entity(entry.scope);
-        if (entry.declaration.kind == ast::DeclKind::namespace_)
-          namespace_entity(entry.scope.empty() ? std::string(w.ins.names.spelling(entry.name))
-                                              : entry.scope + "::" + std::string(w.ins.names.spelling(entry.name)));
+        if (entry.declaration.kind != ast::DeclKind::namespace_) continue;
+        const std::string name(w.ins.names.spelling(entry.name));
+        const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
+        namespace_entity(path);
+        auto [definition, first] = imported_namespace_definitions_.try_emplace(path, source.item);
+        if (!first) definition->second = std::min(definition->second, source.item);
+        if (!entry.inline_namespace) continue;
+        if (!imported_inline_namespaces_) imported_inline_namespaces_.emplace(ix_->inline_namespaces);
+        auto& children = (*imported_inline_namespaces_)[entry.scope];
+        const auto child = std::ranges::find(children, path, &InlineNamespace::path);
+        if (child == children.end()) children.push_back({path, source.item});
+        else child->item = std::min(child->item, source.item);
       }
   }
 
@@ -990,9 +1001,7 @@ public:
     for (std::size_t i = 0; i < scopes.size(); ++i) {
       auto own = declared_in(spelling, scopes[i], item, self, /*inhabit=*/true, /*bound_functions=*/true);
       decls.insert(decls.end(), own.begin(), own.end());
-      if (auto children = inline_namespaces_.find(scopes[i]); children != inline_namespaces_.end())
-        for (const InlineNamespace& child : children->second)
-          if (child.item < limit) scopes.push_back(child.path);
+      append_inline_children(scopes, scopes[i], limit);
     }
     // A using-declarator contributes the original declarations. Prefer the latest redeclaration
     // actually found for each function, which also has the defaults known at that declaration.
@@ -1008,10 +1017,19 @@ public:
     auto cut = p.rfind("::");
     return cut == std::string::npos ? "" : p.substr(0, cut);
   }
+  const std::map<std::string, std::vector<InlineNamespace>>& inline_namespaces() const {
+    return imported_inline_namespaces_ ? *imported_inline_namespaces_ : ix_->inline_namespaces;
+  }
+  void append_inline_children(std::vector<std::string>& scopes, const std::string& path, u32 limit) const {
+    const auto& namespaces = inline_namespaces();
+    if (auto children = namespaces.find(path); children != namespaces.end())
+      for (const InlineNamespace& child : children->second)
+        if (child.item < limit) scopes.push_back(child.path);
+  }
   bool is_inline_namespace(const std::string& path, u32 limit) const {
     if (path.empty()) return false;
-    auto inlines = inline_namespaces_.find(parent_of(path));
-    if (inlines == inline_namespaces_.end()) return false;
+    auto inlines = inline_namespaces().find(parent_of(path));
+    if (inlines == inline_namespaces().end()) return false;
     auto child = std::ranges::find(inlines->second, path, &InlineNamespace::path);
     return child != inlines->second.end() && child->item < limit;
   }
@@ -1019,8 +1037,12 @@ public:
   // did not ([namespace.def.general]/3: only an original namespace definition can make it inline).
   bool reopened_as_inline(const std::string& path, u32 item) const {
     auto first = ix_->first_definitions.find(path);
-    auto inlines = inline_namespaces_.find(parent_of(path));
-    if (first == ix_->first_definitions.end() || first->second >= item || inlines == inline_namespaces_.end()) return false;
+    auto imported = imported_namespace_definitions_.find(path);
+    const bool defined_before = (first != ix_->first_definitions.end() && first->second < item) ||
+        (imported != imported_namespace_definitions_.end() && imported->second < item);
+    auto inlines = ix_->inline_namespaces.find(parent_of(path));
+    if (!defined_before || inlines == ix_->inline_namespaces.end() || is_inline_namespace(path, item))
+      return false;
     auto child = std::ranges::find(inlines->second, path, &InlineNamespace::path);
     return child != inlines->second.end() && child->item == item;
   }
@@ -2644,7 +2666,8 @@ private:
   const std::unordered_map<std::string_view, std::vector<std::pair<u32, u32>>>& by_name_ = ix_->by_name;
   std::map<std::string, EntityId> ns_entities_;
   std::map<u32, std::string> ns_paths_;           // by namespace entity
-  const std::map<std::string, std::vector<InlineNamespace>>& inline_namespaces_ = ix_->inline_namespaces;
+  std::optional<std::map<std::string, std::vector<InlineNamespace>>> imported_inline_namespaces_;
+  std::map<std::string, u32> imported_namespace_definitions_;
   // The target namespace of a qualified C-linkage function, by (item, declarator ordinal).
   std::map<std::pair<u32, u32>, std::string> qualified_c_functions_;
   std::vector<Directive> directives_ = ix_->directives;  // this Program resolves their targets
