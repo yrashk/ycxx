@@ -105,6 +105,55 @@ void module_import_operands() {
         "all header spellings retain their directive and import macros without splicing declarations");
 }
 
+void module_import_angle_arguments() {
+  MemHost host;
+  host.files["unit.h"] = "#define FROM_HEADER 67\n";
+  struct Case {
+    std::string_view definition;
+    std::string_view operand;
+    bool gcc_imports;
+  };
+  constexpr Case direct_cases[]{
+      {"#define HEADER(name) <name.h>\n", "HEADER(unit)", false},
+      {"#define HEADER(name) <name>\n#define NAME unit.h\n", "HEADER(NAME)", false},
+      {"#define HEADER() <unit.h>\n", "HEADER()", true},
+      {"#define HEADER(name) name\n", "HEADER(<unit.h>)", true},
+      {"#define HEADER(name) name\n", "HEADER(\"unit.h\")", true},
+      {"#define HEADER(name) <name ## it.h>\n", "HEADER(un)", true},
+      {"#define HEADER(name) <u ## name.h>\n", "HEADER(nit)", true},
+      {"#define HEADER(name, suffix) <name ## suffix.h>\n", "HEADER(unit,)", true},
+      {"#define HEADER(name, ext) <name ## it.ext>\n", "HEADER(un,h)", false},
+      {"#define MAKE(suffix) un ## suffix\n#define HEADER(name) <name.h>\n", "HEADER(MAKE(it))", false},
+      {"#define HEADER(name) <name.h>\n", "HEADER(unit)", false},
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    cfg.angle_dirs = {"."};
+    pp::Session warm(host, cfg);
+    for (const auto& example : direct_cases) {
+      const auto source = std::format("{}export import {};\nint observed = FROM_HEADER;\n",
+                                      example.definition, example.operand);
+      pp::Session cold(host, cfg);
+      const auto resident = pp::preprocess(warm, source, "importer.cpp");
+      const auto fresh = pp::preprocess(cold, source, "importer.cpp");
+      const bool imported = mode != ast::Compatibility::gcc || example.gcc_imports;
+      check(text(resident.region) == text(fresh.region) && kinds(resident) == kinds(fresh),
+            "angle operand edits and restoration agree cold and resident");
+      check(resident.region.tokens[0].has(lex::tok_flag::directive) &&
+                resident.region.tokens[1].has(lex::tok_flag::directive) &&
+                resident.region.tokens[2].kind == (imported ? Tk::header_name : Tk::less),
+            "export and import retain their markings and the operand follows its compatibility mode");
+      check(text(resident.region).ends_with(imported ? "int observed = 67 ;" : "int observed = FROM_HEADER ;"),
+            "only the reconstructed header token supplies header macro definitions");
+    }
+    const auto included = pp::preprocess(warm,
+        "#define HEADER(name) <name.h>\n#include HEADER(unit)\nint observed = FROM_HEADER;\n", "importer.cpp");
+    check(kinds(included).empty() && text(included.region) == "int observed = 67 ;",
+          "a textual include accepts the directly substituted angle operand in every mode");
+  }
+}
+
 void header_unit_macros() {
   MemHost host;
   host.files["a.h"] =
@@ -531,8 +580,8 @@ _unit()
       {function, 6, 3, 0, 83, 0, 48, 165},
       {function, 3, 0, 0, 182, 0, 101, 191},
       {function, 7, 0, 0, 192, 0, 8, 206},
-      {argument, 7, 6, 0, 26, 0, 8, 0},
-      {argument, 7, 6, 0, 34, 0, 8, 1},
+      {argument, 7, 6, 0, 26, 0, 8, 0, 1},
+      {argument, 7, 6, 0, 34, 0, 8, 1, 1},
       {paste, 8, 7, 0, 197, 0, 202},
       {function, 1, 0, 0, 207, 0, 126, 214},
   };
@@ -1160,6 +1209,7 @@ void target_versioning_and_environments() {
 int main() {
   includes();
   module_import_operands();
+  module_import_angle_arguments();
   header_unit_macros();
   included_module_imports();
   linux_system_includes();

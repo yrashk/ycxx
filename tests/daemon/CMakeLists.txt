@@ -155,6 +155,9 @@ add_test(NAME daemon.project_configured_module_import
 add_test(NAME daemon.module_dependency_cycle
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_dependency_cycle.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.project_primary_reexports
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_primary_reexports.py $<TARGET_FILE:ycxxc>)
+
 add_test(NAME daemon.module_interface_producer
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_producer.py $<TARGET_FILE:ycxxc>)
 
@@ -164,6 +167,9 @@ add_test(NAME daemon.module_interface_loader
 add_test(NAME daemon.module_import_inclusion
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_import_inclusion.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;daemon")
+
+add_test(NAME daemon.module_interface_pairing
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_pairing.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
 add_test(NAME daemon.project_module_artifacts
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_artifacts.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")

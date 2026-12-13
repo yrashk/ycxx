@@ -893,6 +893,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   that the ordered harness exercises lookup across the module boundary.
   - Learned on #2378.
 
+- **A module conformance row needs the test scope and the landed integration.** A provider graph,
+  a source import, a detached interface, and a project-supplied artifact verify different paths.
+  Record which path the test used and keep unresolved clause cases tied to their issue. (#2864)
+
 - **An ordered module check needs a diagnostic at the measured step.** The peer expected
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
@@ -2545,6 +2549,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **Test integer constant types across bases and suffixes.** The first
+  representable builtin type can differ across decimal and nondecimal
+  spellings of the same value. Assert type identity because `long` and
+  `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
@@ -2558,6 +2567,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Include the enclosing group in the included region's cache identity, even for nested
   headers with identical file contents and macro inputs. Learned on #3130.
 
+- **Ordered module tests must pass the interface to the importer.** The native provider's object
+  alone left the importer with no configured interface. Precompile supported primary interfaces
+  in order, map their artifacts for the following units, and check the object and importer together
+  in the linked program. (#3946)
+
+- **An implementation unit also depends on its compiled primary.** Its module declaration
+  obtains the supported exports through the same configured provider resolution as a written
+  import. Check source removal, dependency files and stale object pairing on that implicit edge. (#3947)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
@@ -2570,6 +2587,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   item for its lookup position so the parser never tries to index the provider's source items
   in the consumer. Learned on #2852.
 
+- **Same-module lookup needs the provider's binding and definition state.** A friend first
+  declared in a class can have module linkage without an ordinary namespace binding. A later
+  provider redeclaration can add a reachable definition. Project ordinary bindings and retain
+  their definition state for semantic checks. Emit the imported functions as references in the
+  implementation object. Learned on #2892.
+
+- **An implicit import shares its location with the module declaration.** Saved graph
+  validation needs to allow those two records at one site, check that they describe the same
+  ordinary implementation declaration, and reject two import records at the same site.
+  Learned on #2892.
+
+- **Check the written cycle before resolving a re-export.** Use `ModuleProviders` to diagnose
+  a cyclic import at its source location before asking for the provider's semantic bindings.
+  Close and reopen the cycle in the same daemon to check both rejection and recovery.
+  Learned on #2892 and #2874.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
@@ -2581,6 +2614,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the output and compilation stage. Key the provider query by the ordered configured sources
   so builds for different outputs can share it. Check provider reuse and the physical report
   in the same resident session. Learned on #2852.
+
+- **Cache regressions can inspect the query graph directly.** For the configured importer,
+  check the typed dependencies from syntax checking and linking and compare their semantic
+  cell's execution count. A trace label or an outcome other than `executed` is insufficient
+  evidence of reuse because a cutoff also runs the query. Learned on #2903.
 
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
@@ -2836,6 +2874,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     removing the explicit import lets the implementation compile. Compare dependency scans when
     the example has no valid compilation order.
   - Learned on #2372.
+
+- **A namespace concept has template name linkage.** Use the namespace's linkage for its concept
+  even though no function or object symbol is emitted. Check both an ordinary concept exported
+  from a global-fragment header and an unnamed-namespace concept in the same header. Learned on #3023.
 
 - **Keep the first TLS probes independent of the thread library.** The compiler can link
   some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
@@ -4407,6 +4449,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
 
+- **Check local symbol spelling alongside module attachment.** GCC and Clang omit the module
+  component and put `L` on an ordinary namespace static function's unqualified name. A qualified
+  definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
+  its local class members and function-local statics, and the external module names. (#193, #2896)
+
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
   - Do: place the readable name first in a native link error and retain the exact linker name
@@ -4985,3 +5032,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `construct_from_list`, while calls and class template argument deduction already ranked list
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
+
+- **An angle import operand retains its macro argument provenance.** Compare a complete
+  forwarded header operand with delimiters supplied by the macro body. Check the imported
+  macros as well as the directive tokens, and keep the textual include control. (#3945)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)
