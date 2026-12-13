@@ -642,6 +642,18 @@ private:
   const ast::Target* target_;
 };
 
+struct StringLiteralValue {
+  QualType type;
+  ConstId value = ConstId::none;
+};
+
+// The caller supplies the qualified element type and decoded units before termination.
+inline StringLiteralValue make_string_literal(Types& types, Values& values, QualType element, std::vector<u32> units) {
+  units.push_back(0);
+  const auto type = types.array(element, units.size());
+  return {type, values.string(type, units)};
+}
+
 // ---------------------------------------------------------------- entities (stand-in for #33)
 
 // `data_member` is a non-static data member ([class.mem]).

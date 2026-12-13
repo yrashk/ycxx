@@ -7055,9 +7055,9 @@ public:
   }
 
   Ex string_lvalue(Builtin elem, std::vector<u32> units, u32 begin, u32 end) {
-    units.push_back(0);
-    const QualType t = types().array(types().add_cv(builtin(elem), Cv::const_), units.size());
-    return literal(t, w_->values.string(t, units), ValueCategory::lvalue, begin, end);
+    const auto element = types().add_cv(builtin(elem), Cv::const_);
+    const auto [type, value] = make_string_literal(types(), w_->values, element, std::move(units));
+    return literal(type, value, ValueCategory::lvalue, begin, end);
   }
 
   Ex pretty_function(u32 begin, u32 end);
