@@ -6063,9 +6063,10 @@ tracks the artifact in the resident file table and in object dependency files. A
 implementation unit implicitly imports a configured source primary interface and sees
 supported namespace functions with module linkage and bindings from the primary's
 ordinary imports. A configured primary can re-export supported functions from other
-source primaries. Their names retain the originating interface's attachment (#2892). Further import
-forms and dynamic module initialization remain in #319. Header units and the standard library
-modules remain in #320.
+source primaries. Their names retain the originating interface's attachment (#2892).
+Import-free primary interfaces support ordinary default-priority dynamic initialization through
+a guarded startup entry (#2897). Further import forms and startup ordering remain in #319.
+Header units and the standard library modules remain in #320.
 
 An interface can export an ordinary namespace concept with a using-declaration when the concept
 was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
