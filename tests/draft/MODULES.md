@@ -141,7 +141,7 @@ source dependency forms continue in #2892.
 | 4 | `unit.pp` in #2887, header isolation peer witness in #320 | Landed tests cover introduced macro definitions, nested undefinition, reimport without reactivation, and importer versus command-line state. The complete directive keyword exclusion and definition-identity matrix remains in #320. |
 | 5 | `unit.pp` in #2887, header isolation peer witness in #320 | Landed tests cover definition and undefinition order across independent imports, including repeated imports. Extend the same-spelling importer-local definition cases. |
 | 6 | `unit.pp` in #2887, `cpp.import-1` on #2882 | Landed tests check that conflicting active definitions can exist without use and are diagnosed at replacement. Spec and GCC modes diagnose a conflict. Clang mode warns and expands the most recently introduced definition. Further import orders and the pinned redefinition case remain tracked in #320. |
-| 7 | Ordered `cpp.import-1` on #2882 | Both required macro diagnostics and both positive output steps passed in cold and resident runs. The peer evidence records the difference on Z. The later non-inline definition restriction is covered under [module.import]/6. |
+| 7 | [Ordered `cpp.import-1`](cpp/cpp.import-1.pp.cpp), #2882 | Spec and GCC 16.2 diagnose the redefinition in b and conflicting Z in e. Clang 23.1.6 diagnoses the redefinition and expands Z to a with the listed A and D PCMs. Native Clang mode follows introduction order and expands Z to c with a warning. Native cold and resident runs and both pinned peers expand Y in f and leave Y unexpanded in its importer. The later non-inline definition restriction is covered under [module.import]/6. |
 
 ## Cross-clause coverage
 
