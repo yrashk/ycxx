@@ -413,7 +413,8 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
       const auto target = in.names.intern(ast::format_target_spec(config.target_spec()));
       const auto& source = cx.fetch<pp::SourceOf>(importer);
       const bool generated = pp::is_generated_path(source, path);
-      const auto host_view = pp::host_overlay_content(config, source.cwd, path) ? std::optional{importer} : std::nullopt;
+      const auto host_view = pp::host_overlay_content(config, source.cwd, path)
+          ? importer : ReadModuleInterface::no_host_view;
       const auto& value = co_await cx.fetch<ModuleArtifactExports>({artifacts[artifact], pp::path_id(path),
           target, config.compatibility, world_id(*config.target), config.exceptions_enabled, config.rtti_enabled,
           generated, host_view});
