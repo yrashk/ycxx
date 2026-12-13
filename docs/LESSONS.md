@@ -5035,6 +5035,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
 
+- **Exported using-declarations need a binding scope and a declaration origin.** Deduplicating
+  by entity erases a second exported binding. Mangling from the binding invents a new symbol.
+  Test two visible scopes, one hidden origin namespace, and address equality with a textual
+  translation unit. Repeat the identity check through a re-export and a same-module
+  implementation's implicit import. (#2893)
+
 - **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,

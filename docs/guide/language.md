@@ -437,6 +437,9 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   project's `module_files` configuration. The interface records the supported declarations and
   which functions already have definitions. Version 1 interfaces remain usable for explicit imports.
   [#3947](https://github.com/yrashk/ycxx/issues/3947)
+- An exported `using` declaration makes supported ordinary functions visible in its binding namespace
+  to configured source importers. The functions keep their original attachment and object symbols.
+  [#2893](https://github.com/yrashk/ycxx/issues/2893)
 - A module interface can use `export using library::Complete;` for an externally linked concept
   from a header in its global module fragment. The name is usable in that interface. Importing
   concept definitions follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).

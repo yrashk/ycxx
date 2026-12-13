@@ -81,14 +81,29 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
 }
 
 bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::DeclSema declaration,
-                            std::vector<parse::Program::ModuleExport>& bindings) {
+                            std::vector<parse::Program::ModuleExport>& bindings,
+                            std::optional<EntityId> using_scope = std::nullopt,
+                            const parse::Program::ModuleExport* prior_binding = nullptr) {
   auto& world = program.world();
   const auto& entity = world.entities.rec(declaration.entity);
   declaration.flags &= ~sema::decl_flag::definition;
-  auto scope = entity.scope;
+  auto scope = using_scope.value_or(entity.scope);
+  EntityId outermost_qualifying_namespace = EntityId::none;
+  if (prior_binding && prior_binding->using_binding) {
+    outermost_qualifying_namespace = prior_binding->outermost_qualifying_namespace;
+  } else if (using_scope) {
+    outermost_qualifying_namespace = entity.scope;
+    auto path = program.namespace_path(entity.scope);
+    while (program.is_inline_namespace(path, item + 1)) {
+      path = parse::Program::parent_of(path);
+      outermost_qualifying_namespace = program.namespace_entity(path);
+    }
+  }
   const bool inline_namespace = declaration.kind == ast::DeclKind::namespace_ &&
       program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1);
-  bindings.push_back({program.namespace_path(scope), entity.name, declaration, inline_namespace});
+  bindings.push_back({.scope = program.namespace_path(scope), .name = entity.name, .declaration = declaration,
+                      .inline_namespace = inline_namespace, .using_binding = using_scope.has_value(),
+                      .outermost_qualifying_namespace = outermost_qualifying_namespace});
   while (scope != EntityId::none) {
     const auto& enclosing = world.entities.rec(scope);
     if (enclosing.kind != sema::EntityKind::namespace_) return false;
@@ -109,6 +124,21 @@ void collect_module_export(parse::Program& program, std::uint32_t item, ast::Dec
       : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def;
   if (!supported || !collect_module_binding(program, item, declaration, out.module_exports))
     out.unsupported_export = true;
+}
+
+bool collect_module_using(parse::Program& program, std::uint32_t item, std::uint32_t ordinal, GroupResult& out) {
+  const auto targets = program.using_targets(item, ordinal);
+  if (targets.empty()) return false;
+  const EntityId scope = program.namespace_entity(program.ns_of(item));
+  for (const ast::DeclId target : targets) {
+    const auto declaration = program.decl_sema(target);
+    if (!declaration || declaration->kind != ast::DeclKind::function || declaration->entity == EntityId::none ||
+        declaration->linkage != ast::Linkage::external || !projectable_module_function(program.world(), *declaration) ||
+        !collect_module_binding(program, item, *declaration, out.module_exports, scope,
+                                program.imported_binding(target)))
+      return false;
+  }
+  return true;
 }
 // What a group's analysis read of its unit, checked before the analysis is reused (#947): its
 // own items; each item it read and that item's content; each by-name question and its answer;
@@ -587,7 +617,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       // the program, with no directly declared entity in the item.
       if (it.kind == items::ItemKind::declaration) {
         const bool has_declaration = std::ranges::any_of(decls, [](const ast::DeclSema& d) { return d.entity != EntityId::none; });
-        if (module_export && !has_declaration) r.unsupported_export = true;
+        if (module_export && decls.empty()) r.unsupported_export = true;
         if (interface_scope &&
             ((!has_declaration && region.tokens[it.declaration_begin()].kind != lex::Tk::kw_static_assert) ||
              std::ranges::any_of(it.names, [](const auto& name) { return name.flags & items::name_flag::unknown; })))
@@ -605,7 +635,11 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         if (decls[i].kind == ast::DeclKind::type_alias && program.in_global_scope(k))
           if (const auto policy = policy_alias(world, decls[i].type))
             r.policy_aliases.push_back({*policy, {program.id(k), at[i]}});
-        if (decls[i].entity == EntityId::none) continue;
+        if (decls[i].entity == EntityId::none) {
+          if (module_export && it.kind == items::ItemKind::declaration &&
+              !collect_module_using(program, k, static_cast<std::uint32_t>(i), r)) r.unsupported_export = true;
+          continue;
+        }
         if (interface_scope && decls[i].linkage != ast::Linkage::internal) {
           if (decls[i].kind == ast::DeclKind::namespace_ && it.kind != items::ItemKind::namespace_def)
             r.unsupported_implicit_artifact_binding = true;  // a namespace alias has its own binding
@@ -807,7 +841,14 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   using MessageKey = std::tuple<std::uint32_t, std::uint32_t, bool, std::string, Fp128>;
   using PriorMessage = std::pair<std::size_t, DemandSites>;  // result index and strength of its written evidence
   std::map<MessageKey, PriorMessage> said;
+  using ModuleBindingKey = std::tuple<std::string, ast::NameId, EntityId>;
   std::set<EntityId> exported_entities;
+  std::set<ModuleBindingKey> exported_bindings;
+  auto record_module_export = [&](const parse::Program::ModuleExport& entry) {
+    if (!exported_bindings.emplace(entry.scope, entry.name, entry.declaration.entity).second) return;
+    exported_entities.insert(entry.declaration.entity);
+    out.primary_module_exports->push_back(entry);
+  };
   std::set<EntityId> unprojectable_module_functions;
   std::set<EntityId> primary_function_definitions;
   std::set<EntityId> primary_interface_bindings;
@@ -843,8 +884,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     if (r.unsupported_export) out.primary_module_exports.reset();
     if (out.primary_module_exports)
       for (const auto& entry : r.module_exports)
-        if (exported_entities.insert(entry.declaration.entity).second)
-          out.primary_module_exports->push_back(entry);
+        record_module_export(entry);
     if (r.unsupported_module_binding) out.primary_module_bindings.reset();
     if (out.primary_module_bindings)
       out.primary_module_bindings->append_range(r.module_bindings);
@@ -994,8 +1034,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     if (out.primary_module_exports)
       for (const auto& entries : reexports)
         for (const auto& entry : entries)
-          if (exported_entities.insert(entry.declaration.entity).second)
-            out.primary_module_exports->push_back(entry);
+          record_module_export(entry);
     if (out.primary_module_exports &&
         (std::ranges::any_of(unprojectable_module_functions, [&](EntityId entity) { return exported_entities.contains(entity); }) ||
          std::ranges::any_of(out.unit.entities, [&](const Entity& symbol) {
@@ -1008,8 +1047,12 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
       // Same-module importers also see the primary's ordinary imported units.
       for (const auto& import : imports) bindings.append_range(import.exports);
       std::set<EntityId> seen;
+      std::set<ModuleBindingKey> seen_bindings;
       std::erase_if(bindings, [&](const auto& entry) {
-        return exported_entities.contains(entry.declaration.entity) || !seen.insert(entry.declaration.entity).second;
+        ModuleBindingKey key{entry.scope, entry.name, entry.declaration.entity};
+        if (exported_bindings.contains(key) || !seen_bindings.insert(std::move(key)).second) return true;
+        seen.insert(entry.declaration.entity);
+        return false;
       });
       if (std::ranges::any_of(bindings, [&](const auto& entry) {
             return unprojectable_module_functions.contains(entry.declaration.entity);

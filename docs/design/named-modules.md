@@ -63,7 +63,13 @@ object and reuse the importer's semantics when the exported declarations agree.
 Interfaces with dependencies use the configured provider identity for that query.
 The provider graph prevents semantic requests into a cycle. A primary with no
 local dynamic initializers calls its direct dependencies from the module initializer.
-Exported using-declarations, namespace aliases, and reachable default arguments need
+An exported using-declaration for a supported ordinary function carries its lookup scope
+and the original function entity separately. Two bindings of one entity can be visible
+in different scopes through a re-export or an implementation unit's implicit primary import.
+Its original namespace becomes visible only through a separate
+exported declaration. Qualified definitions use the declaration's original namespace and
+its inline namespace relationships. The compiled format needs both the binding and original
+attachment to transport this form (#2878). Namespace aliases and reachable default arguments need
 more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
 Imports in linkage specifications are part of the remaining import forms in #319.
 

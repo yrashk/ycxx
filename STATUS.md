@@ -6083,6 +6083,11 @@ module names even when they share a path. Provider objects travel through the no
 link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
 and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
 
+Configured source imports preserve the original function identity of supported ordinary functions
+exported by a namespace-scope using-declaration, including targets from a global-fragment header.
+Lookup sees each exported binding in its own scope. Compiled transport continues in #2878, and
+function templates follow in #3162. [#2893](https://github.com/yrashk/ycxx/issues/2893)
+
 `ModuleProviders` resolves written and implicit primary imports within the reachable module
 graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.

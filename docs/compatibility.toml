@@ -99,6 +99,38 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "module-using-function-binding-conflict"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/10, [basic.scope.scope], #2893"
+spec = "Reject a same-signature declaration of a distinct function after the import that makes an exported using-declaration reachable in that scope."
+gcc = "Accept the unused declaration and diagnose ambiguity when the call sees both functions. Accept a redeclaration after the import of a local function declared before the import."
+clang = "Reject a declaration that introduces a distinct function after the import. Accept a redeclaration of a local function declared before the import."
+limits = "Applies to imported ordinary namespace functions. Both peers accept an earlier declaration before the import and diagnose ambiguity at use. Both peers reject an out-of-line definition through a binding in an unrelated namespace."
+evidence = ["tests/daemon/module_exported_using.py", "https://github.com/yrashk/ycxx/issues/2893#issuecomment-7657707963"]
+example = '''
+// The provider exports `namespace mirror { using origin::measure; }`.
+import ordinary_using;
+namespace mirror { int measure(int); }
+'''
+
+[[divergence]]
+id = "module-using-inline-origin-definition"
+status = "partial"
+mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
+reference = "[basic.scope.scope], [dcl.meaning.general], #2893"
+spec = "A qualified definition can nominate the original inline namespace through its enclosing namespace. Diagnose corresponding nominable declarations with different target scopes."
+gcc = "Reject an out-of-line definition when all matching declarations came through imported using-declarations. Use a prior written declaration in the enclosing namespace if present."
+clang = "Accept the qualified definition and use the function's original inline namespace when it is the sole matching target scope. Prefer the enclosing namespace when its declaration also matches."
+limits = "With several distinct matching inline namespaces and no matching enclosing namespace, pinned Clang selected the namespace declared first in the shared provider header. The native compiler diagnoses ambiguity. Extending Clang mode to this ordering remains in #2896."
+evidence = ["tests/daemon/module_exported_using.py", "https://github.com/yrashk/ycxx/issues/2896#issuecomment-7658006162"]
+example = '''
+// The provider exports `namespace versioned { using v::measure; }` from inline namespace v.
+import ordinary_using;
+int versioned::measure(int value) { return value; }
+'''
+
+[[divergence]]
 id = "module-implementation-redefinition"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

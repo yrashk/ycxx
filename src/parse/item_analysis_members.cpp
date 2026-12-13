@@ -436,6 +436,8 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   // Without the bug: `std::optional<ast::DeclSema> mem;`, `mem = ds;`, `mem->entity`.
   ast::DeclSema mem{};
   bool has_mem = false;
+  bool member_from_using = false;
+  bool ambiguous_imported_targets = false;
   std::optional<std::string> c_namespace;
   bool linkage_conflict = false;
   struct ReturnConflict {
@@ -447,6 +449,17 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
+    const auto* binding = p_->imported_binding(p);
+    const bool from_using = binding && binding->using_binding;
+    if (from_using) {
+      if (s_.compatibility() == ast::Compatibility::gcc) continue;
+      const auto& entities = p_->world().entities;
+      EntityId owner = entities.rec(ds->entity).scope;
+      // [basic.scope.scope]: a declaration in an inline namespace is nominable in its parent.
+      while (owner != *d.scope.ns && owner != binding->outermost_qualifying_namespace && owner != EntityId::none)
+        owner = entities.rec(owner).scope;
+      if (owner != *d.scope.ns) continue;
+    }
     if (ds->anonymous_union_object != EntityId::none) {
       s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
       return false;
@@ -499,8 +512,32 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
         continue;
       }
     }
+    // [dcl.meaning.general]: corresponding nominable declarations must agree on the target scope.
+    // Clang instead keeps the declaration in the explicitly qualified namespace in this case.
+    if (has_mem && mem.entity != ds->entity && (member_from_using || from_using)) {
+      const auto& entities = p_->world().entities;
+      const EntityId previous_scope = entities.rec(mem.entity).scope;
+      const EntityId current_scope = entities.rec(ds->entity).scope;
+      if (previous_scope != current_scope) {
+        if (s_.compatibility() == ast::Compatibility::spec) {
+          s_.diag(d.name_at, Diag::ambiguous_name, d.name);
+          return false;
+        }
+        if (previous_scope == *d.scope.ns) continue;
+        if (current_scope != *d.scope.ns) {
+          ambiguous_imported_targets = true;
+          continue;
+        }
+        ambiguous_imported_targets = false;
+      }
+    }
     mem = *ds, has_mem = true;
+    member_from_using = from_using;
     c_namespace = std::move(target);
+  }
+  if (ambiguous_imported_targets) {
+    s_.diag(d.name_at, Diag::ambiguous_name, d.name);
+    return false;
   }
   if (!has_mem) {
     if (!linkage_conflict && !ambiguous_return_conflict && return_conflict)
@@ -3057,6 +3094,27 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
       for (const ast::ParamSema& p : params) own.push_back(p.default_arg);
     }
 
+  }
+  if (fn && !template_ && !explicit_ && !ordinary_friend && (!d.qualified || d.scope.ns) && p_->in_global_scope(k_) &&
+      !p_->source_imports().empty() && s_.compatibility() != ast::Compatibility::gcc) {
+    // [namespace.udecl]/10: a reachable function introduced by an imported using-declaration
+    // can conflict with a declaration in the binding scope that denotes another entity.
+    const auto scope = d.qualified ? p_->namespace_path(*d.scope.ns) : p_->ns_of(k_);
+    const bool clang = s_.compatibility() == ast::Compatibility::clang;
+    // Qualified lookup has already selected the direct member that Clang prefers over using
+    // bindings here, even when the import exposing that member comes later.
+    const bool clang_direct_definition = clang && definition && d.qualified &&
+                                         p_->world().entities.rec(sem.entity).scope == *d.scope.ns;
+    for (DeclId prior : p_->used_in(p_->world().ins.names.spelling(d.name), scope, k_)) {
+      const auto* binding = p_->imported_binding(prior);
+      if (binding && binding->using_binding && binding->declaration.entity != sem.entity &&
+          same_function_parameters(binding->declaration.type, sem.type)) {
+        if (clang_direct_definition || (clang && p_->declaration(sem.entity, p_->index(prior.item))))
+          continue;
+        s_.diag(d.name_at, Diag::conflicting_declaration, d.name);
+        return false;
+      }
+    }
   }
   // [dcl.link]/7: a function with C language linkage can have declarations in distinct
   // namespaces. Apply [basic.def.odr] to their shared entity before publishing the definition.
