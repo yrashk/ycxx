@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Check the C23 core locator against independently verified WG14 paragraph marks."""
+import argparse
+from bisect import bisect_right
+from collections import Counter
+import csv
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+FIELDS = (
+    "id", "text_role", "pdf_page", "layout_line", "end_layout_line_exclusive",
+    "byte_start", "byte_end_exclusive", "marker_sha256", "interval_sha256",
+)
+
+# Verify the input PDFs against the pins in docs/design/c23.md. The ordered row
+# digests come from the printed heading, number and NOTE/EXAMPLE coordinates
+# in each PDF, independently of the locator's pdftotext layout parsing.
+EXPECTED = {
+    "N3096": {
+        "pdf": "a1262b7d5d2ab0e496e94cb0fe6fab7ec511f29e6aeee669b2d1b16020f30fe4",
+        "clauses": {"4": 9, "5": 124, "6": 995},
+        "roles": {"numbered-text": 901, "note": 43, "example": 184},
+        "locations": "78b6bd2fd76889c26c41b85b94207f2e32bf7af9d6ff5bcd58e37cba5959b74e",
+        "classified": "f622dacafde9af5167065c8bd6446ecbd97f6bd7bc0da3259249c270caac4904",
+    },
+    "N3220": {
+        "pdf": "bccd974cd9d0227c282c9557e12e29c90df115b403ea4269f58d69661acfc113",
+        "clauses": {"4": 10, "5": 133, "6": 1012},
+        "roles": {"numbered-text": 911, "note": 53, "example": 191},
+        "locations": "56ebecb6500ddffdfb621c7f5ef7ed56ce90f6c4f7f87fd6b39df240d4fa05ff",
+        "classified": "d855ccbc54a3a0906abc23fe0312009586dcf96bc9298b1683bcd51d9688997d",
+    },
+}
+
+ADDRESS = re.compile(r"(N3096|N3220):([456](?:\.[1-9][0-9]*)*)p([1-9][0-9]*)")
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class CoreParagraphIndex(unittest.TestCase):
+    root: Path
+    pdf: dict[str, Path]
+
+    def invoke(self, *arguments, n3096=None, n3220=None):
+        return subprocess.run(
+            [
+                self.root / "tools/check-c23-core-paragraph-index",
+                "--n3096", n3096 or self.pdf["N3096"],
+                "--n3220", n3220 or self.pdf["N3220"],
+                *arguments,
+            ],
+            cwd=self.root, capture_output=True, timeout=90,
+        )
+
+    def index_bytes(self):
+        return (self.root / "docs/c23-core-paragraphs.tsv").read_bytes()
+
+    def index_rows(self):
+        lines = self.index_bytes().decode("ascii").splitlines()
+        reader = csv.DictReader(lines, delimiter="\t", quoting=csv.QUOTE_NONE)
+        self.assertEqual(tuple(reader.fieldnames), FIELDS)
+        rows = list(reader)
+        self.assertTrue(all(set(row) == set(FIELDS) for row in rows))
+        return rows
+
+    def test_authenticated_index_and_offline_regeneration(self):
+        for draft, file in self.pdf.items():
+            with self.subTest(draft=draft):
+                self.assertEqual(sha256(file.read_bytes()), EXPECTED[draft]["pdf"])
+
+        checked = self.invoke()
+        self.assertEqual(checked.returncode, 0, checked.stderr.decode(errors="replace"))
+        self.assertEqual(checked.stdout, b"N3096: 1128 numbered paragraphs\nN3220: 1155 numbered paragraphs\n")
+
+        # Emit into an untracked location and verify it explicitly. Changing the
+        # destination cannot change the index or the verification denominator.
+        with tempfile.TemporaryDirectory() as directory:
+            emitted_path = Path(directory) / "regenerated.tsv"
+            emitted = self.invoke("--emit", "--index", emitted_path)
+            self.assertEqual(emitted.returncode, 0, emitted.stderr.decode(errors="replace"))
+            self.assertEqual(emitted.stdout, self.index_bytes())
+            self.assertFalse(emitted_path.exists())
+            emitted_path.write_bytes(emitted.stdout)
+            verified = self.invoke("--index", emitted_path)
+            self.assertEqual(verified.returncode, 0, verified.stderr.decode(errors="replace"))
+            self.assertEqual(verified.stdout, checked.stdout)
+
+    def test_printed_order_pages_and_roles(self):
+        rows = self.index_rows()
+        ids = [row["id"] for row in rows]
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertTrue(all(ADDRESS.fullmatch(address) for address in ids))
+        self.assertEqual([address.split(":")[0] for address in ids], ["N3096"] * 1128 + ["N3220"] * 1155)
+
+        for draft, expected in EXPECTED.items():
+            with self.subTest(draft=draft):
+                selected = [row for row in rows if row["id"].startswith(draft + ":")]
+                self.assertEqual(Counter(row["id"].split(":")[1][0] for row in selected), expected["clauses"])
+                self.assertEqual(Counter(row["text_role"] for row in selected), expected["roles"])
+                locations = "".join(f'{row["id"]}\t{row["pdf_page"]}\n' for row in selected)
+                classified = "".join(f'{row["id"]}\t{row["pdf_page"]}\t{row["text_role"]}\n' for row in selected)
+                self.assertEqual(sha256(locations.encode("ascii")), expected["locations"])
+                self.assertEqual(sha256(classified.encode("ascii")), expected["classified"])
+
+    def test_every_line_and_byte_interval_refers_to_the_original(self):
+        rows = self.index_rows()
+        for draft, file in self.pdf.items():
+            layout = subprocess.check_output(
+                ["pdftotext", "-layout", "-enc", "UTF-8", file, "-"], timeout=90,
+            )
+            line_starts = [0, *(match.end() for match in re.finditer(b"\n", layout))]
+            page_breaks = [match.start() for match in re.finditer(b"\f", layout)]
+            previous_end = 0
+            for row in rows:
+                address = row["id"]
+                if not address.startswith(draft + ":"):
+                    continue
+                with self.subTest(address=address):
+                    begin = int(row["byte_start"])
+                    end = int(row["byte_end_exclusive"])
+                    first_line = int(row["layout_line"])
+                    end_line = int(row["end_layout_line_exclusive"])
+                    self.assertTrue(1 <= first_line < end_line <= len(line_starts))
+                    self.assertEqual((begin, end), (line_starts[first_line - 1], line_starts[end_line - 1]))
+                    self.assertGreaterEqual(begin, previous_end)
+                    previous_end = end
+                    marker_end = line_starts[first_line]
+                    marker = layout[begin:marker_end]
+                    self.assertEqual(int(row["pdf_page"]), bisect_right(page_breaks, marker_end - 1) + 1)
+                    printed = re.match(rb"[ \t\f]*([1-9][0-9]*)\b", marker)
+                    self.assertIsNotNone(printed)
+                    self.assertEqual(printed[1].decode("ascii"), address.rsplit("p", 1)[1])
+                    self.assertEqual(sha256(marker), row["marker_sha256"])
+                    self.assertEqual(sha256(layout[begin:end]), row["interval_sha256"])
+
+    def test_rejects_modified_and_swapped_source_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            changed = Path(directory) / "changed.pdf"
+            # An added PDF comment leaves the original pages intact. The bytes
+            # must still be authenticated before generating any index.
+            for draft, path in self.pdf.items():
+                with self.subTest(draft=draft):
+                    changed.write_bytes(path.read_bytes() + b"\n% Test of the published PDF pin\n")
+                    result = self.invoke("--emit", **{draft.lower(): changed})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+        result = self.invoke("--emit", n3096=self.pdf["N3220"], n3220=self.pdf["N3096"])
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+
+    def test_rejects_index_mutations(self):
+        rows = self.index_rows()
+        selected = next(i for i, row in enumerate(rows) if row["id"] == "N3096:5.1.1.3p2")
+        original, following = rows[selected:selected + 2]
+        sibling_anchors = {field: following[field] for field in FIELDS[2:]}
+        replacements = (
+            ("deleted address", []),
+            ("foreign draft", [dict(original, id=original["id"].replace("N3096", "N0000"))]),
+            ("foreign clause", [dict(original, id="N3096:7p1")]),
+            ("forged role", [dict(original, text_role="numbered-text")]),
+            ("page moved", [dict(original, pdf_page=str(int(original["pdf_page"]) + 1))]),
+            ("forged marker digest", [dict(original, marker_sha256="0" * 64)]),
+            ("forged interval digest", [dict(original, interval_sha256="0" * 64)]),
+            ("authentic anchors from another paragraph", [dict(original, **sibling_anchors)]),
+        )
+        cases = [
+            (name, rows[:selected] + replacement + rows[selected + 1:])
+            for name, replacement in replacements
+        ]
+        cases.extend((
+            ("duplicate replacing another address", rows[:selected] + [original, original] + rows[selected + 2:]),
+            ("reordered", rows[:selected] + [following, original] + rows[selected + 2:]),
+        ))
+        with tempfile.TemporaryDirectory() as directory:
+            altered_path = Path(directory) / "altered.tsv"
+            for name, mutated in cases:
+                with self.subTest(name=name):
+                    with altered_path.open("w", encoding="ascii", newline="") as out:
+                        writer = csv.DictWriter(out, FIELDS, delimiter="\t", lineterminator="\n")
+                        writer.writeheader()
+                        writer.writerows(mutated)
+                    result = self.invoke("--index", altered_path)
+                    self.assertEqual(result.returncode, 1, result.stdout.decode(errors="replace"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--n3096", type=Path, required=True, help="authenticated N3096 PDF")
+    parser.add_argument("--n3220", type=Path, required=True, help="authenticated N3220 PDF")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
+                        help="checkout containing the locator and index")
+    args = parser.parse_args()
+    CoreParagraphIndex.root = args.root.resolve()
+    CoreParagraphIndex.pdf = {"N3096": args.n3096.resolve(), "N3220": args.n3220.resolve()}
+    tests = unittest.defaultTestLoader.loadTestsFromTestCase(CoreParagraphIndex)
+    return 0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
