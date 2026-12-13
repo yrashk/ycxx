@@ -2560,6 +2560,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spellings of the same value. Assert type identity because `long` and
   `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
 
+- **Keep builtin classification independent of the diagnostic location.**
+  The common classifier resolves an unordered multiset and distinguishes
+  repetition from incompatible specifiers. C++ uses that result after the
+  declaration specifier sequence. A C caller can locate the first invalid
+  prefix because every nonempty subset of a valid ordinary multiset is valid.
+  [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
@@ -3453,6 +3460,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     because durability is a derived field outside the fingerprint, so the shortcut served a wrong
     value. Any cached field that is not in the fingerprint needs its own update rule and test.
   - Learned on #14.
+
+- **Change the source standard without editing the source bytes.** Reuse the resident input
+  slot, compare its diagnostics and cache selection, then restore the original standard.
+  Check new fingerprint tags and serialized byte positions independently. WASI added a flag
+  byte even though its single-threaded targets share the fingerprint for both flag settings.
+  Learned on #3417.
 
 - **A `std::tuple` over a long type list is a compile-time trap with GCC 16.** The AST spike stored
   240 node kinds as `std::tuple<std::vector<Ts>...>`; `std::get` on it cost over 50 s of front-end

@@ -3,15 +3,34 @@ name: ci
 # The pull-request and main tiers (DECISIONS §9). Both hosts, stages in fail-fast order: policy,
 # build with the bootstrap smoke test, then the test driver's tier. A newer push to a PR cancels
 # its older run. On main the running run finishes and only the newest push waits behind it, since
-# main merges more often than a run takes. Documentation-only changes run nothing. The last job
+# main merges more often than a run takes. Pages handles site-only changes. The last job
 # records the run's wall time.
 
 on:
+  # Mixed changes still run the compiler jobs.
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+    paths-ignore:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'tools/site/build'
+      - 'tools/site/sitegen/**'
+      - 'tools/site/guides.toml'
+      - 'tools/site/test_issues.py'
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+    paths-ignore:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+      - 'tools/site/build'
+      - 'tools/site/sitegen/**'
+      - 'tools/site/guides.toml'
+      - 'tools/site/test_issues.py'
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
 
 concurrency:

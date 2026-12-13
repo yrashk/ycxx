@@ -14,6 +14,7 @@ import ycxx.engine;
 import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.builtin_specifiers;
 
 export namespace ycxx::parse {
 
@@ -926,15 +927,14 @@ public:
     const bool leading_return = std::exchange(leading_return_constraint_, false);
     // Only the outermost decl-specifier-seq a caller allows (not one inside it) can deduce.
     const bool deduced_ok = std::exchange(deduced_class_ok, false);
-    int n_char = 0, n_short = 0, n_int = 0, n_long = 0, n_signed = 0, n_unsigned = 0, n_void = 0, n_bool = 0;
-    int n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_float = 0, n_double = 0, n_int128 = 0;
-    int n_bitint = 0, n_complex = 0;
+    sema::BuiltinSpecifierCounts ordinary;
+    unsigned n_char8 = 0, n_char16 = 0, n_char32 = 0, n_wchar = 0, n_int128 = 0;
+    unsigned n_bitint = 0, n_complex = 0;
     u16 bitint_width = 0;
     bool c = false, v = false;
     std::optional<QualType> cls;  // a class-name or elaborated-type-specifier
     auto any_type = [&] {
-      return cls || n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                        n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex > 0;
+      return cls || ordinary.size() + n_char8 + n_char16 + n_char32 + n_wchar + n_int128 + n_bitint + n_complex > 0;
     };
     auto once = [&](bool& flag, Tk k) {
       if (flag) s_->diag(pos(), Diag::duplicate_specifier, k);
@@ -977,16 +977,15 @@ public:
       const bool annotation_type_context = in_type_id || pos() != d.begin;
       if (skip_attributes(&d.attributes, attr_gnu, nullptr, annotation_type_context)) continue;
       Tk k = kind();
+      if (ordinary.add(k)) {
+        bump();
+        continue;
+      }
       switch (k) {
-      case Tk::kw_void: ++n_void; break;
-      case Tk::kw_bool: ++n_bool; break;
-      case Tk::kw_char: ++n_char; break;
       case Tk::kw_char8_t: ++n_char8; break;
       case Tk::kw_char16_t: ++n_char16; break;
       case Tk::kw_char32_t: ++n_char32; break;
       case Tk::kw_wchar_t: ++n_wchar; break;
-      case Tk::kw_float: ++n_float; break;  // types only: their values are #201
-      case Tk::kw_double: ++n_double; break;
       case Tk::kw__Float32: case Tk::kw__Float64: {
         const Builtin b = k == Tk::kw__Float32 ? Builtin::float32 : Builtin::float64;
         if (!ast::supports_extended_float(b, s_->compatibility()) || !s_->world().target.has(b)) {
@@ -1000,11 +999,6 @@ public:
         break;
       }
       case Tk::kw___int128: ++n_int128; break;  // docs/EXTENSIONS.md
-      case Tk::kw_short: ++n_short; break;
-      case Tk::kw_int: ++n_int; break;
-      case Tk::kw_long: ++n_long; break;
-      case Tk::kw_signed: ++n_signed; break;
-      case Tk::kw_unsigned: ++n_unsigned; break;
       case Tk::kw_const: once(c, k); break;
       case Tk::kw_volatile: once(v, k); break;
       case Tk::kw_static: once(d.is_static, k); break;
@@ -1577,8 +1571,8 @@ public:
       d.ok = false;
     }
     // [dcl.type.general]: the combinations of simple-type-specifiers, as in its table.
-    int total = n_char + n_short + n_int + n_long + n_signed + n_unsigned + n_void + n_bool + n_char8 + n_char16 +
-                n_char32 + n_wchar + n_float + n_double + n_int128 + n_bitint + n_complex;
+    const auto character_types = n_char8 + n_char16 + n_char32 + n_wchar;
+    const auto total = ordinary.size() + character_types + n_int128 + n_bitint + n_complex;
     if (cls) {
       if (total > 0) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
@@ -1596,11 +1590,9 @@ public:
       return d;
     }
     if (n_bitint > 0) {
-      const int sign = n_signed + n_unsigned;
-      const int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar + n_char + n_short + n_int +
-                         n_long + n_float + n_double + n_int128 + n_complex;
-      const bool is_signed = n_unsigned == 0;
-      if (n_bitint != 1 || sign > 1 || others != 0 || (is_signed && bitint_width < 2)) {
+      const auto sign = ordinary.sign();
+      const bool is_signed = ordinary.unsigned_ == 0;
+      if (n_bitint != 1 || sign > 1 || total != n_bitint + sign || (is_signed && bitint_width < 2)) {
         s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
         d.ok = false;
         d.type = s_->builtin(Builtin::int_);
@@ -1611,39 +1603,23 @@ public:
       return d;
     }
     std::optional<Builtin> b;
-    int sign = n_signed + n_unsigned;
-    int others = n_void + n_bool + n_char8 + n_char16 + n_char32 + n_wchar;
-    if (n_signed > 1 || n_unsigned > 1 || sign > 1 || n_long > 2 || n_short > 1 || n_int > 1 || n_char > 1 || others > 1 ||
-        n_int128 > 1 || n_complex > 1) {
+    if (character_types > 1 || n_int128 > 1 || n_complex > 1) {
     } else if (n_complex == 1) {
-      if (others + n_char + n_short + n_int + n_int128 + sign == 0) {
-        if (n_float == 1 && n_double == 0 && n_long == 0) b = Builtin::float_;
-        else if (n_float == 0 && n_double <= 1 && n_long == 1) b = Builtin::long_double;
-        else if (n_float == 0 && n_double <= 1 && n_long == 0) b = Builtin::double_;
+      if (total == n_complex + ordinary.float_ + ordinary.double_ + ordinary.long_) {
+        if (ordinary.float_ == 1 && ordinary.double_ == 0 && ordinary.long_ == 0) b = Builtin::float_;
+        else if (ordinary.float_ == 0 && ordinary.double_ <= 1 && ordinary.long_ == 1) b = Builtin::long_double;
+        else if (ordinary.float_ == 0 && ordinary.double_ <= 1 && ordinary.long_ == 0) b = Builtin::double_;
       }
     } else if (n_int128 == 1) {
       // `__int128` alone or with `signed` or `unsigned`, as GCC and Clang have it.
-      if (others + n_char + n_short + n_int + n_long + n_float + n_double == 0)
-        b = n_unsigned ? Builtin::unsigned_int128 : Builtin::int128;
-    } else if (n_float + n_double > 0) {
-      // `float`, `double`, `long double` alone ([dcl.type.general]).
-      if (n_float + n_double == 1 && others + n_char + n_short + n_int + sign == 0 && n_long <= n_double)
-        b = n_float ? Builtin::float_ : n_long ? Builtin::long_double : Builtin::double_;
-    } else if (others == 1) {
-      if (n_char + n_short + n_int + n_long + sign == 0)
-        b = n_void ? Builtin::void_ : n_bool ? Builtin::bool_ : n_char8 ? Builtin::char8_t_ : n_char16 ? Builtin::char16_t_
-          : n_char32 ? Builtin::char32_t_ : Builtin::wchar_t_;
-    } else if (n_char == 1) {
-      if (n_short + n_int + n_long == 0)
-        b = n_signed ? Builtin::signed_char : n_unsigned ? Builtin::unsigned_char : Builtin::char_;
-    } else if (n_short == 1) {
-      if (n_long == 0) b = n_unsigned ? Builtin::unsigned_short : Builtin::short_;
-    } else if (n_long == 1) {
-      b = n_unsigned ? Builtin::unsigned_long : Builtin::long_;
-    } else if (n_long == 2) {
-      b = n_unsigned ? Builtin::unsigned_long_long : Builtin::long_long;
-    } else {
-      b = n_unsigned ? Builtin::unsigned_int : Builtin::int_;
+      const auto sign = ordinary.sign();
+      if (sign <= 1 && total == n_int128 + sign)
+        b = ordinary.unsigned_ ? Builtin::unsigned_int128 : Builtin::int128;
+    } else if (character_types == 1) {
+      if (ordinary.size() == 0)
+        b = n_char8 ? Builtin::char8_t_ : n_char16 ? Builtin::char16_t_ : n_char32 ? Builtin::char32_t_ : Builtin::wchar_t_;
+    } else if (const auto type = sema::classify_builtin(ordinary)) {
+      b = *type;
     }
     if (!b) {
       s_->diag(d.begin, Diag::conflicting_specifiers, Tk::kw_int);
