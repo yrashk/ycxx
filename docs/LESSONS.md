@@ -2585,6 +2585,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   ordinary implementation declaration, and reject two import records at the same site.
   Learned on #2892.
 
+- **Check the written cycle before resolving a re-export.** Use `ModuleProviders` to diagnose
+  a cyclic import at its source location before asking for the provider's semantic bindings.
+  Close and reopen the cycle in the same daemon to check both rejection and recovery.
+  Learned on #2892 and #2874.
+
+- **Module startup can enter through the loader and through an importer.** Route both calls
+  through the same guarded initializer so the primary's dynamic initializers run once and
+  in definition order. Run the mixed-object checks in both link orders to verify that
+  either call can arrive first. Learned on #2897.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the

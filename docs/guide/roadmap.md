@@ -46,6 +46,7 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   That subset can also load a separately built native interface from the command line or
   a project's configured module files.
   An ordinary implementation unit implicitly loads its configured source primary interface.
+  Configured source primaries can import and transitively re-export supported namespace functions.
   An import-free primary supports ordinary default-priority dynamic initialization. Partition and re-export startup
   ordering remain in [#2897](https://github.com/yrashk/ycxx/issues/2897). Broader interface
   loading and reachability remain in [#319](https://github.com/yrashk/ycxx/issues/319).
