@@ -6076,6 +6076,14 @@ compiled primary even after provider source removal. The artifact carries functi
 presence when the ordinary projection covers the primary's implicit bindings. Dependency files
 and declaration pairing cover the implicit import (#3947).
 
+Primary interfaces in spec and Clang modes can define an ordinary exported function in a private
+fragment (#2895). Source and compiled interface importers use the earlier public declaration.
+Private helper names stay outside importer lookup, and changing the body preserves the compiled
+interface bytes. The private marker is limited to one occurrence at the top level of the primary
+interface. Spec mode checks the definition domain of attached inline functions and variables.
+GCC mode follows GCC 16.2's unsupported-fragment diagnostic. Private imports and class and template
+reachability remain tracked in #2895 and #2894.
+
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
 Project inspection reports the manifest location, and graph comparisons distinguish configured

@@ -2554,6 +2554,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spellings of the same value. Assert type identity because `long` and
   `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
 
+- **A private definition can change the object while leaving its interface intact.** Keep the
+  public declaration in the BMI and the ordinary definition in the provider object. Edit the
+  private body, compare BMI bytes and link the unchanged consumer to the new object. Learned on
+  #2895.
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**

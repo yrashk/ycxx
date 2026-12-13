@@ -48,7 +48,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   An ordinary implementation unit implicitly loads its configured source primary or a compiled
   primary whose implicit bindings fit the supported ordinary function projection.
   Configured source primaries can import and transitively re-export supported namespace functions.
-  General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
+  General reachability and partition dependencies follow in [#319](https://github.com/yrashk/ycxx/issues/319).
+  Private imports and class and template definitions behind the private boundary follow in
+  [#2895](https://github.com/yrashk/ycxx/issues/2895).
   Interfaces can export ordinary namespace concepts from global-fragment headers with using-declarations.
   Loading those concepts in importers follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).

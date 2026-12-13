@@ -258,7 +258,9 @@ public:
     u32 global_fragment = items::none;
     u32 global_fragment_text = items::none;
     u32 module_declaration = items::none;
+    u32 private_fragment = items::none;
     u32 first_non_import = items::none;
+    u32 first_private_non_import = items::none;
     bool interface_unit = false;
     std::string module_name;
     std::string module_partition;
@@ -374,9 +376,15 @@ public:
     for (u32 k : items.top) {
       const auto directive = its[k].kind == ItemKind::module_directive
           ? items::module_directive(r, its[k].declaration_begin()) : std::nullopt;
-      if (x.module_declaration != items::none && x.first_non_import == items::none &&
-          (!directive || directive->kind != items::ModuleDirectiveKind::import))
-        x.first_non_import = k;
+      if (directive && directive->kind == items::ModuleDirectiveKind::private_fragment &&
+          x.interface_unit && x.module_partition.empty() && x.private_fragment == items::none) {
+        x.private_fragment = k;
+        continue;
+      }
+      if (x.module_declaration != items::none && (!directive || directive->kind != items::ModuleDirectiveKind::import)) {
+        auto& first = x.private_fragment == items::none ? x.first_non_import : x.first_private_non_import;
+        if (first == items::none) first = k;
+      }
       if (!directive) continue;
       if (directive->kind == items::ModuleDirectiveKind::global_fragment && k == items.top.front())
         x.global_fragment = k;
@@ -2287,8 +2295,16 @@ public:
   std::string_view module_name(u32 k) const {
     return in_module_purview(k) ? std::string_view(ix_->module_name) : std::string_view{};
   }
-  bool is_module_interface(u32 k) const { return in_module_purview(k) && ix_->interface_unit; }
+  bool in_private_module_fragment(u32 k) const { return k > ix_->private_fragment; }
+  bool is_module_interface(u32 k) const {
+    return in_module_purview(k) && ix_->interface_unit && !in_private_module_fragment(k);
+  }
   bool is_module_partition(u32 k) const { return in_module_purview(k) && !ix_->module_partition.empty(); }
+  bool module_import_is_late(u32 k) const {
+    if (!in_private_module_fragment(k)) return in_module_purview(k) && k > ix_->first_non_import;
+    return k > ix_->first_private_non_import ||
+           (compatibility() == ast::Compatibility::clang && k > ix_->first_non_import);
+  }
   bool exported(u32 k) const {
     for (; k != items::none; k = items_->items[k].parent)
       if (r_->tokens[items_->items[k].declaration_begin()].kind == lex::Tk::kw_export) return true;

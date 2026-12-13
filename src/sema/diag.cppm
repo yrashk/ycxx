@@ -106,6 +106,7 @@ enum class Diag : std::uint32_t {
   module_self_import [[=message{Severity::error, "a module unit cannot import its own primary interface by name"}]],
   module_implicit_import_unsupported [[=message{Severity::error, "a module implementation unit requires loading the primary interface of '{0:n}'"}]],
   module_private_fragment_unsupported [[=message{Severity::error, "private module fragments are not supported yet"}]],
+  module_private_fragment_position [[=message{Severity::error, "a private module fragment can appear only once at the top level of a primary module interface"}]],
   module_export_position [[=message{Severity::error, "an export declaration must appear at namespace scope in a module interface purview"}]],
   module_export_nested [[=message{Severity::error, "an export declaration cannot appear in another export declaration"}]],
   module_export_internal [[=message{Severity::error, "an export declaration cannot introduce a name with internal linkage"}]],
@@ -892,6 +893,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::module_self_import: return {"module.self_import", "module.import"};
     case Diag::module_implicit_import_unsupported: return {"module.implicit_import_unsupported", "module.unit"};
     case Diag::module_private_fragment_unsupported: return {"module.private_fragment_unsupported", "module.private.frag"};
+    case Diag::module_private_fragment_position: return {"module.private_fragment_position", "module.private.frag"};
     case Diag::module_export_position: return {"module.export_position", "module.interface"};
     case Diag::module_export_nested: return {"module.nested_export", "module.interface"};
     case Diag::module_export_internal: return {"module.export_internal", "module.interface"};
