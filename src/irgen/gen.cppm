@@ -4852,9 +4852,16 @@ class Gen {
     // A pointer object is accessed as the integer of its width, and its arithmetic counts bytes
     // (GNU's `__atomic` builtins on pointers, as by `uintptr_t`).
     const bool pointer = cls(element) == TypeClass::pointer;
-    const auto integer = pointer ? facts_.ptrdiff_type() : element;
-    const auto as_integer = [&](ValueId v) { return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : v; };
-    const auto as_element = [&](ValueId v) { return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : v; };
+    // A boolean value occupies one bit in IR and a byte in memory.
+    const bool boolean = !pointer && facts_.integer(element).width == 1;
+    const auto integer = pointer ? facts_.ptrdiff_type()
+                         : boolean ? ast::builtin(facts_.interners(), ast::Builtin::unsigned_char) : element;
+    const auto as_integer = [&](ValueId v) {
+      return pointer ? pure(ir::Op::ptr_to_int, integer, {v}) : arithmetic(element, integer, v);
+    };
+    const auto as_element = [&](ValueId v) {
+      return pointer ? pure(ir::Op::int_to_ptr, element, {v}) : arithmetic(integer, element, v);
+    };
     const bool offset = pointer && operation.op == ast::AtomicOp::rmw && ir::Rmw(operation.update) != ir::Rmw::xchg;
     if (operation.op != ast::AtomicOp::load && !offset) {
       ValueId& desired = values[operation.op == ast::AtomicOp::compare_exchange ? 2 : 1];
@@ -5913,9 +5920,18 @@ class Gen {
       Obligation allocated(*this);
       // The usual function takes the size; a placement form's takes the placement arguments (#1135).
       if (!n.placement && n.deallocation != ast::EntityId::none && recording()) {
-        const At size = child(child(a, n.allocation), ast_.children(get<ast::Call>(child(a, n.allocation)).args).front());
-        const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(child(a, n.allocation))))};
-        allocated.release(n.deallocation, std::span(args, n.deallocation_sized ? 2 : 1));
+        const At call = child(a, n.allocation);
+        const auto call_args = ast_.children(get<ast::Call>(call).args);
+        const At size = child(call, call_args.front());
+        // A new-extended alignment: the aligned function takes the allocation's alignment.
+        if (n.release == ast::UsualRelease::aligned) {
+          if (call_args.size() != 2) unsupported(call, "as an aligned allocation");
+          const ValueId args[] = {storage, rvalue(child(call, call_args[1]))};
+          allocated.release(n.deallocation, args);
+        } else {
+          const ValueId args[] = {storage, int_constant(info(size).type, std::int64_t(allocated_size(call)))};
+          allocated.release(n.deallocation, std::span(args, n.release == ast::UsualRelease::sized ? 2 : 1));
+        }
       } else if (placement_release && placement_args.values.size() > 1) {
         // The allocation's first argument is the size; the deallocation's is the storage.
         placement_args.values.front() = storage;
@@ -6074,10 +6090,10 @@ class Gen {
       // [expr.delete]/6: the destructor ends the object, then its storage is released.
       ast::QualType void_pointer = facts_.pointer_to(d.info.type);
       ValueId address = pure(ir::Op::ptr_cast, void_pointer, {object}, {word(ty(void_pointer))});
-      // A class's own `operator delete(void*)` takes the storage alone ([class.free]).
-      const bool sized = d.size.id != ast::NodeId::none;
-      ValueId sized_args[] = {address, sized ? rvalue(child(a, d.size)) : address};
-      const std::span<const ValueId> args(sized_args, sized ? 2 : 1);
+      // A class's own `operator delete(void*)` takes the storage alone ([class.free]); the global
+      // one the size too, and for a new-extended alignment the alignment ([expr.delete]/11).
+      std::vector<ValueId> args{address};
+      for (const ast::Child& argument : ast_.children(d.arguments)) args.push_back(rvalue(child(a, argument)));
       if (d.destructor != ast::EntityId::none) {
         // The storage is released even if the destructor throws ([expr.delete]/7).
         Obligation released(*this);
@@ -7490,8 +7506,9 @@ class Gen {
   }
 
   // Assignment of a class object by its trivial copy assignment operator ([class.copy.assign]):
-  // from a glvalue, a copy of its object; from a braced list or a call's result, a copy of the
-  // temporary it initializes ([expr.assign]/9), which ends with the full-expression
+  // from a glvalue, a copy of its object; from a braced list (a constructor call, for a class
+  // with constructors) or a call's result, a copy of the temporary it initializes
+  // ([expr.assign]/9), which ends with the full-expression
   // ([class.temporary]).
   Place assign_class(At a) {
     auto s = get<ast::Assign>(a);
@@ -7503,7 +7520,8 @@ class Gen {
     // A call's result is an object of its own, the temporary it initializes ([stmt.return]).
     if (is_lvalue(rhs)) {
       src = lvalue(rhs);
-    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || selects_class_initializer(rhs)) {
+    } else if (is<ast::InitList>(rhs) || is<ast::ValueInit>(rhs) || is<ast::CtorCall>(rhs) ||
+               selects_class_initializer(rhs)) {
       bool zeroed = value_initializes(rhs);
       temp = begin_object(t, zeroed ? ir::Init::zero : ir::Init::indeterminate, ir::Storage::temporary);
       {
