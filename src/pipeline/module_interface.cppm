@@ -74,21 +74,9 @@ bool valid_interface_type(const InterfaceType& type, bool parameter) {
          (!parameter || (builtin != interface_builtin_names.begin() && type.cv == ast::Cv::none));
 }
 
-bool interface_identifier(std::string_view text) {
-  const auto first = lex::unicode::decode_utf8(text);
-  if (!first || !lex::unicode::is_identifier_start(first->c)) return false;
-  text.remove_prefix(first->length);
-  while (!text.empty()) {
-    const auto next = lex::unicode::decode_utf8(text);
-    if (!next || !lex::unicode::is_identifier_continue(next->c)) return false;
-    text.remove_prefix(next->length);
-  }
-  return true;
-}
-
 bool interface_function_name(std::string_view name) {
   if (name.starts_with(lex::literal_operator_prefix)) name.remove_prefix(lex::literal_operator_prefix.size());
-  return interface_identifier(name);
+  return lex::identifier_spelling(name);
 }
 
 std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
@@ -97,10 +85,7 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
                           std::as_bytes(std::span(module_interface_signature))))
     return std::nullopt;
   auto interface = engine::deserialize<ModuleInterface>(source);
-  if (source.failed() || !source.done() || interface.name.empty() || interface.target.empty() ||
-      !std::ranges::all_of(std::views::split(interface.name, '.'), [](auto part) {
-        return interface_identifier(std::string_view(part.begin(), part.end()));
-      }))
+  if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty())
     return std::nullopt;
 
   std::set<std::string_view> namespaces;
@@ -109,8 +94,8 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
   for (const auto path : namespaces) {
     const auto split = path.rfind("::");
     if (split == std::string_view::npos) {
-      if (!interface_identifier(path)) return std::nullopt;
-    } else if (!namespaces.contains(path.substr(0, split)) || !interface_identifier(path.substr(split + 2))) {
+      if (!lex::identifier_spelling(path)) return std::nullopt;
+    } else if (!namespaces.contains(path.substr(0, split)) || !lex::identifier_spelling(path.substr(split + 2))) {
       return std::nullopt;
     }
   }
@@ -130,14 +115,19 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
 }
 
 struct ReadModuleInterface {
-  using Key = pp::PathId;
+  struct Key {
+    pp::PathId path;
+    bool generated;
+    bool operator==(const Key&) const = default;
+  };
   struct Value {
     std::optional<ModuleInterface> interface;
     std::string error;
   };
 
-  static engine::query_task<Value> run(engine::Ctx& cx, Key path) {
-    const auto& bytes = cx.fetch<pp::FileContent>(path);
+  static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
+    const auto& bytes = key.generated ? cx.fetch<pp::GeneratedFile>(key.path)
+                                      : cx.fetch<pp::FileContent>(key.path);
     if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
     if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
     co_return Value{std::nullopt, "invalid compiled module interface"};
@@ -152,8 +142,27 @@ struct ArtifactExportKey {
   WorldId world;
   bool exceptions;
   bool rtti;
+  bool generated;
   bool operator==(const ArtifactExportKey&) const = default;
 };
+
+ast::DeclSema module_binding_declaration(sema::World& world, EntityId entity, ast::QualType type, ast::DeclKind kind) {
+  auto& in = world.ins;
+  ast::DeclSema result{};
+  result.entity = entity;
+  result.type = type;
+  result.kind = kind;
+  result.linkage = ast::Linkage::external;
+  result.access = ast::Access::public_;
+  result.attributes = in.intern_seq(std::span<const ast::NodeId>{});
+  result.constraint = ast::NodeId::none;
+  result.constraints = ast::ConstId::none;
+  result.contracts = ast::NodeId::none;
+  result.params = in.intern_seq(std::span<const ast::ParamSema>{});
+  result.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
+  result.annotations = in.intern_seq(std::span<const ast::AnnotationSema>{});
+  return result;
+}
 
 std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface,
                                                                 sema::World& world) {
@@ -166,23 +175,6 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     return ast::with_cv(world.types.builtin(static_cast<ast::Builtin>(builtin - interface_builtin_names.begin())),
                         record.cv);
   };
-  const auto declaration = [&](EntityId entity, ast::QualType type, ast::DeclKind kind) {
-    ast::DeclSema result{};
-    result.entity = entity;
-    result.type = type;
-    result.kind = kind;
-    result.linkage = ast::Linkage::external;
-    result.access = ast::Access::public_;
-    result.attributes = in.intern_seq(std::span<const ast::NodeId>{});
-    result.constraint = ast::NodeId::none;
-    result.constraints = ast::ConstId::none;
-    result.contracts = ast::NodeId::none;
-    result.params = in.intern_seq(std::span<const ast::ParamSema>{});
-    result.template_params = in.intern_seq(std::span<const ast::TemplateParamSema>{});
-    result.annotations = in.intern_seq(std::span<const ast::AnnotationSema>{});
-    return result;
-  };
-
   std::vector<parse::Program::ModuleExport> exports;
   const auto namespaces = interface.namespaces | std::views::transform([](const std::string& path) {
     return std::string_view(path);
@@ -195,8 +187,9 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     const auto entity = world.entities.entity({sema::EntityKind::namespace_, name, {}, ast::LangLinkage::cxx,
                                                 ast::Linkage::external, {}, scopes.at(parent)});
     scopes.emplace(path, entity);
-    exports.push_back({std::string(parent), name,
-                       declaration(entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_)});
+    const auto declaration =
+        module_binding_declaration(world, entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
+    exports.push_back({std::string(parent), name, declaration});
   }
   for (const auto& function : interface.functions) {
     const auto params = function.parameters | std::views::transform(type) | std::ranges::to<std::vector>();
@@ -206,7 +199,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     const auto entity = world.entities.entity({.kind = sema::EntityKind::function, .name = name,
         .type = function_type, .linkage = ast::Linkage::external, .scope = scopes.at(function.scope),
         .named_module = module});
-    auto imported = declaration(entity, function_type, ast::DeclKind::function);
+    auto imported = module_binding_declaration(world, entity, function_type, ast::DeclKind::function);
     if (function.variadic) imported.flags |= sema::decl_flag::variadic;
     imported.has_written_noexcept = function.written_exception_specifier;
     const auto parameters = params | std::views::transform([&](ast::QualType parameter) {
@@ -226,7 +219,7 @@ struct ModuleArtifactExports {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& loaded = co_await cx.fetch<ReadModuleInterface>(key.path);
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated});
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
     const auto& interface = *loaded.interface;
     auto& names = universe().in->names;

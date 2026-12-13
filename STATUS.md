@@ -1089,7 +1089,11 @@ one result per draft example from the macOS shards for the per-example dashboard
     (other pragmas pass through to `-E`), and the null directive. Compiler diagnostics report the
     text of `#error` and `#warning` in the main file and included headers (#172);
   - module and import lines go on to phase 7, their keywords flagged `tok_flag::directive`.
-    Header-unit imports are diagnosed as unsupported.
+    Explicit header-unit imports run an independent phase 4 and relay macro definitions and
+    undefinitions by identity (#2877). The include search and file observations are dependencies
+    of the importing unit. Spec mode diagnoses imports from textual inclusion in the named
+    module group. GCC mode diagnoses them during compilation and Clang mode permits them (#3130).
+    Semantic loading of header-unit declarations remains in #320.
   - `#embed` and `__has_embed` with `limit`, `prefix`, `suffix` and `if_empty` (#125).
     The offset spelling follows the mode, using `offset` in spec, `gnu::offset` in GCC, and
     `clang::offset` in Clang. GCC mode also accepts double underscores around either identifier.
@@ -3751,7 +3755,13 @@ namespace-scope variable's type and, if usable in constant expressions, its valu
   (rvalue references first); a list longer than a fixed bound does not convert ([over.ics.list]/6,
   /9). `{e}` for a reference to an array not reference-related to `e` initializes a temporary
   array ([dcl.init.list]/3.11) (#3717, `tests/own/braced-overloads/array-deduction*`).
-- Nested lists in a constructor's list remain under #231.
+- A nested list in a constructor's list is an argument of its own ([over.match.list]/1.2): it is
+  ranked by [over.ics.list] and copy-list-initializes its parameter, so `It{*this, last, {}}` and
+  `T{1, {2, 3}}` work (`Sema::construct_from_list`). `X{{…}}` considers no user-defined conversion
+  of the inner list to X's copy or move constructor ([over.best.ics]/4) (#3718,
+  `tests/own/braced-overloads/constructor-nested-lists*`). A nested list in parentheses, `T(1, {})`
+  or `T x(1, {})`, remains under #3730; a list the trial cannot rank, such as a list for a class
+  reference parameter whose constructor takes a nested list, under #231.
 - Member function calls rank braced arguments as free function calls do: `b.f({1, 2})`,
   `p->f({...})`, `b[{1, 2}]`, `b({1, 2})`, explicit object member functions, members of class
   template specializations and member templates, and `std::vector<P>::push_back({1, 2.0})`
@@ -3856,6 +3866,9 @@ template's tokens again with the arguments bound.
   definitions supply the symbols used by a separate consumer.
 - **Mangling:** `<template-args>` (types, integers as `L…E`), `<template-param>`s and the return
   type in a specialization's name, and function types (`F…E`); checked against Clang's symbols.
+  A dependent return alias such as `typename Identity<T>::type` uses a single qualified name.
+  Its class prefix can be reused by later parameters. The textual scalar and class return
+  cases link with GCC and Clang on Linux x86-64 and with Clang on Linux AArch64 (#3353).
 - Dependent array bounds `T (&)[N]` and `int a[N]`, with `N` deduced from an array argument
   ([temp.deduct.type]/8) and mangled as `A T_ _`; the reference tie-break of
   [temp.deduct.partial]/9. Reference binding reads an array's cv-qualifiers from its elements
@@ -4372,7 +4385,15 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   tie-breaks of [over.match.best.general]/2.10–2.12 (`Candidate::guide`). Copy-initialization skips
   explicit guides; copy-list-initialization that selects one is an error. While an argument is
   type-dependent the type is dependent. A nested braced-init-list is a list argument
-  (`Sema::braced_argument`).
+  (`Sema::braced_argument`). A type template template parameter is a deducible template
+  ([dcl.type.simple]/3): `TT(args)`, `TT{…}` and `TT x(args);` deduce the class template it is
+  bound to, and give a dependent type while it is not (`Sema::deducible_template`,
+  `Sema::dependent_deducible_param`, #3718,
+  `tests/own/deduction-guides/template-template-parameter*`); one bound to an alias template is
+  not deduced yet (alias template deduction, #1707). A non-empty braced list is first the one
+  argument of the initializer-list guides ([over.match.list]/1.1, #1708); the other guides are deduced only when
+  none of them is viable. The template parameters carry the default arguments of every
+  declaration of the template (`with_template_defaults`, [temp.param]/12, #3849).
 - **Aggregate deduction candidate** ([over.match.class.deduct]/1, #1707): for a non-empty braced
   or parenthesized initializer, a class template without deduction-guides whose pattern is an
   aggregate (its written bases, `Questions::class_base_pattern`, public and not virtual) gets
@@ -4388,16 +4409,18 @@ repeated nonvirtual base subobjects remain in [#1144](https://github.com/yrashk/
   (`Item::deduction_guide`, the template-name) and gives it no name; `ItemAnalysis::deduction_guide`
   reads `explicit`/`explicit(cond)`, the parameters, the result (a specialization of the
   template, checked) and a requires-clause, into `Program::deduction_guides_`.
-  `Program::deduction_guides` analyses the guide items before the point on demand.
+  `Program::deduction_guides` analyses the guide items before the point on demand. An atom of the
+  requires-clause or `explicit(cond)` is replayed with the guide's own template head, which no
+  entity of the item carries (`AtomAnalysis::run`, #3718,
+  `tests/own/deduction-guides/guide-constraints-name-parameters*`).
 - The splitter reads `S s(&i)` as declaring `s`, not `i`: a `(` after a declarator-id that follows
   a type is never a grouping parenthesis. A template-head's requires-clause ends after a possibly
   qualified concept-id, so `requires C<T> T f(T)` and `requires C<T> W(T) -> W<T>` keep their names.
-- Tests: `tests/own/deduction-guides` (19), `tests/unit/items` (`deduction_guides`).
+- Tests: `tests/own/deduction-guides` (21), `tests/unit/items` (`deduction_guides`).
 - Not yet: member deduction-guides are accepted and ignored, and deduction through a member
   class template's qualified name (#1706); alias template deduction (C++20, #1707); guides
   through inherited constructors (#3760); `T&&` of a class template parameter is still taken as
-  a forwarding reference (#3762); the initializer-list phase of [over.match.list] for
-  guides (#1708); deduced class types for static data members, non-type template parameters
+  a forwarding reference (#3762); deduced class types for static data members, non-type template parameters
   and in `for`/condition declarations (#1709); a value default of a constructor
   template's parameter is dropped from its guide.
 
@@ -5240,7 +5263,10 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   unsatisfied conjunct, so a later conjunct's mapping is not instantiated with the class; a clause
   that can still be satisfied keeps its whole form for subsumption ([temp.inst]/17, #2170). Its
   other atoms' mappings are still instantiated with the class, not when the member is used
-  (#2178).
+  (#2178). The clause itself is read in the class template's pattern
+  (`ItemAnalysis::member_requires_clause`), so an expression that names a member through `this`
+  (`requires { get(derived()); }` in a CRTP base) stays dependent and is analysed when the
+  member's constraint is checked, not while the derived class is still incomplete.
 
   A value-dependent template argument in an atom with no `VDep*` form (`bc<T() == T::value>`,
   `bc<(!v<T>.f())>`, `bc<(sizeof(T) > 2)>`) is `template_value`'s placeholder there, as in a
@@ -5322,10 +5348,12 @@ Fable decided the representation (ast.md §6.6); the Opus session wrote the code
   the earlier clause, docs/compatibility.toml). An explicit specialization names the member its
   specialization satisfies. The clause is mangled after the parameters (`Q`), as Clang and GCC
   do; a concept-id clause matches them exactly, other expressions use the vendor form templates use
-  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and substitutes its arguments into
-  the atoms' mappings ([temp.constr.normal]); nothing in it is checked before the member is a
-  candidate ([temp.inst]), and a mapping that cannot be formed is unsatisfied
-  ([temp.constr.atomic]/3). `MemberDeclRec::constraints` keeps the specialization's normal form.
+  too ([#236](https://github.com/yrashk/ycxx/issues/236)). A specialization reads it as the pattern does and keeps it with its arguments unsubstituted
+  (`ast::VBoundConstraint`, #2178): nothing in it is substituted or checked before the member is a
+  candidate ([temp.inst]/17), so a CRTP base's members are not checked while the derived class is
+  incomplete. A use substitutes its mappings in order for satisfaction ([temp.constr.op]) and as
+  #2170 does for subsumption (`Program::bound_form`), and a mapping that cannot be formed is
+  unsatisfied ([temp.constr.atomic]/3). Tests: `tests/own/member-requires/*-at-use.*`.
 - Member calls, constructor selection, qualified calls and addresses of static members skip a
   candidate whose constraints are not satisfied ([over.match.viable]/3, [over.over]/5) and prefer
   the more constrained of non-template functions with the same parameters
@@ -6027,7 +6055,9 @@ functions with builtin parameter and return types from a configured, import-free
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
-tracks the artifact in the resident file table and in object dependency files. Further import
+tracks the artifact in the resident file table and in object dependency files. An ordinary
+implementation unit implicitly imports a configured source primary interface and sees the
+supported namespace functions with module linkage (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
 
@@ -6039,8 +6069,15 @@ interface. Spec mode checks the definition domain of attached inline functions a
 GCC mode follows GCC 16.2's unsupported-fragment diagnostic. Private imports and class and template
 reachability remain tracked in #2895 and #2894.
 
-`ModuleProviders` resolves written imports within the reachable module
-graph before native compilation (#1353). It reports missing, unique and
+Native project targets configure disk and generated interfaces with `module_files` (#2904).
+The selected target and its reachable libraries share those bindings in `ModuleProviders`.
+Project inspection reports the manifest location, and graph comparisons distinguish configured
+module names even when they share a path. Provider objects travel through the normal archive
+link inputs. Disk and generated builds pass in all three compatibility modes on Linux x86-64
+and run under QEMU on Linux AArch64. Host tool configuration remains in #2911.
+
+`ModuleProviders` resolves written and implicit primary imports within the reachable module
+graph before native compilation (#1353, #2892). It reports missing, unique and
 ambiguous providers and finds cyclic components among unique edges.
 `ModuleProviderReport` and read-only inspection add physical import and
 provider locations. A location-only edit can update the report while
@@ -6811,7 +6848,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   move-only one. Defined as deleted, it is not declared ([over.match.funcs.general]/8). An
   rvalue of a class without one selects the copy.
 - `x = {…}` for a class whose only assignment operators are implicit assigns a temporary
-  copy-list-initialized from the list ([expr.assign]/9).
+  copy-list-initialized from the list ([expr.assign]/9). By a trivial copy, the temporary is a
+  constructor call's for a class with constructors, and one with a destructor is materialized and
+  destroyed at the end of the full-expression ([class.temporary]/4, #3718,
+  `tests/own/initialization/assign-braced-class.run.cpp`).
 - What is still unsupported is a limit: "the implicit assignment of 'C' is not supported yet",
   an error also in a requires-expression (`sema::is_limit`). A class whose layout needs virtual
   base support keeps it.
@@ -6853,8 +6893,10 @@ reproduced Clang's and GCC's tables for 1,228 random hierarchies.
   receives the same diagnostic after the definition, including after a later bare declaration.
   `final` remains an identifier in class names and object declarators. Class templates, explicit
   specializations and partial specializations take `final` too, and their specializations are
-  final ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified names in
-  specialization heads remain there).
+  final. An explicit specialization of a class template can name it with a nested-name-specifier
+  (`template <> struct std::formatter<Point>`), declared or defined from a namespace that encloses
+  the template's ([#1143](https://github.com/yrashk/ycxx/issues/1143); `alignas` and qualified
+  names in partial specialization heads remain there).
   [[class.pre]](https://eel.is/c++draft/class.pre) · [#309](https://github.com/yrashk/ycxx/issues/309)
 - A derived constructor can name that base in an unqualified parenthesized or flat braced
   initializer. Syntax checking uses ordinary constructor overload resolution, defaults, access,
@@ -7257,6 +7299,10 @@ static argument tracked in #1301 and #209.
   inside the class's), kept in `ClassRec::alias_templates` and never among the nested types, so it
   is a type only with arguments. A class template specialization's instantiation declares its own,
   with the class's arguments bound.
+- **Fold arguments:** When a member alias template's constant argument needs replay, the type-id
+  is read in the owning class with both the enclosing class arguments and the member alias
+  arguments. The value-pack and concept-fold tests include true, false and empty packs.
+  [#3052](https://github.com/yrashk/ycxx/issues/3052)
 - **Named** as `C::M<args>` and `C::template M<args>` ([temp.names]/4), by its own name in the
   class and in classes derived from it, before `::`, in a functional conversion, and as a
   template template argument (`C::M`, `C::template M`).
@@ -8140,8 +8186,9 @@ for calls and for selection against a static function-pointer target.
   redeclarations use the same scoped enum with the target's size type as its underlying type.
   Source lookup of the enum spelling requires a declaration. The aligned fixtures exercise typed
   allocation address selection, direct deallocation calls, and a Linux peer providing all three
-  symbols. Over-aligned storage and expression dispatch are tracked in
-  [#293](https://github.com/yrashk/ycxx/issues/293) and [#303](https://github.com/yrashk/ycxx/issues/303).
+  symbols. Expression dispatch for classes aligned above 16 bytes is in "Classes aligned above
+  16 bytes" below; the class-specific, placement and array forms are tracked in
+  [#293](https://github.com/yrashk/ycxx/issues/293).
 - Written nonthrowing global scalar and array allocation and deallocation overloads can take a
   final `const Tag&`, with an optional preceding `std::align_val_t`. The tag can be a named
   incomplete class or union, including `std::nothrow_t`. These declarations enter ordinary
@@ -8215,8 +8262,9 @@ for calls and for selection against a static function-pointer target.
   entry of the dynamic type's table slot when the operand is non-null, so `delete this` in a
   virtual member works; the static type's usual deallocator is still checked for access and
   deletion (#3141, `owned-virtual-delete.run.cpp`, `virtual-delete-static-checks.reject.cpp`).
-  `::delete` or a throwing destructor through a virtual destructor, over-aligned classes, class
-  arrays and a braced argument inside parentheses are diagnosed as not supported yet (#293).
+  `::delete` or a throwing destructor through a virtual destructor, over-aligned classes with their
+  own allocation functions, placement or a virtual destructor, class arrays and a braced argument
+  inside parentheses are diagnosed as not supported yet (#293, #2149).
 - Class-specific allocation and deallocation functions ([class.free], #293) are implicitly
   static members, templates and constrained ones included. Without a leading `::`, a
   single-object `new` or `delete` of class type uses the class's own, declared in it or a base,
@@ -8265,6 +8313,36 @@ for calls and for selection against a static function-pointer target.
   [Cookie-free deletion](docs/design/cookie-free-array-delete.md)
   A file-scope scalar initializer still needs lowered code to qualify for dynamic initialization.
   Type checking covers function-local expressions and unevaluated operands.
+
+## Classes aligned above 16 bytes (#2149, 2026-12-12)
+
+- Class-head `alignas` and GNU `aligned` on a class accept requests up to 128 bytes, the largest
+  power of two the `u8` alignment records hold (`max_class_alignment` in
+  `src/parse/item_analysis_decls.cpp`). Members stay at 16 (`max_field_alignment`); both limits
+  are #3905. Layout, arrays, enclosing and derived classes, block-scope classes and class
+  templates follow the request; ELF and Mach-O data and zero-fill sections carry it. GCC 16.2 and
+  Clang 23 agree on every tested size, alignment and offset.
+- [expr.new]/19: a single-object `new` of a class whose alignment exceeds
+  `__STDCPP_DEFAULT_NEW_ALIGNMENT__` calls `operator new(std::size_t, std::align_val_t)` with the
+  size and the alignment (`Sema::usual_allocation_call`, `alignment_argument`). `delete` calls
+  `operator delete(void*, std::size_t, std::align_val_t)` ([expr.delete]/10, /11). The release
+  when the initialization throws calls the unsized `operator delete(void*, std::align_val_t)`.
+  Sized or not is unspecified there; both oracles choose this (`aligned-cleanup-deallocation` in
+  `docs/compatibility.toml`). `ast::DeleteObject::arguments` holds the arguments after the
+  storage, and `ast::NewObject::release` (`ast::UsualRelease`) names the release's form.
+- Not yet, diagnosed: such a class's own allocation or deallocation functions, placement `new`
+  of it, `delete` through its virtual destructor and its deleting destructor (#293, #2149), arrays
+  of it (#293); an automatic object of it, which needs frame realignment on x86-64 and AArch64
+  (#2149); passing it by value, on x86-64 (#2149) and AArch64 (#2026). An x86-64 function
+  returning it through the hidden pointer interoperates with GCC and Clang callers. WebAssembly
+  already realigns its function frames. A thrown one is #2185.
+- A coroutine frame whose promise or object needs more than the frame allocation's 16 bytes is
+  diagnosed on every target (`LowerConfig::coroutine_frame_alignment`, `unit.lower`). Realigning
+  the frame is #3911. GCC 16.2 aligns such a local; Clang 23 does not.
+- Tests: `tests/own/layout/class-head-alignas/class-extended{.accept,-storage.run}.cpp`,
+  `tests/own/aligned-allocation/new-extended-{replaced,release}.run.cpp`,
+  `over-aligned-scalar.run.cpp` and `coroutines/handle-peer-wide.run.cpp` (no longer XFAIL); the
+  header sweep's `new` program.
 
 ## Qualified template functional conversions (#697)
 
@@ -8834,7 +8912,8 @@ the body. A non-generic lambda body uses its own evaluation context.
 - This is `__empty_array_storage` (`deps/libycxx/include/ycxx/core/array.hpp:13`, `:16`) on the
   `<iostream>` path (#776).
 - Not yet (#303): `alignas` on a class template's forward declaration, an explicit
-  specialization, a member class template, or a union template; requests above 16 bytes.
+  specialization, a member class template, or a union template. Class requests above 128 bytes
+  and member requests above 16 bytes are #3905.
   Member classes of class templates are supported (see the layout section).
 - Tests: `tests/own/layout/class-head-alignas/class-template*.cpp` (4), and the
   `TEMPLATE_DEPENDENT` and `TEMPLATE_WEAK` cases in `tests/daemon/compatibility.py`.

@@ -42,11 +42,17 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
 ## In progress
 
 - Named modules. Import-free interfaces and partitions can emit native objects. An ordinary
-  translation unit can import supported namespace functions from a configured primary source or a
-  compiled interface. General reachability and partition dependencies follow in
-  [#319](https://github.com/yrashk/ycxx/issues/319). Private imports and class and template definitions
-  behind the private boundary follow in [#2895](https://github.com/yrashk/ycxx/issues/2895).
+  translation unit can import supported namespace functions from a configured primary interface.
+  That subset can also load a separately built native interface from the command line or
+  a project's configured module files.
+  An ordinary implementation unit implicitly loads its configured source primary interface.
+  General reachability and partition dependencies follow in [#319](https://github.com/yrashk/ycxx/issues/319).
+  Private imports and class and template definitions behind the private boundary follow in
+  [#2895](https://github.com/yrashk/ycxx/issues/2895).
   Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
+  continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
+  continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).
 
 - Native C23, beginning with per-source language selection, resident cache isolation and
   an independent conformance corpus. The first executable milestone uses the existing native

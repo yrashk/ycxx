@@ -2568,7 +2568,8 @@ std = 'C++11'
 ftm = '__cpp_alias_templates'
 detect = '\btemplate\s*<[^;{]*>\s*using\s+\w+\s*='
 status = 'done'
-note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548).'
+note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548). Member alias templates support folds over their pack in constant template arguments, with enclosing class arguments available at substitution (#3052).'
+issues = [3052]
 
 [[feature]]
 id = 'temp-var'
@@ -2614,7 +2615,7 @@ template<class T> Agg(T) -> Agg<T>;
 int main() { Box b(3); Agg a{4}; return b.v + a.v - 7; }
 '''
 issues = [316]
-note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316). Aggregate and alias template deduction and member deduction-guides remain.'
+note = 'Variable declarations, functional casts and new-expressions, from constructors, the copy deduction candidate and namespace-scope deduction-guides (#316); list-initialization tries the initializer-list guides first (#1708), and the guides take default template arguments from every declaration (#3849). Aggregate and alias template deduction and member deduction-guides remain.'
 
 [[feature]]
 id = 'temp-auto-nttp'
@@ -2862,8 +2863,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Configured source and compiled primary interfaces support ordinary functions, including definitions behind a private module boundary in spec and Clang modes. Partition loading, general reachability and module-owned classes and templates remain in #319.'
+issues = [319, 2892, 2895, 2904]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured source primary or a native artifact, including configured project files. An ordinary implementation unit implicitly loads its configured source primary. Supported definitions in private module fragments work in spec and Clang modes. Private imports, partition loading, general reachability and module-owned classes and templates remain open.'
 
 [[feature]]
 id = 'module-header-units'
@@ -2873,7 +2874,8 @@ clauses = ['module.import', 'cpp.import']
 std = 'C++20'
 detect = '(?m)^\s*(?:export\s+)?import\s*(?:<|"")'
 status = 'missing'
-issues = [320]
+issues = [320, 3130]
+note = 'Explicit header-unit imports preprocess independently and import macro state. The named module group diagnoses imports from file inclusion in spec mode. Native header-unit declarations and artifact loading remain in #320.'
 
 [[feature]]
 id = 'module-import-std'

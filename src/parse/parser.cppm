@@ -563,7 +563,8 @@ public:
       if (!after) return false;
       next = *after;
     } else if (!is(Tk::identifier) || kind(1) == Tk::coloncolon ||
-             (!s_->class_name(name_of(tok())) && s_->deducible_template(name_of(tok())) == EntityId::none))
+             (!s_->class_name(name_of(tok())) && s_->deducible_template(name_of(tok())) == EntityId::none &&
+              !s_->dependent_deducible_param(name_of(tok()))))
       return false;
     // `T(args).f()` and `T{…}.m` are expressions; `T (x);` declares x ([stmt.ambig]).
     if (kind(next) == Tk::l_brace) return false;
@@ -1532,11 +1533,17 @@ public:
             }
           // A class template's name without arguments: a placeholder for a deduced class type
           // ([dcl.type.class.deduct]), where the caller allows one.
-          if (deduced_ok && kind(1) != Tk::coloncolon && kind(1) != Tk::less)
+          if (deduced_ok && kind(1) != Tk::coloncolon && kind(1) != Tk::less) {
             if (EntityId templ = s_->deducible_template(name_of(tok())); templ != EntityId::none) {
               cls = s_->types().deduced_class(templ);
               break;
             }
+            // A type template template parameter not bound yet: the deduced type is dependent.
+            if (s_->dependent_deducible_param(name_of(tok()))) {
+              cls = s_->builtin(Builtin::dependent);
+              break;
+            }
+          }
         }
         goto done;
       default:
@@ -7463,7 +7470,7 @@ public:
       // `C(args)` or `C{…}` for a class template C: a placeholder for a deduced class type
       // ([expr.type.conv]/1, [dcl.type.class.deduct]).
       if ((kind(1) == Tk::l_paren || kind(1) == Tk::l_brace))
-        if (EntityId templ = s_->deducible_template(n); templ != EntityId::none) {
+        if (EntityId templ = s_->deducible_template(n); templ != EntityId::none || s_->dependent_deducible_param(n)) {
           bump();
           return deduced_type_conversion(templ, begin);
         }
@@ -7764,7 +7771,8 @@ public:
     return s_->pack_index_expr(name, *index, begin, pos(), index_at);
   }
   // `C(args)` or `C{…}` at the `(` or `{`, C a class template: the type class template argument
-  // deduction gives it from the initializer, then the conversion ([expr.type.conv]/1).
+  // deduction gives it from the initializer, then the conversion ([expr.type.conv]/1). Without
+  // `templ`, C is a type template template parameter not bound yet: the type is dependent.
   Ex deduced_type_conversion(EntityId templ, u32 begin) {
     const u32 open = pos();
     std::unique_ptr<sema::Braced> list;
@@ -7782,7 +7790,8 @@ public:
         } while (accept(Tk::comma));
       if (!expect(Tk::r_paren)) return {NodeId::none, begin, pos()};
     }
-    auto t = s_->deduce_class_type(templ, args, list.get(), form, open, pos());
+    auto t = templ == EntityId::none ? std::optional(s_->builtin(Builtin::dependent))
+                                     : s_->deduce_class_type(templ, args, list.get(), form, open, pos());
     if (!t) return {NodeId::none, begin, pos()};
     if (list) return s_->list_conversion_extent(s_->list_init(*t, *list), begin, pos());
     Ex r = s_->functional_cast(*t, std::move(args), begin, pos());
@@ -11343,7 +11352,7 @@ public:
   bool class_template_base = false;  // class instantiation substitutes or reparses this base type
   bool namespace_alias_type = false;  // the namespace alias instantiation reparses this type-id
   bool member_alias_type = false;  // the class instantiation reparses this type-id
-  bool replayed_member_alias_type = false;  // an ordinary member alias in a class template
+  bool replayed_member_alias_type = false;  // a member alias replayed with its template arguments
   bool replayed_member_array_bound_ = false;  // a member array's bound, evaluated again in each specialization
 private:
   EntityId constructor_handler_ = EntityId::none;
