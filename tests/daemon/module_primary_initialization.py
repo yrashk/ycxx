@@ -16,7 +16,13 @@ module;
 export module test.start;
 int state = startup_step(DIGIT);
 int next_state = startup_step(4);
+int private_value() { return next_state; }
 export int value() { return next_state; }
+'''
+
+IMPLEMENTATION = '''\
+module test.start;
+extern "C" int through_implementation() { return private_value(); }
 '''
 
 CONSUMER = '''\
@@ -25,7 +31,15 @@ import test.start;
 int sequence;
 int startup_step(int digit) { return sequence = 10 * sequence + digit; }
 int second = startup_step(2);
-int main() { return value() != EXPECT / 10 || second != EXPECT || sequence != EXPECT; }
+#ifdef CHECK_IMPLICIT_PRIMARY
+extern "C" int through_implementation();
+#endif
+int main() {
+#ifdef CHECK_IMPLICIT_PRIMARY
+  if (through_implementation() != EXPECT / 10) return 1;
+#endif
+  return value() != EXPECT / 10 || second != EXPECT || sequence != EXPECT;
+}
 '''
 
 WITHOUT_IMPORT = '''\
@@ -44,6 +58,7 @@ def check(ycxx, scope, resident, mode):
     provider = scope / 'provider.cppm'
     (scope / 'startup.h').write_text('int startup_step(int digit);\n', encoding='utf-8')
     (scope / 'consumer.cpp').write_text(CONSUMER, encoding='utf-8')
+    (scope / 'implementation.cpp').write_text(IMPLEMENTATION, encoding='utf-8')
     (scope / 'without_import.cpp').write_text(WITHOUT_IMPORT, encoding='utf-8')
 
     def compile(env, *args):
@@ -64,6 +79,8 @@ def check(ycxx, scope, resident, mode):
             for env in (resident, cold):
                 run(env, expected, 'consumer.cpp', provider.name)
                 run(env, expected, provider.name, 'consumer.cpp')
+                run(env, expected, '-DCHECK_IMPLICIT_PRIMARY', 'implementation.cpp', 'consumer.cpp', provider.name)
+                run(env, expected, '-DCHECK_IMPLICIT_PRIMARY', provider.name, 'consumer.cpp', 'implementation.cpp')
 
             observed_daemon = daemon_identity(ycxx, scope, resident)
             assert observed_daemon is not None
