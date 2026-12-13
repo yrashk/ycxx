@@ -447,12 +447,25 @@ private:
     return def;
   }
 
+  bool same_macro_at_expansion(const MacroDef& left, const MacroDef& right) const {
+    if (s_->config.compatibility != ast::Compatibility::clang || !left.function_like || !right.function_like ||
+        left.va_name || right.va_name)
+      return left.same_as(right);
+    // Clang also accepts a replacement token that names the same parameter position.
+    return left.same_replacement_as(right, [&](const Tok& a, const Tok& b) {
+      if (a.payload == b.payload) return true;
+      const auto position = param(left, a);
+      return position && position == param(right, b);
+    });
+  }
+
   bool imported_macro_disagrees(u32 name, const MacroDef& selected, bool replacing) const {
     const auto history = header_macros_.find(name);
     if (history == header_macros_.end()) return false;
     if (replacing && history->second.clang_local_override) return false;
     return std::ranges::any_of(history->second.definitions, [&](const HeaderMacro& macro) {
-      return macro.active && macro.imported && !macro.definition->same_as(selected);
+      if (!macro.active || !macro.imported) return false;
+      return replacing ? !same_macro_at_expansion(*macro.definition, selected) : !macro.definition->same_as(selected);
     });
   }
 
@@ -461,7 +474,7 @@ private:
     const bool clang = s_->config.compatibility == ast::Compatibility::clang;
     if (!imported_macro_disagrees(selected.name, selected, true)) {
       const auto local = macros_.find(selected.name);
-      if (!clang || local == macros_.end() || local->second.get() == &selected || selected.same_as(*local->second))
+      if (!clang || local == macros_.end() || local->second.get() == &selected || same_macro_at_expansion(selected, *local->second))
         return true;
     }
     report(f, name, clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict);
