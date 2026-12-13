@@ -78,6 +78,12 @@ namespace bindings and complete supported function types. The payload identifies
 types by name. Function bodies and source positions are absent from the payload, so edits
 to those alone preserve its bytes.
 
+Version 2 records which exported functions already have definitions when the ordinary projection
+also covers the primary's implicit bindings. Implementation units use this information to check
+redeclarations at their module declaration's import point. Version 1 supplies the supported
+declarations for explicit imports. Object pairing retains the declaration-only fingerprint across
+both versions.
+
 `-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
 module graph used for source imports. The reader checks the file format, module name,
 target, compatibility mode, exceptions and RTTI settings before recreating declarations

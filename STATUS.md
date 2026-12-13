@@ -6072,6 +6072,11 @@ An interface can export an ordinary namespace concept with a using-declaration w
 was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
 and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
 
+An ordinary implementation unit can implicitly load the supported exports of a configured
+compiled primary even after provider source removal. The artifact carries function definition
+presence when the ordinary projection covers the primary's implicit bindings. Dependency files
+and declaration pairing cover the implicit import (#3947).
+
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
 Project inspection reports the manifest location, and graph comparisons distinguish configured
