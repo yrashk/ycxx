@@ -12,9 +12,12 @@ from string_builtin_symbols import elf_symbols, macho_symbols
 INTERFACE = """\
 module;
 #include "global.h"
+#include "concepts.h"
 export module sample.core;
 export {}
 export ;
+export using library::Complete;
+static_assert(Complete<int>);
 int helper() { return 4; }
 export {
   const int base = 9;
@@ -90,6 +93,8 @@ INVALID = (
      "different module attachment"),
     ("export module invalid;\nnamespace api { int hidden(); }\nexport using api::hidden;\n",
      "names 'hidden' without external linkage"),
+    ('module;\n#include "concepts.h"\nexport module invalid;\nexport using library::Hidden;\n',
+     "names 'Hidden' without external linkage"),
     ("export module invalid;\nexport namespace N { export int value(); }\n", "in another export declaration"),
     ("export module invalid;\nint value();\nimport other;\n", "a module import must appear"),
     ("export module invalid;\nimport invalid;\n", "cannot import its own primary interface"),
@@ -108,6 +113,12 @@ def main():
             'extern "C++" int global_value();\n'
             'namespace global_api { int value(); extern "C" int c_linked(); static int internal(); }\n'
         )
+        (work / "concepts.h").write_text(
+            'namespace library {\n'
+            'template<class T> concept Complete = requires { sizeof(T); };\n'
+            'namespace { template<class T> concept Hidden = true; }\n'
+            '}\n'
+        )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
         (work / "textual.cpp").write_text(TEXTUAL)
@@ -123,6 +134,8 @@ def main():
         (work / "implementation.cpp").write_text(
             'module sample.source;\nint from_implementation() { return detail::adjust(34); }\n'
         )
+        (work / "forward.cppm").write_text('export module sample.forward;\nexport import sample.source;\n')
+        (work / "forward_consumer.cpp").write_text('import sample.forward;\nint measured() { return measure(41); }\n')
         object_path = work / "module.o"
 
         def compile_(source, target, mode):
@@ -173,6 +186,18 @@ def main():
                 assert implementation.get(prefix + "_ZGIW6sampleW6source") is False, implementation
                 assert implementation.get(prefix + "_ZN6detailW6sampleW6source6adjustEi") is False, implementation
                 assert implementation.get(prefix + "_ZW6sampleW6source19from_implementationv") is True, implementation
+                (work / "forward.o").unlink(missing_ok=True)
+                (work / "forward_consumer.o").unlink(missing_ok=True)
+                forwarded = subprocess.run([ycxx, "cxx", "-std=c++26", f"--target={target}", f"-fcompat={mode}",
+                                            "-c", "provider.cppm", "forward.cppm", "forward_consumer.cpp"],
+                                           env=env, cwd=work, capture_output=True, text=True, timeout=60)
+                assert forwarded.returncode == 0, (target, mode, forwarded.stderr)
+                forward = dict(read_symbols((work / "forward.o").read_bytes()))
+                downstream = dict(read_symbols((work / "forward_consumer.o").read_bytes()))
+                assert forward.get(prefix + "_ZGIW6sampleW7forward") is True, forward
+                assert forward.get(prefix + "_ZGIW6sampleW6source") is False, forward
+                assert downstream.get(prefix + "_ZGIW6sampleW7forward") is False, downstream
+                assert downstream.get(prefix + "_ZW6sampleW6source7measurei") is False, downstream
 
         for mode in ("spec", "gcc", "clang"):
             for declaration, body, diagnostic in (

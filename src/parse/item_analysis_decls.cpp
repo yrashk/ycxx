@@ -2209,12 +2209,15 @@ auto ItemAnalysis::concept_definition() -> void {
       return bad();
     }
   const std::vector<ast::TemplateParamSema>& head = s_.template_scopes.back();
-  sema::EntityRec e{sema::EntityKind::concept_, name, {}, LangLinkage::cxx, ast::Linkage::none, {}, ns_entity()};
+  // A concept is a template ([temp.pre]), so its namespace name has linkage ([basic.link]).
+  const auto linkage = Program::unnamed(p_->ns_of(k_)) ? ast::Linkage::internal : ast::Linkage::external;
+  const auto ord = ast::make_decl_ord(ast::DeclClass::syntactic, static_cast<u32>(decls_.size()));
+  sema::EntityRec e{sema::EntityKind::concept_, name, {}, LangLinkage::cxx, linkage, {p_->id(k_), ord}, ns_entity()};
   e.head = head_fp(head);
   ast::DeclSema sem = class_decl(s_.world().entities.entity(e), true);
   sem.kind = ast::DeclKind::concept_;
   sem.type = s_.builtin(sema::Builtin::bool_);
-  sem.linkage = ast::Linkage::none;
+  sem.linkage = linkage;
   sem.flags = u16(sema::decl_flag::template_ | sema::decl_flag::definition);
   sem.template_params = b_.seq(std::span<const ast::TemplateParamSema>(head));
   sem.constraints = nf;

@@ -4638,6 +4638,10 @@ session's.*
   A comma after a name that is no type ends no grouped declarator either, so
   `T t(S(input, n));` initializes `t` in a block too, while `T t(S(A, B));` with type names stays
   a function declaration (#3820).
+- A standalone `decltype(e)` specifier works in parenthesized and braced functional conversions,
+  including dependent operands such as `decltype(value / factor){}`. Parenthesized direct
+  initializers accept these casts when the operand cannot be a declarator. A function parameter
+  with type `decltype(0)(int)` still adjusts to a function pointer (#1455).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).
@@ -6051,15 +6055,21 @@ Native compilation accepts import-free named interfaces and partitions with ordi
 functions and statically initialized objects (#319). The front end tracks their module attachment
 and checks the placement of exports. Native objects use module-scoped Itanium symbol names and
 provide an initializer entry. An ordinary translation unit can import ordinary namespace
-functions with builtin parameter and return types from a configured, import-free primary
+functions with builtin parameter and return types from a configured source primary
 interface (#2852). Lookup begins at the import and an importer references the provider's
 module initializer. `--precompile` and `-fmodule-file=NAME=PATH` produce and load this subset
 across invocations, including when the provider source has been removed (#2878). The compiler
 tracks the artifact in the resident file table and in object dependency files. An ordinary
-implementation unit implicitly imports a configured source primary interface and sees the
-supported namespace functions with module linkage (#2892). Further import
+implementation unit implicitly imports a configured source primary interface and sees
+supported namespace functions with module linkage and bindings from the primary's
+ordinary imports. A configured primary can re-export supported functions from other
+source primaries. Their names retain the originating interface's attachment (#2892). Further import
 forms and dynamic module initialization remain in #319. Header units and the standard library
 modules remain in #320.
+
+An interface can export an ordinary namespace concept with a using-declaration when the concept
+was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
+and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
 
 Primary interfaces in spec and Clang modes can define an ordinary exported function in a private
 fragment (#2895). Source and compiled interface importers use the earlier public declaration.
@@ -8011,6 +8021,12 @@ member template deferred.
 
 Selected member function template specializations preserve bare `noexcept`
 for calls and for selection against a static function-pointer target.
+
+An explicit specialization of an ordinary function template matches the primary by its
+signature, then checks the primary's substituted exception specification at the declaration.
+This covers bare, false and dependent `noexcept` specifications. Exception specifications
+inside a function-pointer parameter type still participate in matching.
+[#2148](https://github.com/yrashk/ycxx/issues/2148)
 
 ## The address of an overload set, ι (#313, #337, 2026-11-19)
 
