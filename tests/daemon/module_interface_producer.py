@@ -38,7 +38,7 @@ def main():
                                 'provider.cppm', '-o', output.name, *args)
             assert result.returncode == 0, result.stderr
             artifact = output.read_bytes()
-            assert artifact.startswith(b'ycxxBMI\x01'), artifact[:8]
+            assert artifact.startswith(b'ycxxBMI\x02'), artifact[:8]
             return artifact
 
         try:
@@ -65,11 +65,20 @@ def main():
             assert produce(independent, '-fno-exceptions') != first
             assert produce(independent, '-fno-rtti') != first
 
+            replace_source(scope, 'provider.cppm', SOURCE.replace('namespace example', 'inline namespace example'))
+            for env in (resident, independent):
+                invalid = run_client(ycxx, scope, env, 'cxx', '--precompile', 'provider.cppm')
+                assert invalid.returncode == 1, invalid.stderr
+                assert 'requires a primary module interface with supported exports and compiled dependencies' in invalid.stderr, invalid.stderr
+                assert not (scope / 'provider.ycmi').exists()
+            replace_source(scope, 'provider.cppm', SOURCE)
+            assert produce(resident) == produce(independent) == first
+
             replace_source(scope, 'provider.cppm', 'export module example.artifact;\n')
             assert produce(resident) == produce(independent) != first
             replace_source(scope, 'provider.cppm', 'int value();\n')
             invalid = run_client(ycxx, scope, resident, 'cxx', '--precompile', 'provider.cppm')
-            assert invalid.returncode == 1 and 'requires an import-free primary module interface' in invalid.stderr
+            assert invalid.returncode == 1 and 'requires a primary module interface' in invalid.stderr
             assert not (scope / 'provider.ycmi').exists()
             assert daemon_identity(ycxx, scope, resident) == daemon
         finally:

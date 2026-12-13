@@ -893,10 +893,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   that the ordered harness exercises lookup across the module boundary.
   - Learned on #2378.
 
+- **A module conformance row needs the test scope and the landed integration.** A provider graph,
+  a source import, a detached interface, and a project-supplied artifact verify different paths.
+  Record which path the test used and keep unresolved clause cases tied to their issue. (#2864)
+
 - **An ordered module check needs a diagnostic at the measured step.** The peer expected
   failures for the dependent ADL example also accepted a deliberate error in the first
   provider. Record each peer's required diagnostic location and continue through header-unit
   preparation and the direct-import control. [#3086](https://github.com/yrashk/ycxx/issues/3086)
+- **A compiled interface and its object can outlive different dependency edits.** Both
+  pinned peers load an old facade after the leaf function body changes. After a signature
+  edit, GCC rejects the old facade during import. Clang accepts syntax checking with a
+  mapped leaf, while the old facade object still references the old symbol. Test artifact
+  admission and the provider object link independently. (#3874)
+
 - **An in-tree package and its consumers need the same `std` module provider.**
   The standalone benchmark target brought its own module flags and dependency
   into the compiler build. CMake generated a second `std` BMI for its
@@ -1524,6 +1534,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
     child, and keep `bool` fields together.
   - Learned on #293.
+  - On #2149 both nodes were full at 32 bytes, and two rebuilds hit the assertion again. A
+    `ChildList` (8 bytes, like a `Child`) replaced `DeleteObject`'s size child and holds the size
+    and the alignment. A `u8` enum of the release's form (`ast::UsualRelease`) replaced
+    `NewObject`'s `deallocation_sized`. Before editing a file, grep this file for its name.
+
+- **Print a program's exit status before anything else in the line.** On #2149 a hand loop over
+  the oracles printed `echo "$(basename $f) exit=$?"`. The command substitutions run first, so
+  `$?` was `basename`'s 0. A test that both oracles fail looked as if it passed, and CI's oracle
+  job found it.
+  - Do: check new tests with `tools/test --cxx gcc <paths>` and `--cxx clang <paths>`, which run
+    them exactly as CI's oracle job does. In a hand loop, save the status first (`./t; s=$?`).
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
@@ -2246,6 +2267,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Reuse the standard conversion sequence already computed for its result. Exercise the
     chosen overload at runtime and check ambiguity between distinct specializations.
   - Learned on #2714.
+- **A member alias template's fold needs the enclosing class context.** Replaying the alias's
+  type-id needs the lexical class and its arguments as well as the alias template's arguments.
+  Test an enclosing alias in the fold and cover true, false and empty packs. (#3052)
+
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
@@ -2530,13 +2555,32 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **Test integer constant types across bases and suffixes.** The first
+  representable builtin type can differ across decimal and nondecimal
+  spellings of the same value. Assert type identity because `long` and
+  `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
+
 ## Evidence and tests
+
+- **A codegen error at a function's opening brace names no expression: bisect the body.**
+  `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements
+  from a library-free copy found `next = {a, b}`, a trivial class assignment from a constructor
+  call that `Gen::assign_class` did not materialize, unrelated to the change that exposed it.
+  Reproduce such an error on main's binary before blaming the branch (#3718).
 
 - **An included region's diagnostics can depend on the enclosing module group.** Moving
   the same include across a module declaration changes whether its import is permitted.
   Include the enclosing group in the included region's cache identity, even for nested
   headers with identical file contents and macro inputs. Learned on #3130.
 
+- **Ordered module tests must pass the interface to the importer.** The native provider's object
+  alone left the importer with no configured interface. Precompile supported primary interfaces
+  in order, map their artifacts for the following units, and check the object and importer together
+  in the linked program. (#3946)
+
+- **An implementation unit also depends on its compiled primary.** Its module declaration
+  obtains the supported exports through the same configured provider resolution as a written
+  import. Check source removal, dependency files and stale object pairing on that implicit edge. (#3947)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
@@ -2549,6 +2593,22 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   item for its lookup position so the parser never tries to index the provider's source items
   in the consumer. Learned on #2852.
 
+- **Same-module lookup needs the provider's binding and definition state.** A friend first
+  declared in a class can have module linkage without an ordinary namespace binding. A later
+  provider redeclaration can add a reachable definition. Project ordinary bindings and retain
+  their definition state for semantic checks. Emit the imported functions as references in the
+  implementation object. Learned on #2892.
+
+- **An implicit import shares its location with the module declaration.** Saved graph
+  validation needs to allow those two records at one site, check that they describe the same
+  ordinary implementation declaration, and reject two import records at the same site.
+  Learned on #2892.
+
+- **Check the written cycle before resolving a re-export.** Use `ModuleProviders` to diagnose
+  a cyclic import at its source location before asking for the provider's semantic bindings.
+  Close and reopen the cycle in the same daemon to check both rejection and recovery.
+  Learned on #2892 and #2874.
+
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
   preprocessing configuration. Keep preprocessing shared and scope semantic reuse to the
@@ -2560,6 +2620,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the output and compilation stage. Key the provider query by the ordered configured sources
   so builds for different outputs can share it. Check provider reuse and the physical report
   in the same resident session. Learned on #2852.
+
+- **Cache regressions can inspect the query graph directly.** For the configured importer,
+  check the typed dependencies from syntax checking and linking and compare their semantic
+  cell's execution count. A trace label or an outcome other than `executed` is insufficient
+  evidence of reuse because a cutoff also runs the query. Learned on #2903.
+
+- **Verify mapped fixture sources before enabling their test stage.** Compare the
+  original blobs and validate their clause IDs against the pinned draft. Record
+  a multi-source case as unmeasured until the runner registers and executes it,
+  even when all its companion files are present. (#3425)
 
 - **Copy the main binary before the first change when a sweep will judge the work.** On #1269 the
   header sweep's first errors for `algorithm`, `ranges` and `utility` stayed the same after the
@@ -2592,10 +2662,28 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Put the code that should trigger the diagnostic on a separate line and exercise a valid
     use of the same mechanism. Learned on #2349.
 
+- **Keep printed example counts independent of runnable fixture counts.** One WG14
+  marker can introduce several independent fragments, alternatives, or a resource.
+  Keep one catalogue entry per marker and attach each selected fragment or adapter
+  to that entry's ID. Read the full printed interval before deciding whether it needs
+  separate translations. Record typographic changes in the runnable adaptation and
+  preserve the archived spelling. [#3772](https://github.com/yrashk/ycxx/issues/3772)
+
 - **A linear function parameter has no local acquisition expression.** Keep the exit as the
   primary span and locate the incoming owner on the function definition's signature. Test the
   same related range in cached diagnostics, the editor, and the selected trace event. Learned
   on #3169.
+
+- **Check inventory identity before resolving a fixture.** A parent-path component
+  can turn a second reference into the same fixture. Validate canonical IDs before
+  filesystem lookup and reject symbolic aliases that the fixture runner skips.
+  Enforce a passive schema's empty observations so its configured matrix cannot
+  acquire unverified results. [#3425](https://github.com/yrashk/ycxx/issues/3425)
+
+- **A rejected source can produce extra recovery errors.** The first C23 runner check (#3434)
+  found a correct GCC rejection followed by another error when the fixture used the invalid
+  declaration. Keep a single-constraint fixture independent of the failed declaration so its
+  marked error locations check the language rule across compilers.
 
 - **A process exit code can lose the high bits of a failure mask.** Two virtual-base fixtures
   returned a bitmask with bits at 256 and above. Those checks failed while the process
@@ -2808,6 +2896,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     removing the explicit import lets the implementation compile. Compare dependency scans when
     the example has no valid compilation order.
   - Learned on #2372.
+
+- **A namespace concept has template name linkage.** Use the namespace's linkage for its concept
+  even though no function or object symbol is emitted. Check both an ordinary concept exported
+  from a global-fragment header and an unnamed-namespace concept in the same header. Learned on #3023.
 
 - **Keep the first TLS probes independent of the thread library.** The compiler can link
   some foreign ELF TLS objects while still rejecting C++ `thread_local` declarations.
@@ -3153,6 +3245,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Do: reduce each wall to a header-free example and check it with Clang and GCC before filing.
     Clang and GCC disagreed on the mangling there (#777), which made it a decision, not a fix.
   - Learned on #776.
+
+- **A dependent member type shares its qualifier's nested-name delimiters.** Mangling
+  `typename detail::Identity<T>::type` encoded the class qualifier as a complete type and
+  added a second `N ... E` pair around it. Emit the class qualifier as a prefix and check both
+  the resulting symbol and substitutions used by later parameters.
+  - Learned on #3353.
 
 - **A measured feature map already records the applicable draft cases.** On #2330 the
   site could show a measured inventory while the draft page waited for its own archive.
@@ -3657,6 +3755,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   object in the cold and reused linker reports. Compare the visible labels when deciding whether
   to add ordinals. A raw filename byte and its written escape can display identically.
   - Learned on #2926.
+
+- **Check operand order when changing how the driver represents source files.** Exercise an
+  archive before and after the source that introduces an undefined symbol. Compare the default
+  object names, dependency files and link results between cold and resident requests.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
   exit status, signal, or missing required output in the headline even when the tool prints its own
@@ -4373,6 +4476,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     audit in a checkout that contains the baseline to verify the source anchors.
   - Learned on #2709.
 
+- **Check local symbol spelling alongside module attachment.** GCC and Clang omit the module
+  component and put `L` on an ordinary namespace static function's unqualified name. A qualified
+  definition can inherit internal linkage from a prior `static` declaration. Check the local symbol,
+  its local class members and function-local statics, and the external module names. (#193, #2896)
+
 - **A readable function signature can represent several linker names.** The Itanium ABI gives
   constructor and destructor variants distinct names even when they demangle to the same signature.
   - Do: place the readable name first in a native link error and retain the exact linker name
@@ -4957,3 +5065,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   the entire sequence in base ten and check the directive's range. Keep the
   expanded token for diagnostics and preserve leading-zero decimal values.
   [#3848](https://github.com/yrashk/ycxx/issues/3848)
+
+- **An angle import operand retains its macro argument provenance.** Compare a complete
+  forwarded header operand with delimiters supplied by the macro body. Check the imported
+  macros as well as the directive tokens, and keep the textual include control. (#3945)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)
+
+- **Cross-check printed paragraph markers by PDF position.** A layout text scan
+  can mistake left-margin footer numbers for paragraphs and skip a lowercase
+  heading such as `void`. Compare marker sequences page by page against PDF
+  coordinates and preserve each draft's own raw anchors. (#3913)

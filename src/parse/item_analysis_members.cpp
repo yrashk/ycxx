@@ -512,7 +512,8 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
     return false;
   }
   auto latest = p_->declaration(mem.entity, k_);
-  if (definition && latest && (latest->flags & sema::decl_flag::definition)) {
+  if (definition && ((latest && (latest->flags & sema::decl_flag::definition)) ||
+                     p_->has_imported_definition(mem.entity, k_))) {
     s_.diag(d.name_at, Diag::redefinition, d.name);
     return false;
   }
@@ -3024,7 +3025,8 @@ auto ItemAnalysis::declare(const DeclSpec& spec, parse::Declarator d, LangLinkag
         s_.diag(d.name_at, Diag::constexpr_redeclared, d.name);
         return false;
       }
-      if (definition && std::ranges::any_of(prior, [](const ast::DeclSema& o) { return o.flags & sema::decl_flag::definition; })) {
+      if (definition && (std::ranges::any_of(prior, [](const ast::DeclSema& o) { return o.flags & sema::decl_flag::definition; }) ||
+                         p_->has_imported_definition(p.entity, k_))) {
         s_.diag(d.name_at, Diag::redefinition, d.name);
         return false;
       }
@@ -3581,7 +3583,8 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
     for (DeclId p : q_.visible_decls(d.name))
       if (auto ds = p_->decl_sema(p); ds && ds->kind == ast::DeclKind::function && (ds->flags & sema::decl_flag::template_) &&
                                       std::ranges::none_of(found, [&](const auto& f) { return f.first.entity == ds->entity; }))
-        if (auto a = t.deduce_declaration(*ds, sem.type, given)) found.push_back({*ds, std::move(*a)});
+        if (auto a = t.deduce_declaration(*ds, sem.type, given, /*address=*/false, /*compare_exception=*/false))
+          found.push_back({*ds, std::move(*a)});
     if (found.empty()) {
       s_.diag(d.name_at, Diag::no_template_matches, d.name);
       return false;
@@ -3592,6 +3595,17 @@ auto ItemAnalysis::explicit_declaration(const DeclSpec& spec, const parse::Decla
     });
     if (best == found.end()) {
       s_.diag(d.name_at, Diag::ambiguous_specialization, d.name);
+      return false;
+    }
+    // The chosen specialization needs the primary's deferred exception specification here.
+    const auto primary = t.specialization_type(best->first, best->second);
+    if (!primary) return false;
+    const auto specialization = s_.specialization(best->first, best->second, *primary);
+    const auto resolved = q_.replay_exception_specification(s_, best->first, specialization, *primary,
+                                                             /*compare_primary=*/true);
+    if (!resolved) return false;
+    if (s_.types().rec(*resolved).fn_noexcept != s_.types().rec(sem.type).fn_noexcept) {
+      s_.diag(d.name_at, Diag::specialization_exception_specification, d.name);
       return false;
     }
     sem.entity = s_.specialization(best->first, best->second, sem.type);

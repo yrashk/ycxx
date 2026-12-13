@@ -9,6 +9,7 @@ import ycxx.fp;
 import ycxx.ir;
 import ycxx.interp;
 import ycxx.lex;
+import ycxx.sema.integer_literal;
 
 namespace ycxx::sema {
 
@@ -3375,9 +3376,14 @@ auto Sema::builtin_atomic_call(lex::AtomicBuiltin kind, std::vector<Ex>& args, u
     // aligned. A pointer's address arithmetic counts bytes, as `uintptr_t` would, and its
     // bitwise operations are refused as Clang refuses them (docs/compatibility.toml).
     const bool pointer = types().is_pointer(element);
-    const bool scalar = (types().is_integral(element) && !types().is(element, Builtin::bool_)) ||
-                        (types().is_enum(element) && !deferred_enum_layout(element)) || pointer;
-    const auto size = scalar ? layout_of(element, false) : std::nullopt;
+    const bool enumeration = types().is_enum(element) && !deferred_enum_layout(element);
+    const auto underlying = enumeration ? enum_underlying(types().enum_of(element)) : std::nullopt;
+    const bool bool_enum = underlying && types().is(*underlying, Builtin::bool_);
+    const bool boolean = bool_enum || types().is(element, Builtin::bool_);
+    const bool unsupported_boolean = boolean && ((operation == ast::AtomicOp::rmw && update != Rmw::xchg) ||
+                                                 (bool_enum && compatibility() == ast::Compatibility::clang));
+    const bool scalar = types().is_integral(element) || enumeration || pointer;
+    const auto size = scalar && !unsupported_boolean ? layout_of(element, false) : std::nullopt;
     if (!size || !w_->target.gnu_atomic_width(*size) || layout_of(element, true) != size) {
       diag(args[0].begin, Diag::builtin_atomic_pointer);
       return invalid;
@@ -4332,47 +4338,15 @@ auto Sema::decls_expr(std::vector<ast::DeclSema> found, bool any, NameId name, u
 }
 
 auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
-  bool decimal = lit.base == 10;
-  std::vector<Builtin> list;
-  auto add = [&](std::initializer_list<Builtin> bs) { list.insert(list.end(), bs); };
-  switch (lit.int_suffix) {
-  case lex::IntSuffix::none:
-    if (decimal) add({Builtin::int_, Builtin::long_, Builtin::long_long});
-    else add({Builtin::int_, Builtin::unsigned_int, Builtin::long_, Builtin::unsigned_long, Builtin::long_long,
-              Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::u: add({Builtin::unsigned_int, Builtin::unsigned_long, Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::l:
-    if (decimal) add({Builtin::long_, Builtin::long_long});
-    else add({Builtin::long_, Builtin::unsigned_long, Builtin::long_long, Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::ul: add({Builtin::unsigned_long, Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::ll:
-    if (decimal) add({Builtin::long_long});
-    else add({Builtin::long_long, Builtin::unsigned_long_long});
-    break;
-  case lex::IntSuffix::ull: add({Builtin::unsigned_long_long}); break;
-  case lex::IntSuffix::z:
-  case lex::IntSuffix::uz: add({lit.int_suffix == lex::IntSuffix::z ? Builtin::long_ : Builtin::unsigned_long}); break;
-  }
-  Builtin chosen = Builtin::long_long;
-  bool fits = false;
-  for (Builtin k : list) {
-    IntShape s = shape(w_->target, k);
-    u64 max = s.is_signed ? (u64{1} << (s.bits - 1)) - 1 : (s.bits == 64 ? ~u64{0} : (u64{1} << s.bits) - 1);
-    if (!lit.overflow && lit.value <= max) {
-      chosen = k;
-      fits = true;
-      break;
-    }
-  }
-  // A value no listed type holds was diagnosed by the lexer (integer_too_large), or is
-  // ill-formed here; `long long` keeps analysis going.
-  if (!fits) {
-    if (!lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
-    chosen = list.back();
-  }
-  QualType t = builtin(chosen);
+  static constexpr std::array signed_size{Builtin::long_};
+  static constexpr std::array unsigned_size{Builtin::unsigned_long};
+  auto list = ordinary_integer_candidates(lit.int_suffix, lit.base == 10);
+  if (lit.int_suffix == lex::IntSuffix::z) list = signed_size;
+  if (lit.int_suffix == lex::IntSuffix::uz) list = unsigned_size;
+  const auto chosen = lit.overflow ? std::nullopt : select_integer_literal_type(w_->target, list, lit.value);
+  if (!chosen && !lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
+  // Recover with the last candidate when the lexer or this check diagnoses a value that does not fit.
+  QualType t = builtin(chosen.value_or(list.back()));
   return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
 }
 

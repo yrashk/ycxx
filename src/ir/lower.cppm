@@ -142,6 +142,9 @@ export struct LowerConfig {
   std::uint32_t float_arg_registers = 8;
   // Use the System V AMD64 integer aggregate classification and argument placement.
   bool sysv_amd64 = false;
+  // The alignment a coroutine frame's storage has: `operator new(std::size_t)` gives
+  // `__STDCPP_DEFAULT_NEW_ALIGNMENT__` ([dcl.fct.def.coroutine]/10, [basic.stc.dynamic.allocation]).
+  std::uint64_t coroutine_frame_alignment = 16;
   // Whether native atomics access naturally aligned 1-, 2-, 4- and 8-byte integers.
   bool atomic8 = false;
   bool atomic16 = false;
@@ -3076,6 +3079,11 @@ std::expected<CoroutinePlan, LowerError> Lowering<L>::plan(std::array<EntityId, 
     end += item.size;
     align = std::max(align, item.align);
   }
+  // The frame's storage is aligned only as its allocation is; realigning it for a stricter
+  // promise or object is not done yet (#3911).
+  if (align > config_.coroutine_frame_alignment)
+    return fail(std::format("a coroutine frame object aligned to {} bytes is not supported yet (the frame is aligned to {})",
+                            align, config_.coroutine_frame_alignment));
   p.size = round(end, align);
   return p;
 }

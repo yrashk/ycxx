@@ -100,6 +100,7 @@ enum class Diag : std::uint32_t {
   module_global_text_gcc [[=message{Severity::warning, "global module fragment declarations should come from an included file", lex::Warning::global_module}]],
   module_import_unsupported [[=message{Severity::error, "loading named module '{0:n}' is not supported yet"}]],
   module_import_cycle [[=message{Severity::error, "import of '{0:n}' forms a cyclic interface dependency"}]],
+  module_namespace_inline_conflict [[=message{Severity::error, "import reaches incompatible inline definitions of namespace '{0:n}'"}]],
   module_import_position [[=message{Severity::error, "a module import must appear at global namespace scope and precede other module declarations"}]],
   module_partition_import_position [[=message{Severity::error, "a partition import must follow a named module declaration"}]],
   module_self_import [[=message{Severity::error, "a module unit cannot import its own primary interface by name"}]],
@@ -632,6 +633,7 @@ enum class Diag : std::uint32_t {
   mutable_placement [[=message{Severity::error, "'mutable' requires a non-static data member of non-const, non-reference type"}]],
   member_of_function_type [[=message{Severity::error, "a data member cannot have function type '{0:t}'"}]],
   no_template_matches [[=message{Severity::error, "no template named '{0:n}' has this specialization"}]],
+  specialization_exception_specification [[=message{Severity::error, "specialization of '{0:n}' has a different exception specification"}]],
   explicit_instantiation_specifier [[=message{Severity::error, "an explicit instantiation cannot be '{0:k}'"}]],
   explicit_instantiation_body [[=message{Severity::error, "an explicit instantiation cannot define its function"}]],
   explicit_instantiation_namespace [[=message{Severity::error, "explicit instantiation of '{0:n}' is outside a namespace enclosing it"}]],
@@ -735,7 +737,7 @@ enum class Diag : std::uint32_t {
   constructibility_pack [[=message{Severity::error, "pack expansions in '{0:n}' are not supported yet"}]],
   class_alignment_not_constant [[=message{Severity::error, "a class alignment requires an integral constant expression or a type"}]],
   class_alignment_invalid [[=message{Severity::error, "a class alignment must be zero or a positive power of two"}]],
-  class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 16 bytes is not supported yet"}]],
+  class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 128 bytes is not supported yet"}]],
   gnu_alignment_invalid [[=message{Severity::error, "the requested alignment must be a positive power of two"}]],
   class_alignment_weak [[=message{Severity::error, "the requested alignment is weaker than the class's natural alignment"}]],
   class_alignment_mismatch [[=message{Severity::error, "the class is redeclared with a different alignment requirement"}]],
@@ -884,6 +886,7 @@ constexpr std::pair<std::string_view, std::string_view> diagnostic_reference(Dia
     case Diag::module_global_text_gcc: return {"pp.global_module_text", "cpp.pre"};
     case Diag::module_import_unsupported: return {"module.import_unsupported", "module.import"};
     case Diag::module_import_cycle: return {"module.import_cycle", "module.import"};
+    case Diag::module_namespace_inline_conflict: return {"module.namespace_inline_conflict", "namespace.def.general"};
     case Diag::module_import_position: return {"module.import_position", "module.import"};
     case Diag::module_partition_import_position: return {"module.partition_import_position", "module.import"};
     case Diag::module_self_import: return {"module.self_import", "module.import"};

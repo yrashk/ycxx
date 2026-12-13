@@ -855,7 +855,7 @@ std = 'C++98'
 detect = '\b(?:static|const|reinterpret)_cast\s*<'
 status = 'partial'
 issues = [199, 59, 216, 697]
-note = 'rvalue-reference downcasts from lvalues, C-style and functional downcasts, remaining named `const_cast` and `reinterpret_cast` forms (pointer-to-member and `std::nullptr_t` conversions), and some `void*` and `std::nullptr_t` conversions. Qualified functional casts check access to aliases and typedefs declared directly in ordinary classes and accept namespace-qualified class and alias template-ids. A functional cast is a template argument when the text does not parse as a type-id ([dcl.ambig.res]/2): `B<U(3)>`, `B<ns::I(4)>`, `B<typename T::type{4}>`, `B<bool(&g)>`, `B<int((n))>` (#1190, #810).'
+note = 'rvalue-reference downcasts from lvalues, C-style and functional downcasts, remaining named `const_cast` and `reinterpret_cast` forms (pointer-to-member and `std::nullptr_t` conversions), and some `void*` and `std::nullptr_t` conversions. Qualified functional casts check access to aliases and typedefs declared directly in ordinary classes and accept namespace-qualified class and alias template-ids. Standalone `decltype(e)` targets work in parenthesized and braced functional casts, including dependent operands (#1455). A functional cast is a template argument when the text does not parse as a type-id ([dcl.ambig.res]/2): `B<U(3)>`, `B<ns::I(4)>`, `B<typename T::type{4}>`, `B<bool(&g)>`, `B<int((n))>` (#1190, #810).'
 probe = '''
 int main() { long l = 5; int i = static_cast<int>(l); const int* c = &i; int* m = const_cast<int*>(c); char* b = reinterpret_cast<char*>(m); return (i == 5 && (int)l == int(l) && b) ? 0 : 1; }
 '''
@@ -1419,7 +1419,7 @@ std = 'C++11'
 ftm = '__cpp_decltype'
 detect = '\bauto\b'
 status = 'partial'
-note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet'
+note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet supported.'
 issues = [286]
 coverage_tests = [
   'own/auto/p1-auto-decay.run.cpp',
@@ -2568,7 +2568,8 @@ std = 'C++11'
 ftm = '__cpp_alias_templates'
 detect = '\btemplate\s*<[^;{]*>\s*using\s+\w+\s*='
 status = 'done'
-note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548).'
+note = 'Terminal namespace-qualified alias specializations stay type arguments when they expand to dependent member types (#630). Dependent concept-ids and comparisons can select the type, as in `typename conditional_t<C<I>, A, B>::type` (#1548). Member alias templates support folds over their pack in constant template arguments, with enclosing class arguments available at substitution (#3052).'
+issues = [3052]
 
 [[feature]]
 id = 'temp-var'
@@ -2686,7 +2687,8 @@ std = 'C++20'
 ftm = '__cpp_concepts'
 detect = '\bconcept\s+\w+\s*=|\brequires\s*(?:\([^)]*\)\s*)?\{'
 status = 'done'
-issues = [235]
+issues = [235, 3023]
+note = 'A namespace concept has template name linkage, including for an exported using-declaration naming a concept from a global-fragment header. Named import of concept definitions remains in #2893.'
 probe = '''
 template<class T> concept Small = sizeof(T) <= 4 && requires(T t) { t + t; };
 int main() { return (Small<int> && !Small<double>) ? 0 : 1; }
@@ -2778,8 +2780,8 @@ std = 'C++11'
 ftm = '__cpp_noexcept_function_type'
 detect = '\bnoexcept\b'
 status = 'partial'
-issues = [219, 729, 713, 854]
-note = 'Ordinary function pointers and references preserve concrete noexcept type identity. The unary operator checks calls, constructions, and the selected ordinary array allocation. Dependent exception specifications remain open.'
+issues = [219, 729, 713, 854, 2148]
+note = 'Ordinary function pointers and references preserve concrete noexcept type identity. The unary operator checks calls, constructions, and the selected ordinary array allocation. Explicit specializations of namespace function templates check the primary exception specification after deducing template arguments. Broader dependent exception specifications remain open.'
 probe = '''
 void f() noexcept {} void g() {}
 int main() { void (*p)() noexcept = f; return (noexcept(f()) && !noexcept(g()) && p) ? 0 : 1; }
@@ -2862,8 +2864,8 @@ probe = '''
 export module m;
 export int f() { return 0; }
 '''
-issues = [319, 2904]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. General reachability, private fragments and module-owned classes and templates remain in #319.'
+issues = [319, 2892, 2904, 3874, 3947, 3960]
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup and transitive primary re-exports. Compiled interfaces can record ordinary named dependencies. An ordinary implementation unit implicitly loads its configured source primary or a compiled primary whose implicit bindings fit the ordinary function projection. General reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'
