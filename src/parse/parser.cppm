@@ -2663,7 +2663,8 @@ public:
                                                bool* failed_qualifier = nullptr,
                                                std::optional<u32>* committed_failure = nullptr,
                                                std::optional<u32>* ambiguous_namespace = nullptr,
-                                               bool committed_type = false) {
+                                               bool committed_type = false,
+                                               std::optional<u32>* ambiguous_module_namespace = nullptr) {
     u32 j = start;
     const auto alias_failures = alias_constraint_failures_;
     std::optional<sema::Sema::Scope> s;
@@ -2693,10 +2694,13 @@ public:
                                         ? std::optional{pos() + j}
                                         : std::nullopt;
       bool ambiguous = false;
-      s = s_->scope_named(name_of(tok(j)), at, ambiguous_namespace ? &ambiguous : nullptr,
+      s = s_->scope_named(name_of(tok(j)), at,
+                          (ambiguous_namespace || ambiguous_module_namespace) ? &ambiguous : nullptr,
                           lookup != QualifierLookup::namespace_specifier);
-      if (ambiguous) *ambiguous_namespace = j;
       if (!s) return std::nullopt;
+      if (ambiguous && ambiguous_namespace) *ambiguous_namespace = j;
+      if (ambiguous && ambiguous_module_namespace && s_->is_module_namespace_branch(*s))
+        *ambiguous_module_namespace = j;
       j += 2;
     } else if (auto t = template_id_scope(std::nullopt, j, /*scope=*/true, checked || check_injected_access,
                                           failed_qualifier, committed_failure, /*conversion=*/false,
@@ -2724,10 +2728,13 @@ public:
           }
         }
         bool ambiguous = false;
-        auto m = s_->scope_member(*s, n, /*assume_dependent_type=*/true,
-                                  ambiguous_namespace && !*ambiguous_namespace ? &ambiguous : nullptr);
-        if (ambiguous) *ambiguous_namespace = j;
+        const bool record_ambiguity = (ambiguous_namespace && !*ambiguous_namespace) ||
+                                      (ambiguous_module_namespace && !*ambiguous_module_namespace);
+        auto m = s_->scope_member(*s, n, /*assume_dependent_type=*/true, record_ambiguity ? &ambiguous : nullptr);
         if (!m) return std::nullopt;
+        if (ambiguous && ambiguous_namespace && !*ambiguous_namespace) *ambiguous_namespace = j;
+        if (ambiguous && ambiguous_module_namespace && !*ambiguous_module_namespace && s_->is_module_namespace_branch(*m))
+          *ambiguous_module_namespace = j;
         if (member_pointer || checked) check_type_access(*s, n, pos() + j);
         else if (type_qualifiers && s->type) type_qualifiers->push_back({*s, n, pos() + j});
         s = m;
@@ -7865,21 +7872,35 @@ public:
   std::optional<ast::EntityId> namespace_spec() {
     u32 at = pos();
     std::optional<sema::Sema::Scope> s;
+    std::optional<u32> ambiguous_module_namespace;
     u32 next = 0;
     if (is(Tk::identifier) && kind(1) != Tk::coloncolon) {
-      s = s_->scope_named(name_of(tok()), std::nullopt, /*ambiguous_namespace=*/nullptr,
-                          /*search_block_import_types=*/false);
-      next = 0;
-      if (s) {
+      bool ambiguous = false;
+      s = s_->scope_named(name_of(tok()), std::nullopt, &ambiguous, /*search_block_import_types=*/false);
+      if (s && ambiguous && s_->is_module_namespace_branch(*s)) ambiguous_module_namespace = 0;
+      else if (s) {
         bump();
         if (s->ns) return s->ns;
       }
-    } else if ((s = nested_name(0, next, /*member_pointer=*/false, /*checked=*/false,
-                                QualifierLookup::namespace_specifier)) && kind(next) == Tk::identifier) {
-      for (u32 j = 0; j < next; ++j) bump();
-      auto m = s_->scope_member(*s, name_of(tok()));
-      bump();
-      if (m && m->ns) return m->ns;
+    } else {
+      s = nested_name(0, next, /*member_pointer=*/false, /*checked=*/false,
+                      QualifierLookup::namespace_specifier, /*check_injected_access=*/false,
+                      nullptr, nullptr, nullptr, nullptr, /*committed_type=*/false, &ambiguous_module_namespace);
+      if (!ambiguous_module_namespace && s && kind(next) == Tk::identifier) {
+        bool ambiguous = false;
+        auto m = s_->scope_member(*s, name_of(tok(next)), /*assume_dependent_type=*/false, &ambiguous);
+        if (m && ambiguous && s_->is_module_namespace_branch(*m)) ambiguous_module_namespace = next;
+        else {
+          for (u32 j = 0; j <= next; ++j) bump();
+          if (m && m->ns) return m->ns;
+        }
+      }
+    }
+    if (ambiguous_module_namespace) {
+      const u32 component = *ambiguous_module_namespace;
+      s_->diag(at + component, Diag::ambiguous_name, name_of(tok(component)));
+      skip_to_semi();
+      return std::nullopt;
     }
     s_->diag(at, Diag::not_a_namespace, s_->no_name());
     skip_to_semi();
@@ -7969,10 +7990,19 @@ public:
     std::vector<TypeQualifier> type_qualifiers;
     std::optional<u32> committed_failure;
     std::optional<u32> ambiguous_namespace;
+    std::optional<u32> ambiguous_module_namespace;
     const auto diags = s_->diag_count();
     auto s = nested_name(0, next, /*member_pointer=*/false, substituting_partial_arguments || address.has_value(),
                          QualifierLookup::ordinary, /*check_injected_access=*/true, &type_qualifiers,
-                         /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace);
+                         /*failed_qualifier=*/nullptr, &committed_failure, &ambiguous_namespace,
+                         /*committed_type=*/false, &ambiguous_module_namespace);
+    if (ambiguous_module_namespace) {
+      const u32 component = *ambiguous_module_namespace;
+      s_->diag(begin + component, Diag::ambiguous_name, name_of(tok(component)));
+      for (u32 j = 0; j < std::max(next, component + 1); ++j) bump();
+      while (is(Tk::identifier) || is(Tk::coloncolon)) bump();
+      return {NodeId::none, begin, pos()};
+    }
     if (committed_failure) {
       for (u32 j = 0; j < *committed_failure; ++j) bump();
       while (is(Tk::identifier) || is(Tk::coloncolon)) bump();

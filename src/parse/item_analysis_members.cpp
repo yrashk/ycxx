@@ -887,7 +887,7 @@ auto ItemAnalysis::namespace_definition() -> void {
       s_.diag(n.offset, Diag::namespace_reopened_inline, p_->world().ins.names.intern(n.name));
       return bad();
     }
-    ast::DeclSema sem = class_decl(p_->namespace_entity(path), true);
+    ast::DeclSema sem = class_decl(p_->local_namespace_lookup_entity(path, k_), true);
     sem.kind = ast::DeclKind::namespace_;
     sem.type = s_.builtin(sema::Builtin::void_);
     decls_.push_back(sem);

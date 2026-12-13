@@ -111,6 +111,8 @@ public:
     ast::NameId name;
     ast::DeclSema declaration;
     bool inline_namespace = false;
+    // Source projections keep their own enclosing inline namespaces across re-exports.
+    std::vector<std::string> inline_scopes{};
   };
   struct SourceImport {
     u32 item;
@@ -137,6 +139,8 @@ public:
         namespace_entity(path);
         auto [definition, first] = imported_namespace_definitions_.try_emplace(path, source.item);
         if (!first) definition->second = std::min(definition->second, source.item);
+        if (compatibility_ == ast::Compatibility::clang)
+          clang_namespaces_[path].introduce(entry.inline_namespace, source.item);
         if (!entry.inline_namespace) continue;
         if (!imported_inline_namespaces_) imported_inline_namespaces_.emplace(ix_->inline_namespaces);
         auto& children = (*imported_inline_namespaces_)[entry.scope];
@@ -144,6 +148,35 @@ public:
         if (child == children.end()) children.push_back({path, source.item});
         else child->item = std::min(child->item, source.item);
       }
+    // In the common case the original path index is sufficient. Allocate separate views
+    // only when multiple branches can be reached somewhere in this translation unit.
+    const bool split_namespaces = std::ranges::any_of(clang_namespaces_, [&](const auto& entry) {
+      const auto& [path, imported] = entry;
+      if (imported.ordinary != items::none && imported.inlined != items::none) return true;
+      const auto local = ix_->first_definitions.find(path);
+      if (local == ix_->first_definitions.end() || local->second >= std::min(imported.ordinary, imported.inlined))
+        return false;
+      return ix_->written_inline.contains({local->second, path}) != (imported.inlined != items::none);
+    });
+    if (!split_namespaces) clang_namespaces_.clear();
+    if (split_namespaces) {
+      for (const auto& [item, scopes] : ix_->name_scopes) {
+        const auto& names = its.items[item].names;
+        for (std::size_t i = 0, count = std::min(scopes.size(), names.size()); i < count; ++i) {
+          const std::string& parent = scopes[i].first;
+          const std::string path = parent.empty() ? names[i].name : parent + "::" + names[i].name;
+          auto found = clang_namespaces_.find(path);
+          if (found == clang_namespaces_.end()) continue;
+          auto& ns = found->second;
+          const bool written_inline = ix_->written_inline.contains({item, path});
+          const bool is_inline = ns.inlined < item
+              ? ns.ordinary >= item || written_inline
+              : ns.ordinary >= item && written_inline;
+          clang_local_namespaces_.emplace(std::pair{item, path}, is_inline);
+          ns.introduce(is_inline, item);
+        }
+      }
+    }
   }
 
   const SourceImport* source_import(u32 item) const {
@@ -195,6 +228,14 @@ public:
     return it == ns_paths_.end() ? "" : it->second;
   }
   bool is_namespace(EntityId e) const { return e == EntityId::none || ns_paths_.contains(std::to_underlying(e)); }
+  // Clang distinguishes conflicting namespace bindings that have the same written path. A
+  // lookup view records which branch was selected without changing the original owned symbols.
+  EntityId namespace_lookup_entity(const std::string& path, std::span<const std::string> inline_scopes);
+  EntityId local_namespace_lookup_entity(const std::string& path, u32 item);
+  const std::vector<std::string>* namespace_lookup_profile(EntityId entity) const {
+    const auto view = namespace_lookup_profiles_.find(entity);
+    return view == namespace_lookup_profiles_.end() ? nullptr : &view->second;
+  }
   // The scope of the outermost class enclosing class `cls` ([class.nest]), through ordinary
   // classes only: a namespace for a class at namespace scope or nested in one (#306).
   EntityId outermost_class_scope(EntityId cls) const {
@@ -214,7 +255,7 @@ public:
     u32 item;
     std::string at;
     std::optional<NameId> alias;  // an alias's name; none for a using-directive
-    std::optional<std::string> target;
+    std::optional<EntityId> target;
   };
   struct InlineNamespace { std::string path; u32 item; };
   // What every Program over one unit's items shares (#947): facts of the items and tokens alone,
@@ -237,6 +278,7 @@ public:
     std::map<std::string, std::vector<InlineNamespace>> inline_namespaces;  // by enclosing namespace
     std::map<std::string, std::vector<InlineNamespace>> unnamed_namespaces;  // implicit using-directives
     std::map<std::string, u32> first_definitions;  // by named namespace: the item that first defines it
+    std::set<std::pair<u32, std::string>> written_inline;
     std::vector<Directive> directives;  // their targets unresolved
     bool says_virtual = false;          // the unit's tokens hold `virtual`
     std::vector<bool> qualified;        // by item: its first declarator's name is qualified
@@ -343,7 +385,10 @@ public:
         const std::string parent = x.inner_of[k];
         if (!anonymous) x.name_scopes[k].push_back({parent, ""});  // its lookup scope is set below
         x.inner_of[k] += (x.inner_of[k].empty() ? "" : "::") + n;
-        if (!anonymous) x.first_definitions.try_emplace(x.inner_of[k], k);
+        if (!anonymous) {
+          x.first_definitions.try_emplace(x.inner_of[k], k);
+          if (inl) x.written_inline.emplace(k, x.inner_of[k]);
+        }
         // An unnamed namespace is transparent to ordinary lookup even without `inline`.
         // Only explicitly inline namespaces form the set used by ADL.
         if (anonymous ? is_inline : inl) {
@@ -449,9 +494,9 @@ public:
       return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
     });
   }
-  void set_directive_target(u32 item, std::string target) {
+  void set_directive_target(u32 item, EntityId target) {
     for (Directive& d : directives_)
-      if (d.item == item) d.target = std::move(target);
+      if (d.item == item) d.target = target;
   }
 
   sema::World& world() { return *w_; }
@@ -766,29 +811,30 @@ public:
   }
 
   std::vector<DeclId> visible_decls(std::string_view name, u32 item, bool self, const std::string& from,
-                                    std::span<const std::string> block = {}, LookupNames filter = LookupNames::all,
+                                    std::span<const EntityId> block = {}, LookupNames filter = LookupNames::all,
                                     bool innermost_only = false) {
     // Each nominated namespace, and those its own directives nominate ([namespace.udir]/4), with
     // the namespace that encloses both it and the directive: where its names appear.
-    std::vector<std::pair<std::string, std::string>> nominated;  // (namespace, level)
-    auto add = [&](const std::string& at, const std::string& target) {
-      for (const std::string& t : closure(target, item)) nominated.push_back({t, common_ancestor(at, t)});
+    std::vector<std::pair<EntityId, std::string>> nominated;  // (namespace, level)
+    auto add = [&](const std::string& at, EntityId target) {
+      for (EntityId t : closure(target, item)) nominated.push_back({t, common_ancestor(at, namespace_path(t))});
     };
     for (const Directive& d : directives_) {
       if (!d.target && !d.alias && d.item < item) item_sema(d.item);  // resolves it
       if (!d.alias && d.item < item && d.target && encloses(d.at, from)) add(d.at, *d.target);
     }
-    for (const std::string& t : block) add(from, t);
-    auto declarations = [&](const std::string& path) {
+    for (EntityId t : block) add(from, t);
+    auto declarations = [&](const std::string& path, EntityId selected) {
       const auto hiding = filter == LookupNames::immediate_call ? HideTags::functions : HideTags::none;
       return declared_in(name, path, item, self, /*inhabit=*/false, /*bound_functions=*/false,
-                         hiding);
+                         hiding, std::nullopt, selected);
     };
     for (std::string level = from;; level = parent_of(level)) {
-      std::vector<DeclId> r = declarations(level);
+      const EntityId selected = clang_namespaces_.empty() ? EntityId::none : local_namespace_lookup_entity(level, item);
+      std::vector<DeclId> r = declarations(level, selected);
       for (const auto& [t, at] : nominated)
         if (at == level) {
-          std::vector<DeclId> more = declarations(t);
+          std::vector<DeclId> more = declarations(namespace_path(t), t);
           r.insert(r.end(), more.begin(), more.end());
         }
       filter_lookup(r, filter);
@@ -799,14 +845,17 @@ public:
     return visible_decls(name, item, self, ns_of_[item]);
   }
   // `ns` and the namespaces its using-directives nominate before `item`, transitively.
-  std::vector<std::string> closure(const std::string& ns, u32 item) {
-    std::vector<std::string> out{ns};
-    for (std::size_t i = 0; i < out.size(); ++i)
+  std::vector<EntityId> closure(EntityId ns, u32 item) {
+    std::vector<EntityId> out{ns};
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      const std::string path = namespace_path(out[i]);
       for (const Directive& d : directives_) {
-        if (!d.target && !d.alias && d.item < item) item_sema(d.item);
-        if (!d.alias && d.item < item && d.target && d.at == out[i] && !std::ranges::contains(out, *d.target))
-          out.push_back(*d.target);
+        if (d.alias || d.item >= item || d.at != path) continue;
+        if (namespace_lookup_profile(out[i]) && local_namespace_lookup_entity(path, d.item) != out[i]) continue;
+        if (!d.target) item_sema(d.item);
+        if (d.target && !std::ranges::contains(out, *d.target)) out.push_back(*d.target);
       }
+    }
     return out;
   }
   // A by-name question of the unit's items (#947): the items that declare `name` and pass
@@ -886,7 +935,7 @@ public:
   // none, those of the namespaces its using-directives nominate.
   std::vector<DeclId> qualified_decls(std::string_view name, const std::string& ns, u32 item, bool self,
                                      LookupNames filter = LookupNames::all, bool direct_only = false,
-                                     bool expression_lookup = false);
+                                     bool expression_lookup = false, EntityId namespace_view = EntityId::none);
   // What the using-declarations that inhabit namespace `path` before `item` introduce under
   // `name`; an inline or unnamed member namespace's are not among them ([basic.scope.scope]/4).
   std::vector<DeclId> used_in(std::string_view name, const std::string& path, u32 item) {
@@ -979,7 +1028,9 @@ public:
   // The ADL search uses `bound_functions` to check where direct declarations bind their names.
   std::vector<DeclId> declared_in(std::string_view name, const std::string& path, u32 item, bool self,
                                   bool inhabit = false, bool bound_functions = false,
-                                  HideTags hide_tags = HideTags::none);
+                                  HideTags hide_tags = HideTags::none,
+                                  std::optional<std::string_view> inline_from = std::nullopt,
+                                  EntityId namespace_view = EntityId::none);
   // [basic.lookup.argdep]/4: search the innermost non-inline namespace and its inline namespace
   // set. In each namespace search only its own declarations, including using-declarator targets
   // fixed at their locus ([basic.lookup.general], [namespace.udecl]).
@@ -1025,9 +1076,20 @@ public:
     auto child = std::ranges::find(inlines->second, path, &InlineNamespace::path);
     return child != inlines->second.end() && child->item < limit;
   }
+  bool local_namespace_inline(const std::string& path, u32 item) const {
+    const auto variants = clang_namespaces_.find(path);
+    if (variants == clang_namespaces_.end()) return is_inline_namespace(path, item + 1);
+    for (u32 enclosing = item; enclosing != items::none; enclosing = items_->items[enclosing].parent)
+      if (auto local = clang_local_namespaces_.find({enclosing, path}); local != clang_local_namespaces_.end())
+        return local->second;
+    return variants->second.inlined <= item && variants->second.ordinary > item;
+  }
   // Whether `item` is the first to define namespace `path` as inline although an earlier definition
   // did not ([namespace.def.general]/3: only an original namespace definition can make it inline).
   bool reopened_as_inline(const std::string& path, u32 item) const {
+    if (auto variants = clang_namespaces_.find(path); variants != clang_namespaces_.end())
+      return ix_->written_inline.contains({item, path}) &&
+             variants->second.ordinary < item && variants->second.inlined >= item;
     auto first = ix_->first_definitions.find(path);
     auto imported = imported_namespace_definitions_.find(path);
     const bool defined_before = (first != ix_->first_definitions.end() && first->second < item) ||
@@ -2652,6 +2714,17 @@ private:
   std::map<u32, std::string> ns_paths_;           // by namespace entity
   std::optional<std::map<std::string, std::vector<InlineNamespace>>> imported_inline_namespaces_;
   std::map<std::string, u32> imported_namespace_definitions_;
+  struct ClangNamespace {
+    u32 ordinary = items::none;
+    u32 inlined = items::none;
+    void introduce(bool is_inline, u32 item) {
+      u32& first = is_inline ? inlined : ordinary;
+      first = std::min(first, item);
+    }
+  };
+  std::map<std::string, ClangNamespace> clang_namespaces_;
+  std::map<std::pair<u32, std::string>, bool> clang_local_namespaces_;
+  std::map<EntityId, std::vector<std::string>> namespace_lookup_profiles_;
   // The target namespace of a qualified C-linkage function, by (item, declarator ordinal).
   std::map<std::pair<u32, u32>, std::string> qualified_c_functions_;
   std::vector<Directive> directives_ = ix_->directives;  // this Program resolves their targets
@@ -3116,12 +3189,10 @@ public:
   void use_outer_local(engine::Loc loc) override { p_->used_outer_locals_.emplace(loc.item, loc.offset); }
   std::vector<DeclId> visible_decls(ast::NameId name, std::span<const EntityId> directives = {},
                                     bool immediate_call = false) override {
-    std::vector<std::string> paths;
-    for (EntityId ns : directives) paths.push_back(p_->namespace_path(ns));
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
     auto filter = immediate_call ? Program::LookupNames::immediate_call : Program::LookupNames::all;
     return p_->visible_decls(p_->world().ins.names.spelling(name), namespace_lookup_item(),
-                             namespace_lookup_includes_item(name), scope, paths, filter);
+                             namespace_lookup_includes_item(name), scope, directives, filter);
   }
   std::vector<ast::DeclSema> friend_namespace_decls(EntityId ns, ast::NameId name) {
     std::vector<ast::DeclSema> declarations;
@@ -3153,12 +3224,11 @@ public:
     const auto spelling = p_->world().ins.names.spelling(name);
     const auto item = namespace_lookup_item();
     const auto self = namespace_lookup_includes_item();
-    std::vector<std::string> paths;
-    for (EntityId directive : directives) paths.push_back(p_->namespace_path(directive));
     const auto& scope = initializer_source ? p_->ns_of(initializer_source->item) : from;
     const auto names = type_only ? Program::LookupNames::types : Program::LookupNames::qualifiers;
-    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names)
-                        : p_->visible_decls(spelling, item, self, scope, paths, names);
+    const auto ids = ns ? p_->qualified_decls(spelling, p_->namespace_path(*ns), item, self, names,
+                                            /*direct_only=*/false, /*expression_lookup=*/false, *ns)
+                        : p_->visible_decls(spelling, item, self, scope, directives, names);
     std::vector<ast::DeclSema> declarations;
     for (DeclId id : ids)
       if (auto d = p_->decl_sema(id)) declarations.push_back(*d);
@@ -3177,7 +3247,7 @@ public:
     if (immediate_call) filter = Program::LookupNames::immediate_call;
     for (DeclId d : p_->qualified_decls(p_->world().ins.names.spelling(name), p_->namespace_path(ns),
                                        namespace_lookup_item(), namespace_lookup_includes_item(name),
-                                       filter, direct_only, expression_lookup))
+                                       filter, direct_only, expression_lookup, ns))
       if (auto s = lookup_declaration(d); s && s->entity != EntityId::none) r.push_back(*s);
     return r;
   }
@@ -6640,8 +6710,18 @@ std::optional<ast::DeclSema> Program::class_friend(EntityId f) {
 std::optional<ast::DeclSema> Program::decl_sema(DeclId d) {
   if (ast::class_of(d.ord) == ast::DeclClass::injected) {
     const auto source = std::ranges::find(source_imports_, index(d.item), &SourceImport::item);
-    if (source != source_imports_.end() && ast::number_of(d.ord) < source->exports.size())
-      return source->exports[ast::number_of(d.ord)].declaration;
+    if (source != source_imports_.end() && ast::number_of(d.ord) < source->exports.size()) {
+      const auto& entry = source->exports[ast::number_of(d.ord)];
+      ast::DeclSema declaration = entry.declaration;
+      if (!clang_namespaces_.empty() && declaration.kind == ast::DeclKind::namespace_) {
+        const std::string name(w_->ins.names.spelling(entry.name));
+        const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
+        auto profile = entry.inline_scopes;
+        if (entry.inline_namespace) profile.push_back(path);
+        declaration.entity = namespace_lookup_entity(path, profile);
+      }
+      return declaration;
+    }
     return std::nullopt;
   }
   if (ast::class_of(d.ord) != ast::DeclClass::syntactic) return std::nullopt;

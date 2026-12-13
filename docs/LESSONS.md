@@ -5029,3 +5029,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   needs the inline namespace relationship at the import point, and the function symbol still
   carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
   and removal of the inline specifier in a resident build. (#3960)
+
+- **Inline namespace lookup needs the defining binding.** Clang keeps separately imported inline
+  and ordinary definitions with the same path. It injects only members of the inline definition
+  into its enclosing namespace. An already resolved namespace alias or using-directive keeps its
+  earlier binding after the conflicting import.
+  - Preserve the namespace association when projecting a declaration through a re-export and when
+    resolving a local reopening. Check the import point and a provider edit in the same daemon.
+  - Learned on #3961.
