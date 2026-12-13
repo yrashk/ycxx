@@ -78,6 +78,33 @@ def source_output_collisions(root, run):
     assert interface.read_bytes() == module_source
 
 
+def normalized_source_paths(root, run):
+    (root / 'tree' / 'leaf').mkdir(parents=True)
+    (root / 'jump').symlink_to('tree/leaf', target_is_directory=True)
+    operand = 'jump/../selected.o'
+    lexical, walked = root / 'selected.o', root / 'tree' / 'selected.o'
+    lexical_source = b'int normalized_source() { return 29; }\n'
+    walked_source = b'#error unexpected_filesystem_traversal\n'
+    lexical.write_bytes(lexical_source)
+    walked.write_bytes(walked_source)
+    assert (root / operand).samefile(walked) and not lexical.samefile(walked)
+
+    expect(run('-xc++', operand, '-o', 'normalized-control.o', action='-c'), 0)
+    assert (root / 'normalized-control.o').stat().st_size
+    for path in (lexical, walked):
+        output = path.relative_to(root).as_posix()
+        expect(run('-xc++', operand, '-o', output, action='-c'), 1,
+               (f"object output '{output}' would overwrite source input '{operand}'",))
+        assert lexical.read_bytes() == lexical_source and walked.read_bytes() == walked_source
+
+    escaped = root / 'escaped\nname\x1b.o'
+    escaped.write_bytes(lexical_source)
+    shown = r'escaped\u{a}name\u{1b}.o'
+    expect(run('-xc++', escaped.name, action='-c'), 1,
+           (f"object output '{shown}' would overwrite source input '{shown}'",))
+    assert escaped.read_bytes() == lexical_source
+
+
 def main():
     (compiler,) = sys.argv[1:]
     compiler = Path(compiler).resolve()
@@ -141,6 +168,7 @@ def main():
                ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
         assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
         source_output_collisions(root, run)
+        normalized_source_paths(root, run)
 
 
 if __name__ == '__main__':
