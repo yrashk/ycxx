@@ -3674,8 +3674,13 @@ auto AtomAnalysis::run(std::vector<engine::Diagnostic>& hard, bool* substitution
   const sema::Sema::ClosureOwnerScope owner(s_, sema::Sema::ClosureOwner{around, ast::Linkage::internal, closures});
   for (auto& head : p_->enclosing_heads(k_)) s_.template_scopes.push_back(std::move(head));
   const ast::ItemSema& is = p_->item_sema(k_).value;
-  if (ins.seqs.size(is.decls) > 0) {
-    ast::DeclSema d = ins.seqs.at(is.decls, 0);
+  // A deduction-guide declares no entity: its template head is kept with the guide
+  // ([temp.deduct.guide]), and its requires-clause names that head's parameters.
+  std::optional<ast::DeclSema> declared;
+  if (ins.seqs.size(is.decls) > 0) declared = ins.seqs.at(is.decls, 0);
+  else if (auto g = p_->deduction_guides_.find(k_); g != p_->deduction_guides_.end()) declared = g->second.guide.decl;
+  if (declared) {
+    const ast::DeclSema& d = *declared;
     if (ins.seqs.size(d.template_params) > 0) {
       s_.template_scopes.push_back(ins.seqs.elements(d.template_params));
       const bool member_template = atom_.lookup_class != EntityId::none && d.kind == ast::DeclKind::function;
