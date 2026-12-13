@@ -153,6 +153,22 @@ def check(ycxx, scope, resident, mode):
         replace_source(scope, 'consumer.cpp', CONSUMER.replace(IMPORT, 'import forwarded_using;\n', 1))
         compare(extra_sources=('forwarded.cppm',))
 
+        (scope / 'inline-forward.cppm').write_text('export module inline_forward;\nimport ordinary_using;\n'
+                                                   'namespace versioned { export using ::versioned::measure; }\n',
+                                                   encoding='utf-8')
+        (scope / 'inline-origin.cpp').write_text('#include "original.hpp"\n'
+                                                 'int exact_inline() { return versioned::v::measure(42); }\n',
+                                                 encoding='utf-8')
+        inline_sources = ('inline-forward.cppm', 'inline-origin.cpp')
+        replace_source(scope, 'consumer.cpp', 'import inline_forward;\nint versioned::measure(int n) { return n; }\n'
+                       'int exact_inline();\nint main() { return exact_inline() != 42; }\n')
+        forwarded_diagnostic = "no member named 'measure'" if mode == 'gcc' else None
+        compare(forwarded_diagnostic, inline_sources)
+        replace_source(scope, 'original.hpp', DECLARATIONS.replace('inline namespace v', 'namespace v'))
+        compare("no member named 'measure'", inline_sources)
+        replace_source(scope, 'original.hpp', DECLARATIONS)
+        compare(forwarded_diagnostic, inline_sources)
+
         (scope / 'hidden-bridge.cppm').write_text('export module hidden_using;\nimport ordinary_using;\n'
                                                  'export int run();\n', encoding='utf-8')
         (scope / 'hidden-implementation.cpp').write_text(

@@ -82,13 +82,16 @@ bool projectable_module_function(sema::World& world, const ast::DeclSema& declar
 
 bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::DeclSema declaration,
                             std::vector<parse::Program::ModuleExport>& bindings,
-                            std::optional<EntityId> using_scope = std::nullopt) {
+                            std::optional<EntityId> using_scope = std::nullopt,
+                            const parse::Program::ModuleExport* prior_binding = nullptr) {
   auto& world = program.world();
   const auto& entity = world.entities.rec(declaration.entity);
   declaration.flags &= ~sema::decl_flag::definition;
   auto scope = using_scope.value_or(entity.scope);
   EntityId outermost_qualifying_namespace = EntityId::none;
-  if (using_scope) {
+  if (prior_binding && prior_binding->using_binding) {
+    outermost_qualifying_namespace = prior_binding->outermost_qualifying_namespace;
+  } else if (using_scope) {
     outermost_qualifying_namespace = entity.scope;
     auto path = program.namespace_path(entity.scope);
     while (program.is_inline_namespace(path, item + 1)) {
@@ -131,7 +134,8 @@ bool collect_module_using(parse::Program& program, std::uint32_t item, std::uint
     const auto declaration = program.decl_sema(target);
     if (!declaration || declaration->kind != ast::DeclKind::function || declaration->entity == EntityId::none ||
         declaration->linkage != ast::Linkage::external || !projectable_module_function(program.world(), *declaration) ||
-        !collect_module_binding(program, item, *declaration, out.module_exports, scope))
+        !collect_module_binding(program, item, *declaration, out.module_exports, scope,
+                                program.imported_binding(target)))
       return false;
   }
   return true;
