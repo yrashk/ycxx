@@ -6102,6 +6102,21 @@ def qualified_friend_template_adl(world):
                 assert b"use of undeclared identifier 'read'" in warm[2], warm
 
 
+def source_text_builtins(world):
+    source = Path(__file__).resolve().parents[1] / 'own' / 'headers' / 'source-text-builtins.run.cpp'
+    executable = world.scope / 'source-text-builtins'
+    for mode in MODES:
+        flags = ['-std=c++26', '-fcompat=' + mode, str(source), '-o', str(executable)]
+        if mode == 'gcc':
+            flags.append('-DEXPECT_GCC_SOURCE_FILE')
+        for env in (world.cold, world.daemon):
+            executable.unlink(missing_ok=True)
+            result = world.cxx(flags, world.scope, env, timeout=40)
+            assert result[0] == 0, (mode, result)
+            run = subprocess.run([executable], cwd=world.scope, capture_output=True, timeout=20)
+            assert run.returncode == 0, (mode, run.returncode, run.stderr)
+
+
 def general_syntax_tests(world, gxx):
     pid = start_compatibility_daemon(world)
     flat_record_array_lifetime(world)
@@ -6118,6 +6133,7 @@ def general_syntax_tests(world, gxx):
     parenthesized_scalar_multi_clause_pack(world)
     reference_member_temporaries(world)
     qualified_friend_template_adl(world)
+    source_text_builtins(world)
     explicit_class_specialization_member_default(world)
     world.same_daemon('compatibility general syntax modes', pid)
 

@@ -1101,6 +1101,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     enabled through the ordered translation-unit harness.
   - Learned on #319.
 
+- **Caller-source builtins need both call tokens.** Retain the written name and opening
+  parenthesis when rebinding omitted defaults. The split-token fixture observes the
+  presumed filename in GCC and Clang modes and catches changes to the resident cache
+  dependency. (#3077)
+
 - **Namespace redeclaration checks need the resolved declaration.** A qualified definition
   silently reused a global-fragment entity from named module purview. An export with no
   written `static` silently inherited internal linkage from an earlier declaration.

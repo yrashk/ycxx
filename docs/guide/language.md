@@ -825,6 +825,12 @@ executing it. [#1065](https://github.com/yrashk/ycxx/issues/1065)
 `__builtin_LINE()` reports the presumed line, including the call site of an omitted ordinary
 function argument. [#327](https://github.com/yrashk/ycxx/issues/327)
 
+`__builtin_FILE()` gives the presumed filename. `__builtin_FUNCTION()` gives the enclosing
+unqualified function name, with an empty name at namespace scope. An omitted ordinary
+function argument uses the caller's filename and enclosing function. GCC mode locates
+the file at the call's opening parenthesis. Spec and Clang modes use the written call name.
+[#3077](https://github.com/yrashk/ycxx/issues/3077)
+
 `__builtin_return_address(n)` and `__builtin_frame_address(n)`, used by libycxx's
 `<stacktrace>`, read the return address or frame record `n` frames up, on arm64 macOS and on
 x86-64 and arm64 Linux. The level is a constant from 0 to 65535; GCC accepts a larger one.
