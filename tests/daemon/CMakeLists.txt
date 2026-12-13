@@ -168,6 +168,10 @@ add_test(NAME daemon.module_import_inclusion
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_import_inclusion.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;daemon")
 
+add_test(NAME daemon.module_function_linkage_edits
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_function_linkage_edits.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.module_function_linkage_edits PROPERTIES LABELS "compat;daemon")
+
 add_test(NAME daemon.module_interface_pairing
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_pairing.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
