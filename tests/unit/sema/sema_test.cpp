@@ -141,6 +141,51 @@ void redeclarations_and_linkage() {
         "a string literal is an lvalue array");
 }
 
+void string_literal_elements_and_decay() {
+  // [lex.string]: the qualified element type and bound belong to the literal, before decay.
+  constexpr std::string_view source = R"cpp(
+extern int inspect(const char*, const char*, const char*, const char*, const char16_t*);
+int report() { return inspect("Q", "", "A\0B", "\x41" "\000" "B", u"A\0B"); }
+)cpp";
+  Analysed a(source);
+  const bool clean = a.pre.diags.empty() && a.diags().empty();
+  check(clean, "ordinary, empty, embedded-zero and UTF-16 strings pass to qualified pointers");
+  if (!clean) return;
+
+  const auto stmt = a.children(a.get<ast::Compound>(a.body(1).tree).stmts).front();
+  const auto returned = a.get<ast::Return>(stmt.id);
+  const auto args = a.children(a.get<ast::Call>(returned.value.id).args);
+  const std::array expected_units{std::vector<ast::u32>{'Q', 0}, std::vector<ast::u32>{0},
+                                  std::vector<ast::u32>{'A', 0, 'B', 0}, std::vector<ast::u32>{'A', 0, 'B', 0},
+                                  std::vector<ast::u32>{'A', 0, 'B', 0}};
+  check(args.size() == expected_units.size(), "keep all narrow and UTF-16 arguments");
+  if (args.size() != expected_units.size()) return;
+
+  const auto body_begin = std::ranges::find(a.pre.region.tokens, lex::Tk::l_brace, &lex::Tok::kind);
+  const auto call_at = static_cast<ast::u32>(body_begin - a.pre.region.tokens.begin()) + stmt.at + returned.value.at;
+  const std::array spellings{R"("Q")", R"("")", R"("A\0B")", R"("\x41")", R"(u"A\0B")"};
+  std::vector<ast::ConstId> constants;
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const auto element = ast::builtin(a.ins, i == 4 ? Builtin::char16_t_ : Builtin::char_, ast::Cv::const_);
+    const auto decay = a.get<ast::ImplicitConversion>(args[i].id);
+    const auto literal = a.get<ast::Literal>(decay.operand.id);
+    const bool typed = a.ins.types.is<ast::TArray>(literal.info.type) && a.ins.values.is<ast::VString>(literal.value);
+    check(typed && literal.info.category == ast::ValueCategory::lvalue &&
+          decay.conversion == ConversionKind::array_to_pointer && decay.info.type == ast::pointer_to(a.ins, element) &&
+          a.pre.region.site(call_at + args[i].at + decay.operand.at).offset == source.find(spellings[i]), spellings[i]);
+    if (!typed) continue;
+    const auto array = a.ins.types.get<ast::TArray>(literal.info.type);
+    const auto value = a.ins.values.get<ast::VString>(literal.value);
+    check(array.elem == element && value.type == literal.info.type && array.bound != ast::ConstId::none &&
+          ast::int_bits(a.ins, array.bound) == ast::Bits128{expected_units[i].size(), 0} &&
+          std::ranges::equal(a.ins.seqs.elements(value.units), expected_units[i]),
+          "retain the qualified array, exact bound and all decoded units");
+    constants.push_back(literal.value);
+  }
+  check(constants.size() == args.size() && constants[2] == constants[3] && constants[2] != constants[4],
+        "constant identity includes the element type and the full decoded sequence");
+}
+
 void declaration_annotations() {
   Analysed a(R"cpp(
 enum class Role { linear = 2, consumes = 5 };
@@ -1143,6 +1188,7 @@ int main() {
   prototype_parameters_are_not_body_locals();
   redeclarations_and_linkage();
   namespace_concept_linkage();
+  string_literal_elements_and_decay();
   destructor_specialization_declarations();
   declaration_annotations();
   qualified_template_annotation();
