@@ -997,3 +997,20 @@ html.pg-locked, html.pg-locked body{overflow:hidden; overscroll-behavior:none}
 }
 
 
+
+/* Give the explorer the full reading width. */
+[data-section=try] .layout{display:block}
+[data-section=try] .layout .side{display:none}
+[data-section=try] .layout main{padding:24px 0 72px;max-width:none}
+.play-intro{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.play-intro .lede{margin-bottom:8px}
+.play-intro img{width:20%;height:auto;background:radial-gradient(circle,#8884 .8px,transparent 1px) center/14px 14px}
+[data-section=try] .notice{border:0;border-left:3px solid var(--signal);border-radius:0;padding:10px 16px;margin:20px 0 10px;font-size:15px}
+[data-section=try] .sb-lead-sec .sec-head{margin:0;padding-bottom:0;border:0}
+[data-section=try] .sb-lead-sec .sec-head h2{font-size:22px}
+[data-section=try] .sb{box-shadow:0 8px 32px #14181b0b}
+.sb .sb-winbar{background:#191a1d;color:#f4f4f4;--fg:#f4f4f4;--muted:#bbc0c7;--bg:#29292c;--rule:#4e5053;--accent:#ff824a}
+.sb .sb-winbar-dot{background:var(--signal)}
+.sb .sb-act{border-radius:5px}
+[data-section=try] .step-n{color:var(--accent);font-family:var(--mono)}
+@media(max-width:700px){.play-intro img{display:none}}
