@@ -115,9 +115,12 @@ std::optional<ModuleInterface> decode_module_interface(std::string_view bytes) {
 }
 
 struct ReadModuleInterface {
+  static constexpr pp::FileId no_host_view{std::numeric_limits<std::uint32_t>::max()};
   struct Key {
     pp::PathId path;
     bool generated;
+    // A host request carries staged bytes in its immutable source view.
+    pp::FileId host_view = no_host_view;
     bool operator==(const Key&) const = default;
   };
   struct Value {
@@ -126,8 +129,9 @@ struct ReadModuleInterface {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& bytes = key.generated ? cx.fetch<pp::GeneratedFile>(key.path)
-                                      : cx.fetch<pp::FileContent>(key.path);
+    const auto& bytes = key.host_view != no_host_view
+        ? pp::source_content(cx, cx.fetch<pp::SourceOf>(key.host_view), pp::path_of(key.path))
+        : key.generated ? cx.fetch<pp::GeneratedFile>(key.path) : cx.fetch<pp::FileContent>(key.path);
     if (!bytes) co_return Value{std::nullopt, "cannot read compiled module interface"};
     if (auto interface = decode_module_interface(*bytes)) co_return Value{std::move(interface), {}};
     co_return Value{std::nullopt, "invalid compiled module interface"};
@@ -143,6 +147,7 @@ struct ArtifactExportKey {
   bool exceptions;
   bool rtti;
   bool generated;
+  pp::FileId host_view = ReadModuleInterface::no_host_view;
   bool operator==(const ArtifactExportKey&) const = default;
 };
 
@@ -217,7 +222,7 @@ struct ModuleArtifactExports {
   };
 
   static engine::query_task<Value> run(engine::Ctx& cx, Key key) {
-    const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated});
+    const auto& loaded = co_await cx.fetch<ReadModuleInterface>({key.path, key.generated, key.host_view});
     if (!loaded.interface) co_return Value{std::nullopt, loaded.error};
     const auto& interface = *loaded.interface;
     auto& names = universe().in->names;

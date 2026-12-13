@@ -472,7 +472,15 @@ The read-only module graph shows the configured binding once the project rules a
 Inspecting the graph does not execute generators. During a build, a disk path is observed as a
 file input, and a declared generator path comes from the project's generated-file inputs. The
 compiler validates the selected interface against the target, compatibility mode, and other
-recorded settings. Project host executables have a separate build overlay (#2911).
+recorded settings.
+
+Host executables collect module providers from their own declaration and reachable libraries.
+A library shared with the selected target can bind the `file` field to a record with `host`
+and `target` artifact references (#2911). These references stage the host interface in the
+immutable host build overlay and the target interface in the selected target's generated-file
+inputs. A disk interface is observed as a file input, including for host tools that supply
+rule witnesses. The ordinary host or target link inputs select the corresponding provider
+archive.
 
 ### Explicit generated headers by link role (#1637)
 
