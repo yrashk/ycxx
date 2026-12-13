@@ -735,7 +735,7 @@ enum class Diag : std::uint32_t {
   constructibility_pack [[=message{Severity::error, "pack expansions in '{0:n}' are not supported yet"}]],
   class_alignment_not_constant [[=message{Severity::error, "a class alignment requires an integral constant expression or a type"}]],
   class_alignment_invalid [[=message{Severity::error, "a class alignment must be zero or a positive power of two"}]],
-  class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 16 bytes is not supported yet"}]],
+  class_alignment_unsupported [[=message{Severity::error, "class alignment greater than 128 bytes is not supported yet"}]],
   gnu_alignment_invalid [[=message{Severity::error, "the requested alignment must be a positive power of two"}]],
   class_alignment_weak [[=message{Severity::error, "the requested alignment is weaker than the class's natural alignment"}]],
   class_alignment_mismatch [[=message{Severity::error, "the class is redeclared with a different alignment requirement"}]],

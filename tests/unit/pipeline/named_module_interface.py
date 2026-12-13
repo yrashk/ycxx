@@ -27,7 +27,8 @@ namespace demo {
 }
 int demo::local() { return 8; }
 int demo::hidden() { return 6; }
-export int local_control() { return demo::hidden(); }
+static int outer_hidden(int n) { return n + 1; }
+export int local_control() { return outer_hidden(demo::hidden()); }
 extern "C++" int global_api::value() { return 17; }
 extern "C" int global_api::c_linked() { return 18; }
 extern "C++" int global_value() { return 29; }
@@ -35,6 +36,22 @@ export extern "C" int bridge() { return value(); }
 export extern "C++" int published();
 extern "C++" int published();
 export extern "C++" int published() { return 19; }
+"""
+
+TEXTUAL = """\
+static int outer_hidden(int n) {
+  static volatile int counter = 1;
+  struct Local {
+    int call(int value) { return value + 2; }
+  };
+  Local local;
+  return local.call(n) + counter;
+}
+namespace text {
+  static int hidden();
+}
+int text::hidden() { return 6; }
+int local_control() { return outer_hidden(text::hidden()); }
 """
 
 PARTITION = """\
@@ -93,6 +110,7 @@ def main():
         )
         (work / "interface.cppm").write_text(INTERFACE)
         (work / "partition.cppm").write_text(PARTITION)
+        (work / "textual.cpp").write_text(TEXTUAL)
         (work / "provider.cppm").write_text('export module sample.source;\nexport int measure(int n) { return n + 1; }\n')
         (work / "importer.cpp").write_text('import sample.source;\nint main() { return measure(41) - 42; }\n')
         object_path = work / "module.o"
@@ -113,10 +131,13 @@ def main():
                     ("interface.cppm", {"_ZGIW6sampleW4core", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev", "_ZW6sampleW4core6helperv",
                                         "_ZN4demoW6sampleW4core5twiceEi", "_ZN4demoW6sampleW4core5localEv",
-                                        "_ZN4demo6hiddenEv", "_ZN10global_api5valueEv", "_Z12global_valuev",
+                                        "_ZN4demoL6hiddenEv", "_ZL12outer_hiddeni",
+                                        "_ZN10global_api5valueEv", "_Z12global_valuev",
                                         "_Z9publishedv", "bridge", "c_linked"}),
                     ("partition.cppm", {"_ZGIW6sampleW4coreWP3oneW3two", "_ZW6sampleW4core4base",
                                         "_ZW6sampleW4core5valuev"}),
+                    ("textual.cpp", {"_ZN4textL6hiddenEv", "_ZL12outer_hiddeni", "_Z13local_controlv",
+                                     "_ZZL12outer_hiddeniE7counter", "_ZZL12outer_hiddeniEN5Local4callEi"}),
                 ):
                     result = compile_(source, target, mode)
                     assert result.returncode == 0, (source, target, mode, result.stderr)

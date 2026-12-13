@@ -956,10 +956,11 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   if (!require_concrete_object(t, begin)) return fail;
   const bool class_type = types().is_class(t);
   if (class_type && !require_valid_object_layout(t, begin)) return fail;
-  if (class_type && !supported_class_allocation(t)) {
+  if (class_type && !layout_of(t, true)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
   }
+  const auto extended = new_extended_alignment(t);
   if (!class_type && !scalar_allocation_type(t)) {
     diag(begin, Diag::not_supported, lex::Tk::kw_new);
     return fail;
@@ -1008,7 +1009,13 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
   const NameId delete_name = ins().names.intern(allocation_name(AllocationFunction::deallocate));
   const bool member_allocation = class_type && !global && find_member(cls, new_name).has_value();
   const bool member_release = class_type && !global && find_member(cls, delete_name).has_value();
-  if (!init.ok() || (!placed && !member_allocation && ambiguous_allocation(begin, false))) return fail;
+  // A class's own functions for a new-extended alignment try the aligned forms first
+  // ([expr.new]/19, [expr.delete]/10), which this slice does not select (#2149).
+  if (extended && (member_allocation || member_release)) {
+    diag(begin, Diag::not_supported, lex::Tk::kw_new);
+    return fail;
+  }
+  if (!init.ok() || (!placed && !member_allocation && !extended && ambiguous_allocation(begin, false))) return fail;
   QualType pointer = types().pointer(t);
   if (!placed && !member_allocation && dependent(init)) return dependent_node({init}, begin, end, pointer);
 
@@ -1041,7 +1048,8 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     reuses_storage = w_->matches_reserved_placement_function(name, w_->entities.rec(selected).type);
     if (dependent(init)) return dependent_node({allocation, init}, begin, end, pointer);
   } else {
-    allocation = usual_allocation_call(size, begin);
+    allocation = usual_allocation_call(size, begin, false, extended);
+    if (!allocation.ok()) return fail;
   }
   // [expr.new]/28: the deallocation function an exception from the initialization calls. A
   // placement allocation function's matches its parameters after the first; a usual one's is
@@ -1073,11 +1081,18 @@ auto Sema::new_object(QualType t, const std::optional<std::vector<Ex>>& args, co
     deallocation = (*release)->function;
     deallocation_sized = (*release)->sized;
   } else {
-    deallocation = w_->allocation_function(AllocationFunction::deallocate_sized).entity;
-    q_->use_allocation_function(deallocation);
+    // The global function a delete-expression selects ([expr.delete]/10), sized or not being
+    // unspecified: sized, as GCC 16.2 and Clang 23 do; for a new-extended alignment the unsized
+    // aligned one, as both do on this path (`new-extended-release.run.cpp`).
+    deallocation = w_->allocation_function(extended ? AllocationFunction::deallocate_aligned
+                                                    : AllocationFunction::deallocate_sized).entity;
+    q_->use_allocation_function(deallocation, extended.has_value());
   }
   ExprInfo info{pointer, ValueCategory::prvalue, 0};
-  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, deallocation_sized,
+  const ast::UsualRelease release = !placed && extended ? ast::UsualRelease::aligned
+                                    : deallocation_sized  ? ast::UsualRelease::sized
+                                                          : ast::UsualRelease::storage;
+  return node(ast::NewObject{info, at(allocation, begin), at(init, begin), placed, reuses_storage, release,
                              deallocation},
               begin, end, info);
 }
@@ -1103,7 +1118,12 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
   if (types().is_class(t)) {
     const ClassRec* r = class_rec(types().class_of(t));
     if (!require_valid_object_layout(t, begin)) return fail;
-    if (!r || !supported_class_allocation(t)) {
+    // A new-extended alignment selects the global aligned function. A class's own functions
+    // and a deleting destructor's release do not take it in this slice (#2149).
+    if (!r || !layout_of(t, true) ||
+        (new_extended_alignment(t) &&
+         (r->virtual_destructor || (!global && find_member(types().class_of(t), ins().names.intern(
+                                                   allocation_name(AllocationFunction::deallocate))))))) {
       diag(begin, Diag::not_supported, lex::Tk::kw_delete);
       return fail;
     }
@@ -1135,12 +1155,26 @@ auto Sema::delete_object(Ex e, u32 begin, u32 end, bool global) -> Ex {
     if (found) release = **found;
   }
   if (deleting_slot) return node(ast::VirtualDelete{info, at(pointer, begin), *deleting_slot}, begin, end, info);
+  // [expr.delete]/10, /11: the global sized function, aligned for a new-extended alignment,
+  // which then also receives the alignment.
+  const auto extended = new_extended_alignment(t);
   if (release.function == EntityId::none) {
-    release = {w_->allocation_function(AllocationFunction::deallocate_sized).entity, true};
-    q_->use_allocation_function(release.function);
+    release = {w_->allocation_function(extended ? AllocationFunction::deallocate_sized_aligned
+                                                : AllocationFunction::deallocate_sized).entity, true};
+    q_->use_allocation_function(release.function, extended.has_value());
   }
-  Ex size = size_of(t, false, begin, begin);
-  return node(ast::DeleteObject{info, release.function, at(pointer, begin), release.sized ? at(size, begin) : Child{},
+  std::vector<Child> arguments;
+  if (release.sized) {
+    const Ex size = size_of(t, false, begin, begin);
+    if (!size.ok()) return fail;
+    arguments.push_back(at(size, begin));
+  }
+  if (extended) {
+    const Ex alignment = alignment_argument(*extended, begin);
+    if (!alignment.ok()) return fail;
+    arguments.push_back(at(alignment, begin));
+  }
+  return node(ast::DeleteObject{info, release.function, at(pointer, begin), b_->list(std::span<const Child>(arguments)),
                                 destructor},
               begin, end, info);
 }
@@ -3402,6 +3436,10 @@ auto Sema::assign_list(Ex l, const Braced& b, u32 op_at) -> Ex {
       return {NodeId::none, begin, end};
   }
   Ex c = list_init(Types::unqualified(l.type()), b, Construction::copy_list);
+  // The temporary the list initializes is destroyed at the end of the full-expression
+  // ([class.temporary]/4): one with a destructor to run is materialized here.
+  if (class_copy && c.ok() && !c.glvalue() && destructor_of(Types::unqualified(l.type())) != EntityId::none)
+    c = materialize(c, Types::unqualified(l.type()), false);
   if (!c.ok()) return {NodeId::none, begin, end};
   ExprInfo info{l.type(), ValueCategory::lvalue, 0, l.info.bit_width};
   auto op = class_copy ? ast::AssignOp::trivial_class_copy : ast::AssignOp::assign;
