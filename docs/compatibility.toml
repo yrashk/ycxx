@@ -178,6 +178,19 @@ int main() { return value() != 42; }
 '''
 
 [[divergence]]
+id = "module-ordinary-compiled-dependency-replacement"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[module.import]/7, #3874"
+spec = "The native artifact format verifies the configured ordinary dependency's declaration fingerprint. A body edit retains the declaration fingerprint."
+gcc = "An old facade is accepted after a body-only edit and diagnosed after a dependency signature edit."
+clang = "With a configured dependency map, syntax checking accepts the old facade after both edits. The old facade object still references the prior overload after a signature edit."
+gcc_observed = "GCC 16.2 preserves the leaf artifact bytes for the body edit. A signature edit yields a leaf CRC mismatch."
+clang_observed = "Clang 23.1.6 changes the leaf PCM for the body edit and accepts the old facade. Its explicit module map and prebuilt search path both accept the stale facade for syntax checking after the signature edit."
+limits = "This covers supported ordinary primary-to-primary imports and function exports. Re-exported declarations and persisted aliases remain in #3874."
+evidence = ["tests/daemon/module_interface_dependency.py", "https://github.com/yrashk/ycxx/issues/3874#issuecomment-7658654432"]
+
+[[divergence]]
 id = "module-import-empty-initializer-reference"
 status = "partial"
 mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }

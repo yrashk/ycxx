@@ -41,6 +41,7 @@ struct ModuleResolution {
   std::vector<ModuleImportResolution> imports;
   std::vector<std::vector<std::size_t>> cycles;  // cyclic components, in graph unit order
   std::vector<ModuleProviderConflict> conflicts;  // names provided by multiple distinct units
+  std::map<std::string, std::vector<ModuleProviderSite>, std::less<>> declarations;
 };
 
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph);
@@ -222,8 +223,7 @@ std::vector<std::vector<std::size_t>> cyclic_components(const UnitEdges& provide
 
 ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies> graph) {
   using Kind = ModuleDirectiveKind;
-  ModuleResolution result{true, {}, {}, {}};
-  std::map<std::string_view, std::vector<ModuleProviderSite>> declarations;
+  ModuleResolution result{true, {}, {}, {}, {}};
   for (std::size_t unit = 0; unit < graph.size(); ++unit) {
     const auto& scan = graph[unit];
     result.complete = result.complete && scan.complete;
@@ -236,20 +236,20 @@ ModuleResolution resolve_module_providers(std::span<const ModuleUnitDependencies
         result.imports.push_back({site, {}, true});
       else if (!scan.same_unit_as && (kind == Kind::interface_unit ||
                                      (kind == Kind::implementation_unit && name.contains(':')))) {
-        auto& sites = declarations[name];
+        auto& sites = result.declarations[name];
         if (sites.empty() || sites.back().unit != unit) sites.push_back(site);
       }
     }
   }
-  for (const auto& [name, sites] : declarations)
-    if (sites.size() > 1) result.conflicts.push_back({std::string(name), sites});
+  for (const auto& [name, sites] : result.declarations)
+    if (sites.size() > 1) result.conflicts.push_back({name, sites});
   if (result.imports.empty()) return result;
 
   UnitEdges providers(graph.size()), importers(graph.size());
   for (auto& entry : result.imports) {
     const auto [unit, directive] = entry.importer;
-    const auto found = declarations.find(graph[unit].directives[directive].second);
-    if (found == declarations.end()) continue;
+    const auto found = result.declarations.find(graph[unit].directives[directive].second);
+    if (found == result.declarations.end()) continue;
     entry.providers = found->second;
     if (entry.providers.size() == 1) {
       const auto provider = entry.providers.front().unit;
