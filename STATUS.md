@@ -6071,6 +6071,11 @@ An interface can export an ordinary namespace concept with a using-declaration w
 was declared in a global-fragment header. A concept in an unnamed namespace has internal linkage
 and its export is diagnosed (#3023). Native import of concept definitions follows in #2893.
 
+An ordinary implementation unit can implicitly load the supported exports of a configured
+compiled primary even after provider source removal. The artifact carries function definition
+presence when the ordinary projection covers the primary's implicit bindings. Dependency files
+and declaration pairing cover the implicit import (#3947).
+
 Ordinary translation units can import source header units with ordinary namespace function
 declarations (#2898). The declarations retain global module attachment and become visible
 at the written import. The header's independent preprocessing also supplies imported macro
