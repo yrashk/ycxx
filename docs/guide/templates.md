@@ -208,6 +208,9 @@ On macOS, programs can use these dependent forms in template arguments:
   in alias templates, member aliases and function signatures.
 - Dependent comparisons such as `(sizeof(I) > 4)` in namespace alias templates and member aliases
   of class templates. [#1548](https://github.com/yrashk/ycxx/issues/1548)
+- Fold expressions in constant arguments of member alias templates, including empty packs and
+  folds over the member's pack that also use the enclosing class template's arguments.
+  [#3052](https://github.com/yrashk/ycxx/issues/3052)
 - Operators on value-dependent operands as template arguments in function template signatures,
   such as `std::constant_wrapper`'s hidden-friend operators returning
   `constant_wrapper<(+T::value)>`. A failed substitution removes the candidate.

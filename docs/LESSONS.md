@@ -1524,6 +1524,17 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     `ExprInfo` and a `Child` are 8 bytes each, a handle 4). Encode an optional operand as a none
     child, and keep `bool` fields together.
   - Learned on #293.
+  - On #2149 both nodes were full at 32 bytes, and two rebuilds hit the assertion again. A
+    `ChildList` (8 bytes, like a `Child`) replaced `DeleteObject`'s size child and holds the size
+    and the alignment. A `u8` enum of the release's form (`ast::UsualRelease`) replaced
+    `NewObject`'s `deallocation_sized`. Before editing a file, grep this file for its name.
+
+- **Print a program's exit status before anything else in the line.** On #2149 a hand loop over
+  the oracles printed `echo "$(basename $f) exit=$?"`. The command substitutions run first, so
+  `$?` was `basename`'s 0. A test that both oracles fail looked as if it passed, and CI's oracle
+  job found it.
+  - Do: check new tests with `tools/test --cxx gcc <paths>` and `--cxx clang <paths>`, which run
+    them exactly as CI's oracle job does. In a hand loop, save the status first (`./t; s=$?`).
 
 - **A fact that bails out on a case may be computed before the data for that case exists.**
   `class_trivial_copyability` gave up on constrained special members, so `std::pair`'s trivial
@@ -2246,6 +2257,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     Reuse the standard conversion sequence already computed for its result. Exercise the
     chosen overload at runtime and check ambiguity between distinct specializations.
   - Learned on #2714.
+- **A member alias template's fold needs the enclosing class context.** Replaying the alias's
+  type-id needs the lexical class and its arguments as well as the alias template's arguments.
+  Test an enclosing alias in the fold and cover true, false and empty packs. (#3052)
+
 - **A new kind of member template inherits every check written for the old one.** Member alias
   templates were the only member templates whose template-id is a type, and six lookup sites
   tested `kind == type_alias && template_` to mean "a member type template". A member class
