@@ -6,7 +6,7 @@ under test, so a driver that passes everything, or fails everything, is caught. 
 the parts that need no compiler: markers, the incremental format, sharding, state and selection.
 """
 import json, os, re, runpy, shutil, subprocess, sys, tempfile, unittest
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -104,11 +104,16 @@ class C23Fixtures(unittest.TestCase):
             compilers = {'ycxx': toolchain.Compiler('ycxx', None)}
 
             def listed(*what, status=0):
-                with (chdir(repo), mock.patch.multiple(driver, REPO=repo, TESTS=tests),
-                      mock.patch.object(toolchain, 'discover', return_value=compilers),
-                      mock.patch.dict(os.environ, {'YCXX_TEST_DAEMON': '0'}),
-                      redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr):
-                    actual = driver.main(['--list', '--no-state', '--branch', 'test', *what])
+                prior_directory = Path.cwd()
+                try:
+                    os.chdir(repo)
+                    with (mock.patch.multiple(driver, REPO=repo, TESTS=tests),
+                          mock.patch.object(toolchain, 'discover', return_value=compilers),
+                          mock.patch.dict(os.environ, {'YCXX_TEST_DAEMON': '0'}),
+                          redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr):
+                        actual = driver.main(['--list', '--no-state', '--branch', 'test', *what])
+                finally:
+                    os.chdir(prior_directory)
                 self.assertEqual(actual, status, stderr.getvalue())
                 rows = [line.split('\t')[0] for line in stdout.getvalue().splitlines() if not line.startswith('#')]
                 return rows, stdout.getvalue()
