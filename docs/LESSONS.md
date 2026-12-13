@@ -2566,6 +2566,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   alone left the importer with no configured interface. Precompile supported primary interfaces
   in order, map their artifacts for the following units, and check the object and importer together
   in the linked program. (#3946)
+
+- **An implementation unit also depends on its compiled primary.** Its module declaration
+  obtains the supported exports through the same configured provider resolution as a written
+  import. Check source removal, dependency files and stale object pairing on that implicit edge. (#3947)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
@@ -5020,3 +5024,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
   macros as well as the directive tokens, and keep the textual include control. (#3945)
+
+- **Keep inline namespace lookup separate from the exported entity's scope.** A source importer
+  needs the inline namespace relationship at the import point, and the function symbol still
+  carries the original namespace. Check enclosing and fully qualified lookup, a using-declaration,
+  and removal of the inline specifier in a resident build. (#3960)
