@@ -8004,6 +8004,12 @@ member template deferred.
 Selected member function template specializations preserve bare `noexcept`
 for calls and for selection against a static function-pointer target.
 
+An explicit specialization of an ordinary function template matches the primary by its
+signature, then checks the primary's substituted exception specification at the declaration.
+This covers bare, false and dependent `noexcept` specifications. Exception specifications
+inside a function-pointer parameter type still participate in matching.
+[#2148](https://github.com/yrashk/ycxx/issues/2148)
+
 ## The address of an overload set, ι (#313, #337, 2026-11-19)
 
 - A pointer or reference target picks a free or static member function by its function type
