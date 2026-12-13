@@ -2560,6 +2560,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   spellings of the same value. Assert type identity because `long` and
   `long long` can have the same width. [#3480](https://github.com/yrashk/ycxx/issues/3480)
 
+- **Keep builtin classification independent of the diagnostic location.**
+  The common classifier resolves an unordered multiset and distinguishes
+  repetition from incompatible specifiers. C++ uses that result after the
+  declaration specifier sequence. A C caller can locate the first invalid
+  prefix because every nonempty subset of a valid ordinary multiset is valid.
+  [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
