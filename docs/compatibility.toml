@@ -84,6 +84,21 @@ export extern "C++" int value() { return 42; }
 '''
 
 [[divergence]]
+id = "namespace-operator-using-typename"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[namespace.udecl]/1–2, [temp.res.general], #3948"
+spec = "Accept a qualified operator-function-id with optional typename when namespace lookup resolves its nondependent terminal name."
+gcc = "GCC 16.2 accepts typename with a named namespace qualifier and diagnoses it with a bare global scope qualifier."
+clang = "Clang 23.1.6 diagnoses typename before the tested operator-function-ids with either named or bare global qualifiers."
+limits = "Covers ordinary namespace-scope using-declarators, including exports of global-fragment names. Both peers accept the operator-function-id without typename and reject a hidden friend in qualified lookup."
+evidence = ["tests/unit/pipeline/named_module_interface.py", "tests/own/namespaces/using-operators.run.cpp", "tests/own/namespaces/using-hidden-operator.reject.cpp", "https://github.com/yrashk/ycxx/issues/3948"]
+example = '''
+namespace operators { struct Number {}; int operator+(Number, Number); }
+namespace api { using typename operators::operator+; }
+'''
+
+[[divergence]]
 id = "module-implementation-redefinition"
 status = "partial"
 mode_status = { spec = "supported", gcc = "pending", clang = "supported" }

@@ -405,6 +405,12 @@ On macOS, programs can use:
 A block-scope `using N::E;` makes `E` available as a qualifier in `E::member`.
 [#953](https://github.com/yrashk/ycxx/issues/953)
 
+Namespace using-declarations can name qualified operators, including `using N::operator+;`
+and `using ::operator new;`. An exported using-declaration can name an operator declared
+in a global-fragment header. Spec mode accepts optional `typename` on these nondependent
+operator names. GCC mode requires a named namespace qualifier with `typename`, and Clang
+mode diagnoses the `typename` form. [#3948](https://github.com/yrashk/ycxx/issues/3948)
+
 On macOS, parenthesized direct initialization works from functional conversions such as
 `S b(S(1));` and `Holder h(Tag(n), 2);`. This includes an additive expression inside a grouped
 operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several operands as in

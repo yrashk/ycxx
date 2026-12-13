@@ -2580,6 +2580,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   their definition state for semantic checks. Emit the imported functions as references in the
   implementation object. Learned on #2892.
 
+- **A namespace using-declarator can name an operator-function-id.** Parse the terminal
+  operator name with the ordinary declarator's parser and use qualified namespace lookup.
+  Check a hidden friend, a declaration exported from a global-fragment header, and the
+  peer difference for optional `typename`. Learned on #3948.
+
 - **An implicit import shares its location with the module declaration.** Saved graph
   validation needs to allow those two records at one site, check that they describe the same
   ordinary implementation declaration, and reject two import records at the same site.

@@ -1464,16 +1464,24 @@ auto ItemAnalysis::member_using_declarator(const ast::DeclSema& c, EntityId ce, 
 }
 
 auto ItemAnalysis::using_declarator() -> bool {
-  ps_.accept(Tk::kw_typename);
+  const bool typename_ = ps_.accept(Tk::kw_typename);
   u32 next = 0;
   auto sc = ps_.nested_name(0, next);
-  if (!sc || !ps_.lookup_id_ahead(next)) {
+  const bool function_operator = ps_.kind(next) == Tk::kw_operator &&
+      (!ps_.operator_id_suffix(next + 1).empty() || ps_.allocation_operator_ahead(next));
+  if (!sc || (!ps_.lookup_id_ahead(next) && !function_operator)) {
     s_.diag(ps_.pos(), Diag::not_a_namespace, ps_.is(Tk::identifier) ? ps_.name_of(ps_.tok()) : s_.no_name());
+    return false;
+  }
+  const auto mode = s_.compatibility();
+  if (typename_ && function_operator &&
+      (mode == ast::Compatibility::clang || (mode == ast::Compatibility::gcc && next == 1 && ps_.is(Tk::coloncolon)))) {
+    s_.diag(ps_.pos() + next, Diag::unexpected_token, Tk::kw_operator);
     return false;
   }
   for (u32 j = 0; j < next; ++j) ps_.bump();
   u32 at = ps_.pos();
-  auto name = ps_.lookup_id();
+  auto name = function_operator ? ps_.operator_function_name() : ps_.lookup_id();
   if (!name) return false;
   NameId n = *name;
   if (!sc->ns) {
