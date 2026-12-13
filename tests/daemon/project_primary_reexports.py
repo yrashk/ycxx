@@ -93,6 +93,68 @@ cpp.executable "app" {{
             assert cycle.returncode == 1 and re.search(diagnostic, cycle.stderr), (mode, cycle.stderr)
         edit('leaf.cppm', SOURCES['leaf.cppm'])
         compare(42)
+
+        inline_leaf = '''\
+export module witness.leaf;
+namespace api {
+inline namespace v1 {
+export int leaf() { return 20; }
+int hidden() { return 7; }
+}
+}
+'''
+        edit('leaf.cppm', inline_leaf)
+        compare(42)
+        edit('main.cpp', 'import witness.root;\n'
+                         'int main() { return answer() + api::v1::leaf(); }\n')
+        compare(42)
+        edit('main.cpp', 'import witness.root;\nusing api::leaf;\n'
+                         'int main() { return answer() + leaf(); }\n')
+        compare(42)
+        edit('main.cpp', 'import witness.root;\n'
+                         'namespace api { namespace v1 { int local() { return 2; } } }\n'
+                         'int (*imported)() = &api::leaf;\nint (*added)() = &api::local;\n'
+                         'int main() { return imported() + added(); }\n')
+        compare(22)
+        for expression, diagnostic in (
+            ('api::hidden()', "no member named 'hidden' in the namespace"),
+            ('v1::leaf()', "'v1' is not a namespace or class"),
+        ):
+            edit('main.cpp', f'import witness.root;\nint main() {{ return {expression}; }}\n')
+            compare(diagnostic=diagnostic)
+        edit('main.cpp', 'int before() { return api::leaf(); }\n'
+                         'import witness.root;\nint main() { return api::leaf(); }\n')
+        compare(diagnostic="'api' is not a namespace or class")
+        edit('main.cpp', SOURCES['main.cpp'])
+        edit('leaf.cppm', inline_leaf.replace('inline namespace', 'namespace'))
+        compare(diagnostic="no member named 'leaf' in the namespace")
+        edit('implementation.cpp', 'module witness.root;\n'
+                                   'int answer() { return api::v1::leaf() + extra(); }\n')
+        edit('main.cpp', 'import witness.root;\n'
+                         'int main() { return answer() + api::v1::leaf(); }\n')
+        compare(42)
+        edit('main.cpp', 'import witness.root;\n'
+                         'namespace api { inline namespace v1 { int local() { return 2; } } }\n'
+                         'int main() { return api::leaf() + api::local(); }\n')
+        compare(diagnostic="namespace 'v1' was first defined without 'inline'")
+
+        edit('leaf.cppm', inline_leaf)
+        edit('implementation.cpp', SOURCES['implementation.cpp'])
+        edit('main.cpp', 'namespace api { namespace v1 {} }\n'
+                         'import witness.root;\nint main() { return api::leaf(); }\n')
+        conflict = "import reaches incompatible inline definitions of namespace 'api::v1'"
+        compare(diagnostic=conflict)
+        edit('main.cpp', SOURCES['main.cpp'])
+        edit('hidden.cppm', SOURCES['hidden.cppm'] +
+             'namespace api { namespace v1 { export int conflicting() { return 3; } } }\n')
+        compare(diagnostic=conflict)
+        root = SOURCES['root.cppm'].replace('import witness.hidden;\n', '')
+        edit('root.cppm', root.replace('export module witness.root;\n',
+                                     'export module witness.root;\nimport witness.hidden;\n'))
+        compare(diagnostic=conflict)
+        edit('hidden.cppm', SOURCES['hidden.cppm'])
+        edit('root.cppm', SOURCES['root.cppm'])
+        compare(42)
         assert daemon_identity(ycxx, resident_scope, resident) == daemon
     finally:
         run_client(ycxx, resident_scope, resident, 'ctl', 'shutdown')

@@ -2865,7 +2865,7 @@ export module m;
 export int f() { return 0; }
 '''
 issues = [319, 2892, 2904]
-note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, transitive primary re-exports and the implicit primary import of an implementation unit. General reachability, private fragments and module-owned classes and templates remain in #319.'
+note = 'Native objects for import-free interfaces and partitions emit module-owned namespace function and object symbols and the module initializer entry. Ordinary translation units can load supported namespace functions from a configured primary interface or a native artifact, including configured project files. Configured source primaries support ordinary imports, inline namespace lookup, transitive primary re-exports and the implicit primary import of an implementation unit. General reachability, private fragments and module-owned classes and templates remain in #319.'
 
 [[feature]]
 id = 'module-header-units'

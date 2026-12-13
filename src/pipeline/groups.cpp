@@ -84,15 +84,16 @@ bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::De
   const auto& entity = world.entities.rec(declaration.entity);
   declaration.flags &= ~sema::decl_flag::definition;
   auto scope = entity.scope;
-  bindings.push_back({program.namespace_path(scope), entity.name, declaration});
+  const bool inline_namespace = declaration.kind == ast::DeclKind::namespace_ &&
+      program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1);
+  bindings.push_back({program.namespace_path(scope), entity.name, declaration, inline_namespace});
   while (scope != EntityId::none) {
     const auto& enclosing = world.entities.rec(scope);
-    if (enclosing.kind != sema::EntityKind::namespace_ ||
-        program.is_inline_namespace(program.namespace_path(scope), item + 1))
-      return false;
+    if (enclosing.kind != sema::EntityKind::namespace_) return false;
     const auto ns =
         module_binding_declaration(world, scope, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
-    bindings.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns});
+    bindings.push_back({program.namespace_path(enclosing.scope), enclosing.name, ns,
+                        program.is_inline_namespace(program.namespace_path(scope), item + 1)});
     scope = enclosing.scope;
   }
   return true;
@@ -103,8 +104,7 @@ void collect_module_export(parse::Program& program, std::uint32_t item, ast::Dec
   const auto& entity = program.world().entities.rec(declaration.entity);
   const bool supported = kind == ast::DeclKind::function
       ? declaration.linkage == ast::Linkage::external && entity.named_module
-      : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def &&
-            !program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1);
+      : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def;
   if (!supported || !collect_module_binding(program, item, declaration, out.module_exports))
     out.unsupported_export = true;
 }
@@ -362,6 +362,33 @@ struct ResolvedSourceImport {
   std::optional<Fp128> fingerprint{};
 };
 
+std::optional<ast::NameId> accept_imported_namespaces(
+    const std::vector<parse::Program::ModuleExport>& exports, const parse::Program::Index& index,
+    std::uint32_t item, sema::World& world, std::map<std::string, bool>& known) {
+  std::map<std::string, bool> incoming;
+  for (const auto& entry : exports) {
+    if (entry.declaration.kind != ast::DeclKind::namespace_) continue;
+    const std::string name(world.ins.names.spelling(entry.name));
+    const std::string path = entry.scope.empty() ? name : entry.scope + "::" + name;
+    const auto [same_import, inserted] = incoming.try_emplace(path, entry.inline_namespace);
+    const auto prior_import = known.find(path);
+    if ((!inserted && same_import->second != entry.inline_namespace) ||
+        (prior_import != known.end() && prior_import->second != entry.inline_namespace))
+      return world.ins.names.intern(path);
+    if (const auto first = index.first_definitions.find(path);
+        first != index.first_definitions.end() && first->second < item) {
+      const auto children = index.inline_namespaces.find(entry.scope);
+      const bool was_inline = children != index.inline_namespaces.end() &&
+          std::ranges::any_of(children->second, [&](const auto& child) {
+            return child.item < item && child.path == path;
+          });
+      if (was_inline != entry.inline_namespace) return world.ins.names.intern(path);
+    }
+  }
+  known.merge(incoming);
+  return std::nullopt;
+}
+
 using NamedImportEdges = std::set<std::pair<ModuleDirectiveKind, std::string>>;
 
 engine::query_task<NamedImportEdges> cyclic_named_imports(engine::Ctx& cx, const ModuleInputs& sources,
@@ -492,6 +519,7 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
     if (implicit || ordinary || primary)
       resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, implicit, primary);
     std::set<std::string> seen;
+    std::map<std::string, bool> imported_namespaces;
     for (const auto k : items.top) {
       if (items.items[k].kind != items::ItemKind::module_directive) continue;
       const auto directive = items::module_directive(region, items.items[k].declaration_begin());
@@ -509,11 +537,12 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
         continue;
       const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
       if (found == resolved.end()) continue;
-      // An export can follow an ordinary import of the same interface. Its bindings
-      // are already visible here, and become visible to our importers at the export.
-      if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
       const bool first = seen.insert(directive->name).second;
       if (first && found->exports) {
+        if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
+          imports.push_back({k, {}, false, conflict});
+          continue;
+        }
         imports.push_back({k, *found->exports});
         initializers.push_back({directive->name, index->ids[k]});
         if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
@@ -525,6 +554,9 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
                                   : std::format("{}: {}", found->artifact_path, found->error),
                                   items.items[k].declaration_begin()});
       }
+      // An export can follow an ordinary import of the same interface. Its bindings
+      // are already visible here, and become visible to our importers at the export.
+      if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
     }
   }
   if (primary) {

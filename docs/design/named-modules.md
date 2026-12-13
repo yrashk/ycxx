@@ -43,6 +43,12 @@ primary interface that exports ordinary namespace functions with builtin paramet
 and return types. A configured primary interface can import another source primary
 interface in the same set. Its public projection includes supported declarations
 from every transitive re-export, with the original entity and attachment.
+Source projections record which exported namespaces are inline. Importers apply
+the inline lookup set at the import point, while the bindings and symbols retain
+their original namespace.
+Configured imports with conflicting inline status for the same namespace path
+diagnose at the import where the conflict becomes visible. Clang's distinct
+lookup behavior for this case is tracked in [#3961](https://github.com/yrashk/ycxx/issues/3961).
 An ordinary import stays visible inside the importing interface and to its same-module
 implementation unit. Outside importers see the declarations carried by its re-exports.
 Lookup reads the provider's exported declarations after the written import. The
@@ -70,6 +76,9 @@ environment and deployment version, compatibility mode, exceptions and RTTI sett
 namespace bindings and complete supported function types. The payload identifies builtin
 types by name. Function bodies and source positions are absent from the payload, so edits
 to those alone preserve its bytes.
+The current format does not represent inline namespace lookup. Providers exporting an
+inline namespace use the configured source path until the format carries that property
+[#3960](https://github.com/yrashk/ycxx/issues/3960).
 
 `-fmodule-file=example=example.ycmi` supplies a provider by name to the same configured
 module graph used for source imports. The reader checks the file format, module name,

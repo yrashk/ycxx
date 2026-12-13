@@ -269,7 +269,9 @@ struct CompiledModuleInterface {
         scan.directives.front().kind != ModuleDirectiveKind::interface_unit || scan.directives.front().name.contains(':'))
       co_return std::nullopt;
     const auto& exports = co_await cx.fetch<PrimaryModuleExports>(tu);
-    if (!exports) co_return std::nullopt;
+    // The persisted namespace paths do not yet encode inline lookup.
+    if (!exports || std::ranges::any_of(*exports, &parse::Program::ModuleExport::inline_namespace))
+      co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);
