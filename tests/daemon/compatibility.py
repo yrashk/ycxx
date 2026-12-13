@@ -6103,7 +6103,9 @@ def qualified_friend_template_adl(world):
 
 
 def source_text_builtins(world):
-    source = Path(__file__).resolve().parents[1] / 'own' / 'headers' / 'source-text-builtins.run.cpp'
+    fixture = Path(__file__).resolve().parents[1] / 'own' / 'headers' / 'source-text-builtins.run.cpp'
+    source = world.scope / fixture.name
+    shutil.copyfile(fixture, source)
     executable = world.scope / 'source-text-builtins'
     for mode in MODES:
         flags = ['-std=c++26', '-fcompat=' + mode, str(source), '-o', str(executable)]
