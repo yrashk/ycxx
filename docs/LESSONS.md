@@ -2562,6 +2562,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   Include the enclosing group in the included region's cache identity, even for nested
   headers with identical file contents and macro inputs. Learned on #3130.
 
+- **Ordered module tests must pass the interface to the importer.** The native provider's object
+  alone left the importer with no configured interface. Precompile supported primary interfaces
+  in order, map their artifacts for the following units, and check the object and importer together
+  in the linked program. (#3946)
 - **A compiled interface needs names and types that survive the producing process.**
   Project declaration and type handles to builtin kinds and qualified names before serializing.
   Check stable bytes after body edits and different bytes after a header changes the signature.
@@ -2584,6 +2588,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   validation needs to allow those two records at one site, check that they describe the same
   ordinary implementation declaration, and reject two import records at the same site.
   Learned on #2892.
+
+- **Check the written cycle before resolving a re-export.** Use `ModuleProviders` to diagnose
+  a cyclic import at its source location before asking for the provider's semantic bindings.
+  Close and reopen the cycle in the same daemon to check both rejection and recovery.
+  Learned on #2892 and #2874.
 
 - **A fresh importer analysis can still reuse stale declaration groups.** Its engine cell
   can have a different provider set while the group cache still sees the same source and
@@ -5008,7 +5017,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
 
+- **An angle import operand retains its macro argument provenance.** Compare a complete
+  forwarded header operand with delimiters supplied by the macro body. Check the imported
+  macros as well as the directive tokens, and keep the textual include control. (#3945)
+
 - **Exported using-declarations need a binding scope and a declaration origin.** Deduplicating
   by entity erases a second exported binding. Mangling from the binding invents a new symbol.
   Test two visible scopes, one hidden origin namespace, and address equality with a textual
-  translation unit. (#2893)
+  translation unit. Repeat the identity check through a re-export and a same-module
+  implementation's implicit import. (#2893)

@@ -148,6 +148,23 @@ def check(ycxx, scope, resident, mode):
                        'int main() { return via_implementation() != 42; }\n')
         compare(extra_sources=('implementation.cpp',))
 
+        (scope / 'forwarded.cppm').write_text('export module forwarded_using;\nexport import ordinary_using;\n',
+                                             encoding='utf-8')
+        replace_source(scope, 'consumer.cpp', CONSUMER.replace(IMPORT, 'import forwarded_using;\n', 1))
+        compare(extra_sources=('forwarded.cppm',))
+
+        (scope / 'hidden-bridge.cppm').write_text('export module hidden_using;\nimport ordinary_using;\n'
+                                                 'export int run();\n', encoding='utf-8')
+        (scope / 'hidden-implementation.cpp').write_text(
+            'module hidden_using;\nusing Position = int (*)(int);\n'
+            'int run() { Position a = api::measure; Position b = mirror::measure;\n'
+            '  return a == b ? a(41) : 0; }\n', encoding='utf-8')
+        hidden_sources = ('hidden-bridge.cppm', 'hidden-implementation.cpp')
+        replace_source(scope, 'consumer.cpp', 'import hidden_using;\nint main() { return run() != 42; }\n')
+        compare(extra_sources=hidden_sources)
+        replace_source(scope, 'consumer.cpp', 'import hidden_using;\nint main() { return mirror::measure(41); }\n')
+        compare("'mirror' is not a namespace or class", hidden_sources)
+
         # The version 1 artifact would reconstruct a different function identity for this binding.
         result = run_client(ycxx, scope, resident, 'cxx', '-std=c++26', f'-fcompat={mode}',
                             '--precompile', 'provider.cppm', '-o', 'provider.ycmi')

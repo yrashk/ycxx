@@ -38,9 +38,13 @@ preprocessing file stays the same. Units without named imports keep their ordina
 identity. The declaration-group cache uses a source-only key, so configured importers
 currently bypass that cache until the key can account for imported declarations.
 
-An ordinary translation unit can use a direct top-level import of a configured,
-import-free primary interface that exports ordinary namespace functions with builtin
-parameter and return types.
+An ordinary translation unit can use a direct top-level import of a configured
+primary interface that exports ordinary namespace functions with builtin parameter
+and return types. A configured primary interface can import another source primary
+interface in the same set. Its public projection includes supported declarations
+from every transitive re-export, with the original entity and attachment.
+An ordinary import stays visible inside the importing interface and to its same-module
+implementation unit. Outside importers see the declarations carried by its re-exports.
 Lookup reads the provider's exported declarations after the written import. The
 consumer uses the provider's original module-attached entity and emits a startup call
 to its module initializer. Repeated imports of the same interface share that call.
@@ -50,12 +54,16 @@ Both peers reference the same initializer entry when the provider has required d
 initialization. The startup work is tracked in #2897.
 The interface projection is a separate query, so provider body edits can rebuild the
 object and reuse the importer's semantics when the exported declarations agree.
+Interfaces with dependencies use the configured provider identity for that query.
+The provider graph prevents semantic requests into a cycle. A primary with no
+local dynamic initializers calls its direct dependencies from the module initializer.
 An exported using-declaration for a supported ordinary function carries its lookup scope
 and the original function entity separately. Two bindings of one entity can be visible
-in different scopes. Its original namespace becomes visible only through a separate
+in different scopes through a re-export or an implementation unit's implicit primary import.
+Its original namespace becomes visible only through a separate
 exported declaration. Qualified definitions use the declaration's original namespace and
-its inline namespace relationships. The compiled format needs both the binding and original attachment
-to transport this form (#2878). Namespace aliases and reachable default arguments need
+its inline namespace relationships. The compiled format needs both the binding and original
+attachment to transport this form (#2878). Namespace aliases and reachable default arguments need
 more interface data (#2893 and #2894). Custom symbol names are tracked in #2896.
 Imports in linkage specifications are part of the remaining import forms in #319.
 
