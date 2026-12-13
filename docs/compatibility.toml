@@ -274,8 +274,8 @@ gcc = "Diagnose incompatible active definitions when the macro is replaced or re
 clang = "Warn on expansion and use the last introduced active imported definition. A local redefinition warns and becomes the preferred definition."
 gcc_observed = "GCC 16.2 rejects a use with conflicting active definitions. It accepts the import sequence when no replacement or redefinition follows."
 clang_observed = "Clang 23.1.6 warns on ambiguous direct expansion. Swapping the two -fmodule-file arguments changes the value of the expansion even when the written imports are unchanged."
-limits = "The native preprocessor uses introduction order. In the pinned cpp.import-1 example, native Clang mode warns and expands Z to c. Clang 23.1.6 expands Z to a silently with the selected A and D PCMs. Loading header-unit declarations and compiling them across invocations remain in #320."
-evidence = ["tests/unit/pp/pp_test.cpp", "tests/draft/cpp/cpp.import-1.pp.cpp", "https://github.com/yrashk/ycxx/issues/2882#issuecomment-7653221830"]
+limits = "The native preprocessor uses introduction order and has no Clang PCM registration order. In the pinned cpp.import-1 example, native Clang mode warns and expands Z to c. Clang 23.1.6 expands Z to a silently with the selected A and D PCMs. Loading header-unit declarations and compiling them across invocations remain in #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/2877", "tests/draft/cpp/cpp.import-1.pp.cpp", "https://github.com/yrashk/ycxx/issues/2882#issuecomment-7653221830"]
 
 [[divergence]]
 id = "global-module-fragment-header-import"
