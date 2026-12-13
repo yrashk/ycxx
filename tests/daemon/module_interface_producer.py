@@ -38,7 +38,7 @@ def main():
                                 'provider.cppm', '-o', output.name, *args)
             assert result.returncode == 0, result.stderr
             artifact = output.read_bytes()
-            assert artifact.startswith(b'ycxxBMI\x01'), artifact[:8]
+            assert artifact.startswith(b'ycxxBMI\x02'), artifact[:8]
             return artifact
 
         try:
