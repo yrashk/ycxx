@@ -2579,6 +2579,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   final keyword vocabulary at translation-unit promotion, and keep the
   dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
 
+- **Check both dimensions of prepared-source isolation.** The C23 splice rule and the
+  C++ rule can produce different logical text and source maps from the same bytes (#3441).
+  Use different artifact paths and put the effective rule in the root query key so a
+  valid artifact moved to the other path is rejected. Replay each order in fresh processes
+  and check that a warm import keeps the same artifact.
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**

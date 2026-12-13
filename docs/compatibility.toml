@@ -296,6 +296,20 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "c23-whitespace-before-spliced-newline"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "ISO/IEC 9899:2024 and WG14 N3220 §5.1.1.2 phase 2, #3441"
+probe = "Preprocess int value = 3, a backslash, space, newline, and +4; with -std=c23 -pedantic-errors -E -P."
+spec = "Splice an immediate backslash-newline pair. A space before the newline prevents splicing."
+gcc = "Splice across whitespace as an extension and warn for the probe."
+clang = "Splice across whitespace as an extension and warn for the probe."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux emits int value = 3+4; and warns."
+clang_observed = "Clang 23.1.6 on x86-64 Linux emits int value = 3+4; with -Wbackslash-newline-escape."
+limits = "Source preparation supports both splice rules and isolates their snapshots. C source selection, profile routing, and diagnostics are tracked in #3418."
+evidence = ["https://github.com/yrashk/ycxx/issues/3441"]
+
+[[divergence]]
 id = "imported-macro-conflict"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
