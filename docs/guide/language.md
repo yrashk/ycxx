@@ -1005,6 +1005,12 @@ Translation phase 4 supports:
 
 `ycxx cxx -E` preprocesses explicit header-unit imports using the configured include search
 paths and command-line options. Imported macro definitions are available after the import.
+Spec and Clang modes reconstruct an angle header name such as `import HEADER(unit);` where
+`HEADER(name)` expands to `<name.h>`. For this form GCC mode retains ordinary angle tokens
+and leaves the header macro state inactive. A complete operand such as
+`import <unit.h>;` activates the header macros in every mode.
+[#3945](https://github.com/yrashk/ycxx/issues/3945)
+
 See [Header unit declarations](#header-unit-declarations) for the supported source forms.
 Broader declarations and compiled artifacts are tracked in [#320](https://github.com/yrashk/ycxx/issues/320).
 
