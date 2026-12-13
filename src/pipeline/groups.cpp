@@ -101,12 +101,14 @@ bool collect_module_binding(parse::Program& program, std::uint32_t item, ast::De
   return true;
 }
 
-void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out) {
+void collect_module_export(parse::Program& program, std::uint32_t item, ast::DeclSema declaration, GroupResult& out,
+                           bool header_unit = false) {
   const auto kind = declaration.kind;
   const auto& entity = program.world().entities.rec(declaration.entity);
   const bool supported = kind == ast::DeclKind::function
-      ? declaration.linkage == ast::Linkage::external && entity.named_module
-      : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def;
+      ? declaration.linkage == ast::Linkage::external && static_cast<bool>(entity.named_module) != header_unit
+      : kind == ast::DeclKind::namespace_ && program.items().items[item].kind == items::ItemKind::namespace_def &&
+            (!header_unit || !program.is_inline_namespace(program.namespace_path(declaration.entity), item + 1));
   if (!supported || !collect_module_binding(program, item, declaration, out.module_exports))
     out.unsupported_export = true;
 }
@@ -492,6 +494,65 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
   co_return resolved;
 }
 
+struct HeaderDeclarations {
+  std::vector<parse::Program::ModuleExport> bindings;
+  std::optional<sema::Diag> error;
+};
+
+HeaderDeclarations load_header_declarations(sema::World& world, const pp::Config& config,
+                                            const pp::Region::HeaderUnit& header) {
+  constexpr auto unsupported = sema::Diag::module_header_import_unsupported;
+  if (header.errors) return {{}, unsupported};
+  const auto region = pp::header_unit_region(header);
+  if (!region || region->first_visibility_pragma || region->has_clang_attribute_pragma) return {{}, unsupported};
+  const auto header_items = items::split(*region, fingerprint128(header.path));
+  parse::Program program(world, *region, header_items, config);
+  program.analyze_all();
+  const auto count = static_cast<std::uint32_t>(header_items.items.size());
+  if (std::ranges::any_of(program.diagnostics(0, count), [](const engine::Diagnostic& diagnostic) {
+        const auto kind = sema::sema_diag_of(diagnostic.id);
+        return kind && sema::message_of(*kind).severity == sema::Severity::error;
+      }))
+    return {{}, unsupported};
+
+  std::vector<std::pair<std::uint32_t, ast::DeclSema>> declarations;
+  std::set<EntityId> inline_declarations;
+  for (std::uint32_t item = 0; item < count; ++item) {
+    const auto* analysed = program.analysed_item(item);
+    if (!analysed) continue;
+    const auto& syntax = header_items.items[item];
+    const auto entries = world.ins.seqs.elements(analysed->decls);
+    if (syntax.kind == items::ItemKind::module_directive ||
+        (syntax.kind == items::ItemKind::declaration && entries.empty()))
+      return {{}, unsupported};
+    for (const auto& declaration : entries) {
+      if (declaration.entity == EntityId::none) return {{}, unsupported};
+      if (declaration.flags & (sema::decl_flag::inline_ | sema::decl_flag::constexpr_ | sema::decl_flag::consteval_))
+        inline_declarations.insert(declaration.entity);
+      declarations.emplace_back(item, declaration);
+    }
+  }
+  for (const auto& [item, declaration] : declarations)
+    if ((declaration.kind == ast::DeclKind::function || declaration.kind == ast::DeclKind::variable) &&
+        declaration.linkage == ast::Linkage::external && (declaration.flags & sema::decl_flag::definition) &&
+        !inline_declarations.contains(declaration.entity))
+      return {{}, sema::Diag::module_header_noninline_definition};
+
+  GroupResult projected;
+  for (const auto& [item, declaration] : declarations) {
+    if (declaration.kind == ast::DeclKind::function) {
+      const auto* attributes = program.symbol_attrs(declaration.entity);
+      if (!projectable_module_function(world, declaration) || !program.asm_label(declaration.entity).empty() ||
+          (attributes && (!attributes->export_name.empty() || !attributes->import_module.empty() ||
+                          !attributes->import_name.empty())))
+        return {{}, unsupported};
+    }
+    collect_module_export(program, item, declaration, projected, /*header_unit=*/true);
+    if (projected.unsupported_export) return {{}, unsupported};
+  }
+  return {std::move(projected.module_exports), {}};
+}
+
 engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
   contract_assert(src.file.has_value());  // a unit given as definitions has no front end
@@ -516,53 +577,77 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const bool ordinary = index->module_declaration == items::none && index->global_fragment == items::none;
   const bool primary = index->interface_unit && index->module_partition.empty();
   std::vector<parse::Program::SourceImport> imports;
+  std::vector<std::optional<HeaderDeclarations>> headers(region.header_units.size());
   std::vector<std::span<const parse::Program::ModuleExport>> reexports;
   std::vector<SourceModuleInitializer> initializers;
+  NamedImportEdges cyclic;
+  std::vector<ResolvedSourceImport> resolved;
   if (src.module_inputs) {
-    const auto cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
-    std::vector<ResolvedSourceImport> resolved;
+    cyclic = co_await cyclic_named_imports(cx, *src.module_inputs, file);
     if (implicit || ordinary || primary)
       resolved = co_await source_imports(cx, *src.module_inputs, file, unit_source.config, implicit, primary);
-    std::set<std::string> seen;
-    std::map<std::string, bool> imported_namespaces;
-    for (const auto k : items.top) {
-      if (items.items[k].kind != items::ItemKind::module_directive) continue;
-      const auto directive = items::module_directive(region, items.items[k].declaration_begin());
-      if (!directive) continue;
-      if (directive->kind == items::ModuleDirectiveKind::import) {
-        const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
-        if (cyclic.contains({kind, directive->name})) {
-          imports.push_back({k, {}, true});
+  }
+  std::set<std::string> seen;
+  std::map<std::string, bool> imported_namespaces;
+  const auto import_items = src.module_inputs || (ordinary && !region.header_imports.empty())
+      ? std::span<const std::uint32_t>{items.top} : std::span<const std::uint32_t>{};
+  for (const auto k : import_items) {
+    if (items.items[k].kind != items::ItemKind::module_directive) continue;
+    const auto begin = items.items[k].declaration_begin();
+    const auto directive = items::module_directive(region, begin);
+    if (!directive) continue;
+    if (directive->header_name) {
+      if (!ordinary || directive->exported) continue;
+      const auto header = std::ranges::find(region.header_imports, begin, &pp::Region::HeaderImport::token);
+      if (header == region.header_imports.end()) continue;
+      auto& selected = headers[header->unit];
+      const bool first = !selected;
+      if (first) selected = load_header_declarations(world, unit_source.config, region.header_units[header->unit]);
+      if (first && !selected->error) {
+        if (auto conflict = accept_imported_namespaces(selected->bindings, *index, k, world, imported_namespaces)) {
+          imports.push_back({.item = k, .exports = {}, .namespace_conflict = conflict});
           continue;
         }
       }
-      if ((!primary && directive->exported) ||
-          (primary && k <= index->module_declaration) ||
-          (implicit ? k != index->module_declaration : directive->kind != items::ModuleDirectiveKind::import))
-        continue;
-      const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
-      if (found == resolved.end()) continue;
-      const bool first = seen.insert(directive->name).second;
-      if (first && found->exports) {
-        if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
-          imports.push_back({k, {}, false, conflict});
-          continue;
-        }
-        imports.push_back({k, *found->exports});
-        initializers.push_back({directive->name, index->ids[k]});
-        if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
-        if (found->fingerprint) out.module_requirements.push_back({directive->name, *found->fingerprint, false});
-      } else {
-        imports.push_back({k, {}});
-        if (first)
-          out.messages.push_back({true, found->artifact_path.empty() ? found->error
-                                  : std::format("{}: {}", found->artifact_path, found->error),
-                                  items.items[k].declaration_begin()});
-      }
-      // An export can follow an ordinary import of the same interface. Its bindings
-      // are already visible here, and become visible to our importers at the export.
-      if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
+      imports.push_back({.item = k,
+                         .exports = first ? std::span<const parse::Program::ModuleExport>{selected->bindings}
+                                          : std::span<const parse::Program::ModuleExport>{},
+                         .header_error = selected->error});
+      continue;
     }
+    if (!src.module_inputs) continue;
+    if (directive->kind == items::ModuleDirectiveKind::import) {
+      const auto kind = directive->exported ? ModuleDirectiveKind::exported_import : ModuleDirectiveKind::import;
+      if (cyclic.contains({kind, directive->name})) {
+        imports.push_back({k, {}, true});
+        continue;
+      }
+    }
+    if ((!primary && directive->exported) ||
+        (primary && k <= index->module_declaration) ||
+        (implicit ? k != index->module_declaration : directive->kind != items::ModuleDirectiveKind::import))
+      continue;
+    const auto found = std::ranges::find(resolved, directive->name, &ResolvedSourceImport::name);
+    if (found == resolved.end()) continue;
+    const bool first = seen.insert(directive->name).second;
+    if (first && found->exports) {
+      if (auto conflict = accept_imported_namespaces(*found->exports, *index, k, world, imported_namespaces)) {
+        imports.push_back({k, {}, false, conflict});
+        continue;
+      }
+      imports.push_back({k, *found->exports});
+      initializers.push_back({directive->name, index->ids[k]});
+      if (!found->artifact_path.empty()) out.module_dependencies.push_back(found->artifact_path);
+      if (found->fingerprint) out.module_requirements.push_back({directive->name, *found->fingerprint, false});
+    } else {
+      imports.push_back({k, {}});
+      if (first)
+        out.messages.push_back({true, found->artifact_path.empty() ? found->error
+                                : std::format("{}: {}", found->artifact_path, found->error), begin});
+    }
+    // An export can follow an ordinary import of the same interface. Its bindings
+    // are already visible here, and become visible to our importers at the export.
+    if (directive->exported && found->exports) reexports.emplace_back(*found->exports);
   }
   if (primary) {
     out.primary_module_exports.emplace();
@@ -893,7 +978,8 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   // A group's analysis is reused when what it read gives the same answers (`GroupTrace`). Token
   // ranges held for pragmas are positions: a unit with them analyses every group again.
   GroupCache* cache = &group_cache(&universe());
-  const bool traceable = cache && !src.module_inputs && region.possibly_packed.empty() && !region.first_visibility_pragma &&
+  const bool traceable = cache && !src.module_inputs && region.header_imports.empty() &&
+                         region.possibly_packed.empty() && !region.first_visibility_pragma &&
                          !region.has_clang_attribute_pragma && index->module_declaration == items::none &&
                          index->global_fragment == items::none;
   const Fp128 unit_key = Hasher().uint(unit_source.path.size()).bytes(unit_source.path).uint(unit_source.cwd.size())

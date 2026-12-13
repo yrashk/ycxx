@@ -4,6 +4,7 @@ export module ycxx.pp:tu;
 
 import std;
 import ycxx.diagnostics;
+import ycxx.engine;
 import ycxx.hash;
 import ycxx.lex;
 import :spell;
@@ -16,6 +17,12 @@ export namespace ycxx::pp {
 // The tree's tokens in order, with the TU's file and expansion tables. Directive lines `-E`
 // passes through and diagnostics sit before the token whose index they carry.
 struct Flat {
+  struct HeaderImport {
+    u32 at;
+    std::shared_ptr<const FileRegion> region;
+    std::vector<RootBinding> bindings;
+  };
+  std::vector<HeaderImport> header_imports;
   std::vector<PTok> tokens;
   // Changes to #line adjustments at expansion sites, by flat token index.
   struct LineDelta {
@@ -198,13 +205,20 @@ public:
         }
         if (which < 0) break;
         if (which == 0) {
-          if (r.includes[inc].region) {
+          const auto& include = r.includes[inc];
+          if (include.region) {
             Bindings child;
-            for (const Bound& b : r.includes[inc].bindings)
+            for (const Bound& b : include.bindings)
               child.push_back(b.outer ? bound[b.binding] : std::pair{files(b.file), b.offset});
-            const bool only_diagnostics = diagnostics_only || r.includes[inc].diagnostics_only;
+            if (!diagnostics_only && include.diagnostics_only) {
+              Flat::HeaderImport header{static_cast<u32>(out_->tokens.size()), include.region, {}};
+              for (const auto& [index, offset] : child)
+                header.bindings.push_back({out_->files[index], out_->file_names[index], offset});
+              out_->header_imports.push_back(std::move(header));
+            }
+            const bool only_diagnostics = diagnostics_only || include.diagnostics_only;
             if (!only_diagnostics) out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
-            add(*r.includes[inc].region, child, only_diagnostics);
+            if (!include.repeated_header_unit) add(*include.region, child, only_diagnostics);
             if (!only_diagnostics) out_->boundaries.push_back(static_cast<u32>(out_->tokens.size()));
           }
           ++inc;
@@ -278,6 +292,15 @@ Flat flatten(Session& s, const Tree& t) {
   // The command line's diagnostics come first, as it is preprocessed first.
   if (t.builtins && (!t.builtins->diags.empty() || !t.builtins->tokens.empty())) fl.add(*t.builtins, fl.root(t.builtins_bindings));
   if (t.main) fl.add(*t.main, fl.root(t.main_bindings));
+  return out;
+}
+
+Flat flatten_header(Session& s, const Flat::HeaderImport& header) {
+  Flat out;
+  out.main = header.region->file;
+  detail::Flattener fl(s, out);
+  fl.first(*header.region);
+  fl.add(*header.region, fl.root(header.bindings));
   return out;
 }
 
@@ -382,7 +405,7 @@ using diagnostics::line_starts;
 
 // Phases 5 and 6 ([lex.phases]) over the flattened tokens: string-literal concatenation, then
 // pp-tokens become tokens (keywords, classified numbers, evaluated character literals).
-Preprocessed to_region(Session& s, const Flat& flat) {
+Preprocessed to_region(Session& s, const Flat& flat, bool prepare_headers = true) {
   Preprocessed out;
   Region& r = out.region;
   r.openmp = s.config.openmp;
@@ -392,6 +415,25 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::vector<std::pair<u64, Diag>> diags;
   for (const auto& [at, d] : flat.diags) diags.emplace_back(u64(at) * 2, d);
   const std::vector<PTok>& pp = flat.tokens;
+  std::map<FileId, u32> prepared_headers;
+  std::size_t next_header = 0;
+  const auto record_header = [&](const Flat::HeaderImport& header) {
+    const auto [known, inserted] =
+        prepared_headers.try_emplace(header.region->file, static_cast<u32>(r.header_units.size()));
+    if (inserted) {
+      const auto input = flatten_header(s, header);
+      const auto processed = to_region(s, input, false);
+      const bool errors = std::ranges::any_of(processed.diags, [](const Diag& diagnostic) {
+        return lex::message_of(diagnostic.kind).severity == lex::Severity::error;
+      });
+      engine::Sink sink;
+      engine::serialize(sink, processed.region);
+      const auto data = sink.bytes();
+      r.header_units.push_back({s.files.path(header.region->file),
+          std::string(reinterpret_cast<const char*>(data.data()), data.size()), errors});
+    }
+    r.header_imports.push_back({static_cast<u32>(r.tokens.size()), known->second});
+  };
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       Diag at{pp[i].loc.file, pp[i].loc.offset + offset, d, {a, b}, 0, std::nullopt};
@@ -465,6 +507,9 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::array<std::optional<u32>, 256> byte_literals;
   for (std::size_t i = 0; i < pp.size(); ++i) {
     pragmas.advance(i, emit_openmp);
+    while (prepare_headers && next_header < flat.header_imports.size() &&
+           flat.header_imports[next_header].at == i)
+      record_header(flat.header_imports[next_header++]);
     const PTok& p = pp[i];
     Tok tok = p.tok;
     switch (tok.kind) {
@@ -547,8 +592,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     case Tk::hash:
     case Tk::hashhash: report_at(i)(0, lex::LexDiag::stray_token, std::to_underlying(tok.kind), 0); break;
     case Tk::header_name:
-      // Phase 4 imports macros. The frontend still needs header-unit declarations.
-      report_at(i)(0, lex::LexDiag::header_unit_unsupported, 0, 0);
       tok.payload = tables.name(s.spellings.name(tok.payload));
       emit(tok, i);
       break;
@@ -576,6 +619,14 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::ranges::stable_sort(diags, {}, &std::pair<u64, Diag>::first);
   for (auto& [key, d] : diags) out.diags.push_back(d);
   return out;
+}
+
+std::optional<Region> header_unit_region(const Region::HeaderUnit& header) {
+  engine::Source source(std::as_bytes(std::span(header.tokens)));
+  auto region = engine::deserialize<Region>(source);
+  if (source.failed() || !source.done() || region.files.empty() || region.files.front() != header.path)
+    return std::nullopt;
+  return region;
 }
 
 namespace detail {

@@ -145,6 +145,7 @@ struct Include {
   std::shared_ptr<const FileRegion> region;
   std::vector<Bound> bindings;
   bool diagnostics_only = false;  // a header unit is preprocessed separately
+  bool repeated_header_unit = false;
 };
 
 // A directive line `-E` passes through (`#pragma`), before own token `at`.
@@ -320,6 +321,21 @@ struct Region {
   // Physical inputs in first-read order, starting with the main file. Separate from the
   // location table, which can contain presumed names and omit inputs that produced no tokens.
   std::vector<std::string> dependencies;
+  struct HeaderUnit {
+    std::string path;
+    // An independently processed Region. The serialized value has no child
+    // payloads. Each importer owns the prepared headers for its import graph.
+    std::string tokens;
+    bool errors;
+    bool operator==(const HeaderUnit&) const = default;
+  };
+  struct HeaderImport {
+    u32 token;  // first token of the written import
+    u32 unit;   // index into header_units
+    bool operator==(const HeaderImport&) const = default;
+  };
+  std::vector<HeaderUnit> header_units;
+  std::vector<HeaderImport> header_imports;
   bool operator==(const Region&) const = default;
 
   std::size_t size() const { return tokens.size(); }

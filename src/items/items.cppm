@@ -122,6 +122,7 @@ struct ModuleDirectiveSyntax {
   bool exported;
   std::string name;
   u32 end;
+  bool header_name = false;
 };
 
 std::optional<ModuleDirectiveSyntax> module_directive(const pp::Region& region, u32 begin);

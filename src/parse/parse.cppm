@@ -117,6 +117,7 @@ public:
     std::span<const ModuleExport> exports;
     bool cyclic = false;
     std::optional<ast::NameId> namespace_conflict{};
+    std::optional<sema::Diag> header_error{};
   };
   // The source configuration supplies the instantiation limit and language modes.
   // `index`, when given, is `make_index` of the same world, region and items, shared (#947).

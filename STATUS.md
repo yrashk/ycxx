@@ -6076,6 +6076,12 @@ compiled primary even after provider source removal. The artifact carries functi
 presence when the ordinary projection covers the primary's implicit bindings. Dependency files
 and declaration pairing cover the implicit import (#3947).
 
+Ordinary translation units can import source header units with ordinary namespace function
+declarations (#2898). The declarations retain global module attachment and become visible
+at the written import. The header's independent preprocessing also supplies imported macro
+state. Cold and resident builds track the selected header through declaration and macro edits.
+Header-local definitions, named re-exports and compiled header artifacts remain in #2898.
+
 Native project targets configure disk and generated interfaces with `module_files` (#2904).
 The selected target and its reachable libraries share those bindings in `ModuleProviders`.
 Project inspection reports the manifest location, and graph comparisons distinguish configured

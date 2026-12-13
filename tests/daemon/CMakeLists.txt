@@ -164,6 +164,9 @@ add_test(NAME daemon.module_interface_producer
 add_test(NAME daemon.module_interface_loader
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_interface_loader.py $<TARGET_FILE:ycxxc>)
 
+add_test(NAME daemon.header_unit_external_functions
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/header_unit_external_functions.py $<TARGET_FILE:ycxxc>)
+
 add_test(NAME daemon.module_import_inclusion
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/module_import_inclusion.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;daemon")

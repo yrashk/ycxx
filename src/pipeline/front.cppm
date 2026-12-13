@@ -4069,6 +4069,8 @@ engine::query_task<pp::Region> PpTokens::run(engine::Ctx& cx, pp::FileId file) {
   out.possibly_packed = full.possibly_packed;
   out.first_visibility_pragma = full.first_visibility_pragma;
   out.has_clang_attribute_pragma = full.has_clang_attribute_pragma;
+  out.header_units = full.header_units;
+  out.header_imports = full.header_imports;
   co_return out;
 }
 

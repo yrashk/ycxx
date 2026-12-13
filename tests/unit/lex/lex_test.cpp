@@ -359,11 +359,10 @@ void directives() {
   check(diags(pp::preprocess("a # b")) == std::vector{LexDiag::stray_token}, "# inside a line");
   check(diags(pp::preprocess("a ## b")) == std::vector{LexDiag::stray_token}, "##");
   // [cpp.pre]/2's examples.
-  // A module or import directive marks its keywords; a header unit import is diagnosed.
+  // A module or import directive marks its keywords.
   auto is_directive = [](std::string_view s) {
     auto p = pp::preprocess(s);
-    return has(p, LexDiag::header_unit_unsupported) ||
-           std::ranges::any_of(p.region.tokens, [](Tok t) { return t.has(lex::tok_flag::directive); });
+    return std::ranges::any_of(p.region.tokens, [](Tok t) { return t.has(lex::tok_flag::directive); });
   };
   check(is_directive("module ;"), "module ;");
   check(is_directive("export module leftpad;"), "export module leftpad;");
