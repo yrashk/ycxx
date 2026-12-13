@@ -4406,6 +4406,10 @@ session's.*
   An operand that begins with a named cast, `sizeof`, `alignof`, `typeid`, `new`, `noexcept`,
   `this` or `!` selects the initializer too, since no declarator begins with one, as in
   `md v(month(static_cast<unsigned>(m)), day(static_cast<unsigned>(d)));` (#2598).
+- A standalone `decltype(e)` specifier works in parenthesized and braced functional conversions,
+  including dependent operands such as `decltype(value / factor){}`. Parenthesized direct
+  initializers accept these casts when the operand cannot be a declarator. A function parameter
+  with type `decltype(0)(int)` still adjusts to a function pointer (#1455).
 - Qualified functional conversions check access to aliases and typedefs declared directly in an
   ordinary non-template record, for both `C::T(args)` and `C::T{args}`. They use the existing
   member and friend access rules ([expr.type.conv], [class.access.general], #216).
