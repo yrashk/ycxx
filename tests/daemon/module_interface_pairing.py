@@ -1,12 +1,41 @@
 """Check native compiled-interface and selected provider-object agreement (#2903)."""
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 from project_build import daemon_identity, env_for, run_client
 from runtime_dir import runtime_root
+
+
+def check_source_pairing(run, scope, environments):
+    files = {
+        'source_primary.cppm': '''\
+export module source_pairing;
+int helper() { return 41; }
+export int result();
+''',
+        'source_impl.cpp': 'module source_pairing;\nint result() { return helper() + 1; }\n',
+        'source_written.cpp': 'import source_pairing;\nint main() { return result() != 42; }\n',
+    }
+    for name, source in files.items():
+        (scope / name).write_text(source, encoding='utf-8')
+
+    stamp = re.compile(rb'__ycxx_module\.1\.(have|need)\.([a-f0-9]{32})\.source_pairing\x00')
+    objects = ('source_primary.o', 'source_impl.o', 'source_written.o')
+    for env in environments:
+        for name in objects:
+            (scope / name).unlink(missing_ok=True)
+        run(env, '-c', *files)
+        provider, implementation, written = ((scope / name).read_bytes() for name in objects)
+        markers = stamp.findall(provider)
+        assert len(markers) == 1 and markers[0][0] == b'have', markers
+        assert stamp.findall(written) == [(b'need', markers[0][1])]
+        assert b'__ycxx_module.1.' not in implementation
+        run(env, *objects, '-o', 'source_program')
+        subprocess.run([scope / 'source_program'], cwd=scope, check=True, timeout=15)
 
 
 def check(ycxx, ar, scope, resident, mode):
@@ -121,6 +150,8 @@ int main(int argc, char**) { return result() != (argc == 1 ? 7 : 17); }
                      diagnostic=('malformed native module declaration metadata', 'malformed.a', 'malformed.o'))
         assert daemon_identity(ycxx, scope, resident) == daemon
         link(resident, source, active.name)
+        check_source_pairing(run, scope, (resident, cold))
+        assert daemon_identity(ycxx, scope, resident) == daemon
     finally:
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
 
