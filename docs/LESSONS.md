@@ -2549,6 +2549,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `ranges::to<std::vector>` as a static assertion two headers away. A short reduction of the
   callee's requires-clause, with GCC and Clang, found both in one step (#3718).
 
+- **A dependent conversion specifier is decided after deduction.** A conversion template can
+  yield either an implicit or an explicit candidate, depending on the target type. Keep the
+  condition through parsing and apply it after deduction. Test both outcomes with the same
+  template, including an implicit conversion to a class type as used by `<simd>` (#1723).
+
 ## Evidence and tests
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**

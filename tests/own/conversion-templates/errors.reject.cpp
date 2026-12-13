@@ -1,8 +1,8 @@
 // #340 item 3: copy-initialization through conversion function templates fails when no candidate
 // is viable: a constraint that is not satisfied removes it ([over.match.viable]/3), the object's
 // value category must fit its ref-qualifier ([over.match.funcs.general]/5), in a cast too
-// ([expr.static.cast]/4); and when two remain that neither beats ([over.match.best.general]/2). (An explicit conversion function template
-// does not parse yet: #1723.)
+// ([expr.static.cast]/4); and when two remain that neither beats ([over.match.best.general]/2).
+// Explicit conversion function templates: tests/own/explicit-conversions/explicit-specifier.*.
 template <class T> struct R {
   T t;
 };
