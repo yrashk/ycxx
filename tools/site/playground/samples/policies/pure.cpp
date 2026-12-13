@@ -6,6 +6,9 @@
 // Fix it: log in `main` instead, or declare `with_tax` with the Logs bound.
 // expect-policy-error: 'log_line' may use effect 'Log'
 // expect-run: output log: 200
+// try-targets: host
+// try-flags: -I/opt/ycxx/include
+// try-actions: policy run compile syntax
 #include <cstdio>
 #include <ycxx/effects.hpp>
 

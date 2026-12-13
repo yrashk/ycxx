@@ -78,6 +78,14 @@ struct Allowance {
 
 enum class AliasSubstitution { ordinary, type_default, signature };
 
+// An argument that the receiving template parameter supplies to the supplied template.
+// A missing kind means the corresponding argument or parameter does not exist.
+struct TemplateHeadMismatch {
+  std::size_t position;
+  std::optional<TemplateArgKind> supplied;
+  std::optional<TemplateArgKind> required;
+};
+
 // The explicit binder can return evidence to a caller that will report a committed failure.
 // The indices refer to the original argument list and the template's parameter list.
 struct TemplateArgumentFailure {
@@ -86,6 +94,7 @@ struct TemplateArgumentFailure {
   std::size_t argument;
   std::size_t parameter;
   std::optional<QualType> target = std::nullopt;
+  std::optional<TemplateHeadMismatch> head = std::nullopt;
 };
 
 class Templates {
@@ -106,6 +115,10 @@ public:
 
   TemplateArg type_arg(QualType t) { return {TemplateArgKind::type, types().canonical(t), ConstId::none}; }
   TemplateArg value_arg(QualType t, ConstId v) { return {TemplateArgKind::value, types().canonical(Types::unqualified(t)), v}; }
+
+  TemplateArg reference_alternative(const TemplateArg& a) {
+    return a.kind == TemplateArgKind::value && a.elems.index != 0 ? ins().seqs.at(a.elems, 0) : a;
+  }
 
   // The supported class-valued parameter profile ([temp.param]). Use a fixed, externally named
   // class so its layout and template parameter object name agree in each translation unit.
@@ -168,6 +181,12 @@ public:
     TypeRec r = types().rec(t);
     Cv cv = Types::cv(types().canonical(t));
     switch (r.kind) {
+    case TypeKind::bit_int: return t;
+    case TypeKind::complex: {
+      auto elem = substitute(r.inner, b, trailing_return);
+      if (!elem) return std::nullopt;
+      return types().add_cv(types().complex(*elem), cv);
+    }
     case TypeKind::template_param: {
       auto a = b.at(r.depth, r.index);
       if (!a) return t;
@@ -384,7 +403,8 @@ public:
       // An expansion with a placeholder for an unrepresented operand is no substitution
       // pattern: the alias read again with the bound arguments gives the type.
       // Without a replay (no `alias_type`), the expansion stays dependent: no type.
-      if (!dependent && !structural_operand(r.inner))
+      // A written `decltype` (#1269) is no substitution pattern either.
+      if (!dependent && (!structural_operand(r.inner) || written_decltype(r.inner)))
         return types().is_dependent(*applied) ? std::nullopt : std::optional(types().add_cv(*applied, cv));
       auto result = substitute(r.inner, b);
       if (!result) return std::nullopt;
@@ -398,6 +418,13 @@ public:
       return types().add_cv(*t2, cv);
     }
     case TypeKind::decltype_: {
+      // An operand as written stays written with dependent arguments; it has a type only once a
+      // declaration is read again with its arguments (#1884, #1269).
+      // Where an argument has no written form, the type has none either, as before #1269.
+      if (written_value(r.bound_value)) {
+        auto v = substitute_written(r.bound_value, b);
+        return types().add_cv(v ? types().decltype_of_value(*v) : types().builtin(Builtin::dependent), cv);
+      }
       auto a = substitute_arg(value_arg(types().builtin(Builtin::dependent), r.bound_value), b);
       if (!a) return std::nullopt;
       if (types().is(a->type, Builtin::dependent)) return types().add_cv(types().decltype_of_value(a->value), cv);
@@ -770,6 +797,18 @@ public:
           if (auto decl = template_decl(*templ)) *templ = template_argument_entity(*decl);
         return TemplateArg{TemplateArgKind::template_, QualType{}, ConstId::none, {}, *templ};
       }
+      // The injected-class-name written as an argument whose parameter is not yet known
+      // (`typename Q::template n<C>`) is the class for a type parameter ([temp.local]/1): its
+      // class of the current instantiation is substituted with the rest ([temp.dep.type]).
+      if (a.templ != EntityId::none && types().is_class(a.type) && types().is_dependent(a.type)) {
+        auto s = substitute(a.type, b);
+        if (!s) return std::nullopt;
+        TemplateArg out = a;
+        out.type = *s;
+        if (types().is_class(*s))
+          if (const EntityId templ = w_->entities.rec(types().class_of(*s)).templ; templ != EntityId::none) out.templ = templ;
+        return out;
+      }
       if (a.templ != EntityId::none || types().kind(a.type) != TypeKind::template_param) return a;
       TypeRec r = types().rec(a.type);
       auto x = b.at(r.depth, r.index);
@@ -782,16 +821,28 @@ public:
       if (!s) return std::nullopt;
       return type_arg(*s);
     }
+    if (a.kind == TemplateArgKind::value && a.elems.index != 0) {
+      std::vector<TemplateArg> alternatives;
+      for (const TemplateArg& alternative : ins().seqs.elements(a.elems)) {
+        const auto substituted = substitute_arg(alternative, b);
+        if (!substituted) return std::nullopt;
+        alternatives.push_back(*substituted);
+      }
+      auto value = substitute_arg(value_arg(a.type, a.value), b);
+      TemplateArg argument = value ? *value : value_arg(a.type, ConstId::none);
+      argument.elems = ins().intern_seq(std::span<const TemplateArg>(alternatives));
+      return argument;
+    }
     QualType t = a.type;
     if (types().is_dependent(t))
       if (auto st = substitute(t, b)) t = types().canonical(Types::unqualified(*st));
     if (ins().values.is<ast::VDepParam>(a.value)) {
       const auto& parameter = ins().values.get<ast::VDepParam>(a.value);
-      if (auto bound = b.at(parameter.depth, parameter.index);
-          bound && (needs_class_value_check(bound->type, t, bound->value) ||
-                    needs_class_value_check(a.type, t, a.value))) {
+      if (auto bound = b.at(parameter.depth, parameter.index)) {
         if (bound->kind != TemplateArgKind::value) return std::nullopt;
-        return converted_value(*bound, t);
+        if (types().is_reference(bound->type) || needs_class_value_check(bound->type, t, bound->value) ||
+            needs_class_value_check(a.type, t, a.value))
+          return converted_value(*bound, t);
       }
     }
     if (ins().values.is<ast::VDepMember>(a.value)) {
@@ -844,19 +895,198 @@ public:
     };
     if ((is_predicate(a.value) || is_predicate(*v)) && !types().is(t, Builtin::bool_))
       return std::nullopt;
-    if (ins().values.is<ast::VDepOp>(a.value) &&
-        ins().values.get<ast::VDepOp>(a.value).op == ast::DepOp::array_rank &&
-        !ins().values.is_dependent(*v))
+    const bool size_conversion = ins().values.is<ast::VDepSizeofPack>(a.value) ||
+        (ins().values.is<ast::VDepOp>(a.value) && ins().values.get<ast::VDepOp>(a.value).op == ast::DepOp::array_rank);
+    if (size_conversion && !ins().values.is_dependent(*v))
       return converted_value(value_arg(types().builtin(w_->target.size_type), *v), t);
     if (needs_class_value_check(a.type, t, *v)) return converted_value(value_arg(a.type, *v), t);
     if (ins().values.is<ast::VDepVariable>(a.value) && !ins().values.is_dependent(*v)) {
       QualType source = t;
       if (ins().values.is<ast::VInt>(*v)) source = ins().values.get<ast::VInt>(*v).type;
       if (ins().values.is<ast::VFloat>(*v)) source = ins().values.get<ast::VFloat>(*v).type;
+      // An enumeration constant's value has the underlying type; the variable has the
+      // enumeration's, which converts to a parameter of that type ([temp.arg.nontype]/1).
+      if (ins().values.is<ast::VInt>(*v) && types().is_enum(t))
+        if (auto declared = variable_value_type(a.value, b); declared && types().is_enum(*declared)) source = *declared;
       return converted_value(value_arg(source, *v), t);
     }
     return TemplateArg{TemplateArgKind::value, t, *v};
   }
+  // Whether `v` is an expression as written for a symbol (`DT <expression> E`, #1884).
+  bool written_value(ConstId v) {
+    const auto& values = ins().values;
+    return values.is<ast::VWrittenOperator>(v) || values.is<ast::VWrittenCallee>(v) ||
+           values.is<ast::VWrittenMember>(v) || values.is<ast::VWrittenTrait>(v) || values.is<ast::VWrittenNew>(v) ||
+           values.is<ast::VWrittenDelete>(v) || values.is<ast::VWrittenFold>(v) || values.is<ast::VDepExpansion>(v);
+  }
+  // Whether type `t` holds a `decltype` operand as written.
+  bool written_decltype(QualType t) {
+    if (!types().is_dependent(t)) return false;
+    const TypeRec r = types().rec(t);
+    switch (r.kind) {
+    case TypeKind::decltype_: return written_value(r.bound_value);
+    case TypeKind::pointer:
+    case TypeKind::reference:
+    case TypeKind::array:
+    case TypeKind::dep_name:
+    case TypeKind::transform:
+    case TypeKind::pack_expansion: return written_decltype(r.inner);
+    case TypeKind::deferred_alias: return written_decltype(r.inner);
+    case TypeKind::member_pointer: return written_decltype(r.member_owner) || written_decltype(r.inner);
+    case TypeKind::function:
+      return written_decltype(r.inner) || std::ranges::any_of(r.params, [&](QualType p) { return written_decltype(p); });
+    case TypeKind::class_:
+    case TypeKind::dep_spec:
+    case TypeKind::builtin_spec: {
+      const auto args = r.kind == TypeKind::class_ ? w_->entities.rec(r.entity).args : ins().seqs.elements(r.args);
+      return std::ranges::any_of(args, [&](const TemplateArg& a) {
+        return (a.kind == TemplateArgKind::type && written_decltype(a.type)) ||
+               (a.kind == TemplateArgKind::pack && std::ranges::any_of(ins().seqs.elements(a.elems), [&](const TemplateArg& e) {
+                  return e.kind == TemplateArgKind::type && written_decltype(e.type);
+                }));
+      });
+    }
+    default: return false;
+    }
+  }
+  // An expression as written (`written_value`) with the parameters `b` binds replaced by their
+  // arguments, still as written: a signature names an alias template whose `decltype` is mangled
+  // as the substituted expression ([temp.alias]/2, Itanium C++ ABI §5.1.5.3; #1269). None where
+  // an argument has no written form here.
+  std::optional<ConstId> substitute_written(ConstId v, const Bindings& b) {
+    auto& values = ins().values;
+    const auto each = [&](ast::SeqId<ConstId> seq) -> std::optional<ast::SeqId<ConstId>> {
+      std::vector<ConstId> out;
+      for (const ConstId e : ins().seqs.elements(seq)) {
+        if (e == ConstId::none) {
+          out.push_back(e);
+          continue;
+        }
+        auto x = substitute_written(e, b);
+        if (!x) return std::nullopt;
+        out.push_back(*x);
+      }
+      return ins().intern_seq(std::span<const ConstId>(out));
+    };
+    const auto arguments = [&](ast::SeqId<TemplateArg> seq) -> std::optional<ast::SeqId<TemplateArg>> {
+      const auto elements = ins().seqs.elements(seq);
+      if (elements.empty()) return seq;
+      auto out = substitute_args(std::vector<TemplateArg>(elements.begin(), elements.end()), b);
+      if (!out) return std::nullopt;
+      return ins().intern_seq(std::span<const TemplateArg>(*out));
+    };
+    const auto type = [&](QualType t) -> std::optional<QualType> {
+      if (!types().is_dependent(t)) return t;
+      auto x = substitute(t, b);
+      if (!x) return std::nullopt;
+      return types().canonical(*x);
+    };
+    if (values.is<ast::VType>(v)) {
+      const auto written = values.get<ast::VType>(v);
+      auto t = type(types().add_cv(written.type, ast::Cv(written.cv)));
+      if (!t) return std::nullopt;
+      return ins().intern_value(ast::VType{ast::without_cv(*t), u8(ast::cv_of(*t))});
+    }
+    if (values.is<ast::VDepParam>(v)) {
+      const auto p = values.get<ast::VDepParam>(v);
+      const auto a = b.at(p.depth, p.index);
+      if (!a) return v;
+      if (a->kind != TemplateArgKind::value) return std::nullopt;
+      return a->value;
+    }
+    if (values.is<ast::VWrittenOperator>(v)) {
+      auto op = values.get<ast::VWrittenOperator>(v);
+      auto operands = each(op.operands);
+      if (!operands) return std::nullopt;
+      op.operands = *operands;
+      return ins().intern_value(op);
+    }
+    if (values.is<ast::VWrittenCallee>(v)) {
+      auto callee = values.get<ast::VWrittenCallee>(v);
+      auto args = arguments(callee.arguments);
+      if (!args) return std::nullopt;
+      callee.arguments = *args;
+      if (callee.scope != ConstId::none) {
+        auto scope = substitute_written(callee.scope, b);
+        if (!scope) return std::nullopt;
+        callee.scope = *scope;
+      }
+      return ins().intern_value(callee);
+    }
+    if (values.is<ast::VWrittenMember>(v)) {
+      auto member = values.get<ast::VWrittenMember>(v);
+      auto object = substitute_written(member.object, b);
+      auto args = arguments(member.arguments);
+      if (!object || !args) return std::nullopt;
+      member.object = *object;
+      member.arguments = *args;
+      return ins().intern_value(member);
+    }
+    if (values.is<ast::VWrittenTrait>(v)) {
+      auto trait = values.get<ast::VWrittenTrait>(v);
+      std::vector<QualType> out;
+      for (const QualType t : ins().seqs.elements(trait.arguments)) {
+        auto x = type(t);
+        if (!x) return std::nullopt;
+        out.push_back(*x);
+      }
+      trait.arguments = ins().intern_seq(std::span<const QualType>(out));
+      return ins().intern_value(trait);
+    }
+    if (values.is<ast::VWrittenNew>(v)) {
+      auto n = values.get<ast::VWrittenNew>(v);
+      auto allocated = type(n.allocated);
+      auto placement = each(n.placement);
+      auto initializer = each(n.initializer);
+      auto bound = n.bound == ConstId::none ? std::optional(n.bound) : substitute_written(n.bound, b);
+      if (!allocated || !placement || !initializer || !bound) return std::nullopt;
+      n.allocated = *allocated;
+      n.placement = *placement;
+      n.initializer = *initializer;
+      n.bound = *bound;
+      return ins().intern_value(n);
+    }
+    if (values.is<ast::VWrittenDelete>(v)) {
+      auto d = values.get<ast::VWrittenDelete>(v);
+      auto operand = substitute_written(d.operand, b);
+      if (!operand) return std::nullopt;
+      d.operand = *operand;
+      return ins().intern_value(d);
+    }
+    if (values.is<ast::VWrittenFold>(v)) {
+      auto f = values.get<ast::VWrittenFold>(v);
+      auto first = f.first == ConstId::none ? std::optional(f.first) : substitute_written(f.first, b);
+      auto second = f.second == ConstId::none ? std::optional(f.second) : substitute_written(f.second, b);
+      if (!first || !second) return std::nullopt;
+      f.first = *first;
+      f.second = *second;
+      return ins().intern_value(f);
+    }
+    if (values.is<ast::VDepExpansion>(v)) {
+      // A pack bound to another template's pack expansion (`Args...` for the alias's `A`)
+      // becomes that pack in the pattern, which stays an expansion ([temp.variadic]/5).
+      Bindings inner = b;
+      for (auto& level : inner.levels)
+        for (auto& arg : level) {
+          if (!arg || arg->kind != TemplateArgKind::pack || ins().seqs.size(arg->elems) != 1) continue;
+          const TemplateArg element = ins().seqs.at(arg->elems, 0);
+          if (element.kind == TemplateArgKind::type && types().kind(element.type) == TypeKind::pack_expansion)
+            arg = type_arg(types().rec(element.type).inner);
+          else if (element.kind == TemplateArgKind::value && values.is<ast::VDepExpansion>(element.value))
+            arg = TemplateArg{TemplateArgKind::value, element.type, values.get<ast::VDepExpansion>(element.value).pattern};
+        }
+      auto pattern = substitute_written(values.get<ast::VDepExpansion>(v).pattern, inner);
+      if (!pattern) return std::nullopt;
+      return ins().intern_value(ast::VDepExpansion{*pattern});
+    }
+    // Each specialization's closure type is its own ([expr.prim.lambda.closure]).
+    if (values.is<ast::VWrittenLambda>(v)) return std::nullopt;
+    if (values.is<ast::VWrittenThis>(v) || values.is<ast::VWrittenBuiltin>(v) || values.is<ast::VDepFnParam>(v) ||
+        !values.is_dependent(v))
+      return v;
+    return substitute_value(v, b);
+  }
+
   // A value with the parameters `b` binds replaced. Evaluate dependent operations when their
   // operands are concrete.
   std::optional<ConstId> substitute_value(ConstId v, const Bindings& b) {
@@ -869,10 +1099,15 @@ public:
     }
     if (ins().values.is<ast::VDepSizeofPack>(v)) {
       auto p = ins().values.get<ast::VDepSizeofPack>(v);
+      if (p.elems.index != 0) {
+        auto elems = substitute_args(ins().seqs.elements(p.elems), b);
+        if (!elems) return std::nullopt;
+        return pack_size(ins().intern_seq(std::span<const TemplateArg>(*elems)));
+      }
       auto a = b.at(p.depth, p.index);
       if (!a) return v;
       if (a->kind != TemplateArgKind::pack) return std::nullopt;
-      return w_->values.integer(types().builtin(Builtin::unsigned_long), ins().seqs.size(a->elems));
+      return pack_size(a->elems);
     }
     if (ins().values.is<ast::VDepPackIndex>(v)) {
       // `P...[I]`: the element I of P's argument ([expr.prim.pack.index]); one past its elements,
@@ -1120,13 +1355,51 @@ public:
   std::optional<ConstId> substitute_for_satisfaction(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::both);
   }
-  // A non-template member's requires-clause when its class template is instantiated: substituted
-  // whole, except after a conjunct that is not satisfied, which then stands for its conjunction
-  // (#2170). The member is not viable, so nothing compares that form, and a later conjunct's
-  // mapping is not instantiated with the class ([temp.inst]/17, [temp.constr.op]/2). A form that
-  // can still be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
+  // A non-template member's requires-clause in a class template specialization, as subsumption
+  // compares it: substituted whole, except after a conjunct that is not satisfied, which then
+  // stands for its conjunction (#2170). The member is not viable, so nothing compares that form,
+  // and a later conjunct's mapping is not instantiated ([temp.constr.op]/2). A form that can still
+  // be satisfied is the whole one, which subsumption compares ([temp.constr.order]).
   std::optional<ConstId> substitute_member_constraint(ConstId c, const Bindings& b) {
     return substitute_in_order(c, b, SatisfactionOrder::conjunctions);
+  }
+  // A non-template member's requires-clause `form` in the specialization whose arguments `b`
+  // binds, unsubstituted until the member is used ([temp.inst]/17, #2178): satisfaction
+  // substitutes it in order (`substitute_for_satisfaction`), subsumption by
+  // `substitute_member_constraint` (`comparable_constraint`).
+  ConstId bound_constraint(ConstId form, const Bindings& b) {
+    if (form == ConstId::none) return form;
+    std::vector<TemplateArg> args;
+    std::vector<u32> slots;
+    for (std::size_t depth = 0; depth < b.levels.size(); ++depth)
+      for (std::size_t index = 0; index < b.levels[depth].size(); ++index)
+        if (const auto& a = b.levels[depth][index]) {
+          args.push_back(*a);
+          slots.push_back(u32(depth) << 16 | u32(index));
+        }
+    if (args.empty()) return form;
+    return ins().intern_value(ast::VBoundConstraint{form, ins().intern_seq(std::span<const TemplateArg>(args)),
+                                                    ins().intern_seq(std::span<const u32>(slots))});
+  }
+  Bindings bound_bindings(const ast::VBoundConstraint& c) {
+    Bindings b;
+    const auto args = ins().seqs.elements(c.args);
+    const auto slots = ins().seqs.elements(c.slots);
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      const u16 depth = u16(slots[i] >> 16);
+      const u16 index = u16(slots[i]);
+      if (b.levels.size() <= depth) b.levels.resize(depth + 1);
+      if (b.levels[depth].size() <= index) b.levels[depth].resize(index + 1);
+      b.levels[depth][index] = args[i];
+    }
+    return b;
+  }
+  // `c` as subsumption compares it: a member's bound requires-clause substituted
+  // (`substitute_member_constraint`); a mapping that cannot be formed leaves it unsatisfiable.
+  ConstId comparable_constraint(ConstId c) {
+    if (c == ConstId::none || !ins().values.is<ast::VBoundConstraint>(c) || constraint_dependent(c)) return c;
+    return substitute_member_constraint(c, Bindings{}).value_or(
+        ins().intern_value(ast::VConstraint{1, ins().intern_seq(std::span<const ConstId>{})}));
   }
   std::optional<ConstId> substitute_in_order(ConstId c, const Bindings& b, SatisfactionOrder order) {
     auto saved_memo = std::exchange(constraint_memo_, {});
@@ -1140,6 +1413,20 @@ public:
   }
   // The substitution itself, of one subformula.
   std::optional<ConstId> substitute_constraint_once(ConstId c, const Bindings& b) {
+    if (ins().values.is<ast::VBoundConstraint>(c)) {
+      auto bound = ins().values.get<ast::VBoundConstraint>(c);
+      const auto args = ins().seqs.elements(bound.args);
+      // Still dependent (a specialization named in a template): `b` substitutes its arguments.
+      if (std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) {
+        if (b.levels.empty()) return c;
+        const auto mapped = substitute_args(args, b);
+        if (!mapped) return std::nullopt;
+        bound.args = ins().intern_seq(std::span<const TemplateArg>(*mapped));
+        return ins().intern_value(bound);
+      }
+      // The member is used: its own arguments substitute the clause, in the current order.
+      return substitute_constraint(bound.form, bound_bindings(bound));
+    }
     if (ins().values.is<ast::VConceptParameter>(c)) {
       auto ref = ins().values.get<ast::VConceptParameter>(c);
       const auto parameter = substitute_arg(ref.parameter, b);
@@ -1297,6 +1584,9 @@ public:
   // Whether an atom's mapping still names a template parameter: its satisfaction waits for them.
   bool constraint_dependent(ConstId c) {
     if (c == ConstId::none) return false;
+    if (ins().values.is<ast::VBoundConstraint>(c))
+      return std::ranges::any_of(ins().seqs.elements(ins().values.get<ast::VBoundConstraint>(c).args),
+                                 [&](const TemplateArg& a) { return w_->arg_dependent(a); });
     if (ins().values.is<ast::VConceptParameter>(c)) {
       const auto ref = ins().values.get<ast::VConceptParameter>(c);
       return w_->arg_dependent(ref.parameter) ||
@@ -1319,6 +1609,8 @@ public:
   // clause subsuming another when they share an atom. Past a fixed number of clauses neither
   // subsumes, deterministically.
   bool subsumes(ConstId p, ConstId q) {
+    p = comparable_constraint(p);
+    q = comparable_constraint(q);
     if (q == ConstId::none) return true;
     if (p == ConstId::none) return false;
     auto dnf = clauses(p, 1);
@@ -1349,7 +1641,7 @@ private:
   std::optional<std::vector<std::vector<ConstId>>> clauses(ConstId c, u8 outer) {
     constexpr std::size_t budget = 65536;
     if (ins().values.is<ast::VAtom>(c) || ins().values.is<ast::VFoldConstraint>(c) ||
-        ins().values.is<ast::VConceptParameter>(c))
+        ins().values.is<ast::VConceptParameter>(c) || ins().values.is<ast::VBoundConstraint>(c))
       return std::vector<std::vector<ConstId>>{{c}};
     auto v = ins().values.get<ast::VConstraint>(c);
     // No operands (an atom whose mapping was invalid, false): no clause beside the others, or one
@@ -1412,6 +1704,12 @@ public:
     return {TemplateArgKind::pack, QualType{}, ConstId::none, ins().intern_seq(elems)};
   }
   std::vector<TemplateArg> elements(const TemplateArg& a) { return ins().seqs.elements(a.elems); }
+  ConstId pack_size(ast::SeqId<TemplateArg> elems) {
+    const auto args = ins().seqs.elements(elems);
+    if (std::ranges::any_of(args, [&](const TemplateArg& a) { return is_expansion(a); }))
+      return ins().intern_value(ast::VDepSizeofPack{0, 0, elems});
+    return w_->values.integer(types().builtin(w_->target.size_type), args.size());
+  }
   bool is_expansion(const TemplateArg& a) {
     if (a.kind == TemplateArgKind::template_) return a.templ == EntityId::none && types().kind(a.type) == TypeKind::pack_expansion;
     return a.kind == TemplateArgKind::type ? types().kind(a.type) == TypeKind::pack_expansion
@@ -1423,14 +1721,14 @@ public:
     if (pattern.kind == TemplateArgKind::template_)
       return {TemplateArgKind::template_, types().pack_expansion(pattern.type), ConstId::none, {},
               EntityId::none, pattern.concept_template};
-    return {TemplateArgKind::value, pattern.type, ins().intern_value(ast::VDepExpansion{pattern.value})};
+    return {TemplateArgKind::value, pattern.type, ins().intern_value(ast::VDepExpansion{pattern.value}), pattern.elems};
   }
   // An expansion's pattern, as an argument of its kind.
   TemplateArg pattern_of(const TemplateArg& e) {
     if (e.kind == TemplateArgKind::type) return type_arg(types().rec(e.type).inner);
     if (e.kind == TemplateArgKind::template_)
       return {TemplateArgKind::template_, types().rec(e.type).inner, ConstId::none, {}, EntityId::none, e.concept_template};
-    return {TemplateArgKind::value, e.type, ins().values.get<ast::VDepExpansion>(e.value).pattern};
+    return {TemplateArgKind::value, e.type, ins().values.get<ast::VDepExpansion>(e.value).pattern, e.elems};
   }
   // The template parameters a type or value names, by (depth, index). Without `nested`, not those
   // of an expansion inside it, which that expansion expands ([temp.variadic]/5): an expansion's
@@ -1510,7 +1808,10 @@ public:
   }
   void params_in(const TemplateArg& a, std::vector<std::pair<u16, u16>>& out, bool nested = true) {
     if (a.kind == TemplateArgKind::type) params_in(a.type, out, nested);
-    else if (a.kind == TemplateArgKind::value) params_in(a.value, out, nested);
+    else if (a.kind == TemplateArgKind::value) {
+      params_in(a.value, out, nested);
+      if (a.elems.index != 0) params_in(reference_alternative(a).value, out, nested);
+    }
     else if (a.kind == TemplateArgKind::template_) {
       if (a.templ == EntityId::none) params_in(a.type, out, nested);
     }
@@ -1778,6 +2079,8 @@ private:
              pr.pack == ar.pack && pr.args == ar.args;
     case TypeKind::placeholder: return pr.decltype_auto == ar.decltype_auto;
     case TypeKind::builtin: return pr.builtin == ar.builtin;
+    case TypeKind::bit_int: return pr.bitint_width == ar.bitint_width && pr.bitint_signed == ar.bitint_signed;
+    case TypeKind::complex: return deduce(pr.inner, ar.inner, depth, out);
     case TypeKind::class_:
       if (pr.entity == ar.entity) return true;
       return deduce_specialization(pr.entity, ar.entity, depth, out);
@@ -1958,7 +2261,7 @@ private:
         if (index >= head_.size()) return false;
         // An element of a placeholder pack deduces its own type, as a placeholder parameter does.
         if (head_[index].pack && head_[index].placeholder == ast::Placeholder::none) return false;
-        auto value = head_[index].placeholder != ast::Placeholder::none ? placeholder_value(y)
+        auto value = head_[index].placeholder != ast::Placeholder::none ? placeholder_value(y, head_[index].placeholder)
                                                                         : converted_value(y, head_[index].type);
         return value && bind(out.arguments, index, *value);
       }
@@ -1975,7 +2278,8 @@ private:
     // An expression naming parameters is a non-deduced context ([temp.deduct.type]). The
     // specialized type or substituted partial pattern is checked once the bindings are known.
     if (ins().values.is<ast::VDepOp>(x.value) || ins().values.is<ast::VDepVariable>(x.value) ||
-        ins().values.is<ast::VDepCall>(x.value)) return true;
+        ins().values.is<ast::VDepCall>(x.value) || ins().values.is<ast::VDepSizeofPack>(x.value))
+      return true;
     return x.value == y.value;
   }
   // The packs an expansion's `pattern` names, each from the arguments `a` in turn: every
@@ -2080,10 +2384,14 @@ public:
   // explicitly specified `explicit_args` ([temp.arg.explicit]); none when deduction fails
   // ([temp.deduct.general]).
   // `defaults` are its parameters' default arguments, by position ([dcl.fct.default]).
+  // With `aggregate`, `tmpl` is an aggregate deduction candidate: its trailing pack takes its
+  // length from the remaining arguments only if no other parameter deduces it
+  // ([over.match.class.deduct]/5).
   std::optional<std::vector<TemplateArg>> deduce_call(const ast::DeclSema& tmpl, std::span<const ArgShape> args,
                                                        std::span<const TemplateArg> explicit_args,
                                                        std::span<const ast::NodeId> defaults = {},
-                                                       CallDeductionFailure* failure = nullptr) {
+                                                       CallDeductionFailure* failure = nullptr,
+                                                       bool aggregate = false) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
@@ -2153,8 +2461,23 @@ public:
       if (!p0) return std::nullopt;
       if (!mentions(*p0, depth)) continue;  // checked by overload resolution as a conversion
       if (args[i].list) {
-        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> from each
-        // element; for any other P it is a non-deduced context.
+        // [temp.deduct.call]/1: a braced list deduces P' of std::initializer_list<P'> or of
+        // P'[N] from each element, and a constant parameter N from a non-empty list's length;
+        // for any other P it is a non-deduced context.
+        if (const auto array = array_list_pattern(*p0); array && !args[i].elements.empty()) {
+          const TypeRec r = types().rec(*array);
+          for (const ArgShape& e : args[i].elements)
+            if (e.deducible && mentions(r.inner, depth) && !deduce_fixed_call_argument(r.inner, e, depth, out))
+              return argument_failure(i);
+          if (r.bound_value != ConstId::none && ins().values.is<ast::VDepParam>(r.bound_value)) {
+            const auto n = ins().values.get<ast::VDepParam>(r.bound_value);
+            const QualType size = types().canonical(types().builtin(w_->target.size_type));
+            const ConstId length = w_->values.integer(size, args[i].elements.size());
+            if (n.depth == depth && !deduce_array_bound(out, depth, n.index, value_arg(size, length)))
+              return argument_failure(i);
+          }
+          continue;
+        }
         const auto element = initializer_list_pattern(*p0);
         if (!element || !mentions(*element, depth)) continue;
         for (const ArgShape& e : args[i].elements)
@@ -2178,12 +2501,40 @@ public:
       std::vector<TemplateArg> as;
       QualType p = *p0;
       Allowance allow;
-      for (std::size_t i = fixed; i < args.size(); ++i) {
-        if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
-        auto [pi, a, al] = call_pair(*p0, args[i], depth);
-        p = pi;
-        allow = al;
-        as.push_back(type_arg(a));
+      // The aggregate candidate's pack already deduced from an earlier parameter: each remaining
+      // argument deduces its element, and an element without a deducible argument is the one
+      // deduced, so that it agrees.
+      std::optional<std::size_t> known;
+      std::vector<std::pair<u16, u16>> refs;
+      if (aggregate) refs = own_packs(type_arg(*p0));
+      for (auto [d, k] : refs)
+        if (d == depth && k < out.arguments.size() && out.arguments[k] &&
+            out.arguments[k]->kind == TemplateArgKind::pack)
+          known = ins().seqs.size(out.arguments[k]->elems);
+      if (known) {
+        const CallPair pattern = call_pair(*p0, ArgShape{*p0}, depth);
+        p = pattern.p;
+        allow = pattern.allow;
+        const Bindings deduced = bindings(depth, out.arguments);
+        const std::size_t remaining = args.size() > fixed ? args.size() - fixed : 0;
+        for (std::size_t j = 0; j < std::max(*known, remaining); ++j) {
+          if (j < remaining && args[fixed + j].deducible) {
+            as.push_back(type_arg(call_pair(*p0, args[fixed + j], depth).a));
+            continue;
+          }
+          if (j >= *known) return argument_failure(fixed + j);
+          auto e = substitute(p, element(deduced, j, refs));
+          if (!e) return std::nullopt;
+          as.push_back(type_arg(*e));
+        }
+      } else {
+        for (std::size_t i = fixed; i < args.size(); ++i) {
+          if (i - fixed >= skip && !args[i].deducible) return argument_failure(i);
+          auto [pi, a, al] = call_pair(*p0, args[i], depth);
+          p = pi;
+          allow = al;
+          as.push_back(type_arg(a));
+        }
       }
       out.type_conflict.reset();
       std::optional<std::size_t> element;
@@ -2238,7 +2589,7 @@ public:
     for (std::size_t i = 0; i < params.size(); ++i) {
       if (!out[i] || params[i].kind != TemplateArgKind::value || params[i].pack) continue;
       if (params[i].placeholder != ast::Placeholder::none) {  // the deduced value's own type
-        auto v = placeholder_value(*out[i]);
+        auto v = placeholder_value(*out[i], params[i].placeholder);
         if (!v) return std::nullopt;
         out[i] = *v;
         continue;
@@ -2279,6 +2630,13 @@ public:
       allow.function_conversion = types().is_pointer(p) && types().is_function(types().pointee(p));
     }
     return {p, a, allow};
+  }
+  // The array type P'[N] when `p`, without its reference, is one ([temp.deduct.call]/1).
+  std::optional<QualType> array_list_pattern(QualType p) {
+    if (types().is_reference(p)) p = types().rec(p).inner;
+    p = types().canonical(p);
+    if (types().kind(p) != TypeKind::array) return std::nullopt;
+    return p;
   }
   // P' when `p`, without its reference and cv-qualifiers, is std::initializer_list<P'>
   // ([temp.deduct.call]/1).
@@ -2403,7 +2761,7 @@ public:
     using Reason = TemplateArgumentFailure::Reason;
     u16 depth = params.empty() ? 0 : params[0].depth;
     auto deferred = [defer_values](const TemplateArg& a) {
-      return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none;
+      return defer_values && a.kind == TemplateArgKind::value && a.value == ConstId::none && a.elems.index == 0;
     };
     auto reject = [&](Reason reason, std::size_t argument, std::size_t parameter,
                       std::optional<QualType> target = std::nullopt) -> std::optional<TemplateArg> {
@@ -2420,12 +2778,16 @@ public:
         a = type_arg(a.type);
       if (a.kind != p.kind) return reject(Reason::kind, j, i);
       if (p.kind == TemplateArgKind::type) return a;
-      if (p.kind == TemplateArgKind::template_)
-        return template_matches(p, a) ? std::optional(a) : reject(Reason::template_head, j, i);
+      if (p.kind == TemplateArgKind::template_) {
+        std::optional<TemplateHeadMismatch> mismatch;
+        if (template_matches(p, a, failure ? &mismatch : nullptr)) return a;
+        if (failure) *failure = TemplateArgumentFailure{Reason::template_head, j, i, std::nullopt, mismatch};
+        return std::nullopt;
+      }
       if (p.placeholder != ast::Placeholder::none) {
         if (deferred(a))
           return types().is_integral(a.type) || types().is_dependent(a.type) ? std::optional(a) : reject(Reason::value, j, i);
-        const auto placed = placeholder_value(a);
+        const auto placed = placeholder_value(a, p.placeholder);
         return placed ? placed : reject(Reason::value, j, i);
       }
       auto pt = substitute(p.type, bindings(depth, out));
@@ -2552,7 +2914,8 @@ public:
   // Whether template `a` is an argument template template parameter `p` takes ([temp.arg.template]/4,
   // P0522): p's own parameters, made unique, are arguments a's head takes, with a's defaults. A
   // template template parameter (dependent) is checked when it is bound.
-  bool template_matches(const ast::TemplateParamSema& p, const TemplateArg& a) {
+  bool template_matches(const ast::TemplateParamSema& p, const TemplateArg& a,
+                        std::optional<TemplateHeadMismatch>* mismatch) {
     if (p.concept_template != a.concept_template) return false;
     if (a.templ == EntityId::none) return true;
     if (!template_decl) return false;
@@ -2577,7 +2940,10 @@ public:
       TemplateArg pack = synth.back();
       synth.pop_back();
       for (std::size_t j = synth.size(); j < as.size(); ++j) {
-        if (as[j].kind != ps.back().kind) return false;
+        if (as[j].kind != ps.back().kind) {
+          if (mismatch) *mismatch = TemplateHeadMismatch{j, ps.back().kind, as[j].kind};
+          return false;
+        }
         if (as[j].pack) {
           synth.push_back(pack);
           break;
@@ -2592,8 +2958,22 @@ public:
     }
     std::vector<std::optional<TemplateArg>> out(as.size());
     std::set<u16> saved = std::exchange(explicit_packs_, {});
-    bool ok = explicit_into(as, synth, out) && complete(*decl, as, out).has_value();
+    std::optional<TemplateArgumentFailure> failure;
+    auto* evidence = mismatch ? &failure : nullptr;
+    const bool ok = explicit_into(as, synth, out, false, evidence) &&
+                    complete(*decl, as, std::move(out), evidence).has_value();
     explicit_packs_ = std::move(saved);
+    if (failure) {
+      const auto argument = failure->argument;
+      const auto parameter = failure->parameter;
+      using Reason = TemplateArgumentFailure::Reason;
+      switch (failure->reason) {
+        case Reason::extra: *mismatch = TemplateHeadMismatch{argument, synth[argument].kind, std::nullopt}; break;
+        case Reason::missing: *mismatch = TemplateHeadMismatch{parameter, std::nullopt, as[parameter].kind}; break;
+        case Reason::kind: *mismatch = TemplateHeadMismatch{parameter, synth[argument].kind, as[parameter].kind}; break;
+        default: break;
+      }
+    }
     return ok;
   }
 
@@ -2604,8 +2984,16 @@ public:
   // `decltype(auto)` deduces the same, which is right for a prvalue or a name of a non-reference
   // object, but not for a parenthesized lvalue or a reference, whose declared type and value
   // category the argument no longer has (#1401).
-  std::optional<TemplateArg> placeholder_value(const TemplateArg& a) {
+  std::optional<TemplateArg> placeholder_value(const TemplateArg& a, ast::Placeholder placeholder = ast::Placeholder::auto_) {
     if (a.kind != TemplateArgKind::value) return std::nullopt;
+    if (ast::lvalue_placeholder(placeholder)) {
+      const QualType source = types().canonical(reference_alternative(a).type);
+      if (!types().is_reference(source) || types().rec(source).rvalue_ref) return std::nullopt;
+      auto target = types().referee(source);
+      if (placeholder == ast::Placeholder::const_lvalue_auto) target = types().add_cv(target, ast::Cv::const_);
+      return converted_value(a, types().lvalue_ref(target));
+    }
+    if (a.value == ConstId::none) return std::nullopt;
     const QualType t = types().canonical(Types::unqualified(a.type));
     if (types().is_dependent(t)) return TemplateArg{TemplateArgKind::value, t, a.value};
     if (!types().is_integral(t) && !types().is_enum(t) && !types().is_pointer(t) && !types().is_member_pointer(t) &&
@@ -2619,6 +3007,27 @@ public:
   // pointer. None when it does not convert.
   std::optional<TemplateArg> converted_value(const TemplateArg& a, QualType t) {
     t = types().canonical(Types::unqualified(t));
+    if (types().is_reference(t) && !types().rec(t).rvalue_ref) {
+      const auto reference = reference_alternative(a);
+      const QualType source = types().canonical(reference.type);
+      const ConstId address = reference.value;
+      if (!types().is_reference(source) || types().rec(source).rvalue_ref) return std::nullopt;
+      if (ins().values.is_dependent(address)) return value_arg(t, address);
+      if (!ins().values.is<ast::VLvalue>(address)) return std::nullopt;
+      const auto target = ins().values.get<ast::VLvalue>(address);
+      if (target.offset || ins().seqs.size(target.path) || !ins().values.is<ast::VEntity>(target.base)) return std::nullopt;
+      const QualType from = types().referee(source), to = types().referee(t);
+      if (Types::unqualified(from) != Types::unqualified(to) ||
+          (std::to_underlying(Types::cv(from)) & std::to_underlying(Types::cv(to))) != std::to_underlying(Types::cv(from)))
+        return std::nullopt;
+      return value_arg(t, address);
+    }
+    // A class argument for a parameter of another type converts by its conversion function
+    // ([temp.arg.nontype]/1, [expr.const]/12), whose value the parser recorded.
+    if (types().is_class(a.type) && !types().is_class(t) && !types().is_dependent(t) && a.kind == TemplateArgKind::value &&
+        ins().seqs.size(a.elems) > 1)
+      return converted_value(ins().seqs.at(a.elems, 1), t);
+    if (a.value == ConstId::none || types().is_reference(a.type)) return std::nullopt;
     if (needs_class_value_check(a.type, t, a.value)) {
       if (!structural_class_parameter(t)) return std::nullopt;
       if (ins().values.is<ast::VDepCall>(a.value)) {
@@ -2712,7 +3121,7 @@ public:
 
   // Default template arguments for what deduction left ([temp.deduct.general]/5), then every
   // parameter must have an argument.
-  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema&, std::span<const ast::TemplateParamSema> params,
+  std::optional<std::vector<TemplateArg>> complete(const ast::DeclSema& tmpl, std::span<const ast::TemplateParamSema> params,
                                                     std::vector<std::optional<TemplateArg>> out,
                                                     std::optional<TemplateArgumentFailure>* failure = nullptr) {
     if (params.empty()) return std::vector<TemplateArg>{};
@@ -2746,16 +3155,22 @@ public:
         if (!s) return std::nullopt;
         d = *s;
       } else if (ins().values.is<ast::VDepParam>(d.value)) {
-        // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
         auto p = ins().values.get<ast::VDepParam>(d.value);
-        auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
-        auto pt = substitute(params[i].type, bindings(depth, out));
-        auto v = !a                                                 ? std::nullopt
-                 : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a)
-                 : pt                                               ? converted_value(*a, *pt)
-                                                                    : std::nullopt;
-        if (!v) return std::nullopt;
-        d = *v;
+        if (p.depth == dependent_depth && lambda_value_default) {
+          auto value = lambda_value_default(tmpl.entity, params[i], bindings(depth, out));
+          if (!value) return std::nullopt;
+          d = *value;
+        } else {
+          // `int N = M`: an earlier parameter's argument, converted ([temp.arg.nontype]).
+          auto a = p.depth == depth && p.index < i ? out[p.index] : std::nullopt;
+          auto pt = substitute(params[i].type, bindings(depth, out));
+          auto v = !a                                                 ? std::nullopt
+                   : params[i].placeholder != ast::Placeholder::none ? placeholder_value(*a, params[i].placeholder)
+                   : pt                                               ? converted_value(*a, *pt)
+                                                                      : std::nullopt;
+          if (!v) return std::nullopt;
+          d = *v;
+        }
       } else if (params[i].placeholder == ast::Placeholder::none && types().is_dependent(params[i].type)) {
         // A concrete default of a parameter whose type depends on earlier ones (`T N = 0`,
         // `enable_if_t<C<T>, int> = 0`): converted to the substituted type, whose failure is
@@ -2770,7 +3185,7 @@ public:
       }
       // A placeholder parameter's substituted default deduces its type ([temp.arg.nontype]/1).
       if (params[i].placeholder != ast::Placeholder::none && d.kind == TemplateArgKind::value) {
-        auto v = placeholder_value(d);
+        auto v = placeholder_value(d, params[i].placeholder);
         if (!v) return std::nullopt;
         d = *v;
       }
@@ -2786,7 +3201,8 @@ public:
   // instantiating the specialization.
   std::optional<std::vector<TemplateArg>> deduce_declaration(const ast::DeclSema& tmpl, std::optional<QualType> target,
                                                              std::span<const TemplateArg> explicit_args,
-                                                             bool address = false) {
+                                                             bool address = false,
+                                                             bool compare_exception = true) {
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     if (params.empty()) return std::nullopt;
     Deducing deducing(this, params);
@@ -2796,8 +3212,13 @@ public:
     // [temp.deduct.funcaddr]: without a target there are no types to compare. Explicit
     // and default arguments must provide all arguments that the specialization needs.
     if (!target) return complete(tmpl, params, std::move(out.arguments));
-    const QualType type = *target;
-    QualType pattern = tmpl.type;
+    const auto comparison_type = [&](QualType type) {
+      if (compare_exception) return type;
+      const TypeRec f = types().rec(type);
+      return types().function(f.inner, f.params, f.variadic, f.linkage, f.fn_cv, f.fn_ref);
+    };
+    const QualType type = comparison_type(*target);
+    QualType pattern = comparison_type(tmpl.type);
     TypeRec f = types().rec(pattern);
     const bool deduced_result = address && types().has_placeholder(f.inner);
     if (deduced_result) {
@@ -2809,7 +3230,7 @@ public:
     auto full = complete(tmpl, params, std::move(out.arguments));
     if (!full || deduced_result) return full;
     auto t = specialization_type(tmpl, *full);
-    if (!t || types().canonical(*t) != types().canonical(type)) return std::nullopt;
+    if (!t || types().canonical(comparison_type(*t)) != types().canonical(type)) return std::nullopt;
     return full;
   }
 
@@ -2820,7 +3241,6 @@ public:
     std::vector<ast::TemplateParamSema> params = w_->ins.seqs.elements(tmpl.template_params);
     auto type = substitute(tmpl.type, Bindings::of(params.empty() ? 0 : params[0].depth, args), tmpl.has_trailing_return);
     if (!type || !tmpl.has_trailing_return || !trailing_return || !types().is_function(*type) ||
-        !types().is_dependent(types().rec(*type).inner) ||
         std::ranges::any_of(args, [&](const TemplateArg& a) { return w_->arg_dependent(a); }))
       return type;
     return trailing_return(tmpl, args, *type);
@@ -3241,6 +3661,16 @@ private:
     return read ? read(spec) : std::nullopt;
   }
 
+  // The unqualified type of the specialization a dependent `v<args>` names once `b` is bound.
+  std::optional<QualType> variable_value_type(ConstId v, const Bindings& b) {
+    const auto& ref = ins().values.get<ast::VDepVariable>(v);
+    auto args = substitute_args(ins().seqs.elements(ref.args), b);
+    if (!args || std::ranges::any_of(*args, [&](const TemplateArg& a) { return w_->arg_dependent(a); })) return std::nullopt;
+    auto type = declared_variable_type(specialize_variable(ref.templ, *args), ref.templ, *args);
+    if (!type) return std::nullopt;
+    return types().canonical(Types::unqualified(types().referee(*type)));
+  }
+
   std::optional<QualType> declared_variable_type(EntityId spec, EntityId templ, std::span<const TemplateArg> args) {
     if (variable_specialization_type)
       if (auto type = variable_specialization_type(spec)) return type;
@@ -3339,6 +3769,9 @@ private:
   bool structural_value(ConstId v) {
     if (ins().values.is<ast::VDepParam>(v)) return ins().values.get<ast::VDepParam>(v).depth != dependent_depth;
     if (ins().values.is<ast::VDepExpansion>(v)) return structural_value(ins().values.get<ast::VDepExpansion>(v).pattern);
+    if (ins().values.is<ast::VDepSizeofPack>(v))
+      return std::ranges::all_of(ins().seqs.elements(ins().values.get<ast::VDepSizeofPack>(v).elems),
+                                 [&](const TemplateArg& a) { return structural_operand(a); });
     if (ins().values.is<ast::VDepVariable>(v))
       return std::ranges::all_of(ins().seqs.elements(ins().values.get<ast::VDepVariable>(v).args),
                                  [&](const TemplateArg& a) { return structural_operand(a); });
@@ -3445,6 +3878,7 @@ public:
   // A function template specialization's type `type` with its trailing return type read again
   // with `args` (`Questions::replay_trailing_return`); none on a substitution failure.
   std::function<std::optional<QualType>(const ast::DeclSema&, std::span<const TemplateArg>, QualType)> trailing_return;
+  std::function<std::optional<TemplateArg>(EntityId, const ast::TemplateParamSema&, const Bindings&)> lambda_value_default;
   std::function<void(EntityId, QualType)> demand_variable;
   // Whether a substituted normal form is satisfied (`Questions::satisfied`), for
   // `substitute_for_satisfaction`.

@@ -161,12 +161,17 @@ struct VFloat {
 
 struct VNullptr {};
 
-// A pointer to a data member ([expr.unary.op], [conv.mem]). The field uses declaration order in
-// the owning class. The absent field denotes the null member pointer value.
+// A pointer to a data or function member ([expr.unary.op], [conv.mem]). For a data member,
+// `field` uses declaration order in the owning class. For a member function, `function` names
+// the member entity, `virtual_slot` is its vtable slot when virtual (otherwise `null_field`),
+// and `adjustment` is the byte delta applied to `this`. All absent fields denote null.
 struct VMemberPtr {
   static constexpr u32 null_field = ~u32{0};
   QualType type;
   u32 field = null_field;
+  EntityId function = EntityId::none;
+  u32 virtual_slot = null_field;
+  std::int64_t adjustment = 0;
 };
 
 // A string literal object ([lex.string]): its array type and its code units, the terminating
@@ -363,10 +368,12 @@ struct [[=dependent]] VDepExpansion {
   ConstId pattern;
 };
 
-// `sizeof...(P)` of template parameter pack P ([expr.sizeof]).
+// `sizeof...(P)` of template parameter pack P ([expr.sizeof]). A partially substituted pack
+// keeps its elements while any of them is still an expansion.
 struct [[=dependent]] VDepSizeofPack {
   u16 depth;
   u16 index;
+  SeqId<TemplateArg> elems{};
 };
 
 // `P...[I]` of non-type template parameter pack P ([expr.prim.pack.index]) while it is dependent:
@@ -440,6 +447,9 @@ struct VWrittenCallee {
   SeqId<TemplateArg> arguments;
   bool global;
   bool template_id;
+  // A class that qualifies the name (`S::f`), as a VType; none for a namespace's (#1115).
+  ConstId scope = ConstId::none;
+  bool builtin = false;  // a builtin function, `__builtin_strlen` (docs/EXTENSIONS.md)
 };
 
 struct VWrittenMember {
@@ -504,6 +514,16 @@ struct VFoldConstraint {
   bool expand_concepts = false;  // spec normalization expands bound concept packs
 };
 
+// A class template member's trailing requires-clause in a specialization (#2178): the pattern's
+// normal form `form` and the specialization's arguments, `args[i]` binding the parameter
+// `slots[i]` (depth << 16 | index). Its mappings are substituted only where the member is used
+// ([temp.inst]/17), in order when its satisfaction is checked ([temp.constr.op]).
+struct VBoundConstraint {
+  ConstId form;
+  SeqId<TemplateArg> args;
+  SeqId<u32> slots;
+};
+
 // The written form of a requires-expression in a constraint symbol.
 struct [[=dependent]] VRequiresExpression {
   SeqId<QualType> parameters;
@@ -526,7 +546,7 @@ using ValueKinds = closed_list<VInt, VFloat, VNullptr, VString, VLvalue, VEntity
                                VDepSizeofPack, VType, VAtom, VConstraint, VDepOp, VMemberPtr, VDepVariable, VConstraintPack, VConstraintTemplate,
                                VDepCall, VDepMember, VDepConcept, VConceptParameter, VConstraintEnum, VDepField, VDepConditional,
                                VRequiresExpression, VRequiresParameter, VWrittenTrait, VWrittenNew, VWrittenDelete, VWrittenOperator, VWrittenCallee, VWrittenMember,
-                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex>;
+                               VWrittenFold, VWrittenLambda, VWrittenThis, VFoldConstraint, VWrittenBuiltin, VDepPackIndex, VBoundConstraint>;
 
 template <class T>
 constexpr bool is_value_kind = ValueKinds::contains<T>;

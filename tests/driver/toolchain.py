@@ -27,6 +27,8 @@ ORACLES = ('clang', 'gcc')
 # DECISIONS §4.7). Notes and warnings are not errors; WARNING finds the warnings.
 DIAG = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): (?:fatal )?error: ', re.M)
 WARNING = re.compile(r'^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): warning: ', re.M)
+PRIMARY_ERROR = re.compile(rf'(?:{DIAG.pattern}|^ycxx: (?:fatal )?error: )(?P<message>[^\r\n]+)', re.M)
+XFAIL_DIAGNOSTIC = '\tfirst-error: '
 
 
 @dataclass
@@ -84,6 +86,11 @@ def errors_in(text, cwd, pattern=DIAG):
     return out
 
 
+def first_error(text):
+    match = PRIMARY_ERROR.search(text)
+    return match['message'].strip() if match else None
+
+
 def load_toolchains_env():
     """libycxx's toolchains.env, for the variables not already set (as its env.sh does)."""
     base = os.environ.get('YCXX_TOOLCHAINS') or os.path.join(
@@ -127,6 +134,12 @@ TARGETS = {
     'x86_64-pc-linux-gnu': 'linux-x86_64', 'x86_64-unknown-linux-gnu': 'linux-x86_64',
     'x86_64-linux-gnu': 'linux-x86_64', 'arm64-apple-darwin': 'darwin-arm64',
     'aarch64-apple-darwin': 'darwin-arm64',
+    'wasm32-unknown-unknown': 'wasm32-unknown', 'wasm32': 'wasm32-unknown',
+    'wasm32-wasip1': 'wasm32-wasip1', 'wasm32-wasi': 'wasm32-wasip1',
+    'wasm32-unknown-wasip1': 'wasm32-wasip1', 'wasm32-unknown-wasi': 'wasm32-wasip1',
+    'wasm64-unknown-unknown': 'wasm64-unknown', 'wasm64': 'wasm64-unknown',
+    'wasm64-wasip1': 'wasm64-wasip1', 'wasm64-wasi': 'wasm64-wasip1',
+    'wasm64-unknown-wasip1': 'wasm64-wasip1', 'wasm64-unknown-wasi': 'wasm64-wasip1',
 }
 
 
@@ -137,6 +150,37 @@ def target_host(target):
     if target not in TARGETS:
         raise ValueError(f'unknown --target {target} (known: {", ".join(TARGETS)})')
     return TARGETS[target]
+
+
+def is_freestanding_wasm_host(host):
+    return host in ('wasm32-unknown', 'wasm64-unknown')
+
+
+def normalize_emulator(emulator, host):
+    """Normalize an emulator argv tuple for the target host.
+
+    For `wasmtime` targeting WASI, ensure `--dir=.`, `-W memory64=y` on wasm64, and `--`
+    before the module path unless the caller already supplied those options. Non-wasmtime
+    emulators are returned unchanged.
+    """
+    if not emulator:
+        return ()
+    cmd = list(emulator)
+    if Path(cmd[0]).name != 'wasmtime':
+        return tuple(cmd)
+    sep = cmd.index('--') if '--' in cmd else len(cmd)
+    opts = cmd[:sep]
+    insert = []
+    if host == 'wasm64-wasip1' and not any('memory64' in a for a in opts):
+        insert.extend(['-W', 'memory64=y'])
+    if not any(a == '--dir' or a.startswith('--dir=') for a in opts) and '--invoke' not in opts:
+        insert.append('--dir=.')
+    if insert:
+        cmd[sep:sep] = insert
+        sep += len(insert)
+    if '--' not in cmd:
+        cmd.append('--')
+    return tuple(cmd)
 
 
 def ycxx_features(repo, host=HOST):
@@ -157,18 +201,24 @@ def ycxx_features(repo, host=HOST):
 
 def ycxx_xfails(repo, host=HOST):
     """Read `<test id>[@<host>] <reason>` from tests/features/ycxx.xfail. A host qualifier
-    limits the expected failure to that host using the same names as ycxx.txt."""
+    limits the expected failure to that host using the same names as ycxx.txt. An optional
+    tab followed by `first-error: ` records the expected primary diagnostic."""
     path = repo / 'tests' / 'features' / 'ycxx.xfail'
     out = {}
-    for line in path.read_text().splitlines() if path.is_file() else ():
+    for number, line in enumerate(path.read_text().splitlines() if path.is_file() else (), 1):
+        line, marker, diagnostic = line.partition(XFAIL_DIAGNOSTIC)
         # A comment starts with a `#` that begins the line or follows white space and is not an
         # issue number: a reason keeps its `#123` or `(#123)`.
         line = re.split(r'(?:^|\s)#(?!\d)', line, maxsplit=1)[0].strip()
         if line:
             entry, _, why = line.partition(' ')
             test, qualified, entry_host = entry.partition('@')
+            if marker and not diagnostic.strip():
+                raise ValueError(f'{path}:{number}: first-error needs a diagnostic')
             if not qualified or entry_host == host:
                 out[test] = why.strip() or '(no reason given)'
+                if marker:
+                    out[test] += marker + diagnostic.strip()
     return out
 
 
@@ -200,7 +250,10 @@ def discover(repo, target=None, sysroot=None, emulator=()):
             exe, why = None, f'GCC has no --target, so a run for {target} has no GCC oracle'
         out[name] = Compiler(name, exe, set(FEATURES) - {'openmp-experimental'}, why_missing=why,
                              target_flags=target_flags if name == 'clang' else [])
-    if cross and not emulator:
+    if is_freestanding_wasm_host(host):
+        for c in out.values():
+            c.why_lacking['run'] = f'{target} is a freestanding target without a hosted runtime'
+    elif cross and not emulator:
         for c in out.values():
             c.why_lacking['run'] = f'{target} programs do not run on {HOST} without an emulator (--emulator)'
     for c in out.values():

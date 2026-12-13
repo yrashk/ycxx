@@ -292,9 +292,10 @@ resource is live. Instances of the same issuer type share the scope identifier s
 Use `grants<Granted, Required>` to constrain an adapter's interface. Call
 `authority.template require<Required>(scope)` before accessing the resource. That operation
 requires the rights at compile time and checks the scope and the token's live state at runtime.
-Request at least one right. When the compiler marks the `missing_requested_rights` comparison
-as false, `Required & ~Granted` identifies the requested bits the token does not grant. Use a
-token with all the required rights, or request fewer rights if the operation permits it.
+Request at least one right. When YCXX reports that the `missing_requested_rights` comparison
+evaluated to false with `2 == 0`, the left value is the mask of missing rights. In an application
+where bit `2` grants write access, that mask means the token lacks write access. Use a token with
+all the required rights, or request fewer rights if the operation permits it.
 
 ```cpp
 #include <ycxx/capabilities.hpp>
