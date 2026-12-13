@@ -65,6 +65,14 @@ def main():
             assert produce(independent, '-fno-exceptions') != first
             assert produce(independent, '-fno-rtti') != first
 
+            replace_source(scope, 'provider.cppm', SOURCE.replace('namespace example', 'inline namespace example'))
+            for env in (resident, independent):
+                invalid = run_client(ycxx, scope, env, 'cxx', '--precompile', 'provider.cppm')
+                assert invalid.returncode == 1 and 'requires an import-free primary module interface' in invalid.stderr
+                assert not (scope / 'provider.ycmi').exists()
+            replace_source(scope, 'provider.cppm', SOURCE)
+            assert produce(resident) == produce(independent) == first
+
             replace_source(scope, 'provider.cppm', 'export module example.artifact;\n')
             assert produce(resident) == produce(independent) != first
             replace_source(scope, 'provider.cppm', 'int value();\n')
