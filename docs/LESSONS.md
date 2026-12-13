@@ -3777,7 +3777,9 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Resolve source language at the written operand.** A later `-x` changes only later operands.
   When reducing a command to an editor check, use the selected operand's language even if the
   canonical filename has a different suffix. Test the same path in both orders in a mixed request
-  and retain the first matching operand for a path-based check.
+  and retain the first matching operand for a path-based check. Forced language options can turn
+  an object or depfile spelling into a source operand, so check generated destinations against
+  every source before compiling and again before publishing the outputs.
   [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the

@@ -831,7 +831,7 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
       o.operands.push_back({Kind::source, o.sources.size()});
       o.sources.push_back({std::string(a), *standard});
     } else if (a.ends_with(".o")) add_operand(Kind::object, o.objects, a);
-    else if (a.ends_with(".a")) add_operand(Kind::archive, o.archives, a);
+    else if (a.ends_with(".a")) add_archive(a, false);
     else other_inputs.push_back(a);
     return {};
   };
@@ -1484,12 +1484,13 @@ std::optional<std::size_t> append_make_path(std::string& rule, std::string_view 
   return backslashes;
 }
 
+std::string dependency_output_name(const Options& opts, const std::string& object) {
+  return opts.dependency_path ? *opts.dependency_path : std::filesystem::path(object).replace_extension(".d").native();
+}
+
 std::expected<DependencyFile, std::string> make_dependencies(
     const Request& r, const Options& opts, const std::string& object, const std::vector<std::string>& dependencies) {
-  DependencyFile out;
-  out.path = opts.dependency_path
-                 ? *opts.dependency_path
-                 : std::filesystem::path(object).replace_extension(".d").native();
+  DependencyFile out{.path = dependency_output_name(opts, object), .rule = {}};
   const auto bad_path = std::unexpected("a dependency path cannot contain a newline");
   if (opts.dependency_targets.empty()) {
     const auto trailing = append_make_path(out.rule, object, true);
@@ -1541,6 +1542,60 @@ std::optional<struct stat> output_entry(const std::filesystem::path& path) {
 
 bool same_inode(const struct stat& a, const struct stat& b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+std::string unit_output_name(const Options& opts, const SourceInput& source) {
+  if (opts.output) return *opts.output;
+  if (opts.stop == Options::Stop::interface)
+    return std::filesystem::path(source.path).filename().replace_extension(".ycmi").native();
+  return source.object_name().native();
+}
+
+std::string_view output_kind(Options::Stop stop) {
+  switch (stop) {
+    case Options::Stop::object: return "object";
+    case Options::Stop::interface: return "interface";
+    case Options::Stop::link: return "link";
+    case Options::Stop::preprocess:
+    case Options::Stop::syntax: return {};
+  }
+  std::unreachable();
+}
+
+std::optional<pipeline::Message> output_source_collision(const Request& r, const Options& opts,
+                                                         const std::string& output, std::string_view kind) {
+  const std::filesystem::path target = in_cwd(r, output);
+  const auto target_entry = output_destination(target);
+  for (const auto& source : opts.sources) {
+    const std::filesystem::path input = in_cwd(r, source.path);
+    const auto input_entry = output_destination(input);
+    std::error_code ec;
+    if (target == input || (target_entry && input_entry && *target_entry == *input_entry) ||
+        std::filesystem::equivalent(target, input, ec))
+      return pipeline::Message{.offset = std::nullopt,
+          .text = std::format("{} output '{}' would overwrite source input '{}'", kind, output, source.path),
+          .where = "ycxx", .code = std::format("driver.{}_overwrites_source", kind)};
+  }
+  return std::nullopt;
+}
+
+std::optional<pipeline::Message> request_source_output_collision(const Request& r, const Options& opts) {
+  const auto kind = output_kind(opts.stop);
+  if (kind.empty() || opts.sources.empty()) return std::nullopt;
+  if (opts.stop == Options::Stop::link) {
+    if (std::ranges::any_of(opts.sources, [&](const auto& source) { return rejects_source_standard(opts, source); }))
+      return std::nullopt;
+    return output_source_collision(r, opts, opts.output.value_or("a.out"), kind);
+  }
+  for (const auto& source : opts.sources) {
+    if (rejects_source_standard(opts, source)) continue;
+    const auto output = unit_output_name(opts, source);
+    auto collision = output_source_collision(r, opts, output, kind);
+    if (!collision && opts.dependencies)
+      collision = output_source_collision(r, opts, dependency_output_name(opts, output), "dependency");
+    if (collision) return collision;
+  }
+  return std::nullopt;
 }
 
 pipeline::Message publication_error(std::string text, std::string help = {}) {
@@ -1956,6 +2011,12 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
   }
   if (opts->query != Options::Query::none) return answer_query(*opts);
   if (r.json_diagnostics) opts->color_diagnostics = false;
+  if (const auto collision = request_source_output_collision(r, *opts)) {
+    Renderer(d.err, "ycxx", *opts, r.color_diagnostics, diagnostics).diagnostic(*collision);
+    trace_driver_failure(session, tracer, "Invocation", "ycxx cxx outputs", *collision);
+    d.exit_status = 1;
+    return d;
+  }
   if (!opts->sdk.empty()) {
     if (auto applied = apply_sdk_bundle(*opts, r); !applied) {
       fail_invocation(d, applied.error(), r.color_diagnostics, r.json_diagnostics);
@@ -2639,8 +2700,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
         failed = true;
         continue;
       }
-      auto name = std::filesystem::path(source.path).filename().replace_extension(".ycmi");
-      d.outputs.push_back({opts->output.value_or(name.native()), *u.interface_bytes});
+      d.outputs.push_back({unit_output_name(*opts, source), *u.interface_bytes});
       continue;
     }
     if (!u.object) {
@@ -2649,7 +2709,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
     }
     if (until == pipeline::Until::object) {
       Output output;
-      output.path = opts->output ? *opts->output : source.object_name().native();
+      output.path = unit_output_name(*opts, source);
       if (opts->dependencies) {
         auto dep = make_dependencies(r, *opts, output.path, u.dependencies);
         if (!dep) {
@@ -2722,12 +2782,24 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
   if (d.outputs.empty()) return std::nullopt;
   const bool traced = r.trace != Trace::off;
   const auto started = traced ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  const auto options = parse_options(views(r.argv));
+  const auto kind = options ? output_kind(options->stop) : std::string_view{};
   std::vector<pipeline::Message> failures;
-  for (const Output& o : d.outputs) {
-    if (o.dependency_file) {
-      if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
-    } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
-      failures.push_back(publication_error(std::move(*error)));
+  // The destination may have acquired an alias after a resident compile started.
+  if (!kind.empty()) {
+    for (const Output& o : d.outputs) {
+      auto error = output_source_collision(r, *options, o.path, kind);
+      if (!error && o.dependency_file) error = output_source_collision(r, *options, o.dependency_file->path, "dependency");
+      if (error) failures.push_back(std::move(*error));
+    }
+  }
+  if (failures.empty()) {
+    for (const Output& o : d.outputs) {
+      if (o.dependency_file) {
+        if (auto error = write_object_and_dependencies(o, *o.dependency_file)) failures.push_back(std::move(*error));
+      } else if (auto error = pipeline::write_file(o.path, o.bytes, o.executable)) {
+        failures.push_back(publication_error(std::move(*error)));
+      }
     }
   }
   if (failures.empty()) return std::nullopt;
@@ -2735,7 +2807,6 @@ std::optional<PublicationFailure> write_outputs(Done& d, const Request& r) {
       std::chrono::steady_clock::now() - started).count()) : 0;
 
   d.exit_status = 1;
-  const auto options = parse_options(views(r.argv));
   const bool plain = options && options->plain_diagnostics;
   const bool colors = !r.json_diagnostics && !plain &&
       (options ? options->color_diagnostics.value_or(r.color_diagnostics) : r.color_diagnostics);
