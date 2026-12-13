@@ -335,9 +335,12 @@ needs `cx.prefix_after_item(K)`, recorded in traces as `rel_after(◇.prefix, K)
 The records of §B1.5, made concrete:
 
 - namespace, class, enumeration, variable: `(scope, name, module)`;
-- function: `(scope, name, module, canonical type, template head, trailing requires-clause)`, where
-  the template head is the template parameter list and its requires-clause and both clauses are
-  `VDep*` constants or `VNone` ([temp.over.link] makes them part of correspondence);
+- function: `(scope, name, module, canonical type, name language linkage, template head,
+  trailing requires-clause)`. A C function name uses the global scope and adds a C-linkage
+  fingerprint. This preserves existing C++ name identities and keeps name linkage independent
+  of canonical function type in GCC and Clang modes. The template head is the template parameter
+  list and its requires-clause. Both clauses are `VDep*` constants or `VNone`
+  ([temp.over.link] makes them part of correspondence).
 - specialization: `(template, canonical arguments)`;
 - internal linkage or unnamed: `(scope, name or none, first DeclId)`;
 - an unnamed class type defined in a class scope and used to declare a named data member:
