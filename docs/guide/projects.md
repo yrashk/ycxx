@@ -238,6 +238,12 @@ ambiguity, and cycles for the selected target.
   a declared generator output such as `artifact("geometry_interface", "bmi")`. Link the
   provider object through the ordinary project link inputs, for example through a provider
   archive. The module graph links the configured provider to the binding in `build.ycxx`.
+- Configure `module_files` on `cpp.host_executable` or one of its libraries to load a host
+  interface. A library shared by the host tool and selected target can set `file` to
+  `{ host = artifact("host_interface", "bmi"), target = artifact("target_interface", "bmi") }`.
+  Pair these interfaces with archives selected through `public_link_inputs` for the same roles.
+  The plan shows host bindings as `host-module-file` facts. The build trace reports the
+  host provider separately.
 
 See the [language guide](language.md#named-module-interfaces) for the supported interface subset
 and artifact production, and [#319](https://github.com/yrashk/ycxx/issues/319) for further module work.

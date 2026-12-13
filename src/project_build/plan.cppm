@@ -60,6 +60,12 @@ struct ArtifactOutputPlan {
   std::size_t output;
 };
 
+struct ModuleFilePlan {
+  std::string name;
+  std::string path;
+  SourceLocation location;
+};
+
 struct HostExecutablePlan {
   std::string name;
   std::vector<SourcePlan> sources;
@@ -67,6 +73,7 @@ struct HostExecutablePlan {
   std::size_t first_own_source = 0;
   std::vector<ArtifactOutputPlan> link_inputs = {};
   sema::query::CheckLevel policies = sema::query::CheckLevel::off;
+  std::vector<ModuleFilePlan> module_files = {};
 };
 
 using LinkInputPlan = ArtifactOutputPlan;
@@ -78,12 +85,7 @@ struct ProjectPlan {
   std::vector<LinkInputPlan> link_inputs = {};
   std::vector<HostExecutablePlan> host_executables = {};
   sema::query::CheckLevel policies = sema::query::CheckLevel::off;
-  struct ModuleFile {
-    std::string name;
-    std::string path;
-    SourceLocation location;
-  };
-  std::vector<ModuleFile> module_files = {};
+  std::vector<ModuleFilePlan> module_files = {};
 };
 
 struct UnknownManifestField {
@@ -568,7 +570,7 @@ struct CxxTargetPlan {
   bool compatibility_declared = false;
   std::string compatibility_from = {};  // the library it was inherited from, or empty
   sema::query::CheckLevel policies = sema::query::CheckLevel::off;
-  std::vector<ProjectPlan::ModuleFile> module_files = {};
+  std::vector<ModuleFilePlan> module_files = {};
 };
 
 struct CxxTraversal {
@@ -981,10 +983,7 @@ class Planner {
     const auto& native = cxx_target(root, kind, traversal);
     if (kind == Primitive::executable && plan_.sources.empty()) fail(root.location, "build has no C++ source files");
     append_link_inputs(native, traversal);
-    std::set<std::pair<std::string, std::string>> seen_modules;
-    for (const auto& [name, target_plan] : traversal.finished)
-      for (const auto& module : target_plan.module_files)
-        if (seen_modules.emplace(module.name, module.path).second) plan_.module_files.push_back(module);
+    append_module_files(plan_.module_files, traversal);
     plan_.policies = native.policies;
     return std::move(plan_);
   }
@@ -1730,9 +1729,9 @@ class Planner {
   }
 
   std::string host_artifact(const ArtifactRef& ref, const TargetDecl& consumer, HostExecutablePlan& host,
-                            std::string_view usage, SourceLocation at, bool emit_edge,
+                            std::string_view usage, std::string_view kind, SourceLocation at, bool emit_edge,
                             std::optional<std::string_view> binding = std::nullopt) {
-    const auto requested = resolve_host_artifact(ref, host, usage == "sources" ? "source" : "header", at);
+    const auto requested = resolve_host_artifact(ref, host, kind, at);
     if (emit_edge) artifact_dependency(consumer, requested, usage, at, binding);
     host.generated_inputs.push_back(requested);
     const auto& generator = plan_.generators[requested.producer];
@@ -1900,7 +1899,7 @@ class Planner {
                      (allow_role_bindings && std::holds_alternative<Record>(value.data))) {
             const auto [ref, location, binding] = artifact_operand(value, "sources", host != nullptr);
             const bool emit_edge = binding ? emit_generated_facts : emit_facts;
-            auto path = host ? host_artifact(ref, decl, *host, "sources", location, emit_edge, binding)
+            auto path = host ? host_artifact(ref, decl, *host, "sources", "source", location, emit_edge, binding)
                              : native_artifact(ref, decl, "sources", location, emit_edge, binding);
             const auto origin = emit_generated_facts ? artifact_origin(ref, binding) : std::string{};
             add(std::move(path), location, origin, true);
@@ -1917,7 +1916,7 @@ class Planner {
     if (existing != plan_.host_executables.end())
       return static_cast<std::size_t>(existing - plan_.host_executables.begin());
     check_target_fields(decl, {"sources", "public_include_dirs", "deps", "generated_headers", "link_inputs", "proposals", "compat",
-                               "check_catalogs", "checks", "policies"});
+                               "check_catalogs", "checks", "policies", "module_files"});
     const auto* host = pp::native_target;
     if (!host) fail(decl.location, "no default native target for this host");
     if (inspection_) {
@@ -1930,6 +1929,7 @@ class Planner {
     const auto& native = cxx_target(decl, Primitive::host_executable, traversal);
     if (tool.sources.empty()) fail(decl.location, "host executable has no C++ source files");
     append_link_inputs(native, traversal);
+    append_module_files(tool.module_files, traversal);
     tool.policies = native.policies;
     const auto index = plan_.host_executables.size();
     plan_.host_executables.push_back(std::move(tool));
@@ -1984,8 +1984,17 @@ class Planner {
     }
   }
 
-  std::vector<ProjectPlan::ModuleFile> module_files(const TargetDecl& decl, const Value& value, bool emit_facts) {
-    std::vector<ProjectPlan::ModuleFile> files;
+  void append_module_files(std::vector<ModuleFilePlan>& files, const CxxTraversal& traversal) {
+    std::set<std::pair<std::string_view, std::string_view>> seen;
+    for (const auto& [name, target] : traversal.finished)
+      for (const auto& module : target.module_files)
+        if (seen.emplace(module.name, module.path).second) files.push_back(module);
+  }
+
+  std::vector<ModuleFilePlan> module_files(const TargetDecl& decl, const Value& value, HostExecutablePlan* host,
+                                           bool emit_facts, bool emit_role_facts) {
+    constexpr std::string_view usage = "module_files";
+    std::vector<ModuleFilePlan> files;
     for (const auto& entry : as<List>(value, "a list of module file mappings")) {
       const auto& fields = as<Record>(entry, "a module file mapping with name and file fields");
       const auto* name = field(fields, "name");
@@ -1995,14 +2004,20 @@ class Planner {
       const auto& module = as<std::string>(*name, "a module name");
       if (!lex::primary_module_spelling(module)) fail(name->location, "expected a primary module name");
       std::string path;
+      auto at = file->location;
       if (const auto* disk = std::get_if<std::string>(&file->data)) {
         path = path_text(cwd_ / relative_path(*disk, file->location));
+        observe(path);
       } else {
-        const auto [ref, location, binding] = artifact_operand(*file, "module_files", false);
-        path = native_artifact(ref, decl, "module_files", location, emit_facts, binding);
+        const auto [ref, location, binding] = artifact_operand(*file, usage, host != nullptr);
+        at = location;
+        const bool emit_edge = binding ? emit_role_facts : emit_facts;
+        path = host ? host_artifact(ref, decl, *host, usage, "module interface", at, emit_edge, binding)
+                    : native_artifact(ref, decl, usage, at, emit_edge, binding);
       }
-      if (emit_facts) fact("module-file", decl, module, display_path(path), "declared module file", file->location);
-      files.push_back({module, std::move(path), file->location});
+      if (emit_role_facts)
+        fact(host ? "host-module-file" : "module-file", decl, module, display_path(path), "declared module file", at);
+      files.push_back({module, std::move(path), at});
     }
     return files;
   }
@@ -2035,8 +2050,8 @@ class Planner {
 
     CxxTargetPlan target{&decl, traversal.next_order++, {}, {}, {}, {}};
     if (const auto* policies = field(decl, "policies")) target.policies = check_level(*policies, "policy");
-    if (!traversal.host)
-      if (const auto* files = field(decl, "module_files")) target.module_files = module_files(decl, *files, emit_facts);
+    if (const auto* files = field(decl, "module_files"))
+      target.module_files = module_files(decl, *files, traversal.host, emit_facts, emit_generated_facts);
     if (const auto* inputs = public_inputs ? public_inputs : private_inputs) {
       const auto field_name = public_inputs ? "public_link_inputs" : "link_inputs";
       for (const auto& value : as<List>(*inputs, "a list of linker archive inputs")) {
@@ -2099,7 +2114,7 @@ class Planner {
           const bool emit_edge = binding ? emit_generated_facts : emit_facts;
           target.role_bound_includes |= binding.has_value();
           const auto path = traversal.host
-              ? host_artifact(ref, decl, *traversal.host, header_field, location, emit_edge, binding)
+              ? host_artifact(ref, decl, *traversal.host, header_field, "header", location, emit_edge, binding)
               : native_artifact(ref, decl, header_field, location, emit_edge, binding);
           include(path_text(fs::path(path).parent_path()), inspection_ ? artifact_origin(ref, binding) : std::string{},
                   location, true);

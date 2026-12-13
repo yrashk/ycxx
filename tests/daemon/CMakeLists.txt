@@ -168,6 +168,9 @@ set_tests_properties(daemon.module_import_inclusion PROPERTIES LABELS "compat;da
 add_test(NAME daemon.project_module_artifacts
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_module_artifacts.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 
+add_test(NAME daemon.project_host_module_artifacts
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_host_module_artifacts.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
+
 add_test(NAME daemon.project_link_inputs
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/project_link_inputs.py $<TARGET_FILE:ycxxc> "${CMAKE_AR}")
 

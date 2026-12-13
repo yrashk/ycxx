@@ -212,6 +212,13 @@ struct HostWitnessImage {
         observed.try_emplace(pp::path_of(input), contents ? std::optional{fingerprint128(*contents)} : std::nullopt);
       }
     }
+    for (const auto& artifact : build.module_artifacts) {
+      const auto& source = cx.fetch<pp::SourceOf>(pp::FileId{build.units.front().n});
+      if (pp::host_overlay_content(source.config, source.cwd, artifact.path)) continue;
+      const auto input = pp::path_id(pp::Files::normalize(artifact.path));
+      const auto& contents = cx.fetch<pp::FileContent>(input);
+      observed.try_emplace(pp::path_of(input), contents ? std::optional{fingerprint128(*contents)} : std::nullopt);
+    }
     Value result;
     append_advisories(result.advisories, built);
     for (const auto& [path, contents] : observed) result.files.push_back({path, contents});
@@ -446,8 +453,8 @@ std::optional<pipeline::ArchiveLinkInputs> archive_link_inputs(
   return result;
 }
 
-std::vector<pipeline::ModuleArtifactInput> native_module_artifacts(const ProjectPlan& plan) {
-  return plan.module_files | std::views::transform([](const auto& module) {
+std::vector<pipeline::ModuleArtifactInput> module_artifacts(std::span<const ModuleFilePlan> files) {
+  return files | std::views::transform([](const auto& module) {
     return pipeline::ModuleArtifactInput{module.name, module.path};
   }) | std::ranges::to<std::vector>();
 }
@@ -466,7 +473,7 @@ Fp128 native_plan_key(const ProjectPlan& plan, const std::vector<std::optional<F
   // retains the existing native request, irrespective of the action receipt key.
   const auto key = fingerprint(std::tie(plan.sources, generated, archives, plan.policies));
   if (plan.module_files.empty()) return key;
-  const auto modules = native_module_artifacts(plan);
+  const auto modules = module_artifacts(plan.module_files);
   return fingerprint(std::tie(key, modules));
 }
 
@@ -594,7 +601,8 @@ struct ModuleProviderReport {
       co_return resolution.complete ? "no named imports or provider conflicts" : "partial graph";
     const auto& graph = co_await cx.fetch<pipeline::ModuleGraph>(sources);
     const auto files = build.units | std::views::transform([](pipeline::TuId unit) { return pp::FileId{unit.n}; });
-    const fs::path cwd = cx.fetch<pp::SourceOf>(files[0]).cwd;
+    const auto& source = cx.fetch<pp::SourceOf>(files[0]);
+    const fs::path cwd = source.cwd;
     const auto units = module_unit_labels(graph, cwd);
     const auto scans = co_await cx.par_map<pipeline::ModuleDirectives>(files);
     const auto artifacts = build.module_artifacts | std::views::transform([](const auto& artifact) {
@@ -606,6 +614,7 @@ struct ModuleProviderReport {
       return scans[site.unit].get().directives[site.directive];
     };
     std::string text;
+    if (source.config.view == pp::View::disk) text += "host module providers\n";
     if (!resolution.complete) text += "partial graph\n";
     for (const auto& import : resolution.imports) {
       const auto binding = module_binding(units, import, resolution.complete, at, cwd);
@@ -638,6 +647,8 @@ struct WorkspaceBuild {
     Demand demand{};
     const auto host_builds = co_await cx.par_map<pipeline::Build>(snapshot.host_requests);
     for (const auto& [index, built] : std::views::enumerate(host_builds)) {
+      if (!plan.host_executables[index].module_files.empty())
+        (void)co_await cx.fetch<ModuleProviderReport>(snapshot.host_requests[index]);
       const auto& host = built.get();
       append_advisories(demand.advisories, host);
       if (!host.linked || host.linked->image.empty()) {
@@ -726,13 +737,16 @@ pipeline::TuId register_project_unit(pipeline::Session& session, const std::stri
   return session.unit({source.path, cwd, std::move(config), source.path + ".o"});
 }
 
-HostInputOverlay host_overlay_for(const std::vector<std::string>& directories, const HostInputOverlay& staged) {
+HostInputOverlay host_overlay_for(const std::vector<std::string>& directories, const HostInputOverlay& staged,
+                                  std::span<const ModuleFilePlan> module_files) {
   // An empty view still owns misses in the reserved host directory.
   static const auto empty = std::make_shared<const pp::HostOverlay>(pp::HostOverlay::Files{});
   if (!staged) return empty;
   pp::HostOverlay::Files files;
+  // Module bindings apply to every unit of the host executable, including library sources.
   for (const auto& [path, bytes] : staged->files())
-    if (std::ranges::contains(directories, native(fs::path(path).parent_path())))
+    if (std::ranges::contains(directories, native(fs::path(path).parent_path())) ||
+        std::ranges::contains(module_files, path, &ModuleFilePlan::path))
       files.emplace(path, bytes);
   if (files.empty()) return empty;
   if (files.size() == staged->files().size()) return staged;
@@ -770,13 +784,15 @@ pipeline::RequestId register_host_executable(pipeline::Session& session, const s
       if (own_source) directories.append_range(own_generated_directories);
       else if (auto directory = generated_main_directory(source)) directories.push_back(std::move(*directory));
       auto [view, inserted] = overlays.try_emplace(std::move(directories));
-      if (inserted) view->second = host_overlay_for(view->first, overlay);
+      if (inserted) view->second = host_overlay_for(view->first, overlay, executable.module_files);
       visible = view->second;
     }
     build.units.push_back(register_project_unit(session, cwd, source, host_target, pp::View::disk, std::move(visible)));
   }
+  build.module_artifacts = module_artifacts(executable.module_files);
   build.program = session.program({.tus = build.units, .objects = {}, .identifier = executable.name,
-                                   .archive_link = inputs.archives, .check_policies = build.check_policies});
+                                   .archive_link = inputs.archives, .check_policies = build.check_policies,
+                                   .module_artifacts = build.module_artifacts});
   return session.request(std::move(build));
 }
 
@@ -788,7 +804,7 @@ pipeline::RequestId register_native(pipeline::Session& session, const std::strin
   const auto view = native_triple.empty() ? pp::View::build : pp::View::explicit_target_build;
   for (const auto& source : plan.sources)
     build.units.push_back(register_project_unit(session, cwd, source, native_target, view));
-  build.module_artifacts = native_module_artifacts(plan);
+  build.module_artifacts = module_artifacts(plan.module_files);
   auto archives = archive_link_inputs(plan.link_inputs, build.units.size(), native_target, [&](const auto& input) {
     return link_artifact(plan, input, output_at, native_triple);
   });
