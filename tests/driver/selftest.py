@@ -426,16 +426,28 @@ class Fixtures(unittest.TestCase):
                         consumer.write_text('int unrelated;\n')
                         self.assertIn('precompile provider.cpp: exit 1', check('PASS'))
                         consumer.write_text('int unrelated = missing;\n')
-                        details = {}
+                        refusals = (
+                            'precompiling requires an import-free primary module interface with supported exports',
+                            'precompiling requires a primary module interface with supported exports and compiled dependencies',
+                        )
+                        real_run = kinds.run
+                        for refusal in refusals:
+                            with self.subTest(refusal=refusal):
+                                details = {}
 
-                        def first_error(text):
-                            if 'precompiling requires an import-free primary module interface' in text:
-                                return 'native interface projection unavailable'
-                            return toolchain.first_error(text)
+                                def run_with_refusal(transcript, step, *args, **kwargs):
+                                    result = real_run(transcript, step, *args, **kwargs)
+                                    if step == 'precompile provider.cpp':
+                                        actual = [message for message in refusals if message in result.stderr]
+                                        self.assertEqual(len(actual), 1, result.stderr)
+                                        result.stderr = result.stderr.replace(actual[0], refusal)
+                                        # Exercise removal of a diagnostic fingerprint for either supported refusal.
+                                        transcript.first_error = 'native interface projection unavailable'
+                                    return result
 
-                        with mock.patch('tests.driver.transcript.first_error', side_effect=first_error):
-                            check('FAIL', report_details=details)
-                        self.assertIn("use of undeclared identifier 'missing'", details['first_error'])
+                                with mock.patch('tests.driver.kinds.run', side_effect=run_with_refusal):
+                                    check('FAIL', report_details=details)
+                                self.assertIn("use of undeclared identifier 'missing'", details['first_error'])
 
     def test_draft_units_track_textual_headers_and_build_header_units(self):
         with tempfile.TemporaryDirectory() as tmp:
