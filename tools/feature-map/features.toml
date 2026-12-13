@@ -1419,7 +1419,7 @@ std = 'C++11'
 ftm = '__cpp_decltype'
 detect = '\bauto\b'
 status = 'partial'
-note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet'
+note = '`auto x = {…}` and `auto x(e)` at namespace scope are not yet supported.'
 issues = [286]
 coverage_tests = [
   'own/auto/p1-auto-decay.run.cpp',

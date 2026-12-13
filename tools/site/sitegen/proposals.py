@@ -180,6 +180,13 @@ def page(repo, raw):
 <h1>C++29, ahead of the draft</h1>
 <p class="lede">WG21 papers ycxx and libycxx implement before the draft has them, and every paper we track.</p>
 {stats}
+<div class="paper-search" hidden>
+  <div class="lookup"><input type="search" placeholder="Find a paper, feature or issue" aria-label="Search proposals"><output></output></div>
+  <div class="paper-results"></div>
+</div>
+<nav class="paper-links" aria-label="Jump to proposals">
+<a href="#implemented">Implemented ↓</a><a href="#language">Language papers ↓</a><a href="#library">Library papers ↓</a>
+</nav>
 <h2 id="implemented">Implemented</h2>
 <p>Opt in per translation unit with <code>-fproposal=&lt;paper&gt;</code>. <code>ycxx rewrite</code> lowers the code to C++26 for other compilers.</p>
 {impl_html}
@@ -200,4 +207,4 @@ def page(repo, raw):
            markdown_rows(library, 'yrashk/libycxx') if have_library else 'No libycxx issue data in this build.']
     return Page(path='proposals/', title='Proposals', nav='proposals',
                 description='The WG21 proposals ycxx and libycxx implement ahead of the working draft, and every paper they track.',
-                body=body, markdown='\n'.join(md) + '\n')
+                body=body, js=['papers.js'], markdown='\n'.join(md) + '\n')

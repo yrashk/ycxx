@@ -129,8 +129,47 @@
       cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); draw();
     }
     const q = () => $('gq').value.trim().replace(/^#/, '').toLowerCase();
+    const list = $('issue-list');
+    const matches = (node, term) => String(node.n) === term || node.title.toLowerCase().includes(term);
+    const recent = [...nodes].sort((a,b) => b.n - a.n);
+    function results() {
+      const term = q();
+      const found = recent.filter(node => vis.has(node) && matches(node,term));
+      $('matches').textContent = found.length.toLocaleString() + ' items';
+      if (list.hidden) return;
+      list.replaceChildren();
+      if (!found.length) list.textContent = 'No matches. Try another search or change the filters.';
+      let start = 0;
+      function more() {
+        for (const n of found.slice(start,start+50)) {
+          const row = document.createElement('a');
+          row.href = 'https://github.com/yrashk/ycxx/' + (n.pr ? 'pull/' : 'issues/') + n.n;
+          row.innerHTML = '<span>#' + n.n + '</span><strong>' + esc(n.title) + '</strong><small>' +
+            (n.pr ? 'PR' : 'Issue') + ' · ' + esc(n.status) + '</small>';
+          list.append(row);
+        }
+        start += 50;
+        if (start < found.length) {
+          const button = document.createElement('button');
+          button.textContent = 'Show more';
+          button.onclick = () => { button.remove(); more(); };
+          list.append(button);
+        }
+      }
+      more();
+      list.scrollTop = 0;
+    }
+    for (const id of ['network','rows']) $(id).onclick = () => {
+      list.hidden = id === 'network';
+      $('network').setAttribute('aria-pressed', String(list.hidden));
+      $('rows').setAttribute('aria-pressed', String(!list.hidden));
+      results();
+      draw();
+    };
+    $('gq').addEventListener('input', results);
+    wrap.closest('.ig').addEventListener('change', results);
     function draw() {
-      if (!W) return;
+      if (!W || !list.hidden) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
       ctx.save(); ctx.translate(W / 2 + tx, H / 2 + ty); ctx.scale(k, k);
       const focus = pin || hover, fset = focus ? nb.get(focus) : null;
@@ -147,7 +186,7 @@
       const s = q();
       for (const n of nodes) {
         if (!vis.has(n)) continue;
-        const dim = (focus && n !== focus && !fset.has(n)) || (s && !(String(n.n) === s || n.title.toLowerCase().includes(s)));
+        const dim = (focus && n !== focus && !fset.has(n)) || (s && !matches(n,s));
         ctx.globalAlpha = dim ? 0.13 : 1; ctx.fillStyle = pal.map[key(n)] || pal.muted;
         ctx.beginPath();
         if (n.pr) { const z = r(n) * 0.9; ctx.rect(n.x - z, n.y - z, 2 * z, 2 * z); } else ctx.arc(n.x, n.y, r(n), 0, 7);
@@ -193,7 +232,7 @@
       const b = e.target.closest('button.go'); if (!b) return;
       const m = byN.get(+b.dataset.n);
       if (!vis.has(m)) { if (m.pr) $('g-pr').checked = true; else if (m.status === 'closed') $('g-closed').checked = true; else $('g-open').checked = true;
-        $('g-iso').checked = true; $('ga').value = ''; refilter(); pal = palette(); legend(); }
+        $('g-iso').checked = true; $('ga').value = ''; refilter(); pal = palette(); legend(); results(); }
       tx = -m.x * k; ty = -m.y * k; pinTo(m);
     });
     function pinTo(n) { pin = n; show(pin || hover); history.replaceState(null, '', pin ? '#' + pin.n : location.pathname); draw(); }
@@ -242,5 +281,6 @@
     new ResizeObserver(resize).observe(wrap);
     refilter(); pal = palette(); legend(); resize();
     const h = /^#(\d+)$/.exec(location.hash); if (h && byN.get(+h[1])) { const n = byN.get(+h[1]); if (!vis.has(n)) { $('g-closed').checked = true; $('g-iso').checked = true; refilter(); legend(); } pinTo(n); }
+    results();
   }
 })();
