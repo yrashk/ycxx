@@ -83,6 +83,25 @@ import HEADER(unit);
 '''
 
 [[divergence]]
+id = "header-unit-macro-parameter-position"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.import]/6, [cpp.replace.general], #3992"
+spec = "Compare the spelled parameters and replacement tokens when a macro would be replaced or redefined."
+gcc = "Diagnose the covered parameter-spelling differences at replacement."
+clang = "At expansion, compare every pair of active definitions and accept matching token spellings or references to corresponding parameter positions. Preserve token separation and check written redefinitions by spelling."
+clang_observed = "Clang 23.1.6 expands the tested renamed and unused parameters quietly, including token pasting, stringizing and __VA_OPT__. Equal token spellings can expand differently when they refer to different positions or name a nonparameter. Changing both the spelling and the position, changing the body and changing token separation still warn. A disagreeing pair warns in every tested import order, including when one definition is local and precedes the imports. Written redefinitions still diagnose."
+limits = "Covers ordinary function-like macros and standard variadics. Ambiguous PCM selection and comparison of GNU named variadic definitions remain tracked under #320."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/3992"]
+example = '''
+// left.h defines SAMPLE(x, ...) as x __VA_OPT__(+ __VA_ARGS__).
+// right.h uses y in the corresponding parameter position.
+import "left.h";
+import "right.h";
+int observed = SAMPLE(40, 2);
+'''
+
+[[divergence]]
 id = "module-export-after-unexported"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

@@ -90,20 +90,25 @@ struct MacroDef {
   // `__LINE__`, `__FILE__`, `__COUNTER__`, `__DATE__`, `__TIME__`, `__has_builtin`.
   enum class Dynamic : u8 { none, line, file, counter, date, time, has_builtin } dynamic = Dynamic::none;
 
-  // [cpp.replace.general]/2: the same parameters and replacement list, whitespace separations
-  // compared by presence.
-  bool same_as(const MacroDef& o) const {
-    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic || params != o.params ||
-        va_name != o.va_name)
+  // The macro form and replacement list apart from the caller's comparison of token spellings.
+  bool same_replacement_as(const MacroDef& o, auto same_payload) const {
+    if (dynamic != o.dynamic || function_like != o.function_like || variadic != o.variadic ||
+        params.size() != o.params.size() || body.size() != o.body.size())
       return false;
-    if (body.size() != o.body.size()) return false;
     for (std::size_t i = 0; i < body.size(); ++i) {
       const Tok& a = body[i];
       const Tok& b = o.body[i];
-      if (a.kind != b.kind || a.payload != b.payload || (a.flags & tok_flag::alt) != (b.flags & tok_flag::alt)) return false;
+      if (a.kind != b.kind || (a.flags & tok_flag::alt) != (b.flags & tok_flag::alt) || !same_payload(a, b)) return false;
       if (i > 0 && a.has(tok_flag::space_before) != b.has(tok_flag::space_before)) return false;
     }
     return true;
+  }
+
+  // [cpp.replace.general]: parameter and replacement spellings agree, and whitespace separation
+  // is compared by presence.
+  bool same_as(const MacroDef& o) const {
+    return params == o.params && va_name == o.va_name &&
+           same_replacement_as(o, [](const Tok& a, const Tok& b) { return a.payload == b.payload; });
   }
 };
 
