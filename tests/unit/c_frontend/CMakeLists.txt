@@ -1,0 +1,3 @@
+ycxxc_unit_test(c23_builtin_specifiers builtin_specifiers.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_direct_prototype direct_prototype.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_function_declarations function_declarations.cpp ycxxc_c_frontend)
