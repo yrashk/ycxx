@@ -1,4 +1,4 @@
-"""Project translation-unit settings and source language selection (#1919, #3416).
+"""Project translation-unit settings and source language selection (#1919, #3416, #3419).
 
 `compat` selects `-fcompat=` for a target's sources, and a target without one takes its
 libraries' mode; a different mode is an error. `proposals` enables proposals for a target's own
@@ -8,10 +8,11 @@ each came from.
 
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
-from project_build import env_for, run_client
+from project_build import daemon_identity, env_for, run_client
 from runtime_dir import runtime_root
 
 
@@ -114,11 +115,14 @@ cpp.executable "app" {{
     explicit_cxx = '[{path = "entry.c", language = "c++"}, "helper.cpp"]'
     gcc_only = '#if __cplusplus != 202400L\n#error expected the GCC C++ profile\n#endif\n'
     write(scope, definition.format(sources=explicit_cxx), {
-        'entry.c': gcc_only + 'int helper();\nint main() { return helper() - 23; }\n',
-        'helper.cpp': gcc_only + 'int helper() { return 23; }\n',
+        'entry.c': gcc_only + 'int helper(void);\nint main(void) { return helper() - 23; }\n',
+        'helper.cpp': gcc_only + 'int helper(void) { return 23; }\n',
     })
+    assert daemon_identity(ycxx, scope, env) is None
     p = build(ycxx, scope, env)
     assert p.returncode == 0, p.stderr
+    daemon = daemon_identity(ycxx, scope, env)
+    assert daemon is not None
     executable = scope / '.ycxx/out/app'
     p = run_client(executable, scope, env)
     assert p.returncode == 0, p.stderr
@@ -132,16 +136,16 @@ cpp.executable "app" {{
         assert (item['line'], item['column']) == (2, manifest_line.index(f'"{source}"') + 1), item
 
     # Change only the manifest so the resident build sees the same bytes in two language modes.
-    guarded = (
+    mismatched = (
         ('["entry.c", "helper.cpp"]', 'entry.c'),
         ('[{path = "entry.c", language = "c++"}, {path = "helper.cpp", language = "c"}]', 'helper.cpp'),
     )
-    for sources, source in guarded:
+    for sources, source in mismatched:
         write(scope, definition.format(sources=sources), {})
         p = build(ycxx, scope, env)
         errors = [line for line in p.stderr.splitlines() if ': error:' in line]
         assert p.returncode == 1 and len(errors) == 1, p.stderr
-        assert f'{source}:1:1: error: C23 preprocessing is unavailable' in errors[0], p.stderr
+        assert f'{source}:2:' in errors[0] and 'expected the GCC C++ profile' in errors[0], p.stderr
         assert executable.read_bytes() == published, source
 
     write(scope, definition.format(sources=explicit_cxx), {})
@@ -149,6 +153,7 @@ cpp.executable "app" {{
     assert p.returncode == 0, p.stderr
     p = run_client(executable, scope, env)
     assert p.returncode == 0, p.stderr
+    assert executable.read_bytes() == published and daemon_identity(ycxx, scope, env) == daemon
 
     invalid = (
         ('[{path = "entry.c", language = "rust"}]', 'unknown source language "rust"'),
@@ -168,6 +173,61 @@ cpp.executable "app" {{
         assert p.returncode != 0 and 'build.ycxx:2:' in p.stderr and diagnostic in p.stderr, p.stderr
 
 
+def check_native_source_language(ycxx, root, env):
+    scope = root / 'native-source-language'
+    definition = '''\
+cpp.executable "app" {
+    sources = ["main.cpp", {path = "helper.cpp", language = "c"}]
+    compat = "gcc"
+}
+'''
+    helper = '''\
+#if defined(__cplusplus) || __STDC_VERSION__ != 202311L
+#error expected a C23 translation unit
+#endif
+int compute(int);
+int compute(int value) {
+  return (value + 3) * 2;
+}
+'''
+    unsupported = helper.replace('  return', '  goto done;\ndone:\n  return')
+    write(scope, definition, {
+        'main.cpp': '#if __cplusplus != 202400L\n#error expected the GCC C++ profile\n#endif\n'
+                    'extern "C" int compute(int);\nint main() { return compute(7); }\n',
+        'helper.cpp': helper,
+    })
+    executable = scope / '.ycxx/out/app'
+
+    def check_program(runtime_env):
+        p = build(ycxx, scope, runtime_env)
+        assert p.returncode == 0, p.stderr
+        result = run_client(executable, scope, runtime_env)
+        assert result.returncode == 20 and not result.stdout and not result.stderr, result
+        return executable.read_bytes()
+
+    assert daemon_identity(ycxx, scope, env) is None
+    original = check_program(env)
+    daemon = daemon_identity(ycxx, scope, env)
+    assert daemon is not None
+    write(scope, definition, {'helper.cpp': unsupported})
+    p = build(ycxx, scope, env)
+    errors = [line for line in p.stderr.splitlines() if ': error:' in line]
+    assert p.returncode == 1 and len(errors) == 1, p.stderr
+    assert 'helper.cpp:6:3: error: unsupported C statement' in errors[0], p.stderr
+    assert executable.read_bytes() == original
+    write(scope, definition, {'helper.cpp': helper})
+    assert check_program(env) == original and daemon_identity(ycxx, scope, env) == daemon
+
+    run_client(ycxx, scope, env, 'ctl', 'shutdown')
+    shutil.rmtree(scope / '.ycxx')
+    with tempfile.TemporaryDirectory(prefix='yb', dir=runtime_root('yb')) as runtime:
+        cold = env_for(runtime)
+        try:
+            assert check_program(cold) == original
+        finally:
+            run_client(ycxx, scope, cold, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -176,11 +236,17 @@ def main():
     ):
         root = Path(workspace).resolve()
         env = env_for(runtime)
-        for check in (check_compat, check_proposals, check_source_language):
+        checks = (
+            ('compat', check_compat),
+            ('proposals', check_proposals),
+            ('source-language', check_source_language),
+            ('native-source-language', check_native_source_language),
+        )
+        for name, check in checks:
             try:
                 check(ycxx, root, env)
             finally:
-                run_client(ycxx, root, env, 'ctl', 'shutdown')
+                run_client(ycxx, root / name, env, 'ctl', 'shutdown')
 
 
 if __name__ == '__main__':
