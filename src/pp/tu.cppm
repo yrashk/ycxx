@@ -1,4 +1,4 @@
-// A translation unit's tree flattened (`Flat`), then either converted by phases 5 and 6 into the
+// A translation unit's tree flattened (`Flat`), then either converted by phases 5 through 7 into the
 // `Region` the item splitter and the parser read, or printed as `-E` output.
 export module ycxx.pp:tu;
 
@@ -380,8 +380,8 @@ class Pragmas {
 
 using diagnostics::line_starts;
 
-// Phases 5 and 6 ([lex.phases]) over the flattened tokens: string-literal concatenation, then
-// pp-tokens become tokens (keywords, classified numbers, evaluated character literals).
+// Concatenate adjacent string literals and convert flattened preprocessing tokens into
+// keywords, classified numbers, evaluated character literals, and other frontend tokens.
 Preprocessed to_region(Session& s, const Flat& flat) {
   Preprocessed out;
   Region& r = out.region;
@@ -463,6 +463,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   };
   detail::Pragmas pragmas(s, flat, r);
   std::array<std::optional<u32>, 256> byte_literals;
+  const bool c_language = lex::source_language(s.config.standard) == lex::SourceLanguage::c;
   for (std::size_t i = 0; i < pp.size(); ++i) {
     pragmas.advance(i, emit_openmp);
     const PTok& p = pp[i];
@@ -470,7 +471,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     switch (tok.kind) {
     case Tk::identifier: {
       std::string_view name = s.spellings.name(tok.payload);
-      const auto keyword = lex::keyword(name);
+      const auto keyword = c_language ? lex::c_keyword(name) : lex::keyword(name);
       const bool unavailable_float_type = s.config.compatibility == ast::Compatibility::clang &&
                                           (keyword == Tk::kw__Float32 || keyword == Tk::kw__Float64);
       if (keyword && !unavailable_float_type) tok = Tok{*keyword, tok.flags, 0};
@@ -479,7 +480,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       // ([diff.cpp17.except]), which GNU headers still write (glibc's <math.h>) and GCC and Clang
       // keep as an extension. No expression is `()`, so the three tokens are nothing else
       // (docs/EXTENSIONS.md, #2117).
-      if (tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
+      if (!c_language && tok.kind == Tk::kw_throw && i + 2 < pp.size() && pp[i + 1].tok.kind == Tk::l_paren &&
           pp[i + 2].tok.kind == Tk::r_paren) {
         emit(Tok{Tk::kw_noexcept, tok.flags, 0}, i);
         if (r.openmp) pragmas.advance(i + 2, emit_openmp);
