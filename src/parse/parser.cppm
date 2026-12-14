@@ -14,6 +14,7 @@ import ycxx.engine;
 import ycxx.items;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.binary_operator;
 import ycxx.sema.builtin_specifiers;
 
 export namespace ycxx::parse {
@@ -6386,42 +6387,27 @@ public:
     return result;
   }
 
-  // The binary operators from `||` (precedence 1) to pointer-to-member access (12).
   struct BinInfo {
-    int prec;
+    unsigned prec;
     sema::Sema::BinOp op;
   };
   static std::optional<BinInfo> binary_operator(Tk k) {
     using B = sema::Sema::BinOp;
+    using sema::BinaryPrecedence;
     switch (k) {
-    case Tk::pipepipe: return BinInfo{1, B::logical_or};
-    case Tk::ampamp: return BinInfo{2, B::logical_and};
-    case Tk::pipe: return BinInfo{3, B::bit_or};
-    case Tk::caret: return BinInfo{4, B::bit_xor};
-    case Tk::amp: return BinInfo{5, B::bit_and};
-    case Tk::equalequal: return BinInfo{6, B::eq};
-    case Tk::exclaimequal: return BinInfo{6, B::ne};
-    case Tk::less: return BinInfo{7, B::lt};
-    case Tk::greater: return BinInfo{7, B::gt};
-    case Tk::lessequal: return BinInfo{7, B::le};
-    case Tk::greaterequal: return BinInfo{7, B::ge};
-    case Tk::spaceship: return BinInfo{8, B::spaceship};
-    case Tk::lessless: return BinInfo{9, B::shl};
-    case Tk::greatergreater: return BinInfo{9, B::shr};
-    case Tk::plus: return BinInfo{10, B::add};
-    case Tk::minus: return BinInfo{10, B::sub};
-    case Tk::star: return BinInfo{11, B::mul};
-    case Tk::slash: return BinInfo{11, B::div};
-    case Tk::percent: return BinInfo{11, B::rem};
-    case Tk::periodstar: return BinInfo{12, B::dot_star};
-    case Tk::arrowstar: return BinInfo{12, B::arrow_star};
-    default: return std::nullopt;
+    case Tk::spaceship: return BinInfo{std::to_underlying(BinaryPrecedence::three_way), B::spaceship};
+    case Tk::periodstar: return BinInfo{std::to_underlying(BinaryPrecedence::member_pointer), B::dot_star};
+    case Tk::arrowstar: return BinInfo{std::to_underlying(BinaryPrecedence::member_pointer), B::arrow_star};
+    default:
+      if (const auto common = sema::common_binary_operator(k))
+        return BinInfo{std::to_underlying(common->precedence), common->cpp_op};
+      return std::nullopt;
     }
   }
 
   // logical-or-expression down to pm-expression ([expr.mptr.oper]–[expr.log.or]), all
   // left-associative, by precedence climbing.
-  Ex binary_expression(int min_prec, NestedConstraintSpans* spans = nullptr) {
+  Ex binary_expression(unsigned min_prec, NestedConstraintSpans* spans = nullptr) {
     Ex l = cast_expression();
     for (;;) {
       const Tk token = kind();

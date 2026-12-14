@@ -1475,6 +1475,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and sends unsupported C inputs to the preprocessing guard.
   [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
+- **Keep shift precedence independent of operand sequencing.** C and C++
+  shifts bind at the same relative rank and have different sequencing rules.
+  Verify neighboring precedence levels and preserve the C++ parser's handling
+  of a right angle that ends a template argument.
+  [#3969](https://github.com/yrashk/ycxx/issues/3969)
+
 - **Select numeric suffix rules at pp-number conversion.** Share the spelling scan and
   value decoding. Use the source language for suffix selection and preserve the original
   suffix offset for diagnostics. Keep a matched `wb` or `WB` pair signed unless it also
