@@ -235,6 +235,47 @@ void header_unit_macros() {
         "recursive header imports diagnose the cycle in the independently preprocessed header");
 }
 
+void header_unit_embed_queries() {
+  constexpr auto main = "/job/src/importer.cpp";
+  constexpr auto early = "/job/early/payload.bin";
+  constexpr auto late = "/job/late/payload.bin";
+  constexpr std::string_view input = "import \"relay.h\";\nint observed = RESOURCE_QUERY;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["/job/src/relay.h"] = "import \"probe.h\";\n";
+    host.files["/job/src/probe.h"] = R"cpp(#if __has_embed(<payload.bin>) == __STDC_EMBED_FOUND__
+#define RESOURCE_QUERY 29
+#elif __has_embed(<payload.bin>) == __STDC_EMBED_EMPTY__
+#define RESOURCE_QUERY 43
+#else
+#define RESOURCE_QUERY 11
+#endif
+)cpp";
+    pp::Config config;
+    config.compatibility = mode;
+    config.embed_dirs = {"/job/early", "/job/late"};
+    pp::Session warm(host, config);
+    const auto check_state = [&](int value) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto [live, live_reports] = pp::preprocess_to_text(warm, input, main);
+      const auto [fresh, fresh_reports] = pp::preprocess_to_text(cold, input, main);
+      check(live_reports.empty() && fresh_reports.empty() && live == fresh &&
+                live.contains(std::format("int observed = {};", value)),
+            "an unchanged importer observes the ordered embed resource search of its nested header unit");
+    };
+    check_state(11);
+    host.files[late] = "q";
+    check_state(29);
+    host.files[early] = "";
+    check_state(43);
+    host.files.erase(early);
+    check_state(29);
+    host.files.erase(late);
+    check_state(11);
+  }
+}
+
 void header_unit_parameter_spellings() {
   constexpr std::string_view left =
       "#define ADD(x, ...) x __VA_OPT__(+ __VA_ARGS__)\n"
@@ -2520,6 +2561,7 @@ int main() {
   module_import_operands();
   module_import_angle_arguments();
   header_unit_macros();
+  header_unit_embed_queries();
   header_unit_parameter_spellings();
   included_module_imports();
   linux_system_includes();
