@@ -16,7 +16,8 @@ Unicode 17.0 data file. It runs independently of Python's Unicode version.
 Tables:
 - identifier-start and identifier-continue ranges beyond ASCII ([lex.name]): XID_Start and
   XID_Continue, derived from `str.isidentifier`, which implements them, plus ID_Compat_Math_Start
-  and ID_Compat_Math_Continue (UAX #31, PropList.txt), listed below;
+  and ID_Compat_Math_Continue (UAX #31, PropList.txt), listed below. The math-only ranges let C23
+  use the same tables while limiting identifiers to XID_Start and XID_Continue;
 - Normalization Form C checking ([lex.name]/1): canonical combining classes, the characters that
   never occur in NFC, the characters that may compose with a preceding starter, and the canonical
   compositions;
@@ -65,11 +66,11 @@ def ranges(pred):
 
 
 def xid_start(c):
-    return ("" + chr(c)).isidentifier() and chr(c) != "_" or c in COMPAT_MATH_START
+    return chr(c).isidentifier() and chr(c) != "_"
 
 
 def xid_continue(c):
-    return ("a" + chr(c)).isidentifier() or c in COMPAT_MATH_CONTINUE
+    return ("a" + chr(c)).isidentifier()
 
 
 def nfc_tables():
@@ -154,6 +155,13 @@ def cpp_ranges(name, rs):
     return f"inline constexpr std::array<CodeRange, {len(rs)}> {name}{{{{\n{body}}}}};\n"
 
 
+def math_only_ranges():
+    start = compress(sorted(c for c in COMPAT_MATH_START if not xid_start(c)))
+    cont = compress(sorted(c for c in COMPAT_MATH_CONTINUE if not xid_continue(c)))
+    return ("\n// Mathematical compatibility characters outside XID for each position.\n"
+            + cpp_ranges("math_only_start", start) + cpp_ranges("math_only_continue", cont))
+
+
 def c23_test_ranges(path):
     data = Path(path).read_bytes()
     if hashlib.sha256(data).hexdigest() != XID_SHA256:
@@ -190,7 +198,8 @@ def main():
     if args.c23_xid:
         c23_test_ranges(args.c23_xid)
         return
-    start, cont = ranges(xid_start), ranges(xid_continue)
+    start = ranges(lambda c: xid_start(c) or c in COMPAT_MATH_START)
+    cont = ranges(lambda c: xid_continue(c) or c in COMPAT_MATH_CONTINUE)
     ccc, no, maybe, comps, decomps = nfc_tables()
     table, algorithmic, aliases = names(args.aliases)
     out = []
@@ -222,6 +231,7 @@ struct Composition {{
     out.append(cpp_ranges("identifier_start", start))
     out.append("\n// [lex.name]: XID_Continue or ID_Compat_Math_Continue, beyond ASCII.\n")
     out.append(cpp_ranges("identifier_continue", cont))
+    out.append(math_only_ranges())
     out.append("\n// Normalization Form C: runs of one non-zero canonical combining class.\n")
     body = ",\n".join("  {0x%X, 0x%X, %d}" % r for r in ccc)
     out.append(f"inline constexpr std::array<ClassRange, {len(ccc)}> combining_classes{{{{\n{body}}}}};\n")
