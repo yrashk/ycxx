@@ -977,6 +977,90 @@ void marker_names() {
   }
 }
 
+void file_macro_names() {
+  struct PathCase {
+    std::string directory;
+    std::string quoted;
+  };
+  const std::array paths{
+      PathCase{"ordinary space", "ordinary space"},
+      PathCase{"quote \" slash\\n line\n7 return\r8 tab\t9 esc\x1b" "7 del\x7f" "8 "
+               "caf\xc3\xa9 C1\xc2\x85" "7 LS\xe2\x80\xa8" "8 PS\xe2\x80\xa9" "9 byte\xff" "7",
+               R"(quote \" slash\\n line\n7 return\0158 tab\t9 esc\0337 del\1778 caf)" "\xc3\xa9"
+               R"( C1\302\2057 LS\342\200\2508 PS\342\200\2519 byte\3777)"},
+  };
+  constexpr std::string_view input =
+      "const char *first = __FILE__;\n"
+      "#include \"payload.h\"\n"
+      "const char *resumed = __FILE__;\n"
+      "#line 37 \"presumed \\\"quote\\\" slash\\\\name\"\n"
+      "const char *renamed = __FILE__;\n";
+  constexpr std::string_view header_code = "const char *included = __FILE__;\n";
+  constexpr std::string_view logical = "presumed \"quote\" slash\\name";
+  constexpr std::string_view logical_quoted = R"("presumed \"quote\" slash\\name")";
+
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    for (const auto& item : paths) {
+      const std::string source = "./" + item.directory + "/./source.cpp";
+      const std::string include = "./" + item.directory + "/./payload.h";
+      const std::string root_literal = "\"./" + item.quoted + "/./source.cpp\"";
+      const std::string header_literal = "\"./" + item.quoted + "/./payload.h\"";
+      const std::string root_path = item.directory + "/source.cpp";
+      const std::string header_path = item.directory + "/payload.h";
+
+      const auto decoded = [&](const pp::Preprocessed& result, unsigned line) {
+        if (!result.diags.empty()) return false;
+        const auto& region = result.region;
+        struct Expected {
+          std::string_view literal, value, physical;
+          std::size_t offset;
+        };
+        const std::array expected{
+            Expected{root_literal, source, root_path, input.find("__FILE__")},
+            Expected{header_literal, include, header_path, header_code.find("__FILE__") + line - 1},
+            Expected{root_literal, source, root_path, input.find("__FILE__", input.find("resumed"))},
+            Expected{logical_quoted, logical, root_path, input.rfind("__FILE__")},
+        };
+        std::size_t seen = 0;
+        for (std::size_t i = 0; i < region.tokens.size(); ++i) {
+          const auto token = region.tokens[i];
+          if (token.kind != Tk::string_lit) continue;
+          if (seen == expected.size()) return false;
+          const auto& want = expected[seen++];
+          const auto& literal = region.literal(token);
+          const auto location = region.site(i);
+          if (literal.bad || literal.spelling != want.literal ||
+              !std::ranges::equal(literal.units, want.value, {}, std::identity{},
+                                  [](unsigned char value) { return value; }) ||
+              region.files[location.file] != want.physical || location.offset != want.offset) return false;
+        }
+        return seen == expected.size();
+      };
+
+      for (const unsigned line : {1u, 3u, 1u}) {
+        host.files[header_path] = std::string(line - 1, '\n') + std::string(header_code);
+        warm.files.new_generation();
+        pp::Session cold(host, config);
+        const auto [resident, resident_diagnostics] = pp::preprocess_to_text(warm, input, source);
+        const auto [fresh, fresh_diagnostics] = pp::preprocess_to_text(cold, input, source);
+        const auto expected = std::format(
+            "# 1 {0}\nconst char *first = {0};\n"
+            "# {2} {1}\nconst char *included = {1};\n"
+            "# 3 {0}\nconst char *resumed = {0};\n"
+            "# 37 {3}\nconst char *renamed = {3};\n", root_literal, header_literal, line, logical_quoted);
+        check(resident_diagnostics.empty() && fresh_diagnostics.empty() && resident == expected && fresh == expected,
+              "__FILE__ and line markers quote the same source names during header edits and repair");
+        check(decoded(pp::preprocess(warm, input, source), line) && decoded(pp::preprocess(cold, input, source), line),
+              "__FILE__ decodes to the original bytes with the macro occurrences in their original physical files");
+      }
+    }
+  }
+}
+
 void spacing() {
   using pp::detail::separate;
   check(separate("", "-", "-") && separate("", "<", ":") && separate("", "/", "*") && separate("", "x", "y"), "pastes");
@@ -1368,6 +1452,7 @@ int main() {
   embed_resources();
   has_builtin_expressions();
   marker_names();
+  file_macro_names();
   spacing();
   pool();
   return unit::result("unit.pp");

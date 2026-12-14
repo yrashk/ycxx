@@ -20,13 +20,12 @@ namespace tok_flag = lex::tok_flag;
 
 namespace detail {
 
-// The source name is kept verbatim in the file tables. The marker form also
-// escapes control and invalid UTF-8 bytes so its operand occupies one line.
-void append_quoted_source_name(std::string& out, std::string_view name, bool line_marker = false) {
+// File tables keep the source name verbatim. Render it as a one-line string literal.
+void append_quoted_source_name(std::string& out, std::string_view name) {
   out += '"';
   while (!name.empty()) {
     const auto byte = static_cast<unsigned char>(name.front());
-    if (line_marker && (byte < 0x20 || byte >= 0x7f)) {
+    if (byte < 0x20 || byte >= 0x7f) {
       if (byte >= 0x80) {
         const auto decoded = lex::unicode::decode_utf8(name);
         if (decoded && decoded->c >= 0xa0 && decoded->c != 0x2028 && decoded->c != 0x2029) {

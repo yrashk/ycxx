@@ -647,7 +647,7 @@ std::string print(Session& s, const Flat& flat) {
   auto marker = [&](u16 file, u32 line) {
     if (!out.empty() && out.back() != '\n') out += '\n';
     std::format_to(std::back_inserter(out), "# {} ", line);
-    detail::append_quoted_source_name(out, s.spellings.name(flat.file_names[file]), /*line_marker=*/true);
+    detail::append_quoted_source_name(out, s.spellings.name(flat.file_names[file]));
     out += '\n';
     cur_file = file;
     cur_line = line;
