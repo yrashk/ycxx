@@ -15,6 +15,7 @@ add_test(NAME unit.tuning_profile_schema
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_aarch64_runtime aarch64_runtime_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_address_call c23_address_call_test.cpp ycxxc_pipeline)
 add_test(NAME unit.linux_ycxx_static
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/linux_ycxx_static.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(unit.linux_ycxx_static PROPERTIES LABELS "unit;area:pipeline")
@@ -276,6 +277,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
   add_test(NAME unit.linux_executable
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/linux_executable.py
             $<TARGET_FILE:ycxxc> ${CMAKE_READELF})
+  add_test(NAME unit.linux_c23_native
+    COMMAND python3 -B ${PROJECT_SOURCE_DIR}/tests/daemon/c23_native_activation.py
+            $<TARGET_FILE:ycxxc> $<TARGET_FILE:unit_pipeline_c23_address_call>)
   # Namespace-scope destruction and guards, hosted and freestanding (#400, #655). unit.aarch64_linux
   # runs its programs through the AArch64 startup; macOS takes both from libSystem and libc++abi.
   add_test(NAME unit.linux_exit_runtime
