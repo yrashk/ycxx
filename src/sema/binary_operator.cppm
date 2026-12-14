@@ -16,7 +16,7 @@ enum class BinaryPrecedence : unsigned {
 struct CommonBinaryOperator {
   BinaryPrecedence precedence;
   Sema::BinOp cpp_op;
-  std::variant<ast::BinaryOp, ast::OrderedOp> c_op;
+  std::variant<ast::BinaryOp, ast::OrderedOp, std::monostate> c_op;
 };
 
 // Common infix tokens, after language-specific lexing. The callers own operator semantics.
