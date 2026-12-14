@@ -598,15 +598,15 @@ bool would_paste(std::string_view tail, std::string_view next, lex::SourceLangua
   }
 }
 
-// Whether `-E` separates `next` from `prev` (after `prev2`) when they were not adjacent in the
-// source: where they would paste, as Clang's output has it. Clang also separates a number from a
-// sign (which could extend it after an exponent letter) and a third `.` after two, but not a
-// number from a character literal.
+// Keep tokens separate in `-E` output when they were not adjacent in the source.
+// Retain Clang-style spacing around a number and sign and a third `.` after two.
 bool separate(std::string_view prev2, std::string_view prev, std::string_view next,
               lex::SourceLanguage language = lex::SourceLanguage::cxx) {
   bool number = !prev.empty() && ((prev[0] >= '0' && prev[0] <= '9') || (prev[0] == '.' && prev.size() > 1));
   if (number && (next == "+" || next == "-")) return true;
-  if (number && next.starts_with('\'')) return false;
+  // Keep the established C++ spelling. The C23 lexer checks whether an
+  // apostrophe followed by a digit or nondigit would extend the number.
+  if (language == lex::SourceLanguage::cxx && number && next.starts_with('\'')) return false;
   if (prev2 == "." && prev == "." && next.starts_with('.')) return true;
   return would_paste(prev, next, language);
 }

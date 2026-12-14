@@ -2602,6 +2602,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `-E` and semantic requests on the same named source to check that the text
   path can render C tokens while the semantic guard still rejects them (#4061).
 
+- **Re-lex rendered C token boundaries.** Expanding `P` to `1` in `P'a'`
+  leaves a number and a character constant. Joining their spellings can extend
+  the number with an apostrophe and a nondigit. Compare the original and rendered
+  preprocessing token streams, including an escape that needs no separator (#4059).
+
 - **Check both dimensions of prepared-source isolation.** The C23 splice rule and the
   C++ rule can produce different logical text and source maps from the same bytes (#3441).
   Use different artifact paths and put the effective rule in the root query key so a

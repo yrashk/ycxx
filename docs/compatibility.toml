@@ -1111,6 +1111,20 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "c23-preprocessor-number-character-boundary"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 and N3220 §6.4.8p1, #4059 and #4061"
+probe = "With P defined as 1, preprocess a use of P immediately followed by an ordinary character constant. Vary the first character among a letter, a digit, an escape and punctuation, and add a control with written whitespace."
+spec = "Keep written whitespace and insert a separator when re-lexing the joined spellings would extend the preprocessing number."
+gcc = "Use the spec output. An escape or punctuation can stay adjacent when the token boundary survives."
+clang = "Use the spec output. Separate a letter or digit from the preceding number to preserve both tokens."
+gcc_observed = "GCC 16.2.0 inserts a space for all four tested character spellings under C23 -E -P."
+clang_observed = "Clang 23.1.6 omits the space for all four adjacent spellings under C23 -E -P, and retains written whitespace."
+limits = "Both peers preprocess the original sources successfully. This difference concerns the spelling of the phase-4 text rendered by the -E path."
+evidence = ["tests/own/c23/preprocess/phase3/number-character-boundary.pp.c", "tests/daemon/c23_number_char_boundary.py"]
+
+[[divergence]]
 id = "integer-constant-macro-spelling"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
