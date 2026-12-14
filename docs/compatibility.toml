@@ -1098,6 +1098,20 @@ limits = "Whether the stack is unwound before std::terminate is implementation-d
 evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/own/block-try-catch/noexcept-escape.run.cpp"]
 
 [[divergence]]
+id = "embed-explicit-resource-directories"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §6.10.3.1/8–9, N3220 §6.10.4.1/8–9, #473 and #3418"
+probe = "Use quoted and angled #embed and __has_embed with ordered --embed-dir=DIR, a disjoint include directory, a non-cwd includer, and competing resources in those directories."
+spec = "For explicit resource options, search the includer's directory for quoted names and then the ordered resource directories. Angled names search the resource directories. Absolute names resolve directly. Use --embed-dir=. to include the working directory."
+gcc = "Same as spec for explicit resource search."
+clang = "Quoted names also search the effective working directory immediately after the includer's directory. An empty explicit resource directory means the working directory."
+gcc_observed = "GCC 16.2.0 accepts the equals form and rejects an empty or space-separated option. Header include options do not supply resource paths."
+clang_observed = "Clang 23.1.6 accepts the equals form and an empty value. It rejects the space-separated option and searches the working directory for quoted resources before any explicit directory."
+limits = "Without --embed-dir, YCXX retains its include-based resource search. Both peers use a separate resource search without the flag. C frontend token production remains guarded."
+evidence = ["https://github.com/yrashk/ycxx/issues/473"]
+
+[[divergence]]
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

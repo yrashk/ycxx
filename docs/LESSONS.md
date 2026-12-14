@@ -2669,6 +2669,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Replay a resource lookup in its original search path.** An explicit
+  resource directory can select different bytes from an identically spelled
+  include. Replay lookups and misses against the same ordered directories.
+  Track the contents of the selected resource separately. [#473](https://github.com/yrashk/ycxx/issues/473)
+
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
   `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements
   from a library-free copy found `next = {a, b}`, a trivial class assignment from a constructor

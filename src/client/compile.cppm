@@ -878,6 +878,9 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
     o.wasm_link.no_entry = false;
   }
   if (!validate_invocation) return o;
+  if (o.pp.compatibility != ast::Compatibility::clang && std::ranges::contains(o.pp.embed_dirs, std::string{}))
+    return bad("'--embed-dir=' requires a directory", "use '--embed-dir=.' to search the working directory",
+               "driver.preprocessor_option");
   if (o.pp.compatibility == ast::Compatibility::gcc && !clang_bit_field_warning.empty())
     return bad(std::format("unsupported option '{}'", clang_bit_field_warning));
   o.warnings.compatibility(o.pp.compatibility);

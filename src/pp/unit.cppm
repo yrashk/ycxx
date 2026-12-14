@@ -359,11 +359,13 @@ private:
       return it == macros_.end() ? Fp128{} : it->second->fp;
     }
     case Ask::once: return Fp128{once_.contains(FileId{q.a}) ? 1u : 0u, 0};
-    case Ask::include: {
+    case Ask::include:
+    case Ask::embed_resource: {
+      const auto kind = q.ask == Ask::embed_resource ? SearchKind::resource : SearchKind::header;
       IncludeForm form{(q.b & 1) != 0, (q.b & 2) != 0};
       std::string_view spelled = s_->spellings.name(q.a);
       auto r = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2), form,
-                       directory_of(s_->files.path(FileId{q.c})), q.d);
+                       directory_of(s_->files.path(FileId{q.c})), q.d, kind);
       return include_answer(r);
     }
     case Ask::content: {
@@ -461,6 +463,7 @@ private:
         if (std::exchange(f.asked_time, true)) continue;
         break;
       case Ask::include:
+      case Ask::embed_resource:
         if (std::ranges::contains(f.asked_include, q)) continue;
         f.asked_include.push_back(q);
         break;
@@ -2135,11 +2138,12 @@ private:
   };
 
   std::optional<EmbedResource> embed_bytes(Frame& f, std::string_view spelled, const EmbedParams& params) {
-    // A resource uses the same local and configured search paths as a header. Both the
-    // resolution (including a miss) and the bytes are dependencies of the region.
-    IncludeForm form{spelled.starts_with('<'), false};
-    auto resolved = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2), form, f.here, f.found_dir);
-    ask(Question{Ask::include, s_->spellings.name(spelled), u32(form.angled),
+    // Both the resolution (including a miss) and the selected bytes are dependencies.
+    const IncludeForm form{spelled.starts_with('<'), false};
+    const auto resolved = resolve(s_->files, s_->config, spelled.substr(1, spelled.size() - 2),
+                                  form, f.here, f.found_dir, SearchKind::resource);
+    const Ask kind = s_->config.embed_dirs.empty() ? Ask::include : Ask::embed_resource;
+    ask(Question{kind, s_->spellings.name(spelled), u32(form.angled),
                  std::to_underlying(f.file), f.found_dir, include_answer(resolved)});
     if (!resolved) return std::nullopt;
     const Files::Content* c = s_->files.content(resolved->file);
