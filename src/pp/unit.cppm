@@ -1796,6 +1796,37 @@ private:
     return out;
   }
 
+  struct ProbeOperand {
+    std::vector<PTok> tokens;
+    PTok close;
+  };
+
+  // The opening delimiter and the body can have different macro replacement
+  // rules. Keep the closing token for diagnostics and builtin continuations.
+  std::optional<ProbeOperand> probe_operand(Frame& f, const PTok& op, PTok open, auto take) {
+    if (open.tok.kind != Tk::l_paren) {
+      report(f, open.tok.kind == Tk::eof ? op : open, lex::LexDiag::cond_expected_lparen);
+      return std::nullopt;
+    }
+    ProbeOperand result;
+    for (std::size_t depth = 0;;) {
+      const auto token = take();
+      if (token.tok.kind == Tk::eof) {
+        report(f, op, lex::LexDiag::cond_expected_rparen);
+        return std::nullopt;
+      }
+      if (token.tok.kind == Tk::l_paren) ++depth;
+      if (token.tok.kind == Tk::r_paren) {
+        if (depth == 0) {
+          result.close = token;
+          return result;
+        }
+        --depth;
+      }
+      result.tokens.push_back(token);
+    }
+  }
+
   // DECISIONS §1.5: `__has_builtin ( identifier )` in directives and ordinary expressions (#1626).
   PTok has_builtin(Frame& f, const PTok& t) {
     const bool gcc = s_->config.compatibility == ast::Compatibility::gcc;
@@ -1815,26 +1846,9 @@ private:
       }
     } restore{f, saved_cond, saved_embed};
     auto step = [&] { return gcc ? next(f) : read(f); };
-    PTok open = step();
-    if (open.tok.kind != Tk::l_paren) {
-      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
-      return builtin_number(f, t, 0);
-    }
-    std::vector<PTok> operand;
-    PTok close;
-    for (std::size_t depth = 0;;) {
-      PTok a = step();
-      if (a.tok.kind == Tk::eof) {
-        report(f, t, lex::LexDiag::cond_expected_rparen);
-        return builtin_number(f, t, 0);
-      }
-      if (a.tok.kind == Tk::l_paren) ++depth;
-      if (a.tok.kind == Tk::r_paren && depth-- == 0) {
-        close = a;
-        break;
-      }
-      operand.push_back(a);
-    }
+    const auto parsed = probe_operand(f, t, step(), step);
+    if (!parsed) return builtin_number(f, t, 0);
+    const auto& [operand, close] = *parsed;
     if (!saved_cond)
       f.out.continuations.push_back({static_cast<u32>(f.out.tokens.size()), site(f, t), site(f, close)});
     if (operand.size() != 1 || operand[0].tok.kind != Tk::identifier) {
@@ -1876,28 +1890,9 @@ private:
       return token;
     };
     const auto open = s_->config.compatibility == ast::Compatibility::clang ? read(f) : replaced();
-    if (open.tok.kind != Tk::l_paren) {
-      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
-      return builtin_number(f, t, 0);
-    }
-    std::vector<PTok> operand;
-    PTok close = open;
-    for (std::size_t depth = 0;;) {
-      const auto token = replaced();
-      if (token.tok.kind == Tk::eof) {
-        report(f, t, lex::LexDiag::cond_expected_rparen);
-        return builtin_number(f, t, 0);
-      }
-      if (token.tok.kind == Tk::l_paren) ++depth;
-      if (token.tok.kind == Tk::r_paren) {
-        if (depth == 0) {
-          close = token;
-          break;
-        }
-        --depth;
-      }
-      operand.push_back(token);
-    }
+    const auto parsed = probe_operand(f, t, open, replaced);
+    if (!parsed) return builtin_number(f, t, 0);
+    const auto& [operand, close] = *parsed;
     const PTok* bad = nullptr;
     if (operand.empty()) bad = &close;
     else if (!c_attribute_identifier(operand[0])) bad = &operand[0];
@@ -1933,22 +1928,9 @@ private:
     if (op == CondOp::has_embed) return has_embed(f, t);
     if (n == "__has_c_attribute" && language() == lex::SourceLanguage::c) return c_attribute_probe(f, t);
     // `__has_x ( balanced tokens )`.
-    PTok open = read(f);
-    if (open.tok.kind != Tk::l_paren) {
-      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
-      return number_token(t, 0);
-    }
-    std::vector<PTok> operand;
-    for (std::size_t depth = 0;;) {
-      PTok a = read(f);
-      if (a.tok.kind == Tk::eof) {
-        report(f, t, lex::LexDiag::cond_expected_rparen);
-        return number_token(t, 0);
-      }
-      if (a.tok.kind == Tk::l_paren) ++depth;
-      if (a.tok.kind == Tk::r_paren && depth-- == 0) break;
-      operand.push_back(a);
-    }
+    auto parsed = probe_operand(f, t, read(f), [&] { return read(f); });
+    if (!parsed) return number_token(t, 0);
+    auto& operand = parsed->tokens;
     if (op == CondOp::has_attribute) {
       if (language() == lex::SourceLanguage::cxx && n == "__has_cpp_attribute" && operand.size() == 3 &&
           operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
