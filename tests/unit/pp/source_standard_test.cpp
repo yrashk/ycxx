@@ -12,7 +12,7 @@ namespace {
 
 constexpr std::array profiles{ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang};
 
-void guarded_source() {
+void source_language_tokens() {
   pp::DiskHost host;
   pp::Config cpp_config;
   constexpr std::array<std::string_view, 1> args{"-fproposal=p2688r6"};
@@ -28,6 +28,7 @@ int hidden(int n) {
 int cxx_value;
 #else
 int c_value = __STDC_VERSION__;
+int class(void) { return 41; }
 #endif
 int value;
 )";
@@ -48,33 +49,40 @@ int value;
   const auto c_file = c.files.id(path);
   c.files.set_content(c_file, std::string(input));
   const auto direct = pp::Unit(c).run(c_file, path);
-  check(!direct.builtins && direct.main && direct.main->fatal && direct.main->diags.size() == 1 &&
-            direct.main->diags.front().kind == lex::LexDiag::unavailable_c23,
-        "the exported low-level Unit rejects C23 before emitting predefined macros");
+  check(direct.builtins && direct.main && !direct.main->fatal && direct.main->diags.empty(),
+        "the exported low-level Unit preprocesses C23 with its predefined macros");
 
+  const auto has_token = [](const pp::Region& region, lex::Tk kind, std::string_view spelling) {
+    return std::ranges::any_of(region.tokens, [&](const auto& token) {
+      return token.kind == kind && region.spelling(token) == spelling;
+    });
+  };
+  const auto c_tokens = [&](const pp::Region& region) {
+    return has_token(region, lex::Tk::identifier, "class") &&
+           has_token(region, lex::Tk::identifier, "c_value") &&
+           has_token(region, lex::Tk::int_lit, "202311L") &&
+           !has_token(region, lex::Tk::identifier, "cxx_value") &&
+           !std::ranges::contains(region.dependencies, support_header);
+  };
   const auto tokens = pp::preprocess(c, input, path);
   const auto* tokens_input = c.files.content(c_file);
   check(tokens_input && tokens_input->text == input, "C23 token input keeps its authored bytes");
-  check(tokens.region.size() == 1 && tokens.region.tokens.front().kind == lex::Tk::eof &&
-            tokens.diags.size() == 1 && tokens.diags.front().offset == 0,
-        "the token interface rejects C23 at the start of the source");
-
-  check(c.stats.computed == 0 && c.stats.reused == 0, "guarded semantic preprocessing computes and reuses no regions");
+  check(tokens.diags.empty() && c_tokens(tokens.region) && c.stats.computed > 0,
+        "C23 token production selects the C branch, promotes the edition literal and keeps class as a name");
 
   const auto [output, reports] = pp::preprocess_to_text(c, input, path);
   const auto* text_input = c.files.content(c_file);
   check(text_input && text_input->text == input, "C23 text input keeps its authored bytes");
   check(reports.empty() && output.contains("int c_value = 202311L;") && output.contains("int value;") &&
-            !output.contains("cxx_value") && !output.contains(support_header),
+            output.contains("int class(void)") && !output.contains("cxx_value") && !output.contains(support_header),
         "C23 text preprocessing uses C macros and does not inject the C++ proposal header");
   const auto reused = c.stats.reused;
   const auto [resident, text_reports] = pp::preprocess_to_text(c, input, path);
   check(resident == output && text_reports.empty() && c.stats.reused > reused,
         "repeated C23 text reuses the original preprocessing result");
-  const auto semantic_again = pp::preprocess(c, input, path);
-  check(semantic_again.region.size() == 1 && semantic_again.region.tokens.front().kind == lex::Tk::eof &&
-            semantic_again.diags.size() == 1 && semantic_again.diags.front().offset == 0,
-        "successful C23 text preprocessing does not enable semantic tokens in the same session");
+  const auto tokens_again = pp::preprocess(c, input, path);
+  check(tokens_again.diags.empty() && tokens_again.region == tokens.region,
+        "text preprocessing in the same session preserves the C token result");
 
   engine::Db db;
   constexpr pp::FileId file{0};
@@ -86,15 +94,15 @@ int value;
   db.set<pp::SourceOf>(file, cpp_source);
   const auto& original = db.get<pp::Pp>(file);
   const auto cpp_fingerprint = fingerprint(original);
-  check(original.size() > 1 && std::ranges::contains(original.dependencies, support_header),
+  check(has_token(original, lex::Tk::identifier, "cxx_value") && !has_token(original, lex::Tk::identifier, "c_value") &&
+            std::ranges::contains(original.dependencies, support_header),
         "the C++ control preprocesses its source and the injected support header");
   check(db.diags_of<pp::Pp>(file).empty(), "the original C++ preprocessing has no diagnostics");
 
   db.set<pp::SourceOf>(file, c_source);
-  const auto& rejected = db.get<pp::Pp>(file);
-  check(rejected.size() == 1 && rejected.tokens.front().kind == lex::Tk::eof &&
-            rejected.error_details.contains("C23 preprocessing is unavailable") && db.diags_of<pp::Pp>(file).size() == 1,
-        "the resident input rejects C23 after a standard-only edit");
+  const auto& selected = db.get<pp::Pp>(file);
+  check(c_tokens(selected) && db.diags_of<pp::Pp>(file).empty(),
+        "a resident standard-only edit produces the C token result");
 
   db.set<pp::SourceOf>(file, cpp_source);
   check(fingerprint(db.get<pp::Pp>(file)) == cpp_fingerprint,
@@ -217,10 +225,10 @@ int darwin_default;
             "C text sees the selected target's predefined macros across the original profile matrix");
 
       db.set<pp::SourceOf>(file, c);
-      const auto& rejected = db.get<pp::Pp>(file);
-      check(rejected.size() == 1 && rejected.error_details.contains("C23 preprocessing is unavailable") &&
-                db.diags_of<pp::Pp>(file).size() == 1,
-            "the resident guarded C request cannot reuse the C++ target result");
+      const auto& selected = db.get<pp::Pp>(file);
+      check(selected.size() == 4 && selected.spelling(selected.tokens[1]) == entry.declaration &&
+                db.diags_of<pp::Pp>(file).empty(),
+            "resident C token production uses the selected target's predefined macros");
       db.set<pp::SourceOf>(file, cpp);
       check(fingerprint(db.get<pp::Pp>(file)) == before && db.diags_of<pp::Pp>(file).empty(),
             "restoring C++ recovers the original target result and diagnostics");
@@ -300,7 +308,7 @@ int main() {
   }
   // Each WASI target contributes six identities, and threaded Linux contributes twelve.
   check(identities.size() == 24, "source identities isolate language, profile, and target across the matrix");
-  guarded_source();
+  source_language_tokens();
   versioned_targets();
   return unit::result("pp.source_standard");
 }

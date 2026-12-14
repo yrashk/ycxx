@@ -30,6 +30,12 @@ unsigned char header_resource[] = {
 #embed <inputs/header-only.bin>
 };
 '''
+SEMANTIC = b'''#if __has_embed(<inputs/shared.bin>) == __STDC_EMBED_FOUND__
+int resource_status(void) { return 29; }
+#else
+#error explicit resource missing during C analysis
+#endif
+'''
 
 
 def check_embed_directories(world):
@@ -43,6 +49,7 @@ def check_embed_directories(world):
     for name in ('resource-order.c', 'resource-is-not-a-header.c'):
         (root / 'src' / name).write_bytes((FIXTURE / name).read_bytes())
     (root / 'src/legacy.c').write_bytes(LEGACY)
+    (root / 'src/semantic.c').write_bytes(SEMANTIC)
     cwd = root / 'cwd'
     other = root / 'second-cwd'
 
@@ -103,8 +110,11 @@ def check_embed_directories(world):
             assert check_values([*args, *ordinary], order, resource_values(102, quoted_first)) == first
             assert check_values(args, legacy_path, {'header_resource': 109}) == legacy
             if language == 'c':
-                status, output, diagnostics = compare([*args, *ordinary, '-fsyntax-only', order])
-                assert status == 1 and not output and b'C23 preprocessing is unavailable' in diagnostics, diagnostics
+                syntax = [*args, *ordinary, '-fsyntax-only']
+                assert compare([*syntax, '../src/semantic.c']) == (0, b'', b''), profile
+                status, output, diagnostics = compare([*syntax, order])
+                expected = b'../src/resource-order.c:16:20: error: unsupported C declarator'
+                assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
             world.same_daemon(f'embed directories in {standard}/{profile}', daemon_pid)
 
 

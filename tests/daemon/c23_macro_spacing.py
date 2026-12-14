@@ -10,7 +10,6 @@ from process import Env, failures
 
 MESSAGE = 'whitespace required after an object-like macro name'
 PROFILES = ('spec', 'gcc', 'clang')
-GUARD = b'C23 preprocessing is unavailable'
 
 
 def arguments(source, profile, language='c', action='-E', flags=()):
@@ -86,11 +85,19 @@ def check_draft_example(world, source):
                      source, column, severity, expected)
 
 
-def check_guard(world, source):
-    source.write_text('int unchanged(void);\n')
+def check_semantic_boundary(world, source):
+    accepted = '#define VALUE 3\nint unchanged(void) { return VALUE; }\n'
+    rejected = accepted.replace('return VALUE;', 'static int saved = VALUE; return saved;')
+    column = rejected.splitlines()[1].index('static') + 1
     for profile in PROFILES:
+        source.write_text(accepted)
+        assert compare(world, source, profile, action='-fsyntax-only') == (0, b'', b''), profile
+        source.write_text(rejected)
         status, output, diagnostics = compare(world, source, profile, action='-fsyntax-only')
-        assert status == 1 and not output and GUARD in diagnostics, (profile, status, output, diagnostics)
+        expected = f'{source.name}:2:{column}: error: unsupported C statement'.encode()
+        assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
+        source.write_text(accepted)
+        assert compare(world, source, profile, action='-fsyntax-only') == (0, b'', b''), profile
 
 
 if __name__ == '__main__':
@@ -100,7 +107,7 @@ if __name__ == '__main__':
         pid = world.pid()
         check_reuse(world, world.scope / 'reuse.c')
         check_draft_example(world, world.scope / 'header-example.c')
-        check_guard(world, world.scope / 'guard.c')
+        check_semantic_boundary(world, world.scope / 'semantic.c')
         world.same_daemon('C23 preprocessing macro spacing', pid)
     finally:
         world.close()

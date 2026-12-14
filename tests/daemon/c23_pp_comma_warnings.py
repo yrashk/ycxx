@@ -10,7 +10,6 @@ from process import Env, failures
 
 SOURCE = '#if (0, 1)\nint selected = 7;\n#else\nint selected = 8;\n#endif\n'
 MESSAGE = 'comma operator in an evaluated C preprocessor expression'
-GUARD = b'C23 preprocessing is unavailable'
 OPTIONS = (
     ((), (None, None)),
     (('-Werror',), (None, None)),
@@ -71,9 +70,17 @@ def check_commands(env, source):
             assert compare(env, source, 'c++', profile, ('-pedantic-errors',)) == (0, selected, b''), (profile, condition)
             if condition != '(0, 1)':
                 assert compare(env, source, 'c', profile, ('-pedantic-errors',)) == (0, selected, b''), (profile, condition)
-        source.write_text('int stays_guarded;\n')
-        result = compare(env, source, 'c', profile, action='-fsyntax-only')
-        assert result[0] == 1 and not result[1] and GUARD in result[2], result
+        accepted = 'int choose(void) { if (1) return 7; return 8; }\n'
+        rejected = accepted.replace('return 7;', '{ return 7; }')
+        source.write_text(accepted)
+        assert compare(env, source, 'c', profile, action='-fsyntax-only') == (0, b'', b''), profile
+        source.write_text(rejected)
+        status, output, diagnostics = compare(env, source, 'c', profile, action='-fsyntax-only')
+        column = rejected.index('{', rejected.index('if')) + 1
+        expected = f'{source.name}:1:{column}: error: unsupported C statement'.encode()
+        assert status == 1 and not output and expected in diagnostics, (profile, status, output, diagnostics)
+        source.write_text(accepted)
+        assert compare(env, source, 'c', profile, action='-fsyntax-only') == (0, b'', b''), profile
     source.write_text(SOURCE)
 
 

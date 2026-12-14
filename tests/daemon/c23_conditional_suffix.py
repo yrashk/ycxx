@@ -139,9 +139,17 @@ def check_conditional_suffixes(world):
 
         edit(C_VALID + TAIL)
         assert valid('c', profile) == original, profile
-        edit(b'int stays_guarded;\n')
+        accepted = C_VALID + b'int selected(void) { return 0b11; }\n#else\n#error wrong numeric branch\n#endif\n'
+        rejected = accepted.replace(b'return 0b11;', b'return 0b11wb;')
+        edit(accepted)
+        assert compare('c', profile, '-fsyntax-only') == (0, b'', b''), profile
+        edit(rejected)
         status, stdout, diagnostics = compare('c', profile, '-fsyntax-only')
-        assert status == 1 and not stdout and b'suffix-root.input:1:1: error: C23 preprocessing is unavailable' in diagnostics
+        column = rejected.splitlines()[1].index(b'0b11wb') + 1
+        expected = f'{header.name}:2:{column}: error: invalid or unsupported C expression'.encode()
+        assert status == 1 and not stdout and expected in diagnostics, (profile, status, stdout, diagnostics)
+        edit(accepted)
+        assert compare('c', profile, '-fsyntax-only') == (0, b'', b''), profile
         world.same_daemon(f'C23 conditional suffixes in {profile}', pid)
 
 

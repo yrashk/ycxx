@@ -102,8 +102,14 @@ def c_text_dispatch(world):
         header.write_text(header_text)
         assert compare(mode, 'c', c_text) == (0, original, b''), mode
         assert compare(mode, 'c++', cpp_pasted) == cpp, mode
-        status, output, diagnostics = compare(mode, 'c', 'int stays_guarded;\n', '-fsyntax-only')
-        assert status == 1 and not output and b'same.input:1:1: error: C23 preprocessing is unavailable' in diagnostics, diagnostics
+        accepted = 'int class(void) { return 41; }\n'
+        rejected = 'int class(void) { static int saved = 41; return saved; }\n'
+        assert compare(mode, 'c', accepted, '-fsyntax-only') == (0, b'', b''), mode
+        status, output, diagnostics = compare(mode, 'c', rejected, '-fsyntax-only')
+        column = rejected.index('static') + 1
+        expected = f'same.input:1:{column}: error: unsupported C statement'.encode()
+        assert status == 1 and not output and expected in diagnostics, (mode, status, output, diagnostics)
+        assert compare(mode, 'c', accepted, '-fsyntax-only') == (0, b'', b''), mode
 
     assert world.pid() == resident_pid, 'a language switch replaced the resident daemon'
 

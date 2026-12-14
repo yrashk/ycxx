@@ -1852,10 +1852,12 @@ missing
         "explicit resource order changes results and the key");
 
   if (standard == lex::SourceStandard::c23) {
-    const auto guarded = run(warm, host, main);
-    check(kinds(guarded) == std::vector{lex::LexDiag::unavailable_c23} && guarded.region.size() == 1,
-          "resource directories do not enable C semantic preprocessing");
-    return;
+    pp::Session cold(host, warm.config);
+    const auto resident = run(warm, host, main);
+    const auto fresh = run(cold, host, main);
+    check(resident.diags.empty() && fresh.diags.empty() && resident.region == fresh.region &&
+              text(resident.region) == "header 76 65 88",
+          "C token production resolves embedded resources identically cold and resident");
   }
 
   engine::Db db;
