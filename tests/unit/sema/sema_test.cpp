@@ -575,7 +575,7 @@ void common_binary_operator_table() {
     Tk token;
     Precedence precedence;
     CppOp cpp;
-    std::variant<BinaryOp, OrderedOp> c;
+    std::variant<BinaryOp, OrderedOp, std::monostate> c;
   };
   constexpr std::array operators{
       Operator{Tk::star, Precedence::multiplicative, CppOp::mul, BinaryOp::mul},
@@ -583,8 +583,9 @@ void common_binary_operator_table() {
       Operator{Tk::percent, Precedence::multiplicative, CppOp::rem, BinaryOp::rem},
       Operator{Tk::plus, Precedence::additive, CppOp::add, BinaryOp::add},
       Operator{Tk::minus, Precedence::additive, CppOp::sub, BinaryOp::sub},
-      Operator{Tk::lessless, Precedence::shift, CppOp::shl, OrderedOp::shl},
-      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, OrderedOp::shr},
+      // The public shared table identifies C shifts before the C AST represents them.
+      Operator{Tk::lessless, Precedence::shift, CppOp::shl, std::monostate{}},
+      Operator{Tk::greatergreater, Precedence::shift, CppOp::shr, std::monostate{}},
       Operator{Tk::less, Precedence::relational, CppOp::lt, BinaryOp::lt},
       Operator{Tk::greater, Precedence::relational, CppOp::gt, BinaryOp::gt},
       Operator{Tk::lessequal, Precedence::relational, CppOp::le, BinaryOp::le},
