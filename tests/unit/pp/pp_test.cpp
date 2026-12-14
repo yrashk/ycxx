@@ -1425,6 +1425,262 @@ void pool() {
   fs::remove_all(dir);
 }
 
+std::string text_without_markers(std::string_view output) {
+  std::string body;
+  while (!output.empty()) {
+    const auto newline = output.find('\n');
+    const auto line = output.substr(0, newline);
+    if (!line.empty() && !line.starts_with("# ")) {
+      body += line;
+      body += '\n';
+    }
+    if (newline == std::string_view::npos) break;
+    output.remove_prefix(newline + 1);
+  }
+  return body;
+}
+
+bool text_error_at(const std::vector<pp::TextDiagnostic>& diagnostics, pp::FileId file, std::size_t offset) {
+  return diagnostics.size() == 1 && diagnostics.front().message.error && diagnostics.front().primary.file == file &&
+         diagnostics.front().primary.offset == offset;
+}
+
+void has_builtin_source_standard() {
+  constexpr std::string_view input = R"(
+#if __has_builtin(__atomic_load_n)
+int atomic_probe = 1;
+#else
+int atomic_probe = 0;
+#endif
+#define PROBE(name) __has_builtin(name)
+int memory_probe = PROBE(__builtin_memcmp);
+int offset_probe = __has_builtin(__builtin_offsetof);
+int unknown_probe = __has_builtin(__ycxx_missing);
+)";
+  constexpr std::string_view path = "builtin-probe.src";
+  constexpr std::string_view cpp_body =
+      "int atomic_probe = 1;\nint memory_probe = 1;\nint offset_probe = 1;\nint unknown_probe = 0;\n";
+  constexpr std::string_view c_body =
+      "int atomic_probe = 0;\nint memory_probe = 0;\nint offset_probe = 0;\nint unknown_probe = 0;\n";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp;
+    cpp.target = &ast::x86_64_linux;
+    cpp.compatibility = profile;
+    auto c = cpp;
+    c.standard = lex::SourceStandard::c23;
+    pp::Session cold_cpp(host, cpp);
+    pp::Session cold_c(host, c);
+    const auto [cpp_output, cpp_diagnostics] = pp::preprocess_to_text(cold_cpp, input, path);
+    const auto [c_output, c_diagnostics] = pp::preprocess_to_text(cold_c, input, path);
+    check(cpp_diagnostics.empty() && text_without_markers(cpp_output) == cpp_body,
+          "C++ preserves its builtin probe answers");
+    check(c_diagnostics.empty() && text_without_markers(c_output) == c_body,
+          "C does not advertise unsupported builtins");
+
+    for (const auto* config : {&cpp, &c, &cpp}) {
+      const auto [output, diagnostics] = pp::preprocess_to_text(pp::session_for(*config), input, path);
+      check(output == (config == &c ? c_output : cpp_output) && diagnostics.empty(),
+            "resident text builtin probes match cold text after each language change");
+    }
+  }
+}
+
+void c23_attribute_operand() {
+  constexpr std::string_view valid = R"(
+#define ATTRIBUTE project_vendor :: unused_attribute
+#ifndef __has_c_attribute
+#error missing C attribute operator
+#endif
+#if !defined(__has_c_attribute)
+#error missing defined operator result
+#endif
+#if __has_c_attribute(unknown_attribute) || __has_c_attribute(ATTRIBUTE)
+#error unknown attribute advertised
+#endif
+#if __has_c_attribute(defined)
+#error unknown identifier advertised
+#endif
+int marker;
+)";
+  constexpr std::string_view bad_macro = "#define ATTRIBUTE 17\n#if __has_c_attribute(ATTRIBUTE)\n#endif\n";
+  constexpr std::string_view macro_close = R"(
+#define CLOSE some_attribute )
+#define FLAG 1
+#if __has_c_attribute(CLOSE || !defined(FLAG)
+#error incorrect expansion across the closing parenthesis
+#endif
+int marker;
+)";
+  constexpr std::string_view macro_open = "#define OPEN (\n#if __has_c_attribute OPEN unknown)\n#endif\nint marker;\n";
+  constexpr std::string_view path = "c23-attribute.c";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto [accepted, accepted_diagnostics] = pp::preprocess_to_text(session, valid, path);
+    check(accepted_diagnostics.empty() && text_without_markers(accepted) == "int marker;\n",
+          "C attribute probes recognize the operator and report unknown valid attribute names as unavailable");
+    for (const auto& [input, anchor] : std::array{
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(17)\n#endif\n", "17"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(vendor::)\n#endif\n", ")"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(vendor name)\n#endif\n", "name"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(__has_include)\n#endif\n", "__has_include"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(scope::__has_embed)\n#endif\n", "__has_embed"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(__has_c_attribute::name)\n#endif\n", "__has_c_attribute"}}) {
+      const auto [rejected, diagnostics] = pp::preprocess_to_text(session, input, path);
+      check(text_error_at(diagnostics, session.files.id(path), input.rfind(anchor)),
+            "C attribute probes reject a malformed attribute token at the first bad token");
+    }
+    const auto [expanded, expanded_diagnostics] = pp::preprocess_to_text(session, bad_macro, path);
+    check(expanded_diagnostics.size() == 1, "C attribute probes validate the macro replacement of the operand");
+    const auto [closed, closed_diagnostics] = pp::preprocess_to_text(session, macro_close, path);
+    check(closed_diagnostics.empty() && text_without_markers(closed) == "int marker;\n",
+          "C attribute probes accept a macro-supplied closing parenthesis");
+    const auto [opened, opened_diagnostics] = pp::preprocess_to_text(session, macro_open, path);
+    if (profile == ast::Compatibility::clang) {
+      check(!opened_diagnostics.empty() && opened_diagnostics.front().primary.file == session.files.id(path) &&
+                opened_diagnostics.front().primary.offset == macro_open.rfind("OPEN"),
+            "Clang compatibility requires the initial attribute-probe parenthesis to be present before expansion");
+    } else {
+      check(opened_diagnostics.empty() && text_without_markers(opened) == "int marker;\n",
+            "spec and GCC recognize an initial macro-supplied attribute-probe parenthesis");
+    }
+
+    pp::Session resident(host, config);
+    const auto [initial, initial_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(initial == accepted && initial_diagnostics.empty(), "the resident C attribute probe matches its cold result");
+    const auto [invalid, invalid_diagnostics] = pp::preprocess_to_text(resident, bad_macro, path);
+    check(invalid == expanded && expanded_diagnostics.size() == 1 &&
+              text_error_at(invalid_diagnostics, resident.files.id(path), expanded_diagnostics.front().primary.offset) &&
+              invalid_diagnostics.front().kind == expanded_diagnostics.front().kind,
+          "editing the operand macro to a number invalidates the resident probe at the cold diagnostic site");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(restored == accepted && restored_diagnostics.empty(),
+          "restoring the operand macro restores the cold C attribute probe result");
+    const auto [closed_again, closed_again_diagnostics] = pp::preprocess_to_text(resident, macro_close, path);
+    check(closed_again == closed && closed_again_diagnostics.empty(),
+          "the resident C attribute probe accepts the same replacement close as the cold preprocessor");
+    const auto [opened_again, opened_again_diagnostics] = pp::preprocess_to_text(resident, macro_open, path);
+    check(opened_again == opened && opened_again_diagnostics.size() == opened_diagnostics.size() &&
+              (opened_diagnostics.empty() || opened_again_diagnostics.front().primary.offset ==
+                                                  opened_diagnostics.front().primary.offset),
+          "the resident C attribute probe enforces the selected opening-parenthesis rule");
+  }
+}
+
+void c23_attribute_macro_argument() {
+  constexpr std::string_view valid = R"fixture(// PP-EXPECT: int protected_direct_defined;
+// PP-EXPECT: int direct_attribute_operand;
+// PP-EXPECT: int wrapped_attribute_operand;
+// PP-EXPECT: int scoped_attribute_prefix;
+// PP-EXPECT: int scoped_attribute_identifier;
+// PP-EXPECT: int trimmed_attribute_operand;
+#define INSPECT_ATTRIBUTE(operand) __has_c_attribute(operand)
+#define REMOVE_TRAILING_TOKENS()
+#define ACTIVE_ALIAS absent_name_3577
+
+#if defined ACTIVE_ALIAS && defined(ACTIVE_ALIAS) && !defined(absent_name_3577)
+int protected_direct_defined;
+#else
+#error an ordinary defined operand expanded
+#endif
+
+#if __has_c_attribute(defined) == 0
+int direct_attribute_operand;
+#else
+#error invented direct attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined) == 0
+int wrapped_attribute_operand;
+#else
+#error invented wrapped attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined::survey_slot_3577) == 0
+int scoped_attribute_prefix;
+#else
+#error invented attribute prefix reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(survey_scope_3577::defined) == 0
+int scoped_attribute_identifier;
+#else
+#error invented scoped attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined REMOVE_TRAILING_TOKENS()) == 0
+int trimmed_attribute_operand;
+#else
+#error invented trimmed attribute reported supported
+#endif
+)fixture";
+  constexpr std::string_view malformed = R"fixture(#define INSPECT_ATTRIBUTE(operand) __has_c_attribute(operand)
+#if INSPECT_ATTRIBUTE(defined 73)
+int accepted_malformed_operand;
+#endif
+)fixture";
+  constexpr std::string_view adjacent = R"fixture(// PP-EXPECT: int direct_defined_resumed;
+// PP-EXPECT: int negated_absence_resumed;
+#define PROBE_ATTRIBUTE(tokens) __has_c_attribute(tokens)
+#define THROUGH_ATTRIBUTE_WRAPPER(tokens) PROBE_ATTRIBUTE(tokens)
+#define ACTIVE_ALIAS missing_direct_operand_3577
+
+#if THROUGH_ATTRIBUTE_WRAPPER(defined) || defined(ACTIVE_ALIAS)
+int direct_defined_resumed;
+#else
+#error defined failed after nested attribute probe
+#endif
+
+#if THROUGH_ATTRIBUTE_WRAPPER(defined::invented_token_3577) == 0 && !defined(missing_direct_operand_3577)
+int negated_absence_resumed;
+#else
+#error negated defined failed after nested attribute probe
+#endif
+)fixture";
+  constexpr std::string_view expected =
+      "int protected_direct_defined;\nint direct_attribute_operand;\nint wrapped_attribute_operand;\n"
+      "int scoped_attribute_prefix;\nint scoped_attribute_identifier;\nint trimmed_attribute_operand;\n";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    constexpr std::string_view path = "c23-attribute-macro-argument.c";
+    pp::Session session(host, config);
+    const auto [accepted, accepted_diagnostics] = pp::preprocess_to_text(session, valid, path);
+    check(accepted_diagnostics.empty() && text_without_markers(accepted) == expected,
+          "C macro arguments preserve defined as an attribute name and direct defined protects its operand");
+    const auto [boundary, boundary_diagnostics] = pp::preprocess_to_text(session, adjacent, path);
+    check(boundary_diagnostics.empty() &&
+              text_without_markers(boundary) == "int direct_defined_resumed;\nint negated_absence_resumed;\n",
+          "ordinary defined resumes after a nested C attribute probe");
+    const auto [rejected, rejected_diagnostics] = pp::preprocess_to_text(session, malformed, path);
+    check(text_error_at(rejected_diagnostics, session.files.id(path), malformed.find("73")) &&
+              rejected_diagnostics.front().kind == lex::LexDiag::cond_bad_token &&
+              rejected_diagnostics.front().message.file == path && rejected_diagnostics.front().message.line == 2 &&
+              rejected_diagnostics.front().message.column == 31,
+          "a malformed wrapped C attribute points at the written non-identifier");
+
+    pp::Session resident(host, config);
+    const auto [initial, initial_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(initial == accepted && initial_diagnostics.empty(),
+          "resident C preprocessing accepts defined as a wrapped attribute name");
+    const auto [invalid, invalid_diagnostics] = pp::preprocess_to_text(resident, malformed, path);
+    check(invalid == rejected && text_error_at(invalid_diagnostics, resident.files.id(path), malformed.find("73")) &&
+              invalid_diagnostics.front().kind == lex::LexDiag::cond_bad_token &&
+              invalid_diagnostics.front().message.file == path && invalid_diagnostics.front().message.line == 2 &&
+              invalid_diagnostics.front().message.column == 31,
+          "a resident edit reports the malformed wrapped C attribute at the written token");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(restored == accepted && restored_diagnostics.empty(),
+          "repairing a wrapped C attribute restores the resident result");
+  }
+}
+
 void has_builtin_expressions() {
   // Target-specific and general answers agree between `#if` and ordinary expressions.
   for (const ast::Target* target : {&ast::aarch64_darwin, &ast::x86_64_linux, &ast::aarch64_linux,
@@ -1768,6 +2024,9 @@ int main() {
   embed_resources();
   nested_c_embed_resources();
   nested_c_embed_operand_roles();
+  has_builtin_source_standard();
+  c23_attribute_operand();
+  c23_attribute_macro_argument();
   has_builtin_expressions();
   marker_names();
   file_macro_names();
