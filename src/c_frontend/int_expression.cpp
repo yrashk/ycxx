@@ -42,7 +42,8 @@ public:
       : in_(in), builder_(builder), target_(target), region_(region), pos_(begin), end_(end), resolve_(resolve) {}
 
   Expression run() {
-    auto expr = binary();
+    u32 depth = 0;
+    auto expr = binary(depth);
     if (expr && pos_ != end_) return invalid_continuation();
     return expr;
   }
@@ -88,7 +89,12 @@ private:
     return integer_value(ast::Builtin::int_, literal.value);
   }
 
-  Expression primary() {
+  // Bound the source tree traversed by recursive consumers even when parsing
+  // a flat chain iteratively (#4071). Count a path, so balanced expressions can
+  // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
+  static constexpr u32 max_depth = 128;
+
+  Expression primary(u32& depth) {
     using enum IntExpressionProblem;
     switch (kind()) {
       case Tk::identifier: {
@@ -114,11 +120,13 @@ private:
       case Tk::l_paren: {
         if (stack::deep()) return failure(nested_too_deeply);
         const u32 begin = pos_++;
-        auto inner = binary();
+        auto inner = binary(depth);
         if (!inner) return inner;
         if (kind() == Tk::eof) return failure(expected_close_paren);
         if (kind() != Tk::r_paren) return invalid_continuation();
         ++pos_;
+        if (++depth > max_depth)
+          return std::unexpected(IntExpressionError{begin, nested_too_deeply});
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         const ast::ExprInfo info{inner->type, inner->category, 0};
         return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,
@@ -148,9 +156,9 @@ private:
 
   // The right operand can take a more tightly binding operator. The loop groups operators
   // of equal precedence on the left (N3096 §§6.5.5–6, 6.5.8–9, N3220 §§6.5.6–7, 6.5.9–10).
-  Expression binary(unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::equality)) {
+  Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::equality)) {
     const u32 begin = pos_;
-    auto left = primary();
+    auto left = primary(depth);
     if (!left) return left;
     while (const auto op = sema::common_binary_operator(kind())) {
       const auto precedence = std::to_underlying(op->precedence);
@@ -160,8 +168,12 @@ private:
       // This initial parser admits comparisons, addition, subtraction and multiplication.
       if (!comparison && op->precedence != BinaryPrecedence::additive && kind() != Tk::star) break;
       const u32 right_at = ++pos_;
-      auto right = binary(precedence + 1);
+      u32 right_depth = 0;
+      auto right = binary(right_depth, precedence + 1);
       if (!right) return right;
+      depth = 1 + std::max(depth, right_depth);
+      if (depth > max_depth)
+        return std::unexpected(IntExpressionError{right_at - 1, IntExpressionProblem::nested_too_deeply});
       // The unqualified int object operands and ordinary integer values always have a
       // common type (N3096 and N3220 §6.3.1.8). Read objects before converting to that type.
       const auto type = *ast::usual_arithmetic(in_, target_, left->type, right->type);
