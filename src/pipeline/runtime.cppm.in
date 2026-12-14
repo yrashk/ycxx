@@ -57,7 +57,8 @@ inline std::string openmp_runtime_archive(std::string_view executable) {
 // objects, libc and libm are found under `sysroot` (empty: the system's own) in the multiarch
 // directories, then the lib64 ones, then the plain ones. An error names what is missing.
 inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::string_view executable,
-                                                                    std::string_view sysroot) {
+                                                                    std::string_view sysroot,
+                                                                    bool include_cxx = true) {
   namespace fs = std::filesystem;
   const fs::path own = fs::path(executable).parent_path().parent_path() / "lib/ycxx/aarch64-unknown-linux-gnu";
   std::error_code ec;
@@ -83,10 +84,12 @@ inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::strin
     if (!path) return std::unexpected(path.error());
     runtime.startup.push_back(std::move(*path));
   }
-  for (std::string_view name : {"libycxx.a", "libycxx-abi.a"}) {
-    auto path = owned(name);
-    if (!path) return std::unexpected(path.error());
-    runtime.cxx.push_back(std::move(*path));
+  if (include_cxx) {
+    for (std::string_view name : {"libycxx.a", "libycxx-abi.a"}) {
+      auto path = owned(name);
+      if (!path) return std::unexpected(path.error());
+      runtime.cxx.push_back(std::move(*path));
+    }
   }
   for (std::string_view name : {"libm.so", "libgcc_eh.a", "libgcc.a", "libc.so"}) {
     auto path = name.starts_with("libgcc") ? owned(name) : find(name);
@@ -96,11 +99,13 @@ inline std::expected<LinuxRuntime, std::string> aarch64_linux_runtime(std::strin
   auto finish = find("crtn.o");
   if (!finish) return std::unexpected(finish.error());
   runtime.finish.push_back(std::move(*finish));
-  // libycxx writes its link options for programs one per line (cmake/ycxx-link.cmake).
-  std::ifstream options(own / "link-options");
-  for (std::string line; std::getline(options, line);) {
-    if (line.starts_with("-Wl,-u,")) runtime.undefined.push_back(line.substr(7));
-    else if (line.starts_with("-Wl,--export-dynamic-symbol=")) runtime.export_dynamic.push_back(line.substr(28));
+  if (include_cxx) {
+    // libycxx writes its link options for programs one per line (cmake/ycxx-link.cmake).
+    std::ifstream options(own / "link-options");
+    for (std::string line; std::getline(options, line);) {
+      if (line.starts_with("-Wl,-u,")) runtime.undefined.push_back(line.substr(7));
+      else if (line.starts_with("-Wl,--export-dynamic-symbol=")) runtime.export_dynamic.push_back(line.substr(28));
+    }
   }
   return runtime;
 }

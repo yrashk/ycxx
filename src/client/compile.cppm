@@ -1010,6 +1010,14 @@ std::expected<Options, InvocationProblem> parse_options(std::span<const std::str
                            "use '-fclass-call-abi=itanium' for this target or select arm64 Darwin");
   if (o.sources.empty() && o.objects.empty() && !(wasm_link && !o.archives.empty()))
     return bad("no input files");
+  // Only source operands establish a known C-only link. A prebuilt input
+  // can depend on the C++ runtime even if every source is C.
+  const bool prebuilt_inputs = !o.objects.empty() || !o.archives.empty() || !o.libraries.empty() || !o.dylibs.empty();
+  if (o.stop == Options::Stop::link && !prebuilt_inputs && !o.sources.empty() &&
+      std::ranges::all_of(o.sources, [](const SourceInput& source) {
+        return lex::source_language(source.standard) == lex::SourceLanguage::c;
+      }))
+    o.nostdlibxx = true;
   // An executable for arm64 macOS links libycxx's runtime after the operands (#842).
   if (darwin_link && !darwin_shared && !o.nostdlibxx) {
     for (const auto& archive : pipeline::darwin_runtime().archives)
@@ -2305,7 +2313,7 @@ Done run(const Request& r, pp::Host& host, pipeline::Session& session, const Sto
       const std::string sysroot = opts->sysroot.empty() ? std::string() : in_cwd(r, opts->sysroot);
       std::expected<pipeline::LinuxRuntime, std::string> found =
           is_aarch64
-              ? pipeline::aarch64_linux_runtime(exe_path, sysroot)
+              ? pipeline::aarch64_linux_runtime(exe_path, sysroot, !opts->nostdlibxx)
               : std::expected<pipeline::LinuxRuntime, std::string>(pipeline::linux_runtime());
       const bool use_abi_manifest = sysroot.empty() && (!found || found->interpreter.empty());
       if (!use_abi_manifest && !found) bad_input = link_input_problem(std::move(found.error()));

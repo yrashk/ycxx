@@ -98,8 +98,10 @@ ycxx built on arm64 Linux uses it by default
   `lib/ycxx/aarch64-unknown-linux-gnu/` beside its `bin/`, so an installed prefix works wherever
   it is put.
 - From another host, `--sysroot=DIR` names an aarch64 Linux root file system: its C library
-  headers, CRT objects, libc and libm. The libycxx runtime still has to come from an arm64 build.
-  Run the result with `qemu-aarch64 -L DIR`.
+  headers, CRT objects, libc and libm. The target runtime package comes from an arm64 build.
+  For a hosted `-nostdlib++` link, the packaged `libgcc.a` and `libgcc_eh.a` are sufficient
+  alongside the glibc sysroot. Run the result with `qemu-aarch64 -L DIR`.
+  [#3475](https://github.com/yrashk/ycxx/issues/3475)
 - `-c` writes an AArch64 ELF object, and `-nostdlib` links sources, ycxx's objects and GCC's
   freestanding objects into a static executable, with the startup described in
   [Static executables with `-nostdlib`](#static-executables-with--nostdlib).
