@@ -14,7 +14,7 @@ namespace ycxx::c23 {
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup) {
+    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -182,6 +182,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto call = analyze_direct_int_call(in, builder, target, *name, *declaration, region,
           begin + expression_at, begin + semicolon_at, ResolveIntLocal{resolve}, ResolveIntLocal{resolve_address});
       if (!call) return std::unexpected(IntReturnBodyError{call.error().token, call.error().problem});
+      if (note_function_use) (*note_function_use)(*name, begin + expression_at, declaration->linkage);
       expression = *call;
     } else if (kind(expression_at) == star) {
       const auto read = read_indirection(expression_at, semicolon_at);
