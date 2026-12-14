@@ -1,3 +1,7 @@
 ycxxc_unit_test(c23_builtin_specifiers builtin_specifiers.cpp ycxxc_c_frontend)
 ycxxc_unit_test(c23_direct_prototype direct_prototype.cpp ycxxc_c_frontend)
 ycxxc_unit_test(c23_function_declarations function_declarations.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_int_expression int_expression.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_direct_int_call direct_int_call.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_int_return_body int_return_body.cpp ycxxc_c_frontend)
+ycxxc_unit_test(c23_translation_unit translation_unit.cpp ycxxc_c_frontend)

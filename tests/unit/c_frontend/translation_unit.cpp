@@ -1,0 +1,469 @@
+// Feed shared preprocessing token fixtures directly to the C analyzer.
+import std;
+import ycxx.ast;
+import ycxx.c23.direct_int_call;
+import ycxx.c23.direct_prototype;
+import ycxx.c23.function_declarations;
+import ycxx.c23.int_expression;
+import ycxx.c23.int_return_body;
+import ycxx.c23.translation_unit;
+import ycxx.lex;
+import ycxx.pp;
+import ycxx.sema;
+import ycxx.unit;
+
+using namespace ycxx;
+using unit::check;
+
+namespace {
+
+class HeaderHost final : public pp::Host {
+public:
+  std::optional<std::string> read(const std::string& path) override {
+    if (path == "/c23-unit/api.h") return "extern int provider(void);\nstatic int helper(void);\n";
+    if (path == "/c23-unit/call.h") return "extern int c23_probe(int left, int right);\n";
+    return std::nullopt;
+  }
+};
+
+ast::NodeId returned_expression(const ast::Interners& in, const c23::FunctionDefinition& definition) {
+  const auto compound = in.ast.get<ast::Compound>(definition.body.tree);
+  const auto stmt = in.ast.children(compound.stmts).back();
+  return in.ast.get<ast::Return>(stmt.id).value.id;
+}
+
+template <class Problem>
+bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) {
+  const auto* problem = std::get_if<Problem>(&error.problem);
+  return problem && *problem == expected;
+}
+
+}  // namespace
+
+int main() {
+  ast::Interners in;
+  const auto& target = ast::x86_64_linux;
+  const ast::ItemId item{1};
+  const auto owner = ast::seed("/c23-unit/source.c");
+  const auto other_owner = ast::seed("/c23-unit/other.c");
+  std::pmr::monotonic_buffer_resource arena;
+  auto analyze = [&](const pp::Region& region, ast::Fp128 tu) {
+    return c23::analyze_translation_unit(in, target, ast::Compatibility::spec, tu, item, region, &arena);
+  };
+
+  HeaderHost host;
+  pp::Config config;
+  config.target = &target;
+  pp::Session session(host, config);
+
+  const auto result_cv = pp::preprocess(session, "const int probe(void);\nint probe(void);\n", "/c23-unit/result-cv.c");
+  check(result_cv.diags.empty(), "preprocess both result spellings from one source");
+  const ast::Loc first_cv{item, 2};
+  const ast::Loc second_cv{item, 8};
+  for (auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    const auto redeclared = c23::analyze_translation_unit(in, target, mode, owner, item, result_cv.region, &arena);
+    if (mode == ast::Compatibility::clang) {
+      const auto* conflict = redeclared ? nullptr : std::get_if<c23::FunctionDeclarationError>(&redeclared.error().failure);
+      check(conflict && conflict->problem == c23::FunctionDeclarationProblem::incompatible_type &&
+            redeclared.error().at == second_cv && redeclared.error().previous == first_cv,
+            "Clang retains top-level result CV and diagnoses the second written prototype");
+    } else {
+      check(redeclared && redeclared->size() == 2 &&
+            (*redeclared)[0].group.first.at == first_cv && (*redeclared)[0].group == (*redeclared)[1].group,
+            "spec and GCC form one declaration group with the first prototype's site");
+    }
+  }
+  constexpr std::string_view source =
+      "#include \"api.h\"\n"
+      "extern int declaration_only(int left, long, ...);\n"
+      "int provider() { return 052; }\n"
+      "int helper(void) { return 7; }\n"
+      "int main(void) { return 42; }\n";
+  const auto preprocessed = pp::preprocess(session, source, "/c23-unit/source.c");
+  const auto& region = preprocessed.region;
+  check(preprocessed.diags.empty(), "preprocess the header and source");
+  const auto parsed = analyze(region, owner);
+  check(parsed && parsed->size() == 6, "keep three prototypes and three definitions in source order");
+  if (!parsed || parsed->size() != 6) return unit::result("c23.translation_unit");
+
+  const auto& provider_header = (*parsed)[0];
+  const auto& helper_header = (*parsed)[1];
+  const auto& declaration_only = (*parsed)[2];
+  const auto& provider_definition = (*parsed)[3];
+  const auto& helper_definition = (*parsed)[4];
+  const auto& main_definition = (*parsed)[5];
+  check(in.names.spelling(provider_header.name) == "provider" && !provider_header.definition &&
+        !provider_header.group.definition && provider_header.declaration.storage == ast::Storage::extern_,
+        "the prior extern provider remains a declaration");
+  check(provider_definition.definition && provider_definition.group.definition &&
+        provider_definition.group.identity == provider_header.group.identity &&
+        provider_definition.group.first == provider_header.group.first &&
+        provider_definition.declaration.entity == provider_header.declaration.entity &&
+        in.same_type(provider_definition.declaration.type, provider_header.declaration.type),
+        "the () definition shares the (void) header prototype identity, first site and canonical type");
+  check(helper_definition.definition && helper_definition.group.definition &&
+        helper_definition.group.identity == helper_header.group.identity &&
+        helper_definition.declaration.entity == helper_header.declaration.entity &&
+        helper_definition.declaration.linkage == ast::Linkage::internal &&
+        helper_definition.declaration.storage == ast::Storage::none,
+        "the later plain helper definition inherits the header's internal linkage");
+  const auto params = in.seqs.elements(declaration_only.declaration.params);
+  check(!declaration_only.definition && !declaration_only.group.definition && params.size() == 2,
+        "a declaration-only typed prototype does not introduce a body");
+  if (params.size() == 2) {
+    check(in.names.spelling(params[0].name) == "left" && in.names.spelling(params[1].name).empty() &&
+          ast::builtin_of(in, params[0].type) == ast::Builtin::int_ &&
+          ast::builtin_of(in, params[1].type) == ast::Builtin::long_, "preserve written parameter types and names");
+  }
+  check(in.names.spelling(main_definition.name) == "main" && main_definition.definition &&
+        main_definition.end == region.tokens.size() - 1 &&
+        main_definition.declaration.linkage == ast::Linkage::external, "main's body ends before region EOF");
+  using namespace sema::decl_flag;
+  check(provider_header.declaration.flags == lang_c, "a C declaration publishes its language linkage bit");
+  check(provider_definition.declaration.flags == (lang_c | definition) &&
+        helper_definition.declaration.flags == (lang_c | definition),
+        "C function definitions publish their language linkage and definition bits");
+  check(declaration_only.declaration.flags == (lang_c | variadic),
+        "a variadic C declaration publishes its language linkage and variadic bits");
+
+  if (provider_definition.definition && provider_definition.group.definition) {
+    const auto header_loc = region.locs[provider_header.group.first.at.offset];
+    const auto definition_loc = region.locs[provider_definition.group.definition->at.offset];
+    const auto body_loc = region.locs[provider_definition.definition->begin];
+    check(region.files[header_loc.file] == "/c23-unit/api.h" && header_loc.offset == 11 &&
+          region.files[definition_loc.file] == "/c23-unit/source.c" &&
+          definition_loc.offset == source.find("provider") && body_loc.offset == source.find('{'),
+          "prototype, definition and body retain distinct physical locations");
+    const ast::Red red(in.ast, provider_definition.definition->body.tree, provider_definition.definition->begin);
+    check(red.is<ast::Compound>() && red.end() == provider_definition.end &&
+          red.find(red.offset() + 2, [&](const ast::Red& literal) {
+            check(literal.is<ast::Literal>(), "body is the shared typed literal tree");
+          }), "the body tree is positioned inside the full translation unit");
+  }
+
+  const auto other = pp::preprocess(session, "#include \"api.h\"\n", "/c23-unit/other.c");
+  const auto other_tu = analyze(other.region, other_owner);
+  check(other_tu && other_tu->size() == 2 && (*other_tu)[1].group.first == helper_header.group.first &&
+        (*other_tu)[1].group.identity != helper_header.group.identity &&
+        (*other_tu)[1].declaration.entity != helper_header.declaration.entity,
+        "the same static header prototype has different TU-local identities");
+  const auto edited = pp::preprocess(session,
+      "#include \"api.h\"\nint provider(void) { return 9; }\n", "/c23-unit/source.c");
+  const auto after_edit = analyze(edited.region, owner);
+  check(after_edit && after_edit->size() == 3 && (*after_edit)[2].definition && provider_definition.definition &&
+        (*after_edit)[2].declaration.entity == provider_definition.declaration.entity &&
+        (*after_edit)[2].definition->body.tree != provider_definition.definition->body.tree,
+        "changing and relocating a body preserves its declaration entity");
+
+  constexpr std::string_view call_source =
+      "#include \"call.h\"\n"
+      "int c23_probe(int, int);\n"
+      "int main(void) { return c23_probe(4, 7); }\n";
+  const auto caller = pp::preprocess(session, call_source, "/c23-unit/caller.c");
+  const auto caller_tu = analyze(caller.region, ast::seed("/c23-unit/caller.c"));
+  check(caller.diags.empty() && caller_tu && caller_tu->size() == 3 && caller_tu->back().definition,
+        "a real header prototype is visible when analyzing a call in the definition");
+  if (caller_tu && caller_tu->size() == 3 && caller_tu->back().definition) {
+    const auto& calling_definition = *caller_tu->back().definition;
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, calling_definition));
+    const auto& header = caller_tu->front();
+    const auto& redeclaration = (*caller_tu)[1];
+    check(call.function == header.declaration.entity && call.function == redeclaration.declaration.entity,
+          "the return calls the entity shared by the included prototype and its redeclaration");
+    const auto arguments = in.ast.children(call.args);
+    check(arguments.size() == 2, "the return call carries both original arguments");
+    if (arguments.size() == 2) {
+      const auto first = caller.region.locs[calling_definition.begin + 2 + arguments[0].at];
+      const auto second = caller.region.locs[calling_definition.begin + 2 + arguments[1].at];
+      check(first.offset == call_source.find('4') && second.offset == call_source.find('7'),
+            "call arguments identify their own physical source bytes");
+    }
+  }
+  constexpr std::string_view address_source =
+      "int read_local(const int *point) { return *point; }\n"
+      "int main(void) { int saved = 42; return read_local(&saved); }\n";
+  const auto address_input = pp::preprocess(session, address_source, "/c23-unit/address-caller.c");
+  const auto address_tu = analyze(address_input.region, owner);
+  check(address_input.diags.empty() && address_tu && address_tu->size() == 2 &&
+        address_tu->front().definition && address_tu->back().definition,
+        "an initialized local can supply a direct call to a pointer-reading definition");
+  if (address_tu && address_tu->size() == 2 && address_tu->back().definition) {
+    const auto& caller = *address_tu->back().definition;
+    const auto locals = in.seqs.elements(caller.body.locals);
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, caller));
+    check(locals.size() == 1 && locals[0].decl != ast::NodeId::none && in.names.spelling(locals[0].name) == "saved" &&
+          call.function == address_tu->front().declaration.entity,
+          "the address refers to storage owned by a completed local declaration in the same body");
+  }
+  const auto self = pp::preprocess(session, "int self(void) { return self(); }\n", "/c23-unit/self.c");
+  const auto self_tu = analyze(self.region, ast::seed("/c23-unit/self.c"));
+  check(self_tu && self_tu->size() == 1 && self_tu->front().definition,
+        "the current function name is visible in its own body");
+  if (self_tu && self_tu->size() == 1 && self_tu->front().definition) {
+    const auto& function = self_tu->front();
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, *function.definition));
+    check(call.function == function.declaration.entity, "a recursive return refers to the definition's own identity");
+  }
+
+  constexpr std::string_view pick_source =
+      "int pick(int first, int selected) { return selected; }\n"
+      "int main(void) { return pick(7, 41); }\n";
+  const auto pick = pp::preprocess(session, pick_source, "/c23-unit/pick.c");
+  const auto pick_tu = analyze(pick.region, ast::seed("/c23-unit/pick.c"));
+  check(pick.diags.empty() && pick_tu && pick_tu->size() == 2 && pick_tu->front().definition &&
+        pick_tu->back().definition, "a named-int definition and its direct caller share one translation unit");
+  if (pick_tu && pick_tu->size() == 2 && pick_tu->front().definition && pick_tu->back().definition) {
+    const auto& function = pick_tu->front();
+    const auto& definition = *function.definition;
+    const auto locals = in.seqs.elements(definition.body.locals);
+    const auto parameters = in.seqs.elements(function.declaration.params);
+    check(locals.size() == 2 && parameters.size() == 2, "both parameter objects are the first body locals");
+    if (locals.size() == 2 && parameters.size() == 2) {
+      check(locals[0].name == parameters[0].name && locals[1].name == parameters[1].name &&
+            in.names.spelling(locals[0].name) == "first" && in.names.spelling(locals[1].name) == "selected" &&
+            locals[0].type == parameters[0].type && locals[1].type == parameters[1].type,
+            "the shared locals preserve written parameter order, names and types");
+      check(locals[0].flags == sema::local_flag::parameter && locals[1].flags == sema::local_flag::parameter,
+            "both locals carry the shared parameter flag");
+    }
+    const auto value = returned_expression(in, definition);
+    check(in.ast.is<ast::ImplicitConversion>(value), "a parameter read retains the shared conversion");
+    if (in.ast.is<ast::ImplicitConversion>(value)) {
+      const auto conversion = in.ast.get<ast::ImplicitConversion>(value);
+      check(conversion.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            conversion.info.category == ast::ValueCategory::prvalue && conversion.operand.at == 0 &&
+            in.ast.is<ast::LocalRef>(conversion.operand.id), "convert the parameter lvalue to its int value");
+      if (in.ast.is<ast::LocalRef>(conversion.operand.id)) {
+        const auto ref = in.ast.get<ast::LocalRef>(conversion.operand.id);
+        check(ref.local == 1 && ref.info.category == ast::ValueCategory::lvalue &&
+              ref.info.type == conversion.info.type && in.ast.width(conversion.operand.id) == 1,
+              "the selected identifier is the second parameter, with the written token width");
+      }
+      check(pick.region.locs[definition.begin + 2].offset == pick_source.find("selected;"),
+            "the return operand retains the identifier's source byte");
+    }
+    const auto call = in.ast.get<ast::Call>(returned_expression(in, *pick_tu->back().definition));
+    check(call.function == function.declaration.entity, "the caller resolves to the definition's identity");
+  }
+  const auto constant = pp::preprocess(session, "int f(int unused) { return 42; }\n", "/c23-unit/constant.c");
+  const auto constant_tu = analyze(constant.region, ast::seed("/c23-unit/constant.c"));
+  check(constant_tu && constant_tu->size() == 1 && constant_tu->front().definition &&
+        in.seqs.size(constant_tu->front().definition->body.locals) == 1 &&
+        in.ast.is<ast::Literal>(returned_expression(in, *constant_tu->front().definition)),
+        "constant returns preserve unused named parameters in the frame");
+
+  const auto operands = pp::preprocess(session,
+      "int x(void); int answer(int x) { int y = x; return y + x; }", "/c23-unit/operands.c");
+  const auto operand_tu = analyze(operands.region, owner);
+  check(operands.diags.empty() && operand_tu && operand_tu->size() == 2 && operand_tu->back().definition,
+        "a parameter and an initialized local are both arithmetic operands");
+  if (operand_tu && operand_tu->size() == 2 && operand_tu->back().definition) {
+    const auto value = returned_expression(in, *operand_tu->back().definition);
+    check(in.ast.is<ast::Binary>(value), "the result is a shared binary expression");
+    if (in.ast.is<ast::Binary>(value)) {
+      const auto add = in.ast.get<ast::Binary>(value);
+      const auto lhs = in.ast.get<ast::ImplicitConversion>(add.lhs.id);
+      const auto rhs = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+      check(add.op == ast::BinaryOp::add &&
+            lhs.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            rhs.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            in.ast.get<ast::LocalRef>(lhs.operand.id).local == 1 &&
+            in.ast.get<ast::LocalRef>(rhs.operand.id).local == 0,
+            "read both frame slots even when the parameter shadows a declared function");
+    }
+  }
+
+  const auto conditional = pp::preprocess(session,
+      "int yes(int); int no(int); int choose(int x) { if (x < 0) return yes(x); return no(8); }",
+      "/c23-unit/conditional.c");
+  const auto conditional_tu = analyze(conditional.region, owner);
+  check(conditional.diags.empty() && conditional_tu && conditional_tu->size() == 3 &&
+        conditional_tu->back().definition, "the selected and fallthrough returns can use existing direct calls");
+  if (conditional_tu && conditional_tu->size() == 3 && conditional_tu->back().definition) {
+    const auto& definition = *conditional_tu->back().definition;
+    const auto block = in.ast.get<ast::Compound>(definition.body.tree);
+    const auto condition = in.ast.get<ast::If>(in.ast.children(block.stmts).front().id);
+    const auto truth = in.ast.get<ast::ImplicitConversion>(condition.condition.id);
+    const auto comparison = in.ast.get<ast::ImplicitConversion>(truth.operand.id);
+    check(truth.conversion == ast::ConversionKind::boolean &&
+          comparison.conversion == ast::ConversionKind::integral &&
+          comparison.info.type == ast::builtin(in, ast::Builtin::int_) && in.ast.is<ast::Binary>(comparison.operand.id),
+          "a conditional uses the already normalized int comparison result");
+    const auto selected = in.ast.get<ast::Call>(in.ast.get<ast::Return>(condition.then_.id).value.id);
+    const auto fallthrough = in.ast.get<ast::Call>(returned_expression(in, definition));
+    check(selected.function == (*conditional_tu)[0].declaration.entity &&
+          fallthrough.function == (*conditional_tu)[1].declaration.entity,
+          "each return references the declaration on its own source path");
+    const auto selected_args = in.ast.children(selected.args);
+    check(selected_args.size() == 1, "the selected return passes one argument");
+    if (selected_args.size() == 1) {
+      const auto value = in.ast.get<ast::ImplicitConversion>(selected_args[0].id);
+      check(value.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            in.ast.get<ast::LocalRef>(value.operand.id).local == 0,
+            "forward the current parameter value through the direct call");
+    }
+  }
+
+  auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
+                                                    std::optional<std::size_t> prior_offset, Predicate problem) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
+    const auto rejected = analyze(input.region, owner);
+    if (rejected) {
+      check(false, text);
+      return;
+    }
+    const auto& error = rejected.error();
+    const auto* failure = std::get_if<Problem>(&error.failure);
+    check(failure && problem(*failure) && error.at.item == item && error.at.offset < input.region.tokens.size() &&
+          input.region.spelling(input.region.tokens[error.at.offset]) == spelling &&
+          error.previous.has_value() == prior_offset.has_value() &&
+          (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
+                               input.region.locs[error.previous->offset].offset == *prior_offset)), text);
+  };
+  reject.operator()<c23::FunctionDeclarationError>("int f(void); long f(void);", "f", 4, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::incompatible_type &&
+           error.declaration.at.offset == 7;
+  });
+  reject.operator()<c23::FunctionDeclarationError>(
+      "int f(void) { return 1; }\nint f(void) { return 2; }", "f", 4, [](auto error) {
+    return error.problem == c23::FunctionDeclarationProblem::duplicate_definition &&
+           error.declaration.at.offset == 11;
+  });
+  reject.operator()<c23::PrototypeError>("int f(int x, int x);", "x", 10, [](auto error) {
+    return error.problem == c23::PrototypeProblem::repeated_parameter_name;
+  });
+  reject.operator()<c23::TranslationUnitProblem>("int value;", ";", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declarator;
+  });
+  reject.operator()<c23::TranslationUnitProblem>("inline int f(void) { return 1; }", "inline", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_declaration_specifier;
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(void) { return 1<<2; }", "<<", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { return later(4,7); } extern int later(int,int);", "later", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int x) { if (x ? 1 : 0) return 7; return 11; }", "?", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "extern int f(int,int); extern int g(void); int m(void) { return f(4,g()); }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "extern int f(long); int m(void) { return f(4); }", "f", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "extern int f(int); int m(void) { return f(4u); }", "4u", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(int n) { return g(&n); }", "n", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand) &&
+           c23::describe(error) == "C address argument needs an initialized automatic int local";
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *); int f(int *p) { return g(&p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_address_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(double *); int f(void) { int n = 3; return g(&n); }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_prototype);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int *, int); int f(void) { int n = 3; int m = 4; return g(&n, ++m); }", "++", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(const int selected) { return selected; }", "const", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int) { return 1; }", ")", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return 2 * p; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { int n = p; return n; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_local_initializer);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int g(int); int f(int *p) { return g(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { if (p) return 1; return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *) { return 0; }", ")", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unnamed_parameter);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int n) { return *n; }", "*", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::indirection_requires_pointer) &&
+           c23::describe(error) == "C indirection requires a pointer operand";
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::missing_indirection_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *(p + 0); }", "(", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection) &&
+           c23::describe(error) == "unsupported C indirection expression";
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *p + 1; }", "+", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_indirection);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return *missing; }", "missing", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(volatile int *p) { return *p; }", "volatile", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *volatile p) { return *p; }", "int", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_pointer_parameter);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int selected) { return selected + (unknown * 2); }", "unknown", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(void); int f(int x) { return x + g; }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(void); int f(int x) { return x + g(); }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int); int f(int x) { return g(x + 1); }", "+", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(void); int f(void) { if (g()) return 7; return 11; }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_nested_call);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int pick(void); int f(int pick) { return pick(); }", "pick", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int input) { int input = 7; return input; }", "input", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::duplicate_local_name);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int target(void); int f(void) { int target = 7; return target(); }", "target", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unsupported_designator);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "{", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  });
+  return unit::result("c23.translation_unit");
+}
