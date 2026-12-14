@@ -196,6 +196,11 @@ private:
     bool space_after = false;  // the token after it follows whitespace (a trailing placemarker's)
   };
 
+  struct PasteSpelling {
+    u32 left_size;
+    TokLoc right;
+  };
+
   struct Frame {
     FileId file{};
     u32 found_dir = includer_dir;
@@ -214,6 +219,7 @@ private:
     bool pending_space = false;
     u32 collecting = 0;  // invocations whose arguments are being collected
     FileRegion out;
+    std::unordered_map<u32, PasteSpelling> condition_pastes;
     std::map<FileId, u16> file_index;
     // What this region's own history decided, and what it has asked already.
     std::unordered_set<u32> touched;
@@ -238,6 +244,7 @@ private:
     std::vector<Cond> conds;
     bool in_condition = false;
     bool in_embed_probe = false;
+    bool in_embed_directive = false;
     bool in_global_module_fragment = false;
     bool in_module_group = false;  // the main file's group between the named and private markers
     bool diagnosed_global_module_text = false;
@@ -577,6 +584,39 @@ private:
     }
     return l.offset;
   }
+
+  // A classifier offset is in the logical spelling. Follow any paste to the
+  // operand that supplies the byte, then map it to this file's physical text.
+  u32 condition_site(const Frame& f, const PTok& t, u32 offset) const {
+    const u32 fallback = written(f, t);
+    if (offset == 0) return fallback;
+    std::string_view spelling = s_->spellings.literal(t.tok.payload).spelling;
+    TokLoc loc = t.loc;
+    while (loc.expansion != 0 && f.out.expansions[loc.expansion].kind == ExpansionKind::paste) {
+      const auto found = f.condition_pastes.find(loc.expansion);
+      if (found == f.condition_pastes.end()) return fallback;
+      const auto& paste = found->second;
+      if (paste.left_size >= spelling.size()) return fallback;
+      if (offset < paste.left_size) {
+        spelling = spelling.substr(0, paste.left_size);
+        loc.expansion = f.out.expansions[loc.expansion].parent;
+      } else {
+        spelling.remove_prefix(paste.left_size);
+        offset -= paste.left_size;
+        loc = paste.right;
+      }
+    }
+    // Phase-4 diagnostics use the current file and its presumed locations.
+    if (loc.file != 0 || offset >= spelling.size()) return fallback;
+    const auto text = f.src->text();
+    const auto logical = std::views::iota(u32{0}, u32(text.size()));
+    const auto physical = [&](u32 i) { return f.src->physical(i); };
+    const auto start = std::ranges::lower_bound(logical, loc.offset, {}, physical);
+    if (start == logical.end() || physical(*start) != loc.offset || !text.substr(*start).starts_with(spelling))
+      return fallback;
+    return physical(*start + offset);
+  }
+
   static u32 site(const Frame& f, const PTok& t) {
     TokLoc l = t.loc;
     while (l.expansion != 0) {
@@ -1074,7 +1114,9 @@ private:
         lhs.paste = false;
         continue;
       }
-      std::string text = spelling(lhs.tok.tok, s_->spellings) + spelling(rhs.tok.tok, s_->spellings);
+      std::string text = spelling(lhs.tok.tok, s_->spellings);
+      const u32 left_size = u32(text.size());
+      text += spelling(rhs.tok.tok, s_->spellings);
       auto r = lex_one(text);
       if (!r) {
         report(f, op, lex::LexDiag::paste_invalid);
@@ -1086,6 +1128,8 @@ private:
       u32 pe = static_cast<u32>(f.out.expansions.size());
       f.out.expansions.push_back(Expansion{ExpansionKind::paste, 0, lhs.tok.loc.expansion, lhs.tok.loc.file,
                                            lhs.tok.loc.offset, rhs.tok.loc.file, rhs.tok.loc.offset, 0, 0});
+      if ((f.in_condition || f.in_embed_probe || f.in_embed_directive) && language() == lex::SourceLanguage::c)
+        f.condition_pastes.emplace(pe, PasteSpelling{left_size, rhs.tok.loc});
       r->tok.flags = u8((r->tok.flags & ~tok_flag::whitespace) | (lhs.tok.tok.flags & tok_flag::whitespace));
       r->loc = TokLoc{lhs.tok.loc.file, pe, lhs.tok.loc.offset};
       lhs.tok = *r;
@@ -1689,8 +1733,10 @@ private:
       report(f, d, lex::LexDiag::cond_empty);
       return false;
     }
-    Condition c(toks, s_->spellings, s_->config.target->char_signed,
-                [&](const PTok& at, lex::LexDiag k, u64 a, u64 b) { report(f, at, k, a, b); });
+    Condition c(toks, s_->spellings, s_->config.target->char_signed, language(),
+                [&](const PTok& at, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+                  report(f, condition_site(f, at, offset), k, a, b);
+                });
     return c.run().value_or(false);
   }
 
@@ -1976,8 +2022,10 @@ private:
           f.in_condition = saved;
           argument = with_operators;
         }
-        Condition expression(argument, s_->spellings, s_->config.target->char_signed,
-                             [&](const PTok& token, lex::LexDiag k, u64 a, u64 b) { report(f, token, k, a, b); });
+        Condition expression(argument, s_->spellings, s_->config.target->char_signed, language(),
+                             [&](const PTok& token, u32 offset, lex::LexDiag k, u64 a, u64 b) {
+                               report(f, condition_site(f, token, offset), k, a, b);
+                             });
         auto value = expression.value();
         if (!value) return std::nullopt;
         if (!value->uns && static_cast<std::int64_t>(value->bits) < 0) {
@@ -2080,7 +2128,9 @@ private:
         return;
       }
     }
+    const bool saved = std::exchange(f.in_embed_directive, true);
     line = expand_line(f, std::move(line), direct ? LineMode::embed_params : LineMode::embed_name);
+    f.in_embed_directive = saved;
     std::size_t used = 0;
     std::string spelled = direct ? std::string(s_->spellings.name(header.tok.payload)) : header_spelling(line, used);
     if (!direct && !line.empty()) header = line[0];

@@ -13,10 +13,12 @@ export namespace ycxx::pp {
 
 class Condition {
 public:
-  using Report = std::function<void(const PTok&, lex::LexDiag, u64, u64)>;
+  // A nonzero offset identifies a byte in the token's logical spelling.
+  using Report = std::function<void(const PTok&, u32, lex::LexDiag, u64, u64)>;
 
-  Condition(std::span<const PTok> toks, const Spellings& s, bool char_signed, Report report)
-      : toks_(toks), s_(&s), char_signed_(char_signed), report_(std::move(report)) {}
+  Condition(std::span<const PTok> toks, const Spellings& s, bool char_signed,
+            lex::SourceLanguage language, Report report)
+      : toks_(toks), s_(&s), char_signed_(char_signed), language_(language), report_(std::move(report)) {}
 
   // A value of type `intmax_t` or `uintmax_t` ([cpp.cond]/14), as its bits.
   struct Value {
@@ -40,7 +42,7 @@ public:
 
 private:
   std::nullopt_t fail(const PTok& at, lex::LexDiag d) {
-    if (!failed_) report_(at, d, 0, 0);
+    if (!failed_) report_(at, 0, d, 0, 0);
     failed_ = true;
     return std::nullopt;
   }
@@ -189,19 +191,24 @@ private:
     lex::Tables tables;
     if (l.ud_suffix != lex::no_name) return fail(t, lex::LexDiag::cond_bad_token);
     bool bad = false;
-    Tk k = lex::classify_number(l, tables, [&](u32, lex::LexDiag d, u64 a, u64 b) {
+    Tk k = lex::classify_number(l, tables, [&](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       if (d == lex::LexDiag::float_out_of_range) d = lex::LexDiag::cond_float_out_of_range;
-      if (!bad) report_(t, d, a, b);
+      if (!bad) report_(t, language_ == lex::SourceLanguage::c ? offset : 0, d, a, b);
       bad = true;
-    });
+    }, language_);
     if (bad) {
       failed_ = true;
       return std::nullopt;
     }
     if (k != Tk::int_lit) return fail(t, lex::LexDiag::cond_bad_token);
+    constexpr auto signed_max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    // C23 represents the signed and unsigned types as intmax_t and uintmax_t
+    // in a directive (N3096 §6.10.1/13 and N3220 §6.10.2/13).
+    if (l.int_suffix == lex::IntSuffix::wb && l.value > signed_max)
+      return fail(t, lex::LexDiag::cond_bit_precise_signed_range);
     bool uns = l.int_suffix == lex::IntSuffix::u || l.int_suffix == lex::IntSuffix::ul ||
                l.int_suffix == lex::IntSuffix::ull || l.int_suffix == lex::IntSuffix::uz ||
-               l.value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+               l.int_suffix == lex::IntSuffix::uwb || l.value > signed_max;
     return Value{l.value, uns};
   }
 
@@ -211,7 +218,7 @@ private:
     bool bad = false;
     lex::evaluate_char(l, [&](u32, lex::LexDiag d, u64, u64) {
       if (lex::message_of(d).severity == lex::Severity::error) {
-        if (!bad) report_(t, d, 0, 0);
+        if (!bad) report_(t, 0, d, 0, 0);
         bad = true;
       }
     });
@@ -230,6 +237,7 @@ private:
   std::span<const PTok> toks_;
   const Spellings* s_;
   bool char_signed_;
+  lex::SourceLanguage language_;
   Report report_;
   std::size_t pos_ = 0;
   bool failed_ = false;
