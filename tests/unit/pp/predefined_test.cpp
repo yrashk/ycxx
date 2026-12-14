@@ -88,8 +88,12 @@ void language_and_target_macros(const ast::Target& target, Compatibility compati
     check(defines(cxx, "_GNU_SOURCE", "1") == (linux_target || wasm), "C++ retains its GNU header policy");
     if (target.has(ast::Builtin::int128))
       check(defines(cxx, "__SIZEOF_INT128__", "16"), "C++ retains its existing extended integer capability");
-    check(has_macro_prefix(cxx, "__FLT32_MAX__ ") && has_macro_prefix(cxx, "__FLT64_MAX__ "),
-          "C++ retains its FloatN predefines");
+    const bool float_aliases = compatibility != Compatibility::clang;
+    check(has_macro_prefix(cxx, "__FLT32_MAX__ ") == float_aliases &&
+              has_macro_prefix(cxx, "__FLT64_MAX__ ") == float_aliases,
+          "C++ Float32 and Float64 predefines follow the selected compatibility profile");
+    check(has_macro_prefix(cxx, "__FLT16_MAX__ ") == target.has(ast::Builtin::float16),
+          "C++ reports Float16 on targets that support it");
     check(defines(cxx, "__cpp_rtti", "199711L") && defines(cxx, "__GXX_RTTI", "1"), "C++ reports enabled RTTI");
     const auto no_rtti = pp::predefined_text(target, freestanding, 2, compatibility, /*exceptions=*/true, /*rtti=*/false);
     check(!has_macro_prefix(no_rtti, "__cpp_rtti ") && !has_macro_prefix(no_rtti, "__GXX_RTTI "), "C++ omits disabled RTTI");
