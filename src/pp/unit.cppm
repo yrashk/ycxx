@@ -775,7 +775,10 @@ private:
         // role is known when the enclosing conditional rescans the replacement.
         if (name == "defined" && f.replacing_argument != 0 && language() == lex::SourceLanguage::c) return t;
         if (!f.in_embed_probe) return condition(f, t);
-        report(f, t, lex::LexDiag::embed_cond_operator);
+        // A C probe can contain another probe in its limit expression. Finish
+        // scanning the operand before deciding that this token is in that role.
+        if (name != "__has_embed" || language() != lex::SourceLanguage::c)
+          report(f, t, lex::LexDiag::embed_cond_operator);
         return t;
       }
       // _Pragma is carried out on rescanning, not while an argument is replaced ([cpp.pragma.op]).
@@ -2008,15 +2011,23 @@ private:
     return {};
   }
 
+  bool reject_nested_embed_operator(Frame& f, const PTok& token) {
+    if (!is_name(token, "__has_embed")) return false;
+    report(f, token, lex::LexDiag::embed_cond_operator);
+    return true;
+  }
+
   std::optional<EmbedParams> embed_parameters(Frame& f, std::span<const PTok> line, bool probe) {
     EmbedParams result;
     std::set<EmbedParam> seen;
+    const bool c_probe = language() == lex::SourceLanguage::c && probe;
     for (std::size_t i = 0; i < line.size();) {
       const PTok& at = line[i++];
       if (at.tok.kind != Tk::identifier) {
         report(f, at, lex::LexDiag::embed_bad_parameter);
         return std::nullopt;
       }
+      if (c_probe && reject_nested_embed_operator(f, at)) return std::nullopt;
       const std::string_view name = s_->spellings.name(at.tok.payload);
       const auto compatibility = s_->config.compatibility;
       std::optional<EmbedParam> parameter;
@@ -2027,6 +2038,7 @@ private:
           report(f, at, lex::LexDiag::embed_bad_parameter);
           return std::nullopt;
         }
+        if (c_probe && reject_nested_embed_operator(f, line[i - 1])) return std::nullopt;
         const std::string_view member = s_->spellings.name(line[i - 1].tok.payload);
         if ((compatibility == ast::Compatibility::gcc && (name == "gnu" || name == "__gnu__") &&
              (member == "offset" || member == "__offset__")) ||
@@ -2048,6 +2060,11 @@ private:
       } else if (parameter || !scoped) {
         report(f, at, lex::LexDiag::embed_bad_parameter);
         return std::nullopt;
+      }
+      const bool nested_probe_limit = c_probe && parameter == EmbedParam::limit;
+      if (c_probe && !nested_probe_limit) {
+        for (const PTok& token : argument)
+          if (reject_nested_embed_operator(f, token)) return std::nullopt;
       }
       if (!parameter) {
         if (!probe) {
@@ -2087,16 +2104,23 @@ private:
           }
         }
         std::vector<PTok> with_operators;
-        if (!probe && std::ranges::any_of(argument, [&](const PTok& token) {
-              return token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) != CondOp::none;
-            })) {
-          // Normal macro replacement already ran. Only apply conditional operators now.
+        const auto pending_operator = [&](const PTok& token) {
+          if (probe) return is_name(token, "__has_embed");
+          return token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) != CondOp::none;
+        };
+        if ((!probe || nested_probe_limit) && std::ranges::any_of(argument, pending_operator)) {
+          // Rescan only the balanced argument, so each nested probe consumes a smaller
+          // token range. Ordinary macro replacement has already run on the operand.
           with_operators.assign(argument.begin(), argument.end());
           for (PTok& token : with_operators)
-            token.painted = token.tok.kind == Tk::identifier && condition_operator(token.tok.payload) == CondOp::none;
+            token.painted = token.tok.kind == Tk::identifier && !pending_operator(token);
+          const auto prior_diagnostics = f.out.diags.size();
           const bool saved = std::exchange(f.in_condition, true);
           with_operators = expand_line(f, std::move(with_operators));
           f.in_condition = saved;
+          if (nested_probe_limit && std::ranges::any_of(std::span(f.out.diags).subspan(prior_diagnostics),
+                [](const Diag& diag) { return lex::message_of(diag.kind).severity == lex::Severity::error; }))
+            return std::nullopt;
           argument = with_operators;
         }
         Condition expression(argument, s_->spellings, s_->config.target->char_signed, language(),
@@ -2179,6 +2203,12 @@ private:
     f.in_embed_probe = false;
     std::size_t used = 0;
     std::string spelled = header_spelling(line, used);
+    if (language() == lex::SourceLanguage::c && !line.empty()) {
+      // A literal header-name token is opaque. A computed angle operand can
+      // instead contain the reserved identifier as a preprocessing token.
+      for (const PTok& token : std::span(line).first(std::max<std::size_t>(used, 1)))
+        if (reject_nested_embed_operator(f, token)) return number_token(t, 0);
+    }
     if (!valid_embed_name(spelled)) {
       report(f, line.empty() ? t : line[0], lex::LexDiag::include_expected);
       return number_token(t, 0);
