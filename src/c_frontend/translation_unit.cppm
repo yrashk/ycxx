@@ -19,6 +19,7 @@ enum class TranslationUnitProblem {
   unsupported_declarator,
   expected_function_name,
   expected_declaration_end,
+  missing_internal_function_definition,
 };
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,

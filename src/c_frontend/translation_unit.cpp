@@ -42,6 +42,10 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
   };
   FileScopeFunctions functions(in, owner);
   std::vector<FileScopeFunction> items;
+  std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
+  const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
+  };
   u32 pos = 0;
 
   // The translation unit is a sequence of external declarations and definitions
@@ -132,7 +136,8 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     std::optional<FunctionDefinition> body;
     if (definition) {
       const u32 end = body_end(tokens, pos);
-      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup);
+      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
+                                          NoteFunctionUse{note_function_use});
       if (!sema) return failure(sema.error().token, sema.error());
       body = FunctionDefinition{*sema, pos};
       pos = end;
@@ -140,6 +145,12 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
       ++pos;
     }
     items.push_back({name, declaration, *group, begin, pos, body});
+  }
+  // A called internal function needs a definition in this translation unit.
+  // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
+  for (const auto& [name, token] : internal_function_uses) {
+    const auto group = functions.lookup(name);
+    if (group && !group->definition) return failure(token, missing_internal_function_definition, group->first.at);
   }
   return items;
 }
@@ -154,6 +165,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
       case expected_function_name: return "expected a C function name";
+      case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
     }
   }

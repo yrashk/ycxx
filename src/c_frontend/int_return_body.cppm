@@ -40,12 +40,15 @@ struct IntReturnBodyError {
 
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
 
+// The translation unit checks calls against definitions after all declarations.
+using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linkage)>;
+
 // Parameter name offsets in the prototype must refer to identifiers in this region.
 // [begin, end) encloses the body before region EOF. The resolver sees declarations in
 // scope at the body. Errors identify a region token. The caller supplies its frame arena.
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup);
+    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt);
 
 }  // namespace ycxx::c23
