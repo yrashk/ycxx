@@ -130,36 +130,6 @@ public:
   explicit Unit(Session& s) : Unit(s, nullptr, 0) {}
 
   Tree run(FileId main, std::string_view presumed, u32 found_dir = includer_dir, bool system = false) {
-    // Frontend token production stays guarded until the C semantic path is available (#3419).
-    if (language() == lex::SourceLanguage::c) {
-      auto rejected = std::make_shared<FileRegion>();
-      rejected->file = main;
-      rejected->presumed = s_->spellings.name(presumed);
-      rejected->files.push_back(main);
-      rejected->file_names.push_back(rejected->presumed);
-      rejected->diags.emplace_back().kind = lex::LexDiag::unavailable_c23;
-      rejected->fatal = true;
-      Tree t;
-      t.main = std::move(rejected);
-      return t;
-    }
-    return run_root(main, presumed, found_dir, system);
-  }
-
-  // The -E path prints the phase-4 result directly, without frontend token production.
-  Tree run_text(FileId main, std::string_view presumed) {
-    return run_root(main, presumed, includer_dir, false);
-  }
-
-private:
-  lex::SourceLanguage language() const { return lex::source_language(s_->config.standard); }
-
-  lex::LineSplicing line_splicing() const {
-    return language() == lex::SourceLanguage::c && s_->config.compatibility == ast::Compatibility::spec
-        ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
-  }
-
-  Tree run_root(FileId main, std::string_view presumed, u32 found_dir, bool system) {
     Tree t;
     FileId b = s_->files.id("<built-in>");
     s_->files.set_content(b, s_->builtin_text());
@@ -171,6 +141,14 @@ private:
     }
     t.main = enter_root(main, presumed, t.main_bindings, found_dir, system);
     return t;
+  }
+
+private:
+  lex::SourceLanguage language() const { return lex::source_language(s_->config.standard); }
+
+  lex::LineSplicing line_splicing() const {
+    return language() == lex::SourceLanguage::c && s_->config.compatibility == ast::Compatibility::spec
+        ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
   }
 
   Unit(Session& s, HeaderUnits* headers, std::size_t header_depth)

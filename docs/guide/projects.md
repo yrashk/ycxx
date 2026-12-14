@@ -44,8 +44,13 @@ overrides the suffix, as in `sources = ["main.cc", {path = "bridge.c", language 
 The accepted values of `language` are `"c"` and `"c++"`. Included headers use the
 including source's language.
 
-Project builds report `C23 preprocessing is unavailable` when a source selects C23.
-[#3418](https://github.com/yrashk/ycxx/issues/3418)
+C23 compilation is experimental. The first subset supports direct `int` functions,
+initialized `int` locals, arithmetic and comparisons, an `if` with a return statement,
+and direct calls with integer or local address arguments. For example, a C source
+can define `int twice(int n) { return n + n; }` for a C++ caller declaring
+`extern "C" int twice(int);`. A path through a scalar expression can contain up
+to 128 binary operators and parenthesized groups combined.
+See [#3419](https://github.com/yrashk/ycxx/issues/3419) for scope and verification.
 
 ### Run source checks and policies
 

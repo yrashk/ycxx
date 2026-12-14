@@ -5,6 +5,8 @@ module ycxx.pipeline;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.function_declarations;
+import ycxx.c23.translation_unit;
 import ycxx.engine;
 import ycxx.hash;
 import ycxx.items;
@@ -560,6 +562,92 @@ engine::query_task<std::vector<ResolvedSourceImport>> source_imports(engine::Ctx
   co_return resolved;
 }
 
+namespace {
+
+SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const pp::Region& region,
+                            const items::Items& items, pp::FileId file, std::string_view name) {
+  SemaResult out;
+  out.unit.name = name;
+  ast::Interners& in = world.ins;
+  const Fp128 owner = fingerprint(file);
+  const auto unit_item = in.items.add<ast::ItemId>(owner);
+  const auto item_at = [&](std::uint32_t tok) -> const items::Item* {
+    const auto end = std::ranges::upper_bound(items.top, tok, {}, [&](std::uint32_t i) { return items.items[i].begin; });
+    if (end == items.top.begin()) return nullptr;
+    const auto& item = items.items[*std::prev(end)];
+    return tok < item.end ? &item : nullptr;
+  };
+  const auto item_id = [&](const items::Item& item) { return in.items.add<ast::ItemId>(item.id); };
+  const auto bind = [&](ast::NameId spelling, const c23::FunctionDeclarationGroup& group) {
+    const auto* item = item_at(group.first.at.offset);
+    return world.entities.entity({.name = spelling, .type = world.types.canonical(group.first.type),
+                                  .lang = ast::LangLinkage::c, .linkage = group.linkage,
+                                  .first = {item ? item_id(*item) : unit_item, ast::DeclOrd{}}});
+  };
+  const auto error = [&](std::uint32_t token, std::string_view text,
+                         std::optional<ast::Loc> previous = std::nullopt) {
+    SemaMessage message{true, std::string(text), token};
+    message.details.code = "c23.semantic";
+    if (previous) {
+      if (const auto* item = item_at(previous->offset)) {
+        const engine::Loc at{std::to_underlying(item_id(*item)), previous->offset - item->begin};
+        message.details.notes.push_back({"previous declaration is here", engine::DiagnosticRange{at, 1}});
+      }
+    }
+    out.messages.push_back(std::move(message));
+  };
+  if (region.first_visibility_pragma || region.has_clang_attribute_pragma || !region.possibly_packed.empty()) {
+    error(region.first_visibility_pragma.value_or(0), "unsupported pragma in C translation unit");
+    return out;
+  }
+  std::pmr::monotonic_buffer_resource arena;
+  const auto analyzed = c23::analyze_translation_unit(in, world.target, source.config.compatibility, owner,
+                                                     unit_item, region, &arena, c23::BindFileFunction(bind));
+  if (!analyzed) {
+    const auto& problem = analyzed.error();
+    error(problem.at.offset, c23::describe(problem.failure), problem.previous);
+    return out;
+  }
+  std::set<EntityId> declared;
+  for (const auto& function : *analyzed) {
+    const auto& declaration = function.declaration;
+    const auto* item = item_at(function.begin);
+    if (!item || item->begin != function.begin || item->end != function.end) {
+      error(function.begin, "C declaration could not be mapped to its source item");
+      return out;
+    }
+    const auto id = item_id(*item);
+    const auto spelling = in.names.spelling(function.name);
+    if (declared.insert(declaration.entity).second) {
+      const ast::Loc at{id, function.group.first.at.offset - item->begin};
+      out.declared.emplace_back(declaration.entity, at);
+      out.unit.entities.push_back({.id = declaration.entity, .name = std::string(spelling), .type = declaration.type,
+                                   .is_function = true, .lang = ast::LangLinkage::c, .linkage = declaration.linkage, .at = at});
+    }
+    if (!function.definition) continue;
+    const auto& definition = *function.definition;
+    const auto offset = definition.begin - item->begin;
+    if (spelling == "main" && declaration.linkage == ast::Linkage::external) {
+      // Hosted and native startup can both select this symbol. This slice admits
+      // the zero-parameter entry form of N3096 §5.1.2.2.1.
+      const auto type = in.types.get<ast::TFunction>(in.canonical(declaration.type));
+      if (in.seqs.size(type.params) != 0 || in.canonical(type.ret) != ast::builtin(in, ast::Builtin::int_)) {
+        error(function.group.definition->at.offset, "unsupported C entry signature; use 'int main(void)'");
+        return out;
+      }
+      out.unit.main = declaration.entity;
+    } else if (spelling == "main" && !source.config.freestanding) {
+      error(function.group.definition->at.offset, "hosted C 'main' must have external linkage");
+      return out;
+    }
+    out.bodies.push_back({id, offset, definition.body.tree});
+    out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
+  }
+  return out;
+}
+
+}  // namespace
+
 engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   const TuSource& src = cx.fetch<TuSourceIn>(tu);
   contract_assert(src.file.has_value());  // a unit given as definitions has no front end
@@ -571,6 +659,10 @@ engine::query_task<SemaResult> TuSema::run(engine::Ctx& cx, TuId tu) {
   SemaResult out;
   // Whether the lexer or preprocessor reported an error, not where: `TuFront` places them.
   out.lex_errors = co_await cx.fetch<LexErrors>(file);
+  if (lex::source_language(unit_source.config.standard) == lex::SourceLanguage::c) {
+    if (out.lex_errors) co_return out;
+    co_return analyze_c23_unit(world, unit_source, region, items, file, src.name);
+  }
   const bool target_is_linux = unit_source.config.target->triple == ast::x86_64_linux.triple;
   // What one Program says of the items [first, end): where each entity is first declared and the
   // bodies, for an editor's position requests (#170), whether or not the unit has errors; only what

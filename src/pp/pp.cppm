@@ -605,7 +605,7 @@ std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& 
                                                                       std::string_view path) {
   FileId main = s.files.id(path);
   s.files.set_content(main, std::string(text));
-  Flat flat = flatten(s, Unit(s).run_text(main, path));
+  Flat flat = flatten(s, Unit(s).run(main, path));
   std::string out = print(s, flat);
   std::vector<TextDiagnostic> msgs;
   // Phases 1–4 only: -E stops before phases 5–6 ([lex.phases]).

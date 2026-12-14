@@ -463,7 +463,8 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   };
   detail::Pragmas pragmas(s, flat, r);
   std::array<std::optional<u32>, 256> byte_literals;
-  const bool c_language = lex::source_language(s.config.standard) == lex::SourceLanguage::c;
+  const auto language = lex::source_language(s.config.standard);
+  const bool c_language = language == lex::SourceLanguage::c;
   for (std::size_t i = 0; i < pp.size(); ++i) {
     pragmas.advance(i, emit_openmp);
     const PTok& p = pp[i];
@@ -510,7 +511,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     }
     case Tk::pp_number:
       tok.payload = literal(tok.payload);
-      tok.kind = lex::classify_number(tables.literals[tok.payload], tables, report_at(i));
+      tok.kind = lex::classify_number(tables.literals[tok.payload], tables, report_at(i), language);
       emit(tok, i);
       break;
     case Tk::char_lit:
