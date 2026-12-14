@@ -290,6 +290,77 @@ void preprocessing_token_dialects() {
          {{24, LexDiag::stray_character, {0xb7, 0}}});
 }
 
+void identifier_escape_languages() {
+  using lex::SourceLanguage;
+  struct Expected {
+    Tk kind;
+    std::string_view spelling;
+    std::string_view normalized = {};
+  };
+  const auto verify = [](SourceLanguage language, std::string_view physical,
+                         std::initializer_list<Expected> tokens,
+                         std::optional<std::size_t> splice_at = std::nullopt) {
+    std::vector<lex::LexDiagnostic> diagnostics;
+    lex::Source source(physical, diagnostics, false, lex::LineSplicing::adjacent);
+    lex::Tables names;
+    lex::Lexer lexer(source, names, diagnostics, language);
+    const auto byte = [&](std::size_t logical) {
+      return logical + (splice_at && logical >= *splice_at ? 3 : 0);
+    };
+    std::size_t next = 0;
+    for (const auto& [kind, spelling, normalized] : tokens) {
+      const auto token = lexer.next();
+      const auto begin = source.text().find(spelling, next);
+      check(begin != source.text().npos && token.begin == begin && token.end == begin + spelling.size() &&
+                source.physical(token.begin) == byte(begin) &&
+                source.physical(token.end - 1) == byte(begin + spelling.size() - 1), spelling);
+      check(token.tok.kind == kind, spelling);
+      if (!normalized.empty())
+        check(token.tok.kind == Tk::identifier && token.tok.payload < names.names.size() &&
+                  names.names[token.tok.payload] == normalized, normalized);
+      next = token.end;
+    }
+    check(lexer.next().tok.kind == Tk::eof && diagnostics.empty(),
+          "phase 3 preserves the full token stream and leaves live-token diagnostics to later processing");
+  };
+
+  // N3096 and N3220 §6.4.3, and C++ [lex.universal.char].
+  for (const auto language : {SourceLanguage::c, SourceLanguage::cxx}) {
+    verify(language, R"(\u0430_lane caf\U000000E9)",
+           {{Tk::identifier, R"(\u0430_lane)", "\u0430_lane"},
+            {Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}});
+    verify(language, "caf\\U0000\\\r\n00E9",
+           {{Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}}, std::string_view(R"(caf\U0000)").size());
+  }
+
+  verify(SourceLanguage::cxx, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"},
+          {Tk::identifier, R"(lane\u{0430})", "lane\u0430"}});
+  verify(SourceLanguage::c, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"},
+          {Tk::identifier, "lane", "lane"}, {Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"},
+          {Tk::l_brace, "{"}, {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::identifier, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane)", "\u00e9_lane"},
+          {Tk::identifier, R"(caf\N{LATIN SMALL LETTER E WITH ACUTE})", "caf\u00e9"}});
+  verify(SourceLanguage::c, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"},
+          {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}, {Tk::identifier, "caf", "caf"},
+          {Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, "\\u\\\r\n{0430}_lane",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"}}, 2);
+  verify(SourceLanguage::c, "\\u\\\r\n{0430}_lane",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}}, 2);
+}
+
 void integer_literals() {
   auto v = [](std::string_view s) {
     auto p = pp::preprocess(s);
@@ -589,6 +660,7 @@ int main() {
   c23_keywords();
   punctuators();
   preprocessing_token_dialects();
+  identifier_escape_languages();
   integer_literals();
   floating_literals();
   character_literals();
