@@ -22,6 +22,9 @@ set_tests_properties(daemon.c23_conditional_suffix PROPERTIES LABELS "daemon;com
 add_test(NAME daemon.c23_pp_comma_warnings
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_pp_comma_warnings.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_pp_comma_warnings PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_macro_spacing
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_macro_spacing.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_macro_spacing PROPERTIES LABELS "daemon;compat")
 foreach(_compat_group IN ITEMS
   general_core general_lambdas general_templates general_syntax
   abi_calls abi_layout

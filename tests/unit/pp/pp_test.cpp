@@ -558,6 +558,43 @@ void source_target() {
   }
 }
 
+void c23_object_macro_spacing() {
+  // N3096 6.10.4p3 and N3220 6.10.5p3.
+  constexpr std::string_view source = R"c(#define DIRECT+2
+#define SPLICED\
++3
+#define COMMENT/**/+4
+#define SPACED \
++5
+#define CALL(argument) +argument
+#define EMPTY
+DIRECT SPLICED COMMENT SPACED CALL(6) [EMPTY]
+)c";
+  constexpr auto path = "macro-spacing.h";
+  constexpr std::string_view expected = "# 9 \"macro-spacing.h\"\n+2 +3 +4 +5 +6 []\n";
+  MemHost host;
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    const auto [out, reports] = pp::preprocess_to_text(c, source, path);
+    const auto at = [&](const pp::TextDiagnostic& report, std::string_view spelling) {
+      return report.kind == lex::LexDiag::c23_macro_name_spacing &&
+             report.message.file == path && report.primary.offset == source.find(spelling);
+    };
+    const bool gcc = profile == ast::Compatibility::gcc;
+    check(reports.size() == 2 && at(reports[0], gcc ? "DIRECT" : "+2") && at(reports[1], gcc ? "SPLICED" : "+3"),
+          "only adjacent object-like replacement lists diagnose at the profile's physical byte offsets");
+    check(out == expected, "comments, surviving splice whitespace, empty and function-like definitions expand");
+
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [control, control_reports] = pp::preprocess_to_text(cpp, source, path);
+    check(control_reports.empty() && control == out, "C++ preserves the expansion and emits no spacing diagnostic");
+  }
+}
+
 void object_like() {
   MemHost h;
   pp::Session s(h);
@@ -2283,6 +2320,7 @@ int main() {
   explicit_and_relocated_resources();
   source_target();
   target_versioning_and_environments();
+  c23_object_macro_spacing();
   object_like();
   function_like();
   expansion_names();
