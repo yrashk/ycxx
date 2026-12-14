@@ -12,7 +12,8 @@ import shutil
 import sys
 import tempfile
 
-from project_build import daemon_identity, env_for, run_client
+from project_build import daemon_identity, env_for, run_client, traced_build
+from project_inspection import check_dependency_graph, check_location, dependency_edge
 from runtime_dir import runtime_root
 
 
@@ -228,6 +229,158 @@ int compute(int value) {
             run_client(ycxx, scope, cold, 'ctl', 'shutdown')
 
 
+def check_mixed_source_routes(ycxx, root, env):
+    scope = root / 'mixed-source-routes'
+    cold = {key: value for key, value in env.items() if key != 'YCXX_DAEMON'}
+    cold['YCXX_NO_DAEMON'] = '1'
+    executable = '.ycxx/out/app'
+    glob = 'glob("auto/*")'
+    artifacts = {'gen_c': 'generated.c', 'gen_cxx': 'generated.C'}
+    artifact_sources = {producer: f'artifact("{producer}", "source")' for producer in artifacts}
+    cxx_only = '#if __cplusplus != 202400L\n#error expected the GCC C++ profile\n#endif\n'
+    c_only = '#if defined(__cplusplus) || __STDC_VERSION__ != 202311L\n#error expected a C23 translation unit\n#endif\n'
+    main_default = '"main.C"'
+
+    def manifest(entry, helper, main=main_default):
+        generators = ''.join(f'''\
+generate "{producer}" {{
+    tool = "/bin/cp"
+    args = [input("template"), output("source")]
+    inputs = {{ template = "{producer}.in" }}
+    outputs = {{ source = "{path}" }}
+}}
+''' for producer, path in artifacts.items())
+        sources = ', '.join([entry, helper, main, glob, *artifact_sources.values()])
+        return generators + f'''\
+cpp.executable "app" {{
+    sources = [{sources}]
+    compat = "gcc"
+}}
+'''
+
+    def dual(name, cpp_value, c_value):
+        return ('#include "bridge.h"\n#if defined(__cplusplus)\n' + cxx_only +
+                f'extern "C" int {name}(void) {{ return {cpp_value}; }}\n#else\n' + c_only +
+                f'int {name}(void) {{ return {c_value}; }}\n#endif\n')
+
+    fixture = {
+        'bridge.h': '''\
+#ifdef __cplusplus
+extern "C" {
+#endif
+int entry_result(void);
+int helper_result(void);
+int glob_c(void);
+int glob_cxx(void);
+int generated_c(void);
+int generated_cxx(void);
+#ifdef __cplusplus
+}
+#endif
+''',
+        'entry.c': dual('entry_result', 11, 23),
+        'helper.cpp': dual('helper_result', 31, 43),
+        'main.C': cxx_only + '#ifdef __cplusplus\n#include "bridge.h"\nint main() {\n'
+                  '  return entry_result() + helper_result() + glob_c() + glob_cxx()\n'
+                  '       + generated_c() + generated_cxx();\n}\n'
+                  '#else\nint main(void) { return 0; }\n#endif\n',
+        'auto/lower.c': c_only + 'int glob_c(void) { return 7; }\n',
+        'auto/upper.C': cxx_only + 'extern "C" int glob_cxx(void) { return 13; }\n',
+        'gen_c.in': c_only + 'int generated_c(void) { return 17; }\n',
+        'gen_cxx.in': cxx_only + 'extern "C" int generated_cxx(void) { return 19; }\n',
+    }
+    explicit_cxx = '{path = "entry.c", language = "c++"}'
+    explicit_c = '{path = "helper.cpp", language = "c"}'
+    initial = manifest(explicit_cxx, '"helper.cpp"')
+    states = (
+        ('overridden C++', initial, 'C++', 'C++', 98, {'entry.c', 'helper.cpp'}),
+        ('default C', manifest('"entry.c"', '"helper.cpp"'), 'C', 'C++', 110, {'entry.c'}),
+        ('overridden C', manifest('"entry.c"', explicit_c), 'C', 'C', 122, {'helper.cpp'}),
+        ('restored', initial, 'C++', 'C++', 98, set()),
+    )
+    virtual = {producer: f'.ycxx/virtual/{producer}/{name}' for producer, name in artifacts.items()}
+
+    def trace_languages(events, directory, expected, required):
+        observed = {}
+        for event in events:
+            if event.get('kind') != 'SourceOf':
+                continue
+            path = event.get('span', {}).get('file', '')
+            source = Path(path)
+            if source.is_absolute():
+                if not source.is_relative_to(directory):
+                    continue
+                source = source.relative_to(directory)
+            name = source.as_posix()
+            if name not in expected:
+                continue
+            language = expected[name]
+            standard = 'c23' if language == 'C' else 'c++26'
+            value = f'language {language}\nstandard {standard}\ncompatibility gcc'
+            assert event.get('value') == value, (name, event)
+            observed[name] = value
+        assert required <= observed.keys(), (required, observed)
+        return observed
+
+    def run_project(directory, run_env, label, expected, required, exit_status):
+        _, events = traced_build(ycxx, directory, run_env, label)
+        program = directory / executable
+        result = run_client(program, directory, run_env)
+        assert (result.returncode, result.stdout, result.stderr) == (exit_status, '', ''), (label, result)
+        return program.read_bytes(), trace_languages(events, directory, expected, required)
+
+    write(scope, initial, fixture)
+    assert daemon_identity(ycxx, scope, env) is None
+    daemon = None
+    for i, (label, definition, entry_language, helper_language, exit_status, changed) in enumerate(states):
+        write(scope, definition, {})
+        expected = {'entry.c': entry_language, 'helper.cpp': helper_language, 'main.C': 'C++',
+                    'auto/lower.c': 'C', 'auto/upper.C': 'C++', virtual['gen_c']: 'C', virtual['gen_cxx']: 'C++'}
+        fresh = root / f'mixed-source-cold-{i}'
+        write(fresh, definition, fixture)
+        _, cold_trace = run_project(fresh, cold, f'cold {label}', expected, expected.keys(), exit_status)
+        required = expected.keys() if i == 0 else changed
+        image, resident_trace = run_project(scope, env, f'resident {label}', expected, required, exit_status)
+        assert all(cold_trace[name] == value for name, value in resident_trace.items()), resident_trace
+        if daemon is None:
+            original = image
+            daemon = daemon_identity(ycxx, scope, env)
+            assert daemon is not None
+        assert daemon_identity(ycxx, scope, env) == daemon
+    assert image == original, 'restoring only the manifest must restore the original executable'
+
+    shown = run_client(ycxx, scope, env, 'show', 'app', '--format=json')
+    assert shown.returncode == 0, shown.stderr
+    plan = json.loads(shown.stdout)
+    indexed = {(row['kind'], row['target'], row['name']): row for row in plan['facts']}
+    for route, origin, spelling in (
+        ('main.C', 'declared in sources', main_default),
+        ('auto/lower.c', glob, glob),
+        ('auto/upper.C', glob, glob),
+        *((virtual[producer], ref, ref) for producer, ref in artifact_sources.items()),
+    ):
+        fact = indexed['source', 'app', route]
+        assert fact['value'] == route and fact['origin'] == origin, fact
+        check_location(fact, initial, spelling)
+    for producer, path in virtual.items():
+        assert indexed['output', producer, 'source']['value'] == path, indexed
+    check_dependency_graph(plan, [
+        dependency_edge(initial, 'app', producer, 'sources', ref, output='source')
+        for producer, ref in artifact_sources.items()
+    ])
+
+    write(scope, manifest(explicit_cxx, '"helper.cpp"', '{path = "main.C", language = "c"}'), {})
+    rejected = build(ycxx, scope, env)
+    errors = [line for line in rejected.stderr.splitlines() if ': error:' in line]
+    assert rejected.returncode == 1 and len(errors) == 1 and 'main.C:2:' in errors[0] and \
+        'expected the GCC C++ profile' in errors[0], rejected.stderr
+    assert (scope / executable).read_bytes() == original
+    write(scope, initial, {})
+    repaired = build(ycxx, scope, env)
+    assert repaired.returncode == 0 and (scope / executable).read_bytes() == original, repaired.stderr
+    assert daemon_identity(ycxx, scope, env) == daemon
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -241,6 +394,7 @@ def main():
             ('proposals', check_proposals),
             ('source-language', check_source_language),
             ('native-source-language', check_native_source_language),
+            ('mixed-source-routes', check_mixed_source_routes),
         )
         for name, check in checks:
             try:
