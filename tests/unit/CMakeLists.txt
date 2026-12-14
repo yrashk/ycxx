@@ -12,6 +12,8 @@ endfunction()
 
 add_test(NAME unit.driver_queries
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/driver_queries.py $<TARGET_FILE:ycxxc>)
+add_test(NAME unit.driver_source_selection
+  COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/driver_source_selection.py $<TARGET_FILE:ycxxc>)
 add_test(NAME unit.runtime_cache
   COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/runtime_cache.py $<TARGET_FILE:ycxxc>)
 add_test(NAME unit.sdk_bundle
@@ -33,6 +35,7 @@ foreach(_dir IN LISTS _unit_subdirs)
 endforeach()
 ycxxc_unit_test(build_manifest build_manifest/manifest_test.cpp ycxxc_build_manifest)
 ycxxc_unit_test(build_publication build_publication/publication_test.cpp ycxxc_project_build)
-set_property(TEST unit.driver_queries unit.runtime_cache unit.sdk_bundle APPEND PROPERTY LABELS "unit;area:driver")
+set_property(TEST unit.driver_queries unit.driver_source_selection unit.runtime_cache unit.sdk_bundle
+  APPEND PROPERTY LABELS "unit;area:driver")
 set_property(TEST unit.header_sweep APPEND PROPERTY LABELS "unit;area:tests")
 set_property(TEST unit.build_manifest unit.build_publication APPEND PROPERTY LABELS "unit;area:project_build")

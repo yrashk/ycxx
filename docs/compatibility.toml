@@ -261,6 +261,19 @@ int value() { return 42; }
 '''
 
 [[divergence]]
+id = "c23-mixed-source-standard-option"
+status = "recorded"
+mode_status = { spec = "partial", gcc = "partial", clang = "partial" }
+reference = "C23 design, input and language selection, #3416"
+probe = "Compile one.c and two.C with -c, -std=c23 and the diagnostic flags below. Repeat with -std=c++26 and with both standards in each order."
+spec = "Apply each standard to the sources of its language. A source-bearing invocation must contain a match for each explicit standard family."
+gcc = "Warn on each source of the wrong language, even if both families have explicit standards. -w suppresses the warning and -Werror promotes it. An unaffected source can still emit its object."
+clang = "Reject each source incompatible with the last explicit -std. An unaffected source can still emit its object."
+gcc_observed = "GCC 16.2.0 emitted both objects for -std=c23, only one.o with -Werror, and both with -w and -Werror in either order. -pedantic-errors did not promote the warning. With both standard families and -Werror neither source emitted an object."
+clang_observed = "Clang 23.1.6 diagnosed the incompatible operand with or without each of -w, -Werror and -pedantic-errors. With both standard families, the source matching the last flag was the only one to emit an object."
+limits = "C source selection reaches the existing preprocessing diagnostic. Native C preprocessing and object emission require #3418 and #3419."
+
+[[divergence]]
 id = "iterating-expansion-statements"
 status = "partial"
 mode_status = { spec = "partial", gcc = "partial", clang = "supported" }
