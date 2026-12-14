@@ -1042,6 +1042,19 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "file-macro-source-name-escaping"
+status = "shared"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "[cpp.predefined], C23 N3096 §6.10.9 and N3220 §6.10.10, #4063"
+probe = "Preprocess a source expanding __FILE__ with quotes, backslashes, controls, printable UTF-8 or invalid UTF-8 in its name."
+spec = "Render __FILE__ with the same quoting as generated line markers. The literal represents the original presumed filename bytes. Preserve ordinary printable spelling and escape quotes, backslashes, control bytes and invalid UTF-8."
+gcc = "Use the same source-name quoting."
+clang = "Use the same source-name quoting."
+gcc_observed = 'GCC 16.2.0 escapes quotes, backslashes and LF. The tested CR-containing path fails during expansion. The tested TAB, ESC, DEL and high bytes remain literal.'
+clang_observed = 'Clang 23.1.6 escapes quotes, backslashes and LF, and represents the tested CR as \n. The tested TAB, ESC, DEL and high bytes remain literal.'
+evidence = ["https://github.com/yrashk/ycxx/issues/4063"]
+
+[[divergence]]
 id = "integer-constant-macro-spelling"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

@@ -1469,11 +1469,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
-- **Quote source names when rendering preprocessor line markers.** Keep the raw paths for
-  lookup and diagnostics. Escape quotes, backslashes and control bytes in the shared printer
-  so each marker occupies one line. Preserve printable UTF-8 and use three octal digits for
-  invalid bytes. Check the root marker and both transitions around an include.
-  - Learned on #4058.
+- **Quote source names in line markers and `__FILE__`.** Keep the raw paths for lookup and
+  diagnostics. Escape quotes, backslashes and control bytes so each rendered string occupies
+  one line. Preserve printable UTF-8 and use three octal digits for control or invalid bytes
+  that need a numeric escape. Check a digit after the escape, the root marker and both
+  transitions around an include.
+  - Learned on #4058 and #4063.
 
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
