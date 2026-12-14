@@ -197,6 +197,170 @@ void punctuators() {
   }
 }
 
+void preprocessing_token_dialects() {
+  using lex::SourceLanguage;
+  struct Expected {
+    Tk kind;
+    std::string_view text;
+    bool alt = false;
+  };
+  const auto verify = [](SourceLanguage language, std::string_view text, std::initializer_list<Expected> expected,
+                         std::initializer_list<lex::LexDiagnostic> expected_diagnostics = {}) {
+    std::vector<lex::LexDiagnostic> diagnostics;
+    lex::Source source(text, diagnostics);
+    lex::Tables tables;
+    lex::Lexer lexer(source, tables, diagnostics, language);
+    std::size_t next = 0;
+    for (const auto& [kind, spelling, alt] : expected) {
+      auto token = lexer.next();
+      const auto begin = text.find(spelling, next);
+      check(begin != text.npos && token.begin == begin && token.end == begin + spelling.size(), "token extent");
+      check(token.tok.kind == kind && token.tok.has(tok_flag::alt) == alt, "language-specific token and flags");
+      next = token.end;
+    }
+    check(lexer.next().tok.kind == Tk::eof && std::ranges::equal(diagnostics, expected_diagnostics),
+          "token stream and diagnostics are complete");
+  };
+
+  // N3220 §6.4.2.1: C++ alternative operator words are ordinary C identifiers.
+  constexpr std::string_view words = "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq";
+  verify(SourceLanguage::c, words,
+         {{Tk::identifier, "and"}, {Tk::identifier, "and_eq"}, {Tk::identifier, "bitand"},
+          {Tk::identifier, "bitor"}, {Tk::identifier, "compl"}, {Tk::identifier, "not"},
+          {Tk::identifier, "not_eq"}, {Tk::identifier, "or"}, {Tk::identifier, "or_eq"},
+          {Tk::identifier, "xor"}, {Tk::identifier, "xor_eq"}});
+  verify(SourceLanguage::cxx, words,
+         {{Tk::ampamp, "and", true}, {Tk::ampequal, "and_eq", true}, {Tk::amp, "bitand", true},
+          {Tk::pipe, "bitor", true}, {Tk::tilde, "compl", true}, {Tk::exclaim, "not", true},
+          {Tk::exclaimequal, "not_eq", true}, {Tk::pipepipe, "or", true}, {Tk::pipeequal, "or_eq", true},
+          {Tk::caret, "xor", true}, {Tk::caretequal, "xor_eq", true}});
+
+  // N3220 §§6.4.4.5 and 6.4.5: encoding prefixes are shared, while these C++ forms split in C.
+  constexpr std::string_view quoted = "R\"(x)\" \"y\"_z 'a'_b u8\"w\" L'c'";
+  verify(SourceLanguage::c, quoted,
+         {{Tk::identifier, "R"}, {Tk::string_lit, "\"(x)\""},
+          {Tk::string_lit, "\"y\""}, {Tk::identifier, "_z"}, {Tk::char_lit, "'a'"}, {Tk::identifier, "_b"},
+          {Tk::string_lit, "u8\"w\""}, {Tk::char_lit, "L'c'"}});
+  verify(SourceLanguage::cxx, quoted,
+         {{Tk::string_lit, "R\"(x)\""}, {Tk::string_lit, "\"y\"_z"},
+          {Tk::char_lit, "'a'_b"}, {Tk::string_lit, "u8\"w\""}, {Tk::char_lit, "L'c'"}});
+
+  // N3220 §§6.4 and 6.4.6: C keeps :: and digraphs and uses ordinary maximal munch for <::.
+  constexpr std::string_view operators = "<=> .* ->* ^^ [: :] <::x :: <: :> %:%:";
+  verify(SourceLanguage::c, operators,
+         {{Tk::lessequal, "<="}, {Tk::greater, ">"}, {Tk::period, "."}, {Tk::star, "*"},
+          {Tk::arrow, "->"}, {Tk::star, "*"}, {Tk::caret, "^"}, {Tk::caret, "^"},
+          {Tk::l_square, "["}, {Tk::colon, ":"}, {Tk::colon, ":"}, {Tk::r_square, "]"},
+          {Tk::l_square, "<:", true}, {Tk::colon, ":"}, {Tk::identifier, "x"}, {Tk::coloncolon, "::"},
+          {Tk::l_square, "<:", true}, {Tk::r_square, ":>", true}, {Tk::hashhash, "%:%:", true}});
+  verify(SourceLanguage::cxx, operators,
+         {{Tk::spaceship, "<=>"}, {Tk::periodstar, ".*"}, {Tk::arrowstar, "->*"}, {Tk::caretcaret, "^^"},
+          {Tk::l_splice, "[:"}, {Tk::r_splice, ":]"}, {Tk::less, "<"}, {Tk::coloncolon, "::"},
+          {Tk::identifier, "x"}, {Tk::coloncolon, "::"}, {Tk::l_square, "<:", true},
+          {Tk::r_square, ":>", true}, {Tk::hashhash, "%:%:", true}});
+
+  for (const auto language : {SourceLanguage::c, SourceLanguage::cxx}) {
+    verify(language, "<::: <::> <% %> x %: y",
+           {{Tk::l_square, "<:", true}, {Tk::coloncolon, "::"}, {Tk::l_square, "<:", true},
+            {Tk::r_square, ":>", true}, {Tk::l_brace, "<%", true}, {Tk::r_brace, "%>", true},
+            {Tk::identifier, "x"}, {Tk::hash, "%:", true}, {Tk::identifier, "y"}});
+  }
+
+  // N3220 §6.4.8: these remain whole preprocessing numbers, regardless of token validity.
+  verify(SourceLanguage::c, "1'xyz 3wb .7e+3", {{Tk::pp_number, "1'xyz"}, {Tk::pp_number, "3wb"},
+                                              {Tk::pp_number, ".7e+3"}});
+
+  // N3096 §6.4.2.1: C uses XID_Start and XID_Continue for source characters and UCNs.
+  // C++ [lex.name] also admits its mathematical compatibility characters.
+  constexpr bool (*identifier_start)(char32_t) = lex::unicode::is_identifier_start;
+  constexpr bool (*identifier_continue)(char32_t) = lex::unicode::is_identifier_continue;
+  static_assert(identifier_start(U'\u2202') && identifier_continue(U'\u00b2'));
+  constexpr std::string_view math = "\u2202x x\u00b2 2\u00b2 \\u2202x";
+  verify(SourceLanguage::cxx, math,
+         {{Tk::identifier, "\u2202x"}, {Tk::identifier, "x\u00b2"}, {Tk::pp_number, "2\u00b2"},
+          {Tk::identifier, "\\u2202x"}});
+  verify(SourceLanguage::c, math,
+         {{Tk::pp_other, "\u2202"}, {Tk::identifier, "x"}, {Tk::identifier, "x"}, {Tk::pp_other, "\u00b2"},
+          {Tk::pp_number, "2"}, {Tk::pp_other, "\u00b2"}, {Tk::pp_other, "\\u2202"}, {Tk::identifier, "x"}},
+         {{0, LexDiag::stray_character, {0x2202, 0}}, {6, LexDiag::stray_character, {0xb2, 0}},
+          {10, LexDiag::stray_character, {0xb2, 0}}, {13, LexDiag::stray_character, {0x2202, 0}}});
+  verify(SourceLanguage::c, "\u1c89x x\u00b7y \\u1c89\\u00b7x \u00b7y",
+         {{Tk::identifier, "\u1c89x"}, {Tk::identifier, "x\u00b7y"}, {Tk::identifier, "\\u1c89\\u00b7x"},
+          {Tk::pp_other, "\u00b7"}, {Tk::identifier, "y"}},
+         {{24, LexDiag::stray_character, {0xb7, 0}}});
+}
+
+void identifier_escape_languages() {
+  using lex::SourceLanguage;
+  struct Expected {
+    Tk kind;
+    std::string_view spelling;
+    std::string_view normalized = {};
+  };
+  const auto verify = [](SourceLanguage language, std::string_view physical,
+                         std::initializer_list<Expected> tokens,
+                         std::optional<std::size_t> splice_at = std::nullopt) {
+    std::vector<lex::LexDiagnostic> diagnostics;
+    lex::Source source(physical, diagnostics, false, lex::LineSplicing::adjacent);
+    lex::Tables names;
+    lex::Lexer lexer(source, names, diagnostics, language);
+    const auto byte = [&](std::size_t logical) {
+      return logical + (splice_at && logical >= *splice_at ? 3 : 0);
+    };
+    std::size_t next = 0;
+    for (const auto& [kind, spelling, normalized] : tokens) {
+      const auto token = lexer.next();
+      const auto begin = source.text().find(spelling, next);
+      check(begin != source.text().npos && token.begin == begin && token.end == begin + spelling.size() &&
+                source.physical(token.begin) == byte(begin) &&
+                source.physical(token.end - 1) == byte(begin + spelling.size() - 1), spelling);
+      check(token.tok.kind == kind, spelling);
+      if (!normalized.empty())
+        check(token.tok.kind == Tk::identifier && token.tok.payload < names.names.size() &&
+                  names.names[token.tok.payload] == normalized, normalized);
+      next = token.end;
+    }
+    check(lexer.next().tok.kind == Tk::eof && diagnostics.empty(),
+          "phase 3 preserves the full token stream and leaves live-token diagnostics to later processing");
+  };
+
+  // N3096 and N3220 §6.4.3, and C++ [lex.universal.char].
+  for (const auto language : {SourceLanguage::c, SourceLanguage::cxx}) {
+    verify(language, R"(\u0430_lane caf\U000000E9)",
+           {{Tk::identifier, R"(\u0430_lane)", "\u0430_lane"},
+            {Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}});
+    verify(language, "caf\\U0000\\\r\n00E9",
+           {{Tk::identifier, R"(caf\U000000E9)", "caf\u00e9"}}, std::string_view(R"(caf\U0000)").size());
+  }
+
+  verify(SourceLanguage::cxx, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"},
+          {Tk::identifier, R"(lane\u{0430})", "lane\u0430"}});
+  verify(SourceLanguage::c, R"(\u{0430}_lane lane\u{0430})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"},
+          {Tk::identifier, "lane", "lane"}, {Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"},
+          {Tk::l_brace, "{"}, {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::identifier, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane)", "\u00e9_lane"},
+          {Tk::identifier, R"(caf\N{LATIN SMALL LETTER E WITH ACUTE})", "caf\u00e9"}});
+  verify(SourceLanguage::c, R"(\N{LATIN SMALL LETTER E WITH ACUTE}_lane caf\N{LATIN SMALL LETTER E WITH ACUTE})",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"},
+          {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}, {Tk::identifier, "caf", "caf"},
+          {Tk::pp_other, "\\"}, {Tk::identifier, "N", "N"}, {Tk::l_brace, "{"},
+          {Tk::identifier, "LATIN"}, {Tk::identifier, "SMALL"}, {Tk::identifier, "LETTER"},
+          {Tk::identifier, "E"}, {Tk::identifier, "WITH"}, {Tk::identifier, "ACUTE"}, {Tk::r_brace, "}"}});
+
+  verify(SourceLanguage::cxx, "\\u\\\r\n{0430}_lane",
+         {{Tk::identifier, R"(\u{0430}_lane)", "\u0430_lane"}}, 2);
+  verify(SourceLanguage::c, "\\u\\\r\n{0430}_lane",
+         {{Tk::pp_other, "\\"}, {Tk::identifier, "u", "u"}, {Tk::l_brace, "{"},
+          {Tk::pp_number, "0430"}, {Tk::r_brace, "}"}, {Tk::identifier, "_lane", "_lane"}}, 2);
+}
+
 void integer_literals() {
   auto v = [](std::string_view s) {
     auto p = pp::preprocess(s);
@@ -495,6 +659,8 @@ int main() {
   identifiers_and_keywords();
   c23_keywords();
   punctuators();
+  preprocessing_token_dialects();
+  identifier_escape_languages();
   integer_literals();
   floating_literals();
   character_literals();

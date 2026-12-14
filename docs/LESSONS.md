@@ -2123,6 +2123,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     member call, address), and only after selection ([over.over], [except.spec]/13); test a
     specialization that is both called and has its address taken, with a static local.
 
+- **Check Unicode identifier boundaries in both language modes.** Compare the generated C23
+  identifier sets with the pinned Unicode XID properties. Test C++ mathematical compatibility
+  characters in the initial and continuing positions and keep positive controls for XID and
+  fixed-width UCNs. Learned on #3439.
+
+- **Use the same escape grammar when peeking and consuming.** In C23 a named
+  or delimited escape outside a literal starts with a separate backslash
+  preprocessing token. Check that identifier lookahead and token consumption
+  agree on its position, and test the C++ spelling too. (#3892)
+
 - **Unicode tables from Python, plus one UCD file.** Python's `unicodedata` (Unicode 17.0 in the
   pinned Python) gives categories, combining classes, decompositions, normalization and names;
   `str.isidentifier` implements XID_Start/XID_Continue. It cannot enumerate name aliases. The
@@ -2584,6 +2594,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   replacement and included files supply preprocessing tokens. Select their
   final keyword vocabulary at translation-unit promotion, and keep the
   dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
+
+- **Check both dimensions of prepared-source isolation.** The C23 splice rule and the
+  C++ rule can produce different logical text and source maps from the same bytes (#3441).
+  Use different artifact paths and put the effective rule in the root query key so a
+  valid artifact moved to the other path is rejected. Replay each order in fresh processes
+  and check that a warm import keeps the same artifact.
 
 ## Evidence and tests
 
