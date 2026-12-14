@@ -17,8 +17,9 @@ public:
   using Report = std::function<void(const PTok&, u32, lex::LexDiag, u64, u64)>;
 
   Condition(std::span<const PTok> toks, const Spellings& s, bool char_signed,
-            lex::SourceLanguage language, Report report)
-      : toks_(toks), s_(&s), char_signed_(char_signed), language_(language), report_(std::move(report)) {}
+            lex::SourceLanguage language, bool spec_profile, Report report)
+      : toks_(toks), s_(&s), char_signed_(char_signed), language_(language),
+        spec_profile_(spec_profile), report_(std::move(report)) {}
 
   // A value of type `intmax_t` or `uintmax_t` ([cpp.cond]/14), as its bits.
   struct Value {
@@ -50,13 +51,29 @@ private:
   bool at(Tk k) const { return pos_ < toks_.size() && toks_[pos_].tok.kind == k; }
   const PTok& last() const { return toks_.empty() ? dummy_ : toks_[std::min(pos_, toks_.size() - 1)]; }
 
+  std::optional<Value> expression(bool live) {
+    auto value = conditional(live);
+    while (value && at(Tk::comma)) {
+      const auto& comma = toks_[pos_++];
+      // N3096 §6.6/3 and §6.10.1/13 allow this comma only in an unevaluated subexpression.
+      const bool evaluated_c_comma = live && language_ == lex::SourceLanguage::c;
+      if (evaluated_c_comma && spec_profile_) return fail(comma, lex::LexDiag::cond_c23_evaluated_comma);
+      value = conditional(live);
+      // Peer profiles retain the selected value. The driver applies the requested
+      // warning policy when it presents the cached result.
+      if (value && evaluated_c_comma) report_(comma, 0, lex::LexDiag::cond_c23_evaluated_comma_extension, 0, 0);
+    }
+    return value;
+  }
+
   // `live`: evaluated; an unevaluated operand's division by zero is not an error.
   std::optional<Value> conditional(bool live) {
     auto c = binary(1, live);
     if (!c || !at(Tk::question)) return c;
     ++pos_;
     bool t = c->bits != 0;
-    auto a = conditional(live && t);
+    // The middle operand in C is an expression (N3096 §6.5.15/1).
+    auto a = language_ == lex::SourceLanguage::c ? expression(live && t) : conditional(live && t);
     if (!a) return std::nullopt;
     if (!at(Tk::colon)) return fail(last(), lex::LexDiag::cond_expected_colon);
     ++pos_;
@@ -164,12 +181,7 @@ private:
     }
     case Tk::l_paren: {
       ++pos_;
-      auto v = conditional(live);
-      // `( expression )`: a comma expression has the value of its last operand.
-      while (v && at(Tk::comma)) {
-        ++pos_;
-        v = conditional(live);
-      }
+      auto v = expression(live);
       if (!v) return std::nullopt;
       if (!at(Tk::r_paren)) return fail(last(), lex::LexDiag::cond_expected_rparen);
       ++pos_;
@@ -238,6 +250,7 @@ private:
   const Spellings* s_;
   bool char_signed_;
   lex::SourceLanguage language_;
+  bool spec_profile_;
   Report report_;
   std::size_t pos_ = 0;
   bool failed_ = false;

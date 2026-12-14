@@ -1111,6 +1111,20 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "c23-evaluated-pp-comma"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
+reference = "WG14 N3096 §§6.6/3, 6.10.1/13, 6.10.3.2/3 and #3754"
+probe = "Compare parenthesized commas and commas in the middle operand of ?: in #if, #elif and embed limits. Also test #if 0, 1 and #if (0, 1 / 0)."
+spec = "Diagnose an evaluated comma operator. Parse an unevaluated comma without diagnosing it."
+gcc = "For an evaluated comma in parentheses or in the middle operand of ?: with a valid right operand, accept silently by default and with -Werror alone. Warn with -Wpedantic and reject with -pedantic-errors, -Werror=pedantic, or -Wpedantic -Werror. -pedantic-errors overrides earlier group suppression or demotion. Later explicit group suppression or demotion applies."
+clang = "Use the same default, warning, and error choices. An explicit -Wno-pedantic or -Wno-error=pedantic takes precedence over -pedantic-errors in either order."
+gcc_observed = "GCC 16.2.0 matches these choices for the tested parenthesized and conditional-middle commas. It accepts unevaluated controls with -pedantic-errors and hides the reached diagnostic under -w even when promoted. Tested #embed and __has_embed limits follow the same default and strict behavior. GCC also accepts #if 0, 1 silently by default, warns with -Wpedantic and rejects with -pedantic-errors. For #if (0, 1 / 0), it diagnoses division by zero and also diagnoses the comma under either pedantic flag."
+clang_observed = "Clang 23.1.6 agrees on default and strict behavior for the tested parenthesized and conditional-middle commas. It rejects #if 0, 1 by default and under both pedantic flags. It reports only division by zero for #if (0, 1 / 0) under all three tested settings. It retains earlier group suppression or demotion when followed by -pedantic-errors. A plain -Wpedantic after -Wno-pedantic leaves the reached check silent in the two-flag control, while -Wpedantic -Wno-pedantic -Wpedantic warns."
+limits = "YCXX rejects #if 0, 1 in every profile. The ungrouped GCC extension and GCC's additional comma diagnostic during division-by-zero recovery are deferred in #3754. Clang's context-sensitive precedence for re-enabling the group with -Wpedantic or -pedantic after -Wno-pedantic is also deferred. The C++ condition path retains its existing behavior. YCXX locates the written comma or its expansion."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/c23_pp_comma_warnings.py"]
+
+[[divergence]]
 id = "c23-preprocessor-number-character-boundary"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }

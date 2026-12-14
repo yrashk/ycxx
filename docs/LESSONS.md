@@ -1485,6 +1485,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
   [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
 
+- **Check C preprocessing commas on the evaluated path.** Parse an unevaluated
+  comma in the middle operand of `?:` even in strict C. Keep a peer extension
+  warning with the cached branch and apply the warning flags when displaying
+  it. Test a header edit that changes reachability and an unchanged request
+  with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP

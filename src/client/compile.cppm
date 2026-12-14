@@ -180,8 +180,7 @@ std::optional<pipeline::FileOffset> definition(const Request& r, pp::Host& host,
 namespace ycxx::compile {
 namespace {
 
-// `pedantic` selects no warning: ycxx accepts the extensions it implements (docs/EXTENSIONS.md)
-// silently. Tests pass `-Wno-pedantic` so that the oracles accept them under `-pedantic-errors`.
+// Extension warnings participate in `pedantic` only where their profile behavior is modeled.
 enum class WarningFlag : std::uint8_t {
   all, extra, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large,
   bit_field_width, overflow, literal_range, unused_variable, unused_label, global_module, pedantic, deprecated, count
@@ -216,7 +215,8 @@ std::optional<WarningSelection> warning_option(std::string_view arg) {
     if (arg == name && (!as_error || flag == WarningFlag::enum_too_large || flag == WarningFlag::overflow ||
                         flag == WarningFlag::literal_range || flag == WarningFlag::bit_field_width ||
                         flag == WarningFlag::unused_variable || flag == WarningFlag::unused_label ||
-                        flag == WarningFlag::global_module || flag == WarningFlag::deprecated))
+                        flag == WarningFlag::global_module || flag == WarningFlag::pedantic ||
+                        flag == WarningFlag::deprecated))
       return WarningSelection{flag, enabled, as_error};
   return std::nullopt;
 }
@@ -227,13 +227,26 @@ class WarningOptions {
  public:
   void select(WarningSelection selection) {
     const auto index = std::to_underlying(selection.flag);
-    if (selection.as_error) errors_[index] = selection.enabled;
-    if (!selection.as_error || selection.enabled) flags_[index] = selection.enabled;
+    const bool pedantic = selection.flag == WarningFlag::pedantic;
+    if (selection.as_error) {
+      errors_[index] = selection.enabled;
+      if (pedantic) gcc_pedantic_error_ = selection.enabled;
+    }
+    if (!selection.as_error || selection.enabled) {
+      flags_[index] = selection.enabled;
+      if (pedantic) gcc_pedantic_enabled_ = selection.enabled;
+    }
   }
-  void compatibility(ast::Compatibility mode) { multichar_in_all_ = mode != ast::Compatibility::gcc; }
+  void compatibility(ast::Compatibility mode) { compatibility_ = mode; }
   void suppress_warnings() { suppress_warnings_ = true; }
   void warnings_as_errors(bool enabled) { warnings_as_errors_ = enabled; }
-  void pedantic_errors() { pedantic_errors_ = true; }
+  void pedantic_errors() {
+    pedantic_errors_ = true;
+    // GCC's strict flag overrides an earlier group suppression or demotion.
+    // Clang honors an explicit suppression or demotion in either order.
+    gcc_pedantic_enabled_ = true;
+    gcc_pedantic_error_ = true;
+  }
 
   bool is_error(bool error, lex::Warning warning) const {
     if (error) return true;
@@ -248,6 +261,9 @@ class WarningOptions {
       case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
       case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       case lex::Warning::global_module: return promoted(WarningFlag::global_module);
+      case lex::Warning::pedantic:
+        return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_error_.value_or(warnings_as_errors_)
+                                                        : promoted(WarningFlag::pedantic, pedantic_errors_);
       default: return warnings_as_errors_;
     }
   }
@@ -260,7 +276,8 @@ class WarningOptions {
     switch (warning) {
       case lex::Warning::uncontrolled: return true;
       case lex::Warning::multichar:
-        return selected(WarningFlag::multichar).value_or(!multichar_in_all_ || selected(WarningFlag::all).value_or(true));
+        return selected(WarningFlag::multichar).value_or(compatibility_ == ast::Compatibility::gcc ||
+                                                       selected(WarningFlag::all).value_or(true));
       case lex::Warning::attributes: return selected(WarningFlag::attributes).value_or(true);
       case lex::Warning::sized_deallocation:
         return selected(WarningFlag::sized_deallocation).value_or(selected(WarningFlag::extra).value_or(false));
@@ -274,6 +291,9 @@ class WarningOptions {
       case lex::Warning::unused_label:
         return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
       case lex::Warning::global_module: return selected(WarningFlag::global_module).value_or(true);
+      case lex::Warning::pedantic:
+        return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_enabled_
+            : selected(WarningFlag::pedantic).value_or(pedantic_errors_);
     }
     std::unreachable();
   }
@@ -289,10 +309,12 @@ class WarningOptions {
  private:
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> flags_{};
   std::array<std::optional<bool>, std::to_underlying(WarningFlag::count)> errors_{};
+  ast::Compatibility compatibility_ = ast::Compatibility::spec;
+  std::optional<bool> gcc_pedantic_error_;
   bool suppress_warnings_ = false;
   bool warnings_as_errors_ = false;
-  bool multichar_in_all_ = true;
   bool pedantic_errors_ = false;
+  bool gcc_pedantic_enabled_ = false;
 };
 
 class WarningTracer final : public engine::Tracer {
@@ -1816,7 +1838,12 @@ std::optional<lex::SourceStandard> checking_options(std::span<const std::string_
   const bool from_database = !listed_source.empty();
   auto listed_standard = source_standard_for_path(listed_source);
   std::string_view language;
-  std::vector<std::pair<std::size_t, lex::SourceStandard>> standard_options;
+  struct LanguageOption {
+    std::size_t index;
+    lex::SourceStandard standard;
+    bool filter_in_mixed_spec_only;
+  };
+  std::vector<LanguageOption> language_options;
   bool has_c = false, has_cxx = false;
   constexpr std::string_view ignored_with_operand[] = {
       "-MF", "-MT", "-o", "--dynamic-linker", "-Xlinker", "-Xassembler", "-Xpreprocessor", "-Xclang", "-mllvm",
@@ -1849,10 +1876,14 @@ std::optional<lex::SourceStandard> checking_options(std::span<const std::string_
     } else if (std::ranges::contains(ignored_with_operand, args[i])) {
       if (i + 1 < args.size()) ++i;
     } else if (const auto requested = source_standard_for_option(args[i])) {
-      if (!standard || requested == standard) {
-        if (from_database) standard_options.emplace_back(out.size(), *requested);
+      if (!standard || *requested == *standard) {
+        language_options.push_back({out.size(), *requested, true});
         out.emplace_back(args[i]);
       }
+    } else if (args[i] == "-pedantic-errors") {
+      // Forward the C preprocessing promotion, retaining its position among the warning flags.
+      language_options.push_back({out.size(), lex::SourceStandard::c23, false});
+      out.emplace_back(args[i]);
     } else if (args[i].starts_with("-ftemplate-depth=") ||
                args[i].starts_with("-fclass-call-abi=") || args[i].starts_with("-fcompat=") || args[i] == "-fcompat" ||
                warning_option(args[i]) || args[i] == "-w" || args[i] == "-Werror" || args[i] == "-Wno-error" ||
@@ -1872,9 +1903,15 @@ std::optional<lex::SourceStandard> checking_options(std::span<const std::string_
       }
     }
   }
-  if (has_c && has_cxx && listed_standard && scratch.compatibility == ast::Compatibility::spec)
-    for (const auto& [index, requested] : standard_options | std::views::reverse)
-      if (requested != *listed_standard) out.erase(out.begin() + static_cast<std::ptrdiff_t>(index));
+  // In spec mode a mixed request assigns its standard flags to their own languages. Drop
+  // the unrelated flags without moving the options the syntax check retains.
+  const bool mixed_spec = from_database && has_c && has_cxx && scratch.compatibility == ast::Compatibility::spec;
+  if (const auto source_standard = standard ? standard : listed_standard) {
+    for (const auto& [index, requested, only_mixed] : language_options | std::views::reverse) {
+      if (requested != *source_standard && (!only_mixed || mixed_spec))
+        out.erase(out.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+  }
   return listed_standard;
 }
 

@@ -1734,6 +1734,7 @@ private:
       return false;
     }
     Condition c(toks, s_->spellings, s_->config.target->char_signed, language(),
+                s_->config.compatibility == ast::Compatibility::spec,
                 [&](const PTok& at, u32 offset, lex::LexDiag k, u64 a, u64 b) {
                   report(f, condition_site(f, at, offset), k, a, b);
                 });
@@ -2023,6 +2024,7 @@ private:
           argument = with_operators;
         }
         Condition expression(argument, s_->spellings, s_->config.target->char_signed, language(),
+                             s_->config.compatibility == ast::Compatibility::spec,
                              [&](const PTok& token, u32 offset, lex::LexDiag k, u64 a, u64 b) {
                                report(f, condition_site(f, token, offset), k, a, b);
                              });
