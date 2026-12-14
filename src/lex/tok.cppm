@@ -371,8 +371,9 @@ constexpr std::optional<Tk> alternative_token(std::string_view s) {
 // [lex.charset], [lex.ccon], [lex.string]: the literal encodings, from the encoding-prefix.
 enum class Encoding : u8 { ordinary, wide, utf8, utf16, utf32 };
 
-// [lex.icon]: the integer-suffix, without the ud-suffix.
-enum class IntSuffix : u8 { none, u, l, ul, ll, ull, z, uz };
+// The integer-suffix, without the ud-suffix in C++ ([lex.icon]).
+// C23 bit-precise suffixes follow the existing C++ values.
+enum class IntSuffix : u8 { none, u, l, ul, ll, ull, z, uz, wb, uwb };
 
 // [lex.fcon]: the floating-point-suffix.
 enum class FloatSuffix : u8 { none, f, l, f16, f32, f64, f128, bf16 };
