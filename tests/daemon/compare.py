@@ -9,6 +9,7 @@ Covered:
   (all of them with --all, about two minutes), linked, with -c, -fsyntax-only and -E;
 - the same argument vector from two working directories with different local headers;
 - an edit between two requests (the watcher), with the answer equal to a cold compile;
+- generated preprocessing markers for unusual source names across header edits;
 - fallback: an unusable runtime directory runs in-process with the same output;
 - a daemon killed between requests leaves a stale socket; the next client starts a new one.
 
@@ -92,6 +93,34 @@ def compare(name, reference, daemon):
                 print(f'known divergence ({issue}): {name}: {what}')
                 continue
             fail(f'{name}: {what} differs between in-process and the daemon:\n  in-process: {a!r:.300}\n  daemon:     {b!r:.300}')
+
+
+def compare_preprocess_marker_names(ycxx, scope, cold, daemon):
+    work = scope / 'preprocess-marker-names'
+    work.mkdir()
+    # Both pinned peers preserve ordinary spaces and escape the quote, backslash
+    # and actual newline. The literal backslash before 'n' stays distinct.
+    for name, shown in (('plain space', b'plain space'),
+                        ('quote" slash\\n line\nname', br'quote\" slash\\n line\nname')):
+        directory = work / name
+        directory.mkdir()
+        (directory / 'source.cpp').write_text(
+            'int first = __LINE__;\n#include "payload.h"\nint resumed = __LINE__;\n')
+        operand = f'./{name}/./source.cpp'
+        source_marker = b'./' + shown + b'/./source.cpp'
+        header_marker = b'./' + shown + b'/./payload.h'
+        for header_line in (1, 2, 1):
+            (directory / 'payload.h').write_text('\n' * (header_line - 1) + 'int included = __LINE__;\n')
+            expected = (b'# 1 "%s"\nint first = 1;\n'
+                        b'# %d "%s"\nint included = %d;\n'
+                        b'# 3 "%s"\nint resumed = 3;\n') % (
+                            source_marker, header_line, header_marker, header_line, source_marker)
+            args = ['-E', '-nostdinc', operand]
+            for label, env in (('cold', cold), ('resident', daemon)):
+                got = run(ycxx, args, work, env)
+                if got != (0, expected, b''):
+                    fail(f'{label} preprocessing markers for {operand!r}, header line {header_line}: '
+                         f'{got!r} != {(0, expected, b"")!r}')
 
 
 def main():
@@ -217,6 +246,9 @@ def main():
                 fail(f'a class of one name in two programs, {sub}/: the daemon\'s object differs from a cold compile')
 
         same_daemon('two directories')
+
+        compare_preprocess_marker_names(ycxx, scope, cold, daemon)
+        same_daemon('preprocessing marker names')
 
         # 3. An edit to a header between two identical requests is seen at once (cookie sync,
         # §5.4), in -E and in the object: the engine session kept for an identical request must

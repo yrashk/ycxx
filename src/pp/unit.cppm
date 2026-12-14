@@ -1239,15 +1239,6 @@ private:
         starts.push_back(static_cast<u32>(i + 1));
     return starts;
   }
-  static std::string quoted(std::string_view s) {
-    std::string out = "\"";
-    for (char c : s) {
-      if (c == '"' || c == '\\') out += '\\';
-      out += c;
-    }
-    return out + '"';
-  }
-
   // [cpp.predefined]: the replacement of a dynamic macro, in an expansion of kind builtin at the
   // name.
   PTok dynamic(Frame& f, const PTok& name, const MacroDef& def) {
@@ -1278,7 +1269,7 @@ private:
       text = std::to_string(static_cast<std::int64_t>(physical_line(f, at)) + f.line_delta);
       break;
     }
-    case file: text = quoted(f.presumed_name ? *f.presumed_name : f.presumed); break;
+    case file: detail::append_quoted_source_name(text, f.presumed_name ? *f.presumed_name : f.presumed); break;
     case counter:
       ask(Question{Ask::counter, 0, 0, 0, 0, Fp128{counter_, 0}});
       text = std::to_string(counter_++);

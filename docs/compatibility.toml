@@ -1073,12 +1073,14 @@ evidence = ["tests/own/block-try-catch/class-handler-noexcept.run.cpp", "tests/o
 id = "preprocessor-text-format"
 status = "shared"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
-reference = "[lex.phases], docs/TESTING.md"
+reference = "[lex.phases], [cpp.line], C23 N3096 §6.10.5 and N3220 §6.10.6 (line control), #4058, docs/TESTING.md"
 prior = "Clang-style whitespace and line markers for -E."
-spec = "Use the established -E renderer."
+spec = "Use the established -E renderer. Generated numeric line markers use the same source-name quoting in C and C++. Escape quotes, backslashes, control bytes and invalid UTF-8. Keep printable UTF-8 and the raw source name used for lookup and diagnostics."
 gcc = "Same renderer, with mode-specific token values."
 clang = "Same as spec."
-evidence = ["tests/own/pp/function-multiline.pp.cpp"]
+gcc_observed = 'GCC 16.2.0 escapes quotes, backslashes and LF as \", \\ and \n. It emits the tested TAB, CR, ESC, DEL and high bytes verbatim.'
+clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits \t for TAB and emits three-digit octal escapes for the tested CR, ESC, DEL and high bytes, including printable UTF-8.'
+evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
 id = "integer-constant-macro-spelling"
