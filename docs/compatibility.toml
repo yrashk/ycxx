@@ -1111,6 +1111,34 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "c23-native-builtin-probes"
+status = "recorded"
+mode_status = { spec = "supported", gcc = "unavailable", clang = "unavailable" }
+reference = "DECISIONS §1.5; #3563, #3423 and #3418"
+probe = "Preprocess the same __has_builtin(__atomic_load_n) and __has_builtin(__builtin_offsetof) probes in C23 and C++26."
+spec = "Answer 0 in C for compiler builtins the C frontend cannot analyze."
+gcc = "Same as spec until the C frontend implements the probed builtins."
+clang = "Same as spec until the C frontend implements the probed builtins."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux gives 1 for both probes in C23 and compiles a direct __atomic_load_n call."
+clang_observed = "Clang 23.1.6 on x86-64 Linux gives 1 for both probes in C23 and compiles a direct __atomic_load_n call."
+limits = "C compiler builtin analysis is pending. The existing C++ answers use the target and builtin tables."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
+id = "c23-attribute-probe-opening-parenthesis"
+status = "supported"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §6.10.1/9,11,13; #3573"
+probe = "Define OPEN as `(` and test `#if __has_c_attribute OPEN unknown)` in strict C23. Separately test a macro that contributes the closing parenthesis."
+spec = "Expand macros before checking the attribute probe's delimiters and operand."
+gcc = "Accept a macro supplying either parenthesis."
+clang = "Require the opening parenthesis before replacement. Accept a macro supplying the closing parenthesis."
+gcc_observed = "GCC 16.2.0 accepts both probes."
+clang_observed = "Clang 23.1.6 diagnoses the missing written opening parenthesis and accepts the macro supplying the closing parenthesis."
+limits = "This entry covers C23 operand syntax. Standard and scoped C attribute implementation remains pending."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
 id = "c23-cpp-attribute-operator"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
