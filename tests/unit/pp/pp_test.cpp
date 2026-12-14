@@ -1445,6 +1445,51 @@ bool text_error_at(const std::vector<pp::TextDiagnostic>& diagnostics, pp::FileI
          diagnostics.front().primary.offset == offset;
 }
 
+void balanced_conditional_probe_operands() {
+  using lex::LexDiag;
+  struct Rejection {
+    std::string_view condition, anchor;
+    LexDiag diagnostic;
+    bool c_only = false;
+    bool closed = true;
+  };
+  constexpr std::array rejected{
+      Rejection{"__has_c_attribute(scope(inner))", "(inner", LexDiag::cond_bad_token, true},
+      Rejection{"__has_builtin((__builtin_memcmp))", "(__builtin", LexDiag::cond_expected_rparen},
+      Rejection{"__has_include((\"absent.h\"))", "(\"", LexDiag::include_expected},
+      Rejection{"__has_include((\"absent.h\")", "__has_include", LexDiag::cond_expected_rparen, false, false},
+  };
+  constexpr std::string_view path = "conditional-probe.src";
+  MemHost host;
+  host.files["virtual/nested)name.h"] = "";
+  for (const auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = standard;
+      config.compatibility = profile;
+      config.angle_dirs = {"virtual"};
+      pp::Session session(host, config);
+      const auto [included, reports] = pp::preprocess_to_text(session,
+          "#if __has_include(<nested)name.h>)\nint present;\n#endif\n", path);
+      check(reports.empty() && text_without_markers(included) == "int present;\n",
+            "a closing parenthesis inside a header-name token leaves the probe open");
+      for (const auto& test : rejected) {
+        if (test.c_only && standard != lex::SourceStandard::c23) continue;
+        std::string input = "#define KEEP 1\n#if ";
+        input += test.condition;
+        if (test.closed) input += " || defined(KEEP)";
+        input += "\nint same_directive;\n#endif\n#if defined(KEEP)\nint next_directive;\n#endif\n";
+        const auto [output, diagnostics] = pp::preprocess_to_text(session, input, path);
+        check(text_error_at(diagnostics, session.files.id(path), input.find(test.anchor)) &&
+                  diagnostics.front().kind == test.diagnostic, test.condition);
+        check(text_without_markers(output) == (test.closed ? "int same_directive;\nint next_directive;\n"
+                                                          : "int next_directive;\n"),
+              "probe recovery reaches the following conditional tokens and the next directive");
+      }
+    }
+  }
+}
+
 void has_builtin_source_standard() {
   constexpr std::string_view input = R"(
 #if __has_builtin(__atomic_load_n)
@@ -2024,6 +2069,7 @@ int main() {
   embed_resources();
   nested_c_embed_resources();
   nested_c_embed_operand_roles();
+  balanced_conditional_probe_operands();
   has_builtin_source_standard();
   c23_attribute_operand();
   c23_attribute_macro_argument();
