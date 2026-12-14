@@ -1469,6 +1469,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Carry each project's source language into its preprocessing configuration.** Resolve
+  the authored override or suffix while planning a source and reuse the setting for
+  target, host and inspection requests. The configuration fingerprints the language
+  and sends unsupported C inputs to the preprocessing guard.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
@@ -2868,6 +2874,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     there, treat the macro as an extension: an EXTENSIONS row, a compatibility.toml entry and
     the oracles' value.
   - Learned on #2050.
+
+- **Publish predefined capabilities for the selected frontend.** Share target
+  layout macros across languages and check each frontend's operations before
+  advertising extended arithmetic or lock-free atomics. Exercise hosted and
+  freestanding C generator calls and compare the full C++ macro text.
+  [#3440](https://github.com/yrashk/ycxx/issues/3440)
 
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA

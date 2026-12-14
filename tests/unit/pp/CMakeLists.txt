@@ -1,4 +1,5 @@
 ycxxc_unit_test(pp pp_test.cpp ycxxc_pp)
+ycxxc_unit_test(pp_predefined predefined_test.cpp ycxxc_pp)
 ycxxc_unit_test(pp_source_standard source_standard_test.cpp ycxxc_pp)
 ycxxc_unit_test(pp_c23_keyword_promotion c23_keyword_promotion_test.cpp ycxxc_pp)
 include(GNUInstallDirs)
