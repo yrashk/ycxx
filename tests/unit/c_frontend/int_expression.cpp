@@ -205,5 +205,49 @@ int main() {
   expect_failure(R"('\u0041')", IntExpressionProblem::unsupported_character_spelling, 0);
   expect_failure("'A'_tag", IntExpressionProblem::unsupported_character_spelling, 0);
   expect_failure(R"('\q')", IntExpressionProblem::invalid_character_constant, 0);
+
+  constexpr ast::u32 depth_limit = 128;
+  const auto chain = [](ast::u32 operations, std::string_view op = "+") {
+    std::string text = "1";
+    for (ast::u32 i = 0; i < operations; ++i) {
+      text += op;
+      text += '1';
+    }
+    return text;
+  };
+  const auto surround = [](std::string_view expression, ast::u32 levels) {
+    std::string text(levels, '(');
+    text += expression;
+    text.append(levels, ')');
+    return text;
+  };
+  const auto expect_width = [&](std::string_view source, ast::u32 width, std::string_view description) {
+    const auto node = normalize(source);
+    check(node != ast::NodeId::none && in.ast.width(node) == width, description);
+  };
+
+  constexpr auto full_width = 2 * depth_limit + 1;
+  expect_width(chain(depth_limit), full_width, "128 flat additions retain their complete source range");
+  expect_failure(chain(depth_limit + 1), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_failure(chain(4096), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_width(chain(depth_limit, "=="), full_width, "conversion of comparison results adds no source nesting");
+  expect_failure(chain(depth_limit + 1, "=="), IntExpressionProblem::nested_too_deeply, full_width);
+
+  // N3096 and N3220 §5.2.4.1 require at least 63 nested parenthesized expressions.
+  expect_width(surround("1", 63), 127, "honor the translation minimum for nested parentheses");
+  expect_width(surround("1", depth_limit), full_width, "128 parenthesized expressions fit by themselves");
+  expect_failure(surround("1", depth_limit + 1), IntExpressionProblem::nested_too_deeply, 0);
+
+  const auto mixed = surround(chain(depth_limit / 2), depth_limit / 2);
+  expect_width(mixed, full_width, "64 binary and 64 parenthesized levels fit together");
+  expect_failure(surround(mixed, 1), IntExpressionProblem::nested_too_deeply, 0);
+  expect_failure(mixed + "+1", IntExpressionProblem::nested_too_deeply, full_width);
+  expect_width("1+" + surround("1", depth_limit - 1), full_width, "the right operand can use the remaining depth");
+  expect_failure("1+" + surround("1", depth_limit), IntExpressionProblem::nested_too_deeply, 1);
+
+  // The 1023 operations add two levels per round. The deepest path has 20 levels.
+  std::string balanced = "1";
+  for (int level = 0; level < 10; ++level) balanced = "(" + balanced + "+" + balanced + ")";
+  expect_width(balanced, 4093, "a large balanced expression keeps its full range after an over-limit expression");
   return unit::result("c23.int_expression");
 }
