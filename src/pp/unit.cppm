@@ -2538,8 +2538,9 @@ private:
     Tree processed = child.run(r->file, path, r->dir, s_->config.system_header(r->dir, false));
     slot.emplace(HeaderUnit{std::move(processed), std::move(child.header_macros_)});
     if (!slot->tree.main) return;
+    // Keep filesystem observations from the import's separate macro scope.
     for (const Question& q : slot->tree.main->trace)
-      if (q.ask == Ask::include || q.ask == Ask::content) ask(q);
+      if (q.ask == Ask::include || q.ask == Ask::embed_resource || q.ask == Ask::content) ask(q);
     std::vector<Bound> bindings;
     for (const RootBinding& b : slot->tree.main_bindings)
       bindings.push_back({file_index(f, b.file, b.file_name), b.offset, false, 0});
