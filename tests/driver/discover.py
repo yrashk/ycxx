@@ -17,8 +17,9 @@ KINDS = {  # file suffix -> kind
 }
 # The suites (top-level directories of tests/) and the stage of the fail-fast pyramid each
 # belongs to (DECISIONS §9.2): the core oracles, then the wider suites. Others: "rest".
-SUITE_STAGE = {'draft': 'core', 'own': 'core', 'diff': 'wider', 'incremental': 'wider'}
+SUITE_STAGE = {'draft': 'core', 'own': 'core', 'wg14': 'core', 'diff': 'wider', 'incremental': 'wider'}
 NOT_SUITES = {'driver', 'features', 'bootstrap'}  # bootstrap: #4's toolchain smoke test, run by tools/build
+C23_ROOTS = (Path('own', 'c23'), Path('wg14', 'c23'))
 
 DIRECTIVE = re.compile(r'^\s*//\s*(REQUIRES|XFAIL|FLAGS|TIMEOUT|EXIT|STDOUT|CHECKS|STDOUT-CHECKS|PP-COMPARE|'
                        r'PP-EXPECT|PP-MODULES|CHECK-XFAIL|EXIT-CHECK|'
@@ -126,6 +127,7 @@ def markers_in(text, severity='error', *, compiler=None, pp_literals=False, stan
 
 def discover(tests_dir):
     out = []
+    resolved_tests_dir = tests_dir.resolve()
     for p in sorted(tests_dir.rglob('*')):
         rel = p.relative_to(tests_dir)
         if not p.is_file() or rel.parts[0] in NOT_SUITES or len(rel.parts) < 2:
@@ -133,11 +135,13 @@ def discover(tests_dir):
         kind = kind_of(p)
         if not kind:
             continue
+        if rel.parts[0] == 'wg14' and p.suffix != '.c':
+            continue
         if p.suffix == '.c':
-            # The initial C lane uses the protected own corpus, including in scratch trees.
-            c23_root = Path('own', 'c23')
-            if (not rel.is_relative_to(c23_root) or p.is_symlink() or
-                    not p.resolve().is_relative_to(tests_dir.resolve() / c23_root)):
+            # Keep C fixtures within their protected roots, including in scratch trees.
+            c23_root = next((root for root in C23_ROOTS if rel.is_relative_to(root)), None)
+            if (c23_root is None or p.is_symlink() or
+                    not p.resolve().is_relative_to(resolved_tests_dir / c23_root)):
                 continue
         text = p.read_text(encoding='utf-8', errors='replace')
         out.append(Test(rel.as_posix(), p, rel.parts[0], kind, directives_of(text, kind == 'incremental')))

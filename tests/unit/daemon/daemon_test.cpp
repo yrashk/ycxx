@@ -369,6 +369,39 @@ void check_requests() {
         "one unit checked with the request's options, spelled as the request spells it");
   check(!compile::check_one(r, "/w/src/c.cpp"), "a source the request does not compile");
   check(compile::sources_of({{"-c", "-Q"}, "/w", {}, 0}).empty(), "a malformed command line has no sources");
+
+  const compile::Request mixed{{"-std=c23", "-ftemplate-depth=64", "-x", "c", "c.src", "-x", "none", "cpp.C",
+                                "-std=c++26"}, "/w/src", {}, 5};
+  const auto c_source = compile::check_one(mixed, "/w/src/c.src");
+  const auto cpp_source = compile::check_one(mixed, "/w/src/cpp.C");
+  check(c_source && c_source->argv == std::vector<std::string>{"-std=c23", "-ftemplate-depth=64", "-fsyntax-only",
+                                                           "-x", "c", "c.src"},
+        "the C source retains its standard position and explicit language");
+  check(cpp_source && cpp_source->argv == std::vector<std::string>{"-ftemplate-depth=64", "-std=c++26", "-fsyntax-only",
+                                                               "cpp.C"},
+        "the C++ source retains its standard position and uppercase suffix inference");
+  const auto database = compile::check_command(mixed.argv, mixed.cwd, "/w/src/c.src", {});
+  check(database && database->argv == std::vector<std::string>{"-std=c23", "-ftemplate-depth=64", "-fsyntax-only",
+                                                            "-x", "c", "/w/src/c.src"},
+        "a mixed compilation database keeps the selected standard and language");
+
+  const auto uses_language = [](const std::optional<compile::Request>& replay, std::string_view language,
+                                std::string_view source) {
+    const std::array<std::string_view, 2> selector{"-x", language};
+    return replay && !replay->argv.empty() && replay->argv.back() == source &&
+           std::ranges::count(replay->argv, selector.front()) == 1 &&
+           !std::ranges::search(replay->argv, selector).empty();
+  };
+  for (bool c_first : {true, false}) {
+    const std::string_view first = c_first ? "c" : "c++";
+    const std::string_view second = c_first ? "c++" : "c";
+    const compile::Request repeated{{std::format("-x{}", first), "shared.h", "-x", std::string(second),
+                                    "shared.h", "-xnone", "after.C"}, "/w/src", {}, 7};
+    check(uses_language(compile::check_one(repeated, "/w/src/shared.h"), first, "shared.h") &&
+              uses_language(compile::check_command(repeated.argv, repeated.cwd, "/w/src/shared.h", {}),
+                            first, "/w/src/shared.h"),
+          "remembered and listed replay use the first matching source's attached selector");
+  }
 }
 
 int main() {

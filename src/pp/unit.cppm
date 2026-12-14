@@ -460,23 +460,43 @@ private:
     return def;
   }
 
+  bool same_clang_macro_at_expansion(const MacroDef& left, const MacroDef& right) const {
+    if (!left.function_like || !right.function_like || left.va_name || right.va_name)
+      return left.same_as(right);
+    // Clang also accepts a replacement token that names the same parameter position.
+    return left.same_replacement_as(right, [&](const Tok& a, const Tok& b) {
+      if (a.payload == b.payload) return true;
+      const auto position = param(left, a);
+      return position && position == param(right, b);
+    });
+  }
+
   bool imported_macro_disagrees(u32 name, const MacroDef& selected, bool replacing) const {
     const auto history = header_macros_.find(name);
     if (history == header_macros_.end()) return false;
     if (replacing && history->second.clang_local_override) return false;
-    return std::ranges::any_of(history->second.definitions, [&](const HeaderMacro& macro) {
-      return macro.active && macro.imported && !macro.definition->same_as(selected);
-    });
+    const auto imported = [](const HeaderMacro& macro) { return macro.active && macro.imported; };
+    const auto& definitions = history->second.definitions;
+    if (!replacing || s_->config.compatibility != ast::Compatibility::clang)
+      return std::ranges::any_of(definitions, [&](const HeaderMacro& macro) {
+        return imported(macro) && !macro.definition->same_as(selected);
+      });
+
+    // Equal spelling and equal position can each match a different definition. Compare all
+    // active candidates so the selected expansion does not hide a disagreement between them.
+    const auto local = macros_.find(name);
+    for (auto current = definitions.begin(); current != definitions.end(); ++current) {
+      if (!imported(*current)) continue;
+      if (local != macros_.end() && !same_clang_macro_at_expansion(*current->definition, *local->second)) return true;
+      for (auto prior = definitions.begin(); prior != current; ++prior)
+        if (imported(*prior) && !same_clang_macro_at_expansion(*current->definition, *prior->definition)) return true;
+    }
+    return false;
   }
 
   bool allow_macro_replacement(Frame& f, const PTok& name, const MacroDef& selected) {
-    if (header_macros_.empty()) return true;
+    if (header_macros_.empty() || !imported_macro_disagrees(selected.name, selected, true)) return true;
     const bool clang = s_->config.compatibility == ast::Compatibility::clang;
-    if (!imported_macro_disagrees(selected.name, selected, true)) {
-      const auto local = macros_.find(selected.name);
-      if (!clang || local == macros_.end() || local->second.get() == &selected || selected.same_as(*local->second))
-        return true;
-    }
     report(f, name, clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict);
     return clang;
   }
@@ -1260,21 +1280,35 @@ private:
   // [cpp.line]: `#line digit-sequence "s-char-sequence"(opt)`, after macro replacement.
   void line_directive(Frame& f, const PTok& d) {
     std::vector<PTok> line = expand_line(f, rest_of_line(f));
-    auto digits = [&](const PTok& t) {
-      if (t.tok.kind != Tk::pp_number) return false;
-      const std::string& sp = s_->spellings.literal(t.tok.payload).spelling;
-      return !sp.empty() && std::ranges::all_of(sp, [](char c) { return c >= '0' && c <= '9'; });
+    const auto line_number = [&](const PTok& t) -> std::optional<u32> {
+      if (t.tok.kind != Tk::pp_number) return std::nullopt;
+      std::string_view spelling = s_->spellings.literal(t.tok.payload).spelling;
+      // C23 N3096 §6.10.5/4–6 (N3220 §6.10.6/4–6) and C++ [cpp.line]
+      // use a decimal digit sequence. Remove only separators between digits.
+      std::string digits;
+      if (spelling.find('\'') != std::string_view::npos) {
+        const auto is_decimal = [](char c) { return c >= '0' && c <= '9'; };
+        digits.reserve(spelling.size());
+        for (std::size_t i = 0; i < spelling.size(); ++i) {
+          const char c = spelling[i];
+          if (c != '\'') {
+            digits += c;
+          } else if (i == 0 || i + 1 == spelling.size() ||
+                     !is_decimal(spelling[i - 1]) || !is_decimal(spelling[i + 1])) {
+            return std::nullopt;
+          }
+        }
+        spelling = digits;
+      }
+      u32 value = 0;
+      const auto end = spelling.data() + spelling.size();
+      const auto [ptr, error] = std::from_chars(spelling.data(), end, value, 10);
+      if (error != std::errc{} || ptr != end || value == 0 || value > 2147483647u) return std::nullopt;
+      return value;
     };
-    if (line.empty() || !digits(line[0])) {
+    const auto number = line.empty() ? std::nullopt : line_number(line.front());
+    if (!number) {
       report(f, line.empty() ? d : line[0], lex::LexDiag::line_bad_number);
-      return;
-    }
-    const std::string& sp = s_->spellings.literal(line[0].tok.payload).spelling;
-    // [cpp.line]/3: from 1 to 2147483647.
-    unsigned long long v = 0;
-    auto [ptr, ec] = std::from_chars(sp.data(), sp.data() + sp.size(), v, 10);
-    if (ec != std::errc{} || v == 0 || v > 2147483647ull) {
-      report(f, line[0], lex::LexDiag::line_bad_number);
       return;
     }
     std::optional<std::string> name;
@@ -1298,11 +1332,11 @@ private:
       report(f, line[used], lex::LexDiag::line_extra);
       return;
     }
-    // The line after the directive has the presumed number `v`.
+    // The line after the directive has the requested presumed number.
     u32 next = f.pending.empty() || f.pending.front().tok.kind == Tk::eof ? static_cast<u32>(f.text.size())
                                                                           : f.pending.front().loc.offset;
     u32 next_line = physical_line(f, site(f, d)) + 1;
-    f.line_delta = static_cast<std::int32_t>(v) - static_cast<std::int32_t>(next_line);
+    f.line_delta = static_cast<std::int32_t>(*number) - static_cast<std::int32_t>(next_line);
     if (name) f.presumed_name = *name;
     f.out.lines.push_back({next, f.line_delta, f.presumed_name ? std::optional(s_->spellings.name(*f.presumed_name)) : std::nullopt});
   }

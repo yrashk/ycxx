@@ -725,9 +725,9 @@ project must survive any session ending.
         line certifying the origin in `CONTRIBUTING.md`.
       - **The protected paths are the trust core** and the independent authors' tests:
         `.github/`, `tools/trust/`, the test driver and policy checks, the rule files, the
-        ratchet's ledgers and `tests/own/` (§5.3). An outside PR touching them is refused in
-        every tier. An outside test enters as a failing example in the issue, which the test
-        author rewrites from the draft.
+        ratchet's ledgers, `tests/own/` (§5.3) and `tests/wg14/`. An outside PR touching them is
+        refused in every tier. An outside test enters as a failing example in the issue, which
+        the test author rewrites from the draft.
       - **PRs for issues labelled `outside: one review`** merge after one independent review
         and green CI.
       - **PRs for other issues** merge after two independent reviews from different model

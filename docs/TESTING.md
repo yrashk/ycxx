@@ -103,8 +103,10 @@ run so incremental tests can observe each daemon PID disappear (#1079).
 ### Independent C23 fixtures
 
 The driver discovers regular `.accept.c`, `.reject.c`, `.pp.c` and `.run.c`
-fixtures under `tests/own/c23/`, including subdirectories. Use the same relative
-layout in a scratch runner. External C suites have their own harnesses.
+fixtures in the protected roots `tests/own/c23/` and `tests/wg14/c23/`, including
+subdirectories. Use the same relative layout in a scratch runner. Preserved WG14
+snippets use `.example.c`, and the driver runs their separate annotated fixtures
+with `tools/test wg14/c23`. External C suites have their own harnesses.
 The driver uses `-std=c23` and selects the C oracle binaries through
 `YCXX_GCC` and `YCXX_CLANG` (with `gcc-16` and `clang-23` as defaults).
 The usual result checks apply, including located `//! error` annotations
@@ -228,7 +230,7 @@ needed: CI's `linux-arm64` job runs the suites there natively.
 | unit | CTest unit suite (`ctest -L unit`) |
 | failed | tests that failed in the last run of this branch (of `main` for a new branch) |
 | affected | tests affected by the change since `--base` (default: merge-base with `origin/main`) |
-| core | the core oracles: `tests/draft`, `tests/own` |
+| core | the core oracles: `tests/draft`, `tests/own`, `tests/wg14` |
 | daemon | CTest daemon suite (`ctest -L daemon`: 9 parallel compatibility groups, compare, project_build) |
 | wider | `tests/diff`, `tests/incremental` |
 | rest | every other suite |

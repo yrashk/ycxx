@@ -45,7 +45,7 @@ stages, in order:
   unit           CTest unit suite (ctest -L unit)
   failed         tests that failed in the last run of this branch (of main for a new branch)
   affected       tests affected by the change since --base
-  core           the core oracles: tests/draft and tests/own
+  core           the core oracles: tests/draft, tests/own and tests/wg14
   daemon         CTest daemon suite (ctest -L daemon: compatibility, compare, project_build)
   wider          differential and incremental suites: tests/diff, tests/incremental
   rest           every other suite

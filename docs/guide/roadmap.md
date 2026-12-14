@@ -52,7 +52,9 @@ What ycxx does not do yet, and the slices being worked on. What works is in the 
   General reachability follows in [#319](https://github.com/yrashk/ycxx/issues/319).
   Interfaces can export ordinary namespace concepts from global-fragment headers with using-declarations.
   Loading those concepts in importers follows in [#2893](https://github.com/yrashk/ycxx/issues/2893).
-  Header units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
+  Header-unit preprocessing imports macro state. Clang mode compares active function-like macros
+  using token spelling or parameter position at expansion. Header declarations, compiled header
+  units and the standard library modules follow in [#320](https://github.com/yrashk/ycxx/issues/320).
   Member alias folds used by the pinned execution headers are supported. Dependent member-call folds
   continue in [#209](https://github.com/yrashk/ycxx/issues/209), and native library module integration
   continues in [#2899](https://github.com/yrashk/ycxx/issues/2899).

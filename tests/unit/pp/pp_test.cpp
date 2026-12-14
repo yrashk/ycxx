@@ -235,6 +235,99 @@ void header_unit_macros() {
         "recursive header imports diagnose the cycle in the independently preprocessed header");
 }
 
+void header_unit_parameter_spellings() {
+  constexpr std::string_view left =
+      "#define ADD(x, ...) x __VA_OPT__(+ __VA_ARGS__)\n"
+      "#define EMPTY_ADD(x, ...) x __VA_OPT__(+ __VA_ARGS__)\n"
+      "#define JOIN(x, ...) x ## __VA_ARGS__\n"
+      "#define SPELL(x, ...) #x __VA_OPT__(#__VA_ARGS__)\n"
+      "#define SWAP(x, y) (x - y)\n#define ROLE(x, y) x\n";
+  constexpr std::string_view edited =
+      "#define ADD(x, ...) x __VA_OPT__(- __VA_ARGS__)\n"
+      "#define EMPTY_ADD(x, ...) x __VA_OPT__(- __VA_ARGS__)\n"
+      "#define JOIN(x, ...) x ## __VA_ARGS__\n"
+      "#define SPELL(x, ...) #x __VA_OPT__(#__VA_ARGS__)\n"
+      "#define SWAP(a, b) (a - b)\n#define ROLE(a, b) a\n";
+  constexpr std::string_view input =
+      "import \"left.h\";\nimport \"right.h\";\n"
+      "int observed = ADD(40, 2);\nint empty = EMPTY_ADD(42);\nint pasted = JOIN(4, 2);\n"
+      "const char* stringized = SPELL(40, 2);\nint swapped = SWAP(43, 1);\nint role = ROLE(42, 0);\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["right.h"] =
+        "#define ADD(y, ...) y __VA_OPT__(+ __VA_ARGS__)\n"
+        "#define EMPTY_ADD(y, ...) y __VA_OPT__(+ __VA_ARGS__)\n"
+        "#define JOIN(y, ...) y ## __VA_ARGS__\n"
+        "#define SPELL(y, ...) #y __VA_OPT__(#__VA_ARGS__)\n"
+        "#define SWAP(y, x) (x - y)\n#define ROLE(y, z) x\n";
+    pp::Config cfg;
+    cfg.compatibility = mode;
+    pp::Session warm(host, cfg);
+    const bool clang = mode == ast::Compatibility::clang;
+    const auto expected = clang ? lex::LexDiag::imported_macro_ambiguous : lex::LexDiag::imported_macro_conflict;
+    for (const std::string_view definition : {left, edited, left}) {
+      host.files["left.h"] = std::string(definition);
+      warm.files.new_generation();
+      pp::Session cold(host, cfg);
+      const auto [resident, warm_diagnostics] = pp::preprocess_to_text(warm, input, "main.cpp");
+      const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, input, "main.cpp");
+      const std::size_t count = clang ? (definition == edited ? 4 : 0) : 6;
+      const auto matches = [&](const auto& diagnostics) {
+        return diagnostics.size() == count && std::ranges::all_of(diagnostics, [&](const auto& diag) {
+          return diag.kind == expected;
+        });
+      };
+      check(resident == fresh && matches(warm_diagnostics) && matches(cold_diagnostics),
+            "the earlier header's edit changes expansion diagnostics equally cold and resident");
+      if (clang)
+        check(resident.contains("int observed = 40 + 2;") && resident.contains("int empty = 42") &&
+                  resident.contains("int pasted = 42;") &&
+                  resident.contains("\"40\" \"2\"") && resident.contains("int swapped = (1 - 43);") &&
+                  resident.contains("int role = x;"),
+              "Clang mode accepts equal spellings and corresponding parameter positions at expansion");
+    }
+
+    constexpr std::string_view local = "#define ADD(y, ...) y __VA_OPT__(+ __VA_ARGS__)\n";
+    constexpr std::string_view header_import = "import \"left.h\";\n";
+    constexpr std::string_view use = "int observed = ADD(40, 2);\n";
+    const auto before = pp::preprocess_to_text(warm, std::string(local) + std::string(header_import) + std::string(use),
+                                               "before.cpp");
+    check(before.second.size() == (clang ? 0 : 1), "a preceding local definition is compared at expansion");
+    const auto after = pp::preprocess_to_text(warm, std::string(header_import) + std::string(local), "after.cpp");
+    check(after.second.size() == 1 && after.second.front().message.line == 2 &&
+              after.second.front().kind == (clang ? lex::LexDiag::imported_macro_redefined : expected),
+          "a written redefinition still compares parameter spellings");
+    const auto textual = pp::preprocess_to_text(warm, "#define ADD(x, ...) x __VA_OPT__(+ __VA_ARGS__)\n" + std::string(local),
+                                                "textual.cpp");
+    check(textual.second.size() == 1 && textual.second.front().kind == lex::LexDiag::macro_redefined,
+          "textual macro redefinitions remain spelling-sensitive");
+
+    host.files["first.h"] = "#define PICK(x, y) x\n";
+    host.files["second.h"] = "#define PICK(y, x) x\n";
+    host.files["third.h"] = "#define PICK(y, z) z\n";
+    warm.files.new_generation();
+    const std::array<std::string_view, 3> contenders{
+        "import \"first.h\";\n", "import \"second.h\";\n", "import \"third.h\";\n"};
+    std::array<std::size_t, 3> order{0, 1, 2};
+    do {
+      std::string source;
+      for (const std::size_t index : order) source += contenders[index];
+      source += "int observed = PICK(42, 99);\n";
+      const auto [output, diagnostics] = pp::preprocess_to_text(warm, source, "three.cpp");
+      check(diagnostics.size() == 1 && diagnostics.front().kind == expected && diagnostics.front().message.line == 4,
+            "a pair of disagreeing definitions diagnoses in every import order");
+      if (clang)
+        check(output.contains(order.back() == 0 ? "int observed = 42;" : "int observed = 99;"),
+              "Clang mode keeps the selected expansion when other definitions disagree");
+    } while (std::ranges::next_permutation(order).found);
+    const auto preceding = pp::preprocess_to_text(warm,
+        "#define PICK(x, y) x\nimport \"third.h\";\nimport \"second.h\";\nint observed = PICK(42, 99);\n",
+        "local-three.cpp");
+    check(preceding.second.size() == 1 && preceding.second.front().kind == expected,
+          "a preceding local definition also participates in every expansion comparison");
+  }
+}
+
 void included_module_imports() {
   MemHost host;
   host.files["values.h"] = "#define VALUE 42\n";
@@ -1211,6 +1304,7 @@ int main() {
   module_import_operands();
   module_import_angle_arguments();
   header_unit_macros();
+  header_unit_parameter_spellings();
   included_module_imports();
   linux_system_includes();
   linux_stddef();

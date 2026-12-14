@@ -2126,6 +2126,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     v3 (`src/lex/LICENSE.unicode`), and have the generator check the versions agree.
   - Learned on #40.
 
+- **Check C23 keyword spellings in both language tables.** ISO/IEC 9899:2024
+  and the public WG14 N3096 and N3220 §6.4.1 references identify the C keyword
+  inventory. Check a shared word such as `static_assert` and a C identifier
+  such as `class` in both tables. Append the C token kinds after existing
+  kinds, including the OpenMP marker, to preserve ordinals. Keyword lookup
+  supports the later preprocessing dispatch. (#3438, #3418)
+
 - **`git pull` leaves submodules where they were.** After a libycxx bump, a checkout whose
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
   - Do: `tools/build` and `tools/test` run `tools/sync-submodules` first, so the pin is enforced
@@ -2566,6 +2573,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   declaration specifier sequence. A C caller can locate the first invalid
   prefix because every nonempty subset of a valid ordinary multiset is valid.
   [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
+- **Use the including source language when promoting identifiers.** Macro
+  replacement and included files supply preprocessing tokens. Select their
+  final keyword vocabulary at translation-unit promotion, and keep the
+  dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
 
 ## Evidence and tests
 
@@ -3772,6 +3784,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 - **Check operand order when changing how the driver represents source files.** Exercise an
   archive before and after the source that introduces an undefined symbol. Compare the default
   object names, dependency files and link results between cold and resident requests.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
+- **Resolve source language at the written operand.** A later `-x` changes only later operands.
+  When reducing a command to an editor check, use the selected operand's language even if the
+  canonical filename has a different suffix. Test the same path in both orders in a mixed request
+  and retain the first matching operand for a path-based check. Forced language options can turn
+  an object or depfile spelling into a source operand, so check generated destinations against
+  every source before compiling and again before publishing the outputs.
   [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
 - **A tool's stderr is evidence, and the completion tells why the action failed (#2501).** Keep the
@@ -5079,6 +5099,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   `construct_from_list`, while calls and class template argument deduction already ranked list
   arguments through `braced_argument` and `resolve`'s list sequences. Passing the lists to the
   same machinery, plus [over.best.ics]/4's `X{{…}}` rule, was the whole change (#3718).
+
+- **Read the expanded `#line` number as a decimal digit sequence.**
+  Validate each apostrophe against its neighboring decimal digits, then parse
+  the entire sequence in base ten and check the directive's range. Keep the
+  expanded token for diagnostics and preserve leading-zero decimal values.
+  [#3848](https://github.com/yrashk/ycxx/issues/3848)
 
 - **An angle import operand retains its macro argument provenance.** Compare a complete
   forwarded header operand with delimiters supplied by the macro body. Check the imported
