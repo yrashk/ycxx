@@ -931,6 +931,52 @@ yes
   check(diagnostics.empty() && printed == "# 1 \"print.cpp\"\nint data[] = {0, 255 };\n", "embed -E follows Clang's byte spacing");
 }
 
+void marker_names() {
+  // Put a hex digit after ESC as well as valid and invalid UTF-8 in one path.
+  // The marker spelling must preserve the bytes without extending an escape.
+  const std::string directory =
+      "space \" slash\\n line\nreturn\r tab\t esc\x1b" "f del\x7f caf\xc3\xa9-\xff";
+  const std::string shown =
+      R"(space \" slash\\n line\nreturn\015 tab\t esc\033f del\177 caf)" "\xc3\xa9-" R"(\377)";
+  const std::string source = "./" + directory + "/./source.cpp";
+  const std::string header = "./" + directory + "/./payload.h";
+  constexpr std::string_view input = "int first = __LINE__;\n#include \"payload.h\"\nint resumed = __LINE__;\n";
+
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    for (unsigned line : {1u, 2u, 1u}) {
+      host.files[directory + "/payload.h"] = std::string(line - 1, '\n') + "int included = __LINE__;\n";
+      warm.files.new_generation();
+      const auto [resident, diagnostics] = pp::preprocess_to_text(warm, input, source);
+      pp::Session cold(host, config);
+      const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, input, source);
+      const auto expected = std::format(
+          "# 1 \"./{0}/./source.cpp\"\nint first = 1;\n"
+          "# {1} \"./{0}/./payload.h\"\nint included = {1};\n"
+          "# 3 \"./{0}/./source.cpp\"\nint resumed = 3;\n", shown, line);
+      check(diagnostics.empty() && cold_diagnostics.empty() && resident == expected && fresh == expected,
+            "line markers keep their spelling and physical line through a header edit and restoration");
+    }
+
+    host.files[directory + "/payload.h"] = "\n#error header_marker_provenance\n";
+    warm.files.new_generation();
+    const auto [ignored, diagnostics] = pp::preprocess_to_text(warm,
+        std::string(input) + "#error root_marker_provenance\n", source);
+    const auto diagnostic_at = [&](std::string_view written, std::string_view physical, unsigned line) {
+      return std::ranges::any_of(diagnostics, [&](const pp::TextDiagnostic& diagnostic) {
+        return diagnostic.kind == lex::LexDiag::error_directive && diagnostic.message.file == written &&
+               diagnostic.message.line == line && warm.files.path(diagnostic.primary.file) == physical;
+      });
+    };
+    check(diagnostics.size() == 2 && diagnostic_at(header, directory + "/payload.h", 2) &&
+              diagnostic_at(source, directory + "/source.cpp", 4),
+          "marker escaping leaves the root and header diagnostics' names and input file identities intact");
+  }
+}
+
 void spacing() {
   using pp::detail::separate;
   check(separate("", "-", "-") && separate("", "<", ":") && separate("", "/", "*") && separate("", "x", "y"), "pastes");
@@ -1321,6 +1367,7 @@ int main() {
   incremental_equals_cold();
   embed_resources();
   has_builtin_expressions();
+  marker_names();
   spacing();
   pool();
   return unit::result("unit.pp");
