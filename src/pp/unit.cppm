@@ -80,8 +80,12 @@ public:
 
   // The predefined macros and the command line's, as the text of `<built-in>` ([cpp.predefined]).
   std::string builtin_text() const {
-    std::string s = predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
-                                    config.exceptions_enabled, config.rtti_enabled, config.effective_target_env(), config.target_version);
+    const auto env = config.effective_target_env();
+    std::string s = lex::source_language(config.standard) == lex::SourceLanguage::c
+        ? c23_predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
+                              env, config.target_version)
+        : predefined_text(*config.target, config.freestanding, config.pic, config.compatibility,
+                          config.exceptions_enabled, config.rtti_enabled, env, config.target_version);
     if (config.openmp && config.compatibility == ast::Compatibility::clang)
       s += "#define __YCXX_OPENMP_CLANG_COMPAT__ 1\n";
     if (config.openmp && config.compatibility == ast::Compatibility::gcc)
@@ -126,10 +130,8 @@ public:
   explicit Unit(Session& s) : Unit(s, nullptr, 0) {}
 
   Tree run(FileId main, std::string_view presumed, u32 found_dir = includer_dir, bool system = false) {
-    Tree t;
-    // Until C23 preprocessing is implemented (#3418), reject embedded C requests before
-    // emitting builtins or preprocessing any input with C++ rules.
-    if (lex::source_language(s_->config.standard) == lex::SourceLanguage::c) {
+    // Frontend token production stays guarded until the C semantic path is available (#3419).
+    if (language() == lex::SourceLanguage::c) {
       auto rejected = std::make_shared<FileRegion>();
       rejected->file = main;
       rejected->presumed = s_->spellings.name(presumed);
@@ -137,9 +139,28 @@ public:
       rejected->file_names.push_back(rejected->presumed);
       rejected->diags.emplace_back().kind = lex::LexDiag::unavailable_c23;
       rejected->fatal = true;
+      Tree t;
       t.main = std::move(rejected);
       return t;
     }
+    return run_root(main, presumed, found_dir, system);
+  }
+
+  // The -E path prints the phase-4 result directly, without frontend token production.
+  Tree run_text(FileId main, std::string_view presumed) {
+    return run_root(main, presumed, includer_dir, false);
+  }
+
+private:
+  lex::SourceLanguage language() const { return lex::source_language(s_->config.standard); }
+
+  lex::LineSplicing line_splicing() const {
+    return language() == lex::SourceLanguage::c && s_->config.compatibility == ast::Compatibility::spec
+        ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
+  }
+
+  Tree run_root(FileId main, std::string_view presumed, u32 found_dir, bool system) {
+    Tree t;
     FileId b = s_->files.id("<built-in>");
     s_->files.set_content(b, s_->builtin_text());
     t.builtins = enter_root(b, "<built-in>", t.builtins_bindings);
@@ -152,7 +173,6 @@ public:
     return t;
   }
 
-private:
   Unit(Session& s, HeaderUnits* headers, std::size_t header_depth)
       : s_(&s), headers_(headers ? headers : &root_headers_), header_depth_(header_depth) {
     using enum MacroDef::Dynamic;
@@ -295,8 +315,8 @@ private:
     f->text = c.text;
     f->counter_entry = counter_;
     // Editor-view buffers may contain unsaved source. Do not write them to a CI artifact.
-    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk);
-    f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags);
+    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk, line_splicing());
+    f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags, language());
     f->out.file = file;
     f->out.presumed = key.presumed;
     f->out.content = c.fp;
@@ -624,6 +644,7 @@ private:
   // `base` is how many tokens are pending before the ones after `t`.
   bool introduces_directive(Frame& f, const PTok& t, std::size_t base = 0) {
     if (t.tok.kind == Tk::hash) return true;
+    if (language() == lex::SourceLanguage::c) return false;
     std::size_t at = base;
     PTok word = t;
     if (is_name(t, "export")) {
@@ -1113,9 +1134,9 @@ private:
   // The one preprocessing token `text` spells, or nothing if it spells none or several.
   std::optional<PTok> lex_one(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags);
+    lex::Source src(text, diags, false, line_splicing());
     lex::Tables tables;
-    lex::Lexer lx(src, tables, diags);
+    lex::Lexer lx(src, tables, diags, language());
     lex::PpToken t = lx.next();
     if (t.tok.kind == Tk::eof || t.begin != 0 || t.end != text.size() || lx.next().tok.kind != Tk::eof || !diags.empty())
       return std::nullopt;
@@ -1395,9 +1416,9 @@ private:
   // The preprocessing tokens of a text, in the session's spellings.
   std::vector<PTok> lex_all(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags);
+    lex::Source src(text, diags, false, line_splicing());
     lex::Tables tables;
-    lex::Lexer lx(src, tables, diags);
+    lex::Lexer lx(src, tables, diags, language());
     std::vector<PTok> out;
     for (lex::PpToken t = lx.next(); t.tok.kind != Tk::eof; t = lx.next()) {
       PTok p{t.tok, {}, false};
