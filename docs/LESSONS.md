@@ -2875,6 +2875,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     the oracles' value.
   - Learned on #2050.
 
+- **Publish predefined capabilities for the selected frontend.** Share target
+  layout macros across languages and check each frontend's operations before
+  advertising extended arithmetic or lock-free atomics. Exercise hosted and
+  freestanding C generator calls and compare the full C++ macro text.
+  [#3440](https://github.com/yrashk/ycxx/issues/3440)
+
 - **Relink an aborting exception test with the peer driver before debugging the code.** In
   #2184, `pthread_exit` through a new `catch (...)` aborted in the unwinder, and the frame's LSDA
   looked right. Linking the same ycxx object with GCC's driver against the same libycxx gave
