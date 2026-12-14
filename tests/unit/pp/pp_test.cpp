@@ -1061,6 +1061,102 @@ void file_macro_names() {
   }
 }
 
+void c23_pragma_text_encodings() {
+  constexpr std::string_view path = "/c23-pragma-encoding/operand.c";
+  constexpr std::array prefixes{"", "L", "u8", "u", "U"};
+  // N3096 §6.10.10 and N3220 §6.10.11 remove the encoding prefix before destringization.
+  const auto source = [](std::string_view prefix) {
+    return std::format(R"c(  _Pragma({}"proof_marker \"folder\\\\leaf\"")
+int after_pragma;
+)c", prefix);
+  };
+  const auto malformed = [&](const auto& diagnostics, std::string_view input) {
+    return diagnostics.size() == 1 && diagnostics.front().kind == lex::LexDiag::pragma_operator_malformed &&
+        diagnostics.front().message.file == path && diagnostics.front().message.line == 1 &&
+        diagnostics.front().primary.offset == input.find("_Pragma");
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp_config;
+    cpp_config.compatibility = mode;
+    auto c_config = cpp_config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session cpp(host, cpp_config);
+    pp::Session c(host, c_config);
+    const auto [ordinary, ordinary_diagnostics] = pp::preprocess_to_text(c, source(""), path);
+    check(ordinary_diagnostics.empty() && ordinary.contains(R"c(#pragma proof_marker "folder\\leaf")c") &&
+              ordinary.contains("int after_pragma;"),
+          "the ordinary pragma destringizes quotes and backslashes and keeps following source");
+    for (const auto prefix : prefixes) {
+      const auto input = source(prefix);
+      pp::Session cold(host, c_config);
+      const auto [resident, warm_diagnostics] = pp::preprocess_to_text(c, input, path);
+      const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, input, path);
+      check(warm_diagnostics.empty() && cold_diagnostics.empty() && resident == ordinary && fresh == ordinary,
+            "all C encodings destringize identically through cold and resident text preprocessing");
+
+      const auto [cxx_text, cxx_diagnostics] = pp::preprocess_to_text(cpp, input, path);
+      const auto utf = std::string_view(prefix).starts_with('u') || std::string_view(prefix).starts_with('U');
+      check(utf ? malformed(cxx_diagnostics, input) : cxx_diagnostics.empty() && cxx_text == ordinary,
+            "C++ keeps its existing UTF diagnostic and ordinary and wide output");
+    }
+
+    for (const std::string_view operand : {"17", R"c(u8"one" u8"two")c", R"c(u9"proof_marker")c",
+                                           R"c(R"(proof_marker)")c", R"c(u8R"(proof_marker)")c"}) {
+      const auto input = std::format("  _Pragma({})\nint after_pragma;\n", operand);
+      const auto [c_text, c_diagnostics] = pp::preprocess_to_text(c, input, path);
+      const auto [cpp_text, cpp_diagnostics] = pp::preprocess_to_text(cpp, input, path);
+      check(malformed(c_diagnostics, input) && malformed(cpp_diagnostics, input) &&
+                !c_text.contains("#pragma proof_marker") && !cpp_text.contains("#pragma proof_marker"),
+            "nonliteral, multiple, malformed-prefix and raw operands diagnose at the pragma operator");
+    }
+  }
+}
+
+void c23_pragma_text_once_edits() {
+  constexpr auto header = "/c23-pragma-encoding/once.h";
+  constexpr std::array roots{"/c23-pragma-encoding/first.c", "/c23-pragma-encoding/second.c"};
+  constexpr auto source = "#include \"once.h\"\n#include \"once.h\"\nint after_both;\n";
+  constexpr auto once = "#define RUN(literal) _Pragma(literal)\nRUN(u8\"once\")\nint in_header;\n";
+  constexpr auto neutral = "#define RUN(literal) _Pragma(literal)\nRUN(u8\"proof_marker\")\nint in_header;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp;
+    cpp.compatibility = mode;
+    auto c = cpp;
+    c.standard = lex::SourceStandard::c23;
+    pp::Session warm(host, c);
+    std::array<std::string, roots.size()> original;
+    for (const auto [step, definition] : std::array{
+             std::pair{0, once}, std::pair{1, neutral}, std::pair{2, once}}) {
+      host.files[header] = definition;
+      warm.files.new_generation();
+      for (std::size_t i = 0; i < roots.size(); ++i) {
+        pp::Session cold(host, c);
+        const auto [resident, warm_diagnostics] = pp::preprocess_to_text(warm, source, roots[i]);
+        const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, source, roots[i]);
+        const auto declarations = std::ranges::count_if(resident | std::views::split('\n'), [](auto line) {
+          return std::ranges::equal(line, std::string_view("int in_header;"));
+        });
+        check(warm_diagnostics.empty() && cold_diagnostics.empty() && resident == fresh &&
+                  resident.contains("int after_both;") && declarations == (step == 1 ? 2 : 1) &&
+                  resident.contains("#pragma proof_marker") == (step == 1),
+              "an expanded UTF pragma applies once per C source and tracks fixed-path header edits");
+        if (step == 0) original[i] = resident;
+        if (step == 2) check(resident == original[i], "restoring the UTF once pragma restores the exact C output");
+      }
+    }
+    pp::Session cxx(host, cpp);
+    const auto [ignored, diagnostics] = pp::preprocess_to_text(cxx, source, roots.front());
+    check(!diagnostics.empty() && std::ranges::all_of(diagnostics, [&](const auto& diagnostic) {
+            return diagnostic.kind == lex::LexDiag::pragma_operator_malformed && diagnostic.message.file == header;
+          }), "the same expanded header still diagnoses in C++");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(warm, source, roots.front());
+    check(restored_diagnostics.empty() && restored == original.front(),
+          "preprocessing the same header in C++ leaves the resident C result intact");
+  }
+}
+
 void spacing() {
   using pp::detail::separate;
   check(separate("", "-", "-") && separate("", "<", ":") && separate("", "/", "*") && separate("", "x", "y"), "pastes");
@@ -1453,6 +1549,8 @@ int main() {
   has_builtin_expressions();
   marker_names();
   file_macro_names();
+  c23_pragma_text_encodings();
+  c23_pragma_text_once_edits();
   spacing();
   pool();
   return unit::result("unit.pp");
