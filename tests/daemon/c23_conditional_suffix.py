@@ -1,4 +1,4 @@
-"""C23 text preprocessing checks numeric directive operands (#3487, #3604, #4031)."""
+"""Check C23 directive and ordinary numeric tokens (#3487, #3604, #4031, #4072)."""
 
 import os
 import re
@@ -153,10 +153,87 @@ def check_conditional_suffixes(world):
         world.same_daemon(f'C23 conditional suffixes in {profile}', pid)
 
 
+def check_ordinary_suffix_locations(world):
+    source = world.scope / 'numeric-suffix.input'
+    definition = world.scope / 'number-definition.h'
+    include = b'#include "number-definition.h"\n'
+    prefix = b'int inspect(void) { return '
+    original = prefix + b'0b1\\\n1; }\n'
+
+    def edit(file, text):
+        incoming = file.with_suffix('.incoming')
+        incoming.write_bytes(text)
+        incoming.replace(file)
+
+    def compare(language, profile, action='-fsyntax-only'):
+        standard = 'c23' if language == 'c' else 'c++26'
+        args = ['-ffreestanding', '-nostdinc', '-I.', '-x', language, f'-std={standard}',
+                f'-fcompat={profile}', action, source.name]
+        cold = world.cxx(args, world.scope, world.cold)
+        resident = world.cxx(args, world.scope, world.daemon)
+        assert cold == resident, (args, cold, resident)
+        return cold
+
+    def rejects(profile, file, line, column, token=b'0b11z'):
+        assert file.read_bytes().splitlines()[line - 1][column - 1:column] == b'z'
+        rejected = compare('c', profile)
+        status, stdout, stderr = rejected
+        errors = [entry for entry in stderr.splitlines() if b': error:' in entry]
+        error = re.fullmatch(rb"(.+):([0-9]+):([0-9]+): error: invalid preprocessing number: 'z' cannot follow the literal",
+                             errors[0]) if len(errors) == 1 else None
+        assert status == 1 and not stdout and error is not None, (profile, file, rejected)
+        diagnostic_file = world.scope / os.fsdecode(error[1])
+        assert diagnostic_file.resolve() == file.resolve() and (int(error[2]), int(error[3])) == (line, column), (
+            profile, file, line, column, rejected)
+        assert compare('c++', profile) == (0, b'', b''), (profile, file)
+        assert compare('c', profile) == rejected, (profile, file)
+        # Phase 4 can print the fully joined preprocessing number. C's suffix
+        # diagnostic belongs to ordinary token conversion.
+        status, text, stderr = compare('c', profile, '-E')
+        assert status == 0 and not stderr and token in body_tokens(text), (profile, file, status, text, stderr)
+
+    pid = None
+    for profile in ('spec', 'gcc', 'clang'):
+        edit(source, original)
+        baseline = compare('c', profile)
+        assert baseline == (0, b'', b''), (profile, baseline)
+        if pid is None:
+            pid = world.pid()
+
+        for text, line, column, token in (
+            (b'0b11\\\nz; }\n', 2, 1, b'0b11z'),
+            (b'0b\\\r\n11z; }\r\n', 2, 3, b'0b11z'),
+            (b'0\\\nb1\\\r\n1z; }\n', 3, 2, b'0b11z'),
+            (b'0b11z\\\nU; }\n', 1, len(prefix) + 5, b'0b11zU'),
+        ):
+            edit(source, prefix + text)
+            rejects(profile, source, line, column, token)
+        edit(source, original)
+        assert compare('c', profile) == baseline, profile
+
+        edit(definition, b'#define ID(number) number\n')
+        edit(source, include + prefix + b'ID(0b11\\\nz); }\n')
+        rejects(profile, source, 3, 1)
+
+        macro_original = b'#define NUMBER 0b1\\\n1\n'
+        edit(definition, macro_original)
+        edit(source, include + prefix + b'NUMBER; }\n')
+        before_edit = compare('c', profile)
+        assert before_edit == baseline, profile
+        edit(definition, b'#define NUMBER 0b11\\\nz\n')
+        rejects(profile, definition, 2, 1)
+        edit(definition, b'\r\n\r\n#define NUMBER 0b\\\r\n11z\r\n')
+        rejects(profile, definition, 4, 3)
+        edit(definition, macro_original)
+        assert compare('c', profile) == before_edit, profile
+        world.same_daemon(f'C23 ordinary suffix locations in {profile}', pid)
+
+
 if __name__ == '__main__':
     world = Env(os.path.abspath(sys.argv[1]))
     try:
         check_conditional_suffixes(world)
+        check_ordinary_suffix_locations(world)
     finally:
         world.close()
     sys.exit(bool(failures))
