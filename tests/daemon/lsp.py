@@ -11,6 +11,8 @@ Editors' sessions, scripted against one daemon:
   compile's of the disk (§6.1, §6.3).
 - symlinked: the same unit opened through a symbolic link to the scope: its command line and its
   header's buffer are found by real path, and the answers carry the editor's URI.
+- unlisted_language_aliases: the written source suffix selects the language of a linked file,
+  while its canonical overlay supplies the unsaved contents.
 - concurrent_build: a build sent while a `didChange` of its unit is being diagnosed compiles the
   saved file, and the diagnostics are the buffer's.
 - crossing: answers and edits larger than the socket buffers, crossing: both arrive.
@@ -201,6 +203,11 @@ def compile_commands(env):
     a, b = d / 'src' / 'a.cpp', d / 'src' / 'b.cpp'
     a.write_text('#include "x.h"\nint main() { return X - 1; }\n')
     b.write_text('int main() { return Y - 2; }\n')
+    mismatch = d / 'src' / 'mismatch.cpp'
+    mismatch.write_text('int anchored;\n')
+    header = d / 'src' / 'explicit.h'
+    header_text = 'int from_header() { return gg(); }\n'
+    header.write_text(header_text)
     db = Path(os.path.realpath(env.scope)) / 'compile_commands.json'
     ed = Editor(env, d)
     # Without the database: checked alone, the include is not found.
@@ -211,18 +218,34 @@ def compile_commands(env):
         {'directory': str(spelled), 'file': 'src/a.cpp',
          'arguments': ['clang++', '-std=c++17', '-Wall', '-O2', '@flags.rsp', '-c', 'src/a.cpp', '-o', 'a.o']},
         {'directory': str(d), 'file': str(b), 'command': 'g++ -Wextra -DY=2 -c "src/b.cpp" -o b.o'},
-        {'directory': str(d), 'file': 'include/x.h', 'arguments': ['clang++', '-x', 'c++-header', 'include/x.h']},
-        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c11', '-c', 'src/m.c']},
+        {'directory': str(d), 'file': str(mismatch),
+         'arguments': ['cc', '-fcompat=spec', '-std=c23', '-include', 'src/m.c', '-c', 'src/mismatch.cpp']},
+        {'directory': str(d), 'file': 'src/explicit.h', 'arguments': ['clang++', '-x', 'c++-header', 'src/explicit.h']},
+        {'directory': str(d), 'file': 'src/m.c', 'arguments': ['cc', '-std=c23', '-c', 'src/m.c']},
     ]))
     ed.change(a, a.read_text(), 2)
     expect(ed.diagnostics(a, 2, 'a.cpp listed'), [], 'a unit with its `arguments` line, a response file and a linked directory')
     ed.open(b, b.read_text())
     expect(ed.diagnostics(b, 1, 'b.cpp listed'), [], 'a unit with its `command` line')
-    # A header and a C file listed are no units: no error on them.
-    (d / 'src' / 'm.c').write_text('int c_main(void) { return 0; }\n')
-    for path in (d / 'include' / 'x.h', d / 'src' / 'm.c'):
-        ed.open(path, path.read_text())
-        expect(ed.diagnostics(path, 1, f'{path.name} listed'), [], f'a listed {path.suffix} file')
+    ed.open(mismatch, mismatch.read_text())
+    packet = ed.wait(lambda m: m.get('method') == 'textDocument/publishDiagnostics'
+                     and m['params']['uri'] == mismatch.as_uri() and m['params'].get('version') == 1,
+                     'a source standard mismatch')
+    if packet is not None:
+        diagnostics = packet['params']['diagnostics']
+        expect([(x['message'], x['severity'], x.get('code'), x['range']) for x in diagnostics],
+               [("'-std=c23' matches no c source in this request", 1, 'driver.language_standard_mismatch',
+                 {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}})],
+               'the listed source reports the invocation diagnostic with its code')
+    c_source = d / 'src' / 'm.c'
+    c_source.write_text('int c_main(void) { return 0; }\n')
+    ed.open(header, header_text)
+    expect(ed.diagnostics(header, 1, 'explicit.h listed'), [(0, header_text.index('gg'), 1, UNDECLARED)],
+           'the listed c++-header language checks the header as C++')
+    ed.open(c_source, c_source.read_text())
+    expect(ed.diagnostics(c_source, 1, 'm.c listed'), [(0, 0, 1, 'C23 preprocessing is unavailable')],
+           'the listed C source reaches the C preprocessing guard')
+    for path in (header, c_source):
         ed.notify('textDocument/didClose', {'textDocument': {'uri': path.as_uri()}})
     # The database changes: Y's definition goes, and b.cpp is checked with the new line.
     db.write_text(json.dumps([{'directory': str(d), 'file': 'src/b.cpp', 'arguments': ['c++', '-c', 'src/b.cpp']}]))
@@ -326,6 +349,33 @@ def symlinked(env):
     expect(ed.finish(), 0, '`ycxx lsp` through a link')
 
 
+def unlisted_language_aliases(env):
+    d = Path(os.path.realpath(env.scope)) / 'unlisted-languages'
+    d.mkdir()
+    good = 'int answer() { return 7; }\n'
+    bad = 'int answer() { return gg(); }\n'
+    (d / 'target_cpp.C').write_text(good)
+    (d / 'target_c.c').write_text(good)
+    (d / 'target_header.cpp').write_text(bad)
+    c_name, cpp_name, header = d / 'written_c.c', d / 'written_cpp.C', d / 'unlisted.h'
+    c_name.symlink_to('target_cpp.C')
+    cpp_name.symlink_to('target_c.c')
+    header.symlink_to('target_header.cpp')
+
+    ed = Editor(env, d)
+    ed.open(c_name, good)
+    expect(ed.diagnostics(c_name, 1, 'the written C alias'), [(0, 0, 1, 'C23 preprocessing is unavailable')],
+           'a C alias of a C++ root reaches the C guard at its opened URI')
+    ed.open(cpp_name, bad)
+    expect(ed.diagnostics(cpp_name, 1, 'the written C++ alias'), [(0, bad.index('gg'), 1, UNDECLARED)],
+           'a C++ alias of a C root uses the unsaved C++ buffer at its opened URI')
+    ed.change(cpp_name, good, 2)
+    expect(ed.diagnostics(cpp_name, 2, 'repair the C++ alias'), [], 'editing the C++ alias repairs its diagnostic')
+    ed.open(header, bad)
+    expect(ed.diagnostics(header, 1, 'the unlisted header alias'), [], 'a bare header alias stays an unlisted header')
+    expect(ed.finish(), 0, '`ycxx lsp` after checking written language aliases')
+
+
 def concurrent_build(env):
     d = Path(os.path.realpath(env.scope)) / 'concurrent'
     d.mkdir()
@@ -410,7 +460,8 @@ def main():
         if env.cxx(['-fsyntax-only', 'first.cpp'], env.scope, env.daemon)[0] != 0 or env.pid() is None:
             fail('the first request through the daemon failed: no test can run')
             return 1
-        for test in (editing, definitions, compile_commands, symlinked, concurrent_build, crossing, exit_status):
+        for test in (editing, definitions, compile_commands, symlinked, unlisted_language_aliases,
+                     concurrent_build, crossing, exit_status):
             t0 = time.monotonic()
             pid = env.pid()
             if pid is None:
