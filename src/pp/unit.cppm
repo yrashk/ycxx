@@ -1413,8 +1413,20 @@ private:
     PTok open = read(f);
     PTok str = open.tok.kind == Tk::l_paren ? read(f) : open;
     PTok close = str.tok.kind == Tk::string_lit ? read(f) : str;
-    const std::string* lit = str.tok.kind == Tk::string_lit ? &s_->spellings.literal(str.tok.payload).spelling : nullptr;
-    if (open.tok.kind != Tk::l_paren || !lit || close.tok.kind != Tk::r_paren || !(lit->starts_with('"') || lit->starts_with("L\""))) {
+    const Literal* lit = str.tok.kind == Tk::string_lit ? &s_->spellings.literal(str.tok.payload) : nullptr;
+    const std::string_view spelling = lit ? lit->spelling : std::string_view{};
+    std::size_t quote = spelling.starts_with("L\"") ? 1 : 0;
+    // C23 removes the UTF encoding prefix in addition to L (N3096 §6.10.10/1).
+    if (lit && !lit->bad && language() == lex::SourceLanguage::c) {
+      switch (lit->encoding) {
+      case lex::Encoding::utf8: quote = 2; break;
+      case lex::Encoding::utf16:
+      case lex::Encoding::utf32: quote = 1; break;
+      default: break;
+      }
+    }
+    if (open.tok.kind != Tk::l_paren || !lit || close.tok.kind != Tk::r_paren ||
+        quote + 1 >= spelling.size() || spelling[quote] != '"') {
       report(f, op, lex::LexDiag::pragma_operator_malformed);
       // What was read but is not the operand is read again.
       std::vector<PTok> back;
@@ -1424,8 +1436,7 @@ private:
       f.contexts.push_back(Context{std::move(back), 0, std::nullopt, false});
       return;
     }
-    std::string_view body(*lit);
-    body.remove_prefix(body.starts_with('L') ? 2 : 1);
+    std::string_view body = spelling.substr(quote + 1);
     body.remove_suffix(1);
     std::string text;
     for (std::size_t i = 0; i < body.size(); ++i) {

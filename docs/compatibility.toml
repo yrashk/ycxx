@@ -1111,6 +1111,20 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "c23-pragma-utf-encoding"
+status = "shared"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "N3096 §6.10.10p1 and N3220 §6.10.11p1, #3801"
+probe = "Preprocess _Pragma with ordinary, L, u8, u and U literals in C23. Check a repeated include with a once pragma and an escaped quoted payload."
+spec = "Remove the entire encoding prefix and destringize the operand before applying the pragma."
+gcc = "Use the standard C behavior in this profile as well."
+clang = "Use the standard C behavior."
+gcc_observed = "GCC 16.2.0 accepts the ordinary and L controls and diagnoses the u8, u and U forms. The generated preprocessing text retains part of the opening literal delimiter in each UTF form."
+clang_observed = "Clang 23.1.6 accepts all five forms and carries out the once pragma and the quoted payload controls in each form."
+limits = "GCC parity is partial for this case because YCXX accepts the valid UTF forms. The pinned experiment establishes the difference in behavior. This change is limited to C token destringization."
+evidence = ["tests/unit/pp/pp_test.cpp"]
+
+[[divergence]]
 id = "c23-evaluated-pp-comma"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }

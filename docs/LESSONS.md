@@ -1491,6 +1491,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   it. Test a header edit that changes reachability and an unchanged request
   with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
 
+- **Use the C literal's encoding when destringizing a pragma.** The lexer
+  has already recognized the entire prefix. Strip it before the shared
+  quote and backslash handling. Verify the pragma's effect through a
+  shared-header edit and check the same source under both languages.
+  [#3801](https://github.com/yrashk/ycxx/issues/3801)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP
