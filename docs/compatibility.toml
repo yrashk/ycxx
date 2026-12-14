@@ -309,6 +309,20 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "c23-identifier-ucn-newer-spellings"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "N3096 and N3220 §§5.1.1.2, 6.4 and 6.4.3/1; #3892"
+probe = "Preprocess and syntax-check C identifiers written with a delimited or named escape. Compare a fixed-width UCN and conditional exclusion under strict C23, GNU C23 and C++26."
+spec = "Apply the fixed-width C23 identifier UCN grammar. Preserve a backslash preprocessing token for other spellings and diagnose a surviving token during conversion."
+gcc = "Apply the same grammar in C23 mode. GNU C23 acceptance is a separate observed extension."
+clang = "The initial slice uses the specification grammar. Clang's ordinary C23 acceptance and pedantic diagnostic timing remain pending."
+gcc_observed = "Pinned GCC 16.2.0 preserves the raw live spellings in preprocessing, rejects them during C23 syntax checking and accepts them in GNU C23. It accepts the excluded lines under strict C23."
+clang_observed = "Pinned Clang 23.1.6 accepts the live spellings in ordinary C23 and diagnoses them under -pedantic-errors. It diagnoses a delimited escape in excluded text under -pedantic-errors."
+limits = "Identifier escapes outside literals. Native verification and published-edition reconciliation remain pending."
+evidence = ["tests/unit/lex/lex_test.cpp", "https://github.com/yrashk/ycxx/issues/3892"]
+
+[[divergence]]
 id = "c23-whitespace-before-spliced-newline"
 status = "recorded"
 mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }

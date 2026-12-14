@@ -2122,6 +2122,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   characters in the initial and continuing positions and keep positive controls for XID and
   fixed-width UCNs. Learned on #3439.
 
+- **Use the same escape grammar when peeking and consuming.** In C23 a named
+  or delimited escape outside a literal starts with a separate backslash
+  preprocessing token. Check that identifier lookahead and token consumption
+  agree on its position, and test the C++ spelling too. (#3892)
+
 - **Unicode tables from Python, plus one UCD file.** Python's `unicodedata` (Unicode 17.0 in the
   pinned Python) gives categories, combining classes, decompositions, normalization and names;
   `str.isidentifier` implements XID_Start/XID_Continue. It cannot enumerate name aliases. The

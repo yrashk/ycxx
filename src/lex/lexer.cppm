@@ -204,7 +204,7 @@ constexpr bool is_nondigit(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' 
 
 export namespace ycxx::lex {
 
-std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
+std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i, SourceLanguage language) {
   auto at = [&](std::size_t j) { return j < s.size() ? s[j] : '\0'; };
   if (at(i) != '\\') return std::nullopt;
   char k = at(i + 1);
@@ -219,7 +219,9 @@ std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
     if (v > 0x10FFFF || !unicode::is_scalar_value(char32_t(v))) u.error = LexDiag::ucn_not_scalar;
     return u;
   }
-  if (k == 'u' || k == 'N') {
+  // C23 has only the fixed-width forms (N3096 and N3220 §6.4.3/1).
+  // Leave other backslashes as separate preprocessing tokens.
+  if (language == SourceLanguage::cxx && (k == 'u' || k == 'N')) {
     std::size_t j = i + 3;
     if (at(i + 2) != '{') return std::nullopt;
     while (j < s.size() && s[j] != '}' && s[j] != '\n' && (k == 'N' || is_hex(s[j]))) ++j;
@@ -240,8 +242,12 @@ std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
   return std::nullopt;
 }
 
+std::optional<UcnParse> parse_ucn(std::string_view s, std::size_t i) {
+  return parse_ucn(s, i, SourceLanguage::cxx);
+}
+
 std::optional<UcnParse> Lexer::ucn(u32 i) {
-  auto u = parse_ucn(text_, i);
+  auto u = parse_ucn(text_, i, language_);
   if (u && u->error) report(i, *u->error, u->value);
   return u;
 }
@@ -359,7 +365,7 @@ std::optional<Lexer::IdChar> Lexer::id_char(u32 i, bool start) {
   }
   if (c == '\\') {
     // Peek without reporting: the identifier lexer reports when it consumes.
-    auto u = parse_ucn(text_, i);
+    auto u = parse_ucn(text_, i, language_);
     if (!u) return std::nullopt;
     if (u->error) return IdChar{0xFFFD, u->length, true};  // ill-formed; keep it in the identifier
     char32_t v = u->value;
