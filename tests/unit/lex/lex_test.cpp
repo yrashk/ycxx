@@ -390,8 +390,10 @@ void number_classifier_languages() {
     const auto report = [&](lex::u32 byte, LexDiag kind, lex::u64 a, lex::u64 b) {
       diagnostics.push_back({byte, kind, {a, b}});
     };
+    using LegacyClassifier = Tk (*)(lex::Literal&, lex::Tables&, decltype(report)&);
+    const LegacyClassifier legacy = lex::classify_number<decltype(report)&>;
     const auto kind = language ? lex::classify_number(literal, names, report, *language)
-                               : lex::classify_number(literal, names, report);
+                               : legacy(literal, names, report);
     const auto suffix = literal.ud_suffix == lex::no_name ? std::string{} : names.names.at(literal.ud_suffix);
     return Classified{kind, std::move(literal), suffix, std::move(diagnostics)};
   };
