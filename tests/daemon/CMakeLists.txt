@@ -16,6 +16,9 @@ add_test(NAME daemon.constant_diagnostics
 add_test(NAME daemon.c23_number_char_boundary
   COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_number_char_boundary.py $<TARGET_FILE:ycxxc>)
 set_tests_properties(daemon.c23_number_char_boundary PROPERTIES LABELS "daemon;compat")
+add_test(NAME daemon.c23_conditional_suffix
+  COMMAND ${_daemon_python} -B ${CMAKE_CURRENT_SOURCE_DIR}/c23_conditional_suffix.py $<TARGET_FILE:ycxxc>)
+set_tests_properties(daemon.c23_conditional_suffix PROPERTIES LABELS "daemon;compat")
 foreach(_compat_group IN ITEMS
   general_core general_lambdas general_templates general_syntax
   abi_calls abi_layout

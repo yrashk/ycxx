@@ -284,22 +284,22 @@ gcc = "The classifier uses the same policy. The tested GCC floating types requir
 clang = "The classifier uses the same policy."
 gcc_observed = "GCC 16.2.0 accepts the first three constants and rejects the hexadecimal constant with a decimal suffix."
 clang_observed = "Clang 23.1.6 rejects all four tested suffixes in C23."
-limits = "Only the lexer API takes the C path in this foundation. Native C preprocessing and optional floating types are tracked in #3418 and #3423."
+limits = "C23 text preprocessing uses the C suffix classifier for conditional numbers. Optional floating types remain tracked in #3423."
 evidence = ["https://github.com/yrashk/ycxx/issues/3485"]
 
 [[divergence]]
 id = "c23-signed-bit-precise-pp-range"
-status = "recorded"
-mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
 reference = "WG14 N3096 §6.10.1/13, N3220 §6.10.2/13, #3604"
 probe = "Preprocess a C23 condition comparing 0xffffffffffffffffwb to -1 with -Wsign-conversion."
-spec = "The lexer preserves the signed bit-precise suffix and its 64-bit magnitude. The directive evaluator requires the corresponding maximum-width representation and its own signed-range check."
-gcc = "The tested preprocessing result outside the signed range requires a directive policy."
-clang = "The tested preprocessing result and conversion warning outside the signed range require a directive policy."
+spec = "Use intmax_t for a signed bit-precise condition literal and diagnose values outside its supported range. Use uintmax_t for the unsigned form."
+gcc = "Use the same range check as spec."
+clang = "Use the same range check as spec."
 gcc_observed = "GCC 16.2.0 finds equality and emits no diagnostic."
 clang_observed = "Clang 23.1.6 finds equality and warns about converting -1 to an unsigned value."
-limits = "C directive evaluation remains guarded. The lexer diagnoses magnitudes wider than its 64-bit value field."
-evidence = ["https://github.com/yrashk/ycxx/issues/3604"]
+limits = "The conditional evaluator is bounded to 64-bit representations. The lexer issues a separate diagnostic for magnitudes wider than its 64-bit value field."
+evidence = ["tests/daemon/c23_conditional_suffix.py", "https://github.com/yrashk/ycxx/issues/3604"]
 
 [[divergence]]
 id = "iterating-expansion-statements"

@@ -146,6 +146,7 @@ enum class LexDiag : u32 {
   unavailable_c23 [[=message{Severity::error, "C23 preprocessing is unavailable"}]],
   bit_precise_literal_range [[=message{Severity::error, "bit-precise integer exceeds the supported 64-bit literal value range"}]],
   unsupported_c23_number_suffix [[=message{Severity::error, "this C23 numeric suffix is not supported yet"}]],
+  cond_bit_precise_signed_range [[=message{Severity::error, "signed bit-precise integer exceeds the supported intmax_t range in a preprocessor expression"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

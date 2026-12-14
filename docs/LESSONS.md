@@ -1480,8 +1480,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   value decoding. Use the source language for suffix selection and preserve the original
   suffix offset for diagnostics. Keep a matched `wb` or `WB` pair signed unless it also
   carries `u` or `U`. Check lexer magnitude limits separately from the directive evaluator's
-  signed range. [#3485](https://github.com/yrashk/ycxx/issues/3485)
-  [#3604](https://github.com/yrashk/ycxx/issues/3604)
+  signed range. Map a directive diagnostic through the phase-2 source map. For a paste,
+  use the operand supplying that byte when its spelling can be verified in the current
+  file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
+  [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
 
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
