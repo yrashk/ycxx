@@ -1037,6 +1037,119 @@ yes
   check(diagnostics.empty() && printed == "# 1 \"print.cpp\"\nint data[] = {0, 255 };\n", "embed -E follows Clang's byte spacing");
 }
 
+void nested_c_embed_resources() {
+  // N3096 6.10.1p7,13 and 6.10.3.2p3-4. N3220 6.10.2p7,13 and 6.10.4.2p3-4.
+  constexpr std::string_view probe = R"c(#if __has_embed("inputs/outer.txt" limit(\
+    __has_embed("inputs/outer.txt" limit(\
+        __has_embed("inputs/inner.txt") == __STDC_EMBED_FOUND__)) == __STDC_EMBED_FOUND__)) == __STDC_EMBED_FOUND__
+int nested_probe = 1;
+#elif __has_embed("inputs/outer.txt" limit((__has_embed("inputs/inner.txt") == __STDC_EMBED_EMPTY__))) == __STDC_EMBED_FOUND__
+int nested_probe = 2;
+#else
+int nested_probe = 0;
+#endif
+)c";
+  constexpr std::string_view bytes = R"c(unsigned char nested_bytes[] = {
+#embed "inputs/outer.txt" limit(__has_embed("inputs/inner.txt")) if_empty(0)
+};
+)c";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["inputs/outer.txt"] = "QRS";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    const auto check_state = [&](unsigned line, unsigned value, std::string_view embedded) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto expected_probe = std::format("# {} \"probe.c\"\nint nested_probe = {};\n", line, value);
+      const auto expected_bytes = std::format("# 1 \"bytes.c\"\nunsigned char nested_bytes[] = {{{} }};\n", embedded);
+      for (const auto& [source, path, expected] : {
+               std::tuple{probe, "probe.c", std::string_view(expected_probe)},
+               std::tuple{bytes, "bytes.c", std::string_view(expected_bytes)}}) {
+        const auto [resident, reports] = pp::preprocess_to_text(warm, source, path);
+        const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, source, path);
+        check(reports.empty() && cold_reports.empty() && resident == expected && fresh == resident,
+              "nested C probes and emitted bytes follow the inner resource in cold and resident text");
+      }
+    };
+    check_state(8, 0, "0");
+    host.files["inputs/inner.txt"] = "";
+    check_state(6, 2, "81, 82");
+    host.files["inputs/inner.txt"] = "Z";
+    check_state(4, 1, "81");
+    host.files.erase("inputs/inner.txt");
+    check_state(8, 0, "0");
+    check(warm.stats.reused > 0, "the resource mutations use a resident preprocessing session");
+  }
+}
+
+void nested_c_embed_operand_roles() {
+  using lex::LexDiag;
+  MemHost host;
+  host.files["outer.txt"] = "Q";
+  host.files["__has_embed"] = "R";
+  constexpr std::string_view nested = R"c(#if __has_embed("outer.txt" limit(__has_embed("outer.txt"))) == __STDC_EMBED_FOUND__
+int found;
+#else
+int recovered;
+#endif
+)c";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.angle_dirs = {"."};
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto rejects = [&](std::string_view source, std::string_view path, std::size_t offset, LexDiag kind,
+                             unsigned recovery_line) {
+      const auto [out, diagnostics] = pp::preprocess_to_text(session, source, path);
+      check(diagnostics.size() == 1 && diagnostics.front().kind == kind &&
+                diagnostics.front().primary.offset == offset && diagnostics.front().message.file == path &&
+                out == std::format("# {} \"{}\"\nint recovered;\n", recovery_line, path),
+            "a reserved or malformed nested operator reports its location and skips the failed conditional");
+    };
+    for (std::string_view parameter : {"__has_embed(\"outer.txt\")", "__has_embed::vendor", "vendor::__has_embed",
+                                       "suffix(__has_embed(\"outer.txt\"))", "vendor::other(__has_embed(\"outer.txt\"))"}) {
+      const auto source = std::format("#if __has_embed(\"outer.txt\" {})\nint bad_name;\n#endif\nint recovered;\n",
+                                      parameter);
+      rejects(source, "parameter.c", source.rfind("__has_embed"), LexDiag::embed_cond_operator, 4);
+    }
+    constexpr std::string_view computed = R"c(#define ANGLE <__has_embed>
+#if __has_embed(ANGLE)
+int bad_name;
+#endif
+int recovered;
+)c";
+    rejects(computed, "computed.c", computed.rfind("ANGLE"), LexDiag::embed_cond_operator, 5);
+    constexpr std::string_view malformed = R"c(#if __has_embed("outer.txt" limit(1 + __has_embed))
+int bad_nested;
+#endif
+int recovered;
+)c";
+    rejects(malformed, "malformed.c", malformed.rfind("__has_embed"), LexDiag::cond_expected_lparen, 4);
+
+    const auto [literal, literal_reports] = pp::preprocess_to_text(session, R"c(#if __has_embed(<__has_embed>) == __STDC_EMBED_FOUND__
+int found;
+#endif
+)c", "literal.c");
+    check(literal_reports.empty() && literal == "# 2 \"literal.c\"\nint found;\n", "an explicitly written resource name stays opaque");
+
+    const auto [strict, strict_reports] = pp::preprocess_to_text(session, nested, "nested.c");
+    check(strict_reports.empty() && strict == "# 2 \"nested.c\"\nint found;\n",
+          "a nonempty resource can supply the limit of its own C availability probe");
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [control, reports] = pp::preprocess_to_text(cpp, nested, "nested.c");
+    const auto inner = nested.rfind("__has_embed");
+    check(reports.size() == 2 && reports[0].kind == LexDiag::embed_cond_operator && reports[0].primary.offset == inner &&
+              reports[1].kind == LexDiag::cond_bad_token && reports[1].primary.offset == nested.find('(', inner) &&
+              control == "# 4 \"nested.c\"\nint recovered;\n",
+          "C++ continues to diagnose the nested operator and select its recovery branch");
+  }
+}
+
 void marker_names() {
   // Put a hex digit after ESC as well as valid and invalid UTF-8 in one path.
   // The marker spelling must preserve the bytes without extending an escape.
@@ -1653,6 +1766,8 @@ int main() {
   roots_and_depth();
   incremental_equals_cold();
   embed_resources();
+  nested_c_embed_resources();
+  nested_c_embed_operand_roles();
   has_builtin_expressions();
   marker_names();
   file_macro_names();
