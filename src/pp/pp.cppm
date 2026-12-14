@@ -43,6 +43,8 @@ constexpr std::uint8_t host_overlay_bit = 0x80;
 constexpr std::uint64_t openmp_bit = std::uint64_t{1} << 32;
 // A zero standard field retains the existing C++26 encoding.
 constexpr unsigned source_standard_shift = 33;
+// The resource search configuration is an optional tail after any host overlay.
+constexpr std::uint64_t embed_search_bit = std::uint64_t{1} << 63;
 }
 
 export namespace ycxx::pp {
@@ -203,7 +205,8 @@ void serialize_into(engine::Sink& out, const Source& s) {
   engine::serialize(out, modes);
   const auto language_options = static_cast<std::uint64_t>(s.config.proposals.bits);
   const auto standard = static_cast<std::uint64_t>(s.config.standard) << source_standard_shift;
-  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0) | standard);
+  const auto embed_search = s.config.embed_dirs.empty() ? 0 : embed_search_bit;
+  engine::serialize(out, language_options | (s.config.openmp ? openmp_bit : 0) | standard | embed_search);
   engine::serialize(out, static_cast<std::uint8_t>(s.config.threadsafe_statics ? 1 : 0));
   if (s.config.host_overlay) {
     const auto& files = s.config.host_overlay->files();
@@ -212,6 +215,10 @@ void serialize_into(engine::Sink& out, const Source& s) {
       engine::serialize(out, path);
       engine::serialize(out, *contents);
     }
+  }
+  if (embed_search) {
+    engine::serialize(out, s.config.embed_dirs);
+    engine::serialize(out, s.config.embed_quote_cwd);
   }
 }
 Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
@@ -252,7 +259,7 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
   const auto threadsafe_statics = engine::deserialize<std::uint8_t>(in);
   if (threadsafe_statics > 1) in.fail();
   s.config.threadsafe_statics = threadsafe_statics != 0;
-  switch (language_options >> source_standard_shift) {
+  switch ((language_options & ~embed_search_bit) >> source_standard_shift) {
     case std::to_underlying(lex::SourceStandard::cxx26): break;
     case std::to_underlying(lex::SourceStandard::c23): s.config.standard = lex::SourceStandard::c23; break;
     default: in.fail(); break;
@@ -266,6 +273,13 @@ Source deserialize_from(engine::Source& in, std::type_identity<Source>) {
       if (!files.emplace(std::move(path), std::move(contents)).second) in.fail();
     }
     if (!in.failed()) s.config.host_overlay = std::make_shared<const HostOverlay>(std::move(files));
+  }
+  if (language_options & embed_search_bit) {
+    s.config.embed_dirs = engine::deserialize<std::vector<std::string>>(in);
+    s.config.embed_quote_cwd = engine::deserialize<std::string>(in);
+    if (s.config.embed_dirs.empty() ||
+        (s.config.compatibility != ast::Compatibility::clang && !s.config.embed_quote_cwd.empty()))
+      in.fail();
   }
   return s;
 }
@@ -591,7 +605,7 @@ std::pair<std::string, std::vector<TextDiagnostic>> preprocess_to_text(Session& 
                                                                       std::string_view path) {
   FileId main = s.files.id(path);
   s.files.set_content(main, std::string(text));
-  Flat flat = flatten(s, Unit(s).run(main, path));
+  Flat flat = flatten(s, Unit(s).run_text(main, path));
   std::string out = print(s, flat);
   std::vector<TextDiagnostic> msgs;
   // Phases 1–4 only: -E stops before phases 5–6 ([lex.phases]).
@@ -654,6 +668,12 @@ std::expected<bool, std::string> take_option(std::span<const std::string_view> a
     if (cfg.sysroot.empty()) return std::unexpected("'--sysroot' requires a directory");
     return true;
   }
+  constexpr std::string_view embed_dir = "--embed-dir=";
+  if (a.starts_with(embed_dir)) {
+    cfg.embed_dirs.emplace_back(a.substr(embed_dir.size()));
+    return true;
+  }
+  if (a == "--embed-dir") return std::unexpected("use '--embed-dir=DIR' to add a resource directory");
   for (std::string_view opt : {"-isystem", "-iquote", "-I", "-D", "-U"}) {
     if (!a.starts_with(opt)) continue;
     std::string value(a.substr(opt.size()));
@@ -707,6 +727,10 @@ Config with_system_dirs(Config cfg, std::string_view cwd, std::string_view sdkro
     while (s.size() > 1 && s.ends_with('/')) s.pop_back();
     return s;
   };
+  for (auto& dir : cfg.embed_dirs) dir = normal(dir.empty() ? "." : std::string_view(dir));
+  cfg.embed_quote_cwd = !cfg.embed_dirs.empty() && cfg.compatibility == ast::Compatibility::clang
+      ? normal(".") : std::string{};
+
   std::vector<std::string> dirs;
   const bool want_libycxx = !std::exchange(cfg.nostdincxx, false);
   bool include_libycxx = want_libycxx;

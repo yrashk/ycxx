@@ -1,4 +1,4 @@
-"""Check guarded C23 source selection in the cold command-line driver (#3416)."""
+"""Check C23 text and semantic source selection in the cold driver (#3416, #4061)."""
 import os
 from pathlib import Path
 import subprocess
@@ -105,6 +105,64 @@ def normalized_source_paths(root, run):
     assert escaped.read_bytes() == lexical_source
 
 
+def text_source_selection(root, run):
+    source = root / 'text-source.input'
+    source.write_text(
+        '#include "context.h"\n'
+        '#ifdef __cplusplus\n'
+        'int text_cxx = CONTEXT;\n'
+        'const char *raw = R"(raw text)";\n'
+        '#else\n'
+        '#ifndef __STDC__\n#error missing_c_predefines\n#endif\n'
+        '#ifdef __cpp_concepts\n#error cxx_feature_leak\n#endif\n'
+        'int text_c = CONTEXT;\n'
+        'long version = __STDC_VERSION__;\n'
+        '// Adjacent splice\\\nint hidden_adjacent;\n'
+        '// Whitespace before the newline\\ \nint visible_in_c_spec;\n'
+        '#endif\n',
+        encoding='utf-8',
+    )
+    for directory, name, value in (('c-route', 'selected.c', 41), ('cxx-route', 'selected.C', 67)):
+        alias_dir = root / directory
+        alias_dir.mkdir()
+        (alias_dir / name).symlink_to('../text-source.input')
+        (alias_dir / 'context.h').write_text(f'#define CONTEXT {value}\n', encoding='utf-8')
+    c_alias = 'c-route/selected.c'
+    cxx_alias = 'cxx-route/selected.C'
+
+    def preprocess(*flags, profile):
+        result = run(*flags, profile=profile, action='-E')
+        assert result.returncode == 0 and not result.stderr, (profile, flags, result)
+        return result.stdout
+
+    for profile in ('spec', 'gcc', 'clang'):
+        c_text = preprocess(c_alias, profile=profile)
+        cxx_text = preprocess(cxx_alias, profile=profile)
+        assert 'int text_c = 41;' in c_text and 'long version = 202311L;' in c_text, c_text
+        assert 'text_cxx' not in c_text and 'hidden_adjacent' not in c_text, c_text
+        assert ('visible_in_c_spec' in c_text) == (profile == 'spec'), (profile, c_text)
+        assert 'int text_cxx = 67;' in cxx_text and 'R"(raw text)"' in cxx_text, cxx_text
+        assert 'text_c =' not in cxx_text and 'version' not in cxx_text, cxx_text
+
+        for left, right, first, second in (
+            (c_alias, cxx_alias, 'int text_c = 41;', 'int text_cxx = 67;'),
+            (cxx_alias, c_alias, 'int text_cxx = 67;', 'int text_c = 41;'),
+        ):
+            combined = preprocess(left, right, profile=profile)
+            assert combined.count(first) == combined.count(second) == 1, combined
+            assert combined.index(first) < combined.index(second), combined
+
+        # A single lexical path can appear twice with different effective languages.
+        for first, second in (('c', 'c++'), ('c++', 'c')):
+            combined = preprocess('-x', first, c_alias, '-x', second, c_alias, profile=profile)
+            c = 'int text_c = 41;'
+            cpp = 'int text_cxx = 41;'
+            assert combined.count(c) == combined.count(cpp) == 1, combined
+            assert (combined.index(c) < combined.index(cpp)) == (first == 'c'), combined
+
+        expect(run(c_alias, profile=profile), 1, (f'{c_alias}:1:1:', GUARD))
+
+
 def main():
     (compiler,) = sys.argv[1:]
     compiler = Path(compiler).resolve()
@@ -167,6 +225,7 @@ def main():
         expect(run('upper.C', 'lower.c', '-std=c23', '-Werror', profile='gcc', action='-c'), 1,
                ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
         assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
+        text_source_selection(root, run)
         source_output_collisions(root, run)
         normalized_source_paths(root, run)
 

@@ -122,6 +122,7 @@ enum class Ask : u8 {
   include,  // a: header spelling id (delimiters included); b: IncludeForm bits; c: includer FileId;
             // d: the includer's found directory; answer: the resolved file and directory, or zero
   content,  // a: FileId; answer: the content's fingerprint, or zero if missing
+  embed_resource,  // same operand fields as include, using explicit resource search
 };
 struct Question {
   Ask ask = Ask::macro;

@@ -1487,12 +1487,72 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   of a right angle that ends a template argument.
   [#3969](https://github.com/yrashk/ycxx/issues/3969)
 
+- **Quote source names in line markers and `__FILE__`.** Keep the raw paths for lookup and
+  diagnostics. Escape quotes, backslashes and control bytes so each rendered string occupies
+  one line. Preserve printable UTF-8 and use three octal digits for control or invalid bytes
+  that need a numeric escape. Check a digit after the escape, the root marker and both
+  transitions around an include.
+  - Learned on #4058 and #4063.
+
 - **Select numeric suffix rules at pp-number conversion.** Share the spelling scan and
   value decoding. Use the source language for suffix selection and preserve the original
   suffix offset for diagnostics. Keep a matched `wb` or `WB` pair signed unless it also
   carries `u` or `U`. Check lexer magnitude limits separately from the directive evaluator's
-  signed range. [#3485](https://github.com/yrashk/ycxx/issues/3485)
-  [#3604](https://github.com/yrashk/ycxx/issues/3604)
+  signed range. Map a directive diagnostic through the phase-2 source map. For a paste,
+  use the operand supplying that byte when its spelling can be verified in the current
+  file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
+  [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
+
+- **Check object-like macro spacing before normalizing replacement tokens.**
+  Use logical token whitespace after phase 2 and comment removal. A splice can
+  create adjacency, and a comment can supply the required space. Keep the cached
+  diagnostic separate from the driver's warning and strict-error presentation.
+  [#3778](https://github.com/yrashk/ycxx/issues/3778)
+
+- **Check C preprocessing commas on the evaluated path.** Parse an unevaluated
+  comma in the middle operand of `?:` even in strict C. Keep a peer extension
+  warning with the cached branch and apply the warning flags when displaying
+  it. Test a header edit that changes reachability and an unchanged request
+  with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
+
+- **A target's builtin support does not establish frontend support in both source languages.**
+  A C23 `__has_builtin(__atomic_load_n)` probe succeeded because the target can lower the operation,
+  then the C call failed because only C++ recognized the builtin.
+  - Do: check the effective translation-unit language before advertising a builtin. Exercise the same
+    authored probe in both languages and switch the resident configuration without editing the source.
+  - Learned on #3563.
+
+- **Validate a C conditional attribute probe after expanding its operand.** Expand the operand
+  as ordinary preprocessing tokens, then check for a simple or scoped attribute name, excluding
+  other reserved probe names. A replacement can supply a delimiter. Keep the closing parenthesis
+  as a diagnostic anchor for a missing name, and restore conditional operator handling when that
+  delimiter is consumed. Verify recovery after a resident edit and compare both peers' opening
+  parenthesis rules (#3573).
+
+- **Test a feature operator separately from its answers.** GCC exposes
+  `__has_cpp_attribute` in C and Clang leaves it undefined. Even where the
+  operator exists, a C++ attribute implementation alone cannot justify a
+  positive C result. Check a guarded query and a bare name in an embed
+  prefix when switching language or profile. (#4065)
+
+- **Evaluate a nested C embed probe after finding its limit argument.** Rescan
+  the balanced argument with the conditional evaluator and preserve each
+  resource lookup. Mutate the inner resource in a resident build with the
+  source and outer resource held fixed. [#3532](https://github.com/yrashk/ycxx/issues/3532)
+
+- **Classify C embed parameters after ordinary macro replacement.** In C,
+  a parameter spelling can name a macro in an argument, supply the resource
+  name, or lead to a parameter label after rescanning. Normalize the four
+  standard double-underscore spellings before duplicate checks and require
+  scoped spellings for extension parameters such as `offset`. Check both
+  `#embed` and `__has_embed`. [#3513](https://github.com/yrashk/ycxx/issues/3513)
+  [#3517](https://github.com/yrashk/ycxx/issues/3517)
+
+- **Use the C literal's encoding when destringizing a pragma.** The lexer
+  has already recognized the entire prefix. Strip it before the shared
+  quote and backslash handling. Verify the pragma's effect through a
+  shared-header edit and check the same source under both languages.
+  [#3801](https://github.com/yrashk/ycxx/issues/3801)
 
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
@@ -2614,6 +2674,16 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   final keyword vocabulary at translation-unit promotion, and keep the
   dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
 
+- **Keep the C text entry separate from frontend token production.** Both
+  entries can use the shared phase-4 runner and its session cache. Exercise
+  `-E` and semantic requests on the same named source to check that the text
+  path can render C tokens while the semantic guard still rejects them (#4061).
+
+- **Re-lex rendered C token boundaries.** Expanding `P` to `1` in `P'a'`
+  leaves a number and a character constant. Joining their spellings can extend
+  the number with an apostrophe and a nondigit. Compare the original and rendered
+  preprocessing token streams, including an escape that needs no separator (#4059).
+
 - **Check both dimensions of prepared-source isolation.** The C23 splice rule and the
   C++ rule can produce different logical text and source maps from the same bytes (#3441).
   Use different artifact paths and put the effective rule in the root query key so a
@@ -2621,6 +2691,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and check that a warm import keeps the same artifact.
 
 ## Evidence and tests
+
+- **Replay a resource lookup in its original search path.** An explicit
+  resource directory can select different bytes from an identically spelled
+  include. Replay lookups and misses against the same ordered directories.
+  Track the contents of the selected resource separately. [#473](https://github.com/yrashk/ycxx/issues/473)
 
 - **A codegen error at a function's opening brace names no expression: bisect the body.**
   `ranges` failed with "CtorCall as a class prvalue" at `operator++`'s `{`. Deleting statements

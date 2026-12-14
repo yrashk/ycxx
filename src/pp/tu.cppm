@@ -583,13 +583,13 @@ namespace detail {
 
 // Whether `next` printed right after `tail` would be lexed as another token: then `-E` separates
 // them with a space.
-bool would_paste(std::string_view tail, std::string_view next) {
+bool would_paste(std::string_view tail, std::string_view next, lex::SourceLanguage language) {
   std::string text(tail);
   text += next;
   std::vector<lex::LexDiagnostic> ignored;
   lex::Source src(text, ignored);
   lex::Tables tables;
-  lex::Lexer lx(src, tables, ignored);
+  lex::Lexer lx(src, tables, ignored, language);
   for (;;) {
     lex::PpToken t = lx.next();
     if (t.tok.kind == Tk::eof || t.begin > tail.size()) return true;
@@ -598,16 +598,17 @@ bool would_paste(std::string_view tail, std::string_view next) {
   }
 }
 
-// Whether `-E` separates `next` from `prev` (after `prev2`) when they were not adjacent in the
-// source: where they would paste, as Clang's output has it. Clang also separates a number from a
-// sign (which could extend it after an exponent letter) and a third `.` after two, but not a
-// number from a character literal.
-bool separate(std::string_view prev2, std::string_view prev, std::string_view next) {
+// Keep tokens separate in `-E` output when they were not adjacent in the source.
+// Retain Clang-style spacing around a number and sign and a third `.` after two.
+bool separate(std::string_view prev2, std::string_view prev, std::string_view next,
+              lex::SourceLanguage language = lex::SourceLanguage::cxx) {
   bool number = !prev.empty() && ((prev[0] >= '0' && prev[0] <= '9') || (prev[0] == '.' && prev.size() > 1));
   if (number && (next == "+" || next == "-")) return true;
-  if (number && next.starts_with('\'')) return false;
+  // Keep the established C++ spelling. The C23 lexer checks whether an
+  // apostrophe followed by a digit or nondigit would extend the number.
+  if (language == lex::SourceLanguage::cxx && number && next.starts_with('\'')) return false;
   if (prev2 == "." && prev == "." && next.starts_with('.')) return true;
-  return would_paste(prev, next);
+  return would_paste(prev, next, language);
 }
 
 }  // namespace detail
@@ -615,6 +616,7 @@ bool separate(std::string_view prev2, std::string_view prev, std::string_view ne
 // `-E` output: each token on the line of its site, separated from the one before where it had
 // whitespace or would otherwise paste; a line marker where the file changes or lines are skipped.
 std::string print(Session& s, const Flat& flat) {
+  const auto language = lex::source_language(s.config.standard);
   std::string out;
   std::map<u16, std::vector<u32>> lines;
   auto line_of = [&](u16 file, u32 offset) {
@@ -644,7 +646,9 @@ std::string print(Session& s, const Flat& flat) {
   u32 cont_line = 0;
   auto marker = [&](u16 file, u32 line) {
     if (!out.empty() && out.back() != '\n') out += '\n';
-    out += std::format("# {} \"{}\"\n", line, s.spellings.name(flat.file_names[file]));
+    std::format_to(std::back_inserter(out), "# {} ", line);
+    detail::append_quoted_source_name(out, s.spellings.name(flat.file_names[file]));
+    out += '\n';
     cur_file = file;
     cur_line = line;
     cont_line = 0;
@@ -726,7 +730,7 @@ std::string print(Session& s, const Flat& flat) {
                       t.loc.offset == prev_end;
       bool space = (!resource && t.tok.has(tok_flag::space_before)) ||
                    (!resource && prev_resource && (embed || begins_after_embed));
-      if (!space && !adjacent) space = detail::separate(prev2, prev, text);
+      if (!space && !adjacent) space = detail::separate(prev2, prev, text, language);
       if (space) out += ' ';
     }
     out += text;

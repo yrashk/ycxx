@@ -20,7 +20,7 @@ enum class Severity : u8 { error, warning };
 // Diagnostic categories the driver can select. A diagnostic without a category is always shown.
 enum class Warning : u8 {
   uncontrolled, multichar, attributes, sized_deallocation, constant_conversion, enum_too_large, bit_field_width,
-  overflow, literal_range, unused_variable, unused_label, global_module
+  overflow, literal_range, unused_variable, unused_label, global_module, pedantic, c_macro_name_spacing
 };
 
 struct message {
@@ -146,6 +146,10 @@ enum class LexDiag : u32 {
   unavailable_c23 [[=message{Severity::error, "C23 preprocessing is unavailable"}]],
   bit_precise_literal_range [[=message{Severity::error, "bit-precise integer exceeds the supported 64-bit literal value range"}]],
   unsupported_c23_number_suffix [[=message{Severity::error, "this C23 numeric suffix is not supported yet"}]],
+  cond_bit_precise_signed_range [[=message{Severity::error, "signed bit-precise integer exceeds the supported intmax_t range in a preprocessor expression"}]],
+  cond_c23_evaluated_comma [[=message{Severity::error, "comma operator in an evaluated C preprocessor expression"}]],
+  cond_c23_evaluated_comma_extension [[=message{Severity::warning, "comma operator in an evaluated C preprocessor expression", Warning::pedantic}]],
+  c23_macro_name_spacing [[=message{Severity::warning, "whitespace required after an object-like macro name", Warning::c_macro_name_spacing}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.
