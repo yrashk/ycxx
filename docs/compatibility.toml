@@ -1959,6 +1959,20 @@ clang = "Recognize clang::offset in both forms."
 evidence = ["tests/own/pp/embed-offset.accept.cpp", "tests/daemon/compatibility.py"]
 
 [[divergence]]
+id = "c23-embed-parameter-spelling"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "WG14 N3096 §6.10/4–5 and §6.10.3.1/11–12, N3220 §6.10.1/4–5 and §6.10.4.1/11–12, #3513 and #3517"
+probe = "Preprocess #embed and __has_embed with ordinary and double-underscore standard parameters, macro-generated operands, and scoped or unqualified offset."
+spec = "Recognize limit, prefix, suffix, if_empty and their double-underscore equivalents after ordinary macro replacement. An unqualified offset directive diagnoses an unsupported parameter and its probe reports NOT_FOUND."
+gcc = "Use the same standard C parameter rules and recognize gnu::offset. The namespace and member also accept the double-underscore spellings."
+clang = "Use the same standard C parameter rules and recognize clang::offset."
+gcc_observed = "GCC 16.2.0 expands macros inside balanced operands, accepts the tested alternate standard spellings and rejects unqualified offset in a directive. The unqualified probe reports NOT_FOUND, and gnu::offset selects the remaining bytes."
+clang_observed = "Clang 23.1.6 agrees on standard spellings, macro expansion and unqualified offset. Its scoped extension is clang::offset."
+limits = "This covers C text preprocessing. C frontend token production remains guarded."
+evidence = ["https://github.com/yrashk/ycxx/issues/3513", "https://github.com/yrashk/ycxx/issues/3517"]
+
+[[divergence]]
 id = "constexpr-immediate-function-reference"
 status = "selectable"
 mode_status = { spec = "supported", gcc = "supported", clang = "supported" }

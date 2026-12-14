@@ -1516,6 +1516,14 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   resource lookup. Mutate the inner resource in a resident build with the
   source and outer resource held fixed. [#3532](https://github.com/yrashk/ycxx/issues/3532)
 
+- **Classify C embed parameters after ordinary macro replacement.** In C,
+  a parameter spelling can name a macro in an argument, supply the resource
+  name, or lead to a parameter label after rescanning. Normalize the four
+  standard double-underscore spellings before duplicate checks and require
+  scoped spellings for extension parameters such as `offset`. Check both
+  `#embed` and `__has_embed`. [#3513](https://github.com/yrashk/ycxx/issues/3513)
+  [#3517](https://github.com/yrashk/ycxx/issues/3517)
+
 - **Use the C literal's encoding when destringizing a pragma.** The lexer
   has already recognized the entire prefix. Strip it before the shared
   quote and backslash handling. Verify the pragma's effect through a

@@ -765,7 +765,8 @@ private:
       PTok t = read(f);
       if (t.tok.kind != Tk::identifier) return t;
       std::string_view name = s_->spellings.name(t.tok.payload);
-      if (f.in_embed_probe && embed_macro_name(name) && is_defined(t.tok.payload)) {
+      if (f.in_embed_probe && language() == lex::SourceLanguage::cxx &&
+          embed_macro_name(name) && is_defined(t.tok.payload)) {
         report(f, t, lex::LexDiag::embed_parameter_macro);
         return t;
       }
@@ -2020,7 +2021,8 @@ private:
   std::optional<EmbedParams> embed_parameters(Frame& f, std::span<const PTok> line, bool probe) {
     EmbedParams result;
     std::set<EmbedParam> seen;
-    const bool c_probe = language() == lex::SourceLanguage::c && probe;
+    const bool c = language() == lex::SourceLanguage::c;
+    const bool c_probe = c && probe;
     for (std::size_t i = 0; i < line.size();) {
       const PTok& at = line[i++];
       if (at.tok.kind != Tk::identifier) {
@@ -2028,10 +2030,13 @@ private:
         return std::nullopt;
       }
       if (c_probe && reject_nested_embed_operator(f, at)) return std::nullopt;
-      const std::string_view name = s_->spellings.name(at.tok.payload);
+      std::string_view name = s_->spellings.name(at.tok.payload);
       const auto compatibility = s_->config.compatibility;
       std::optional<EmbedParam> parameter;
       const bool scoped = i < line.size() && line[i].tok.kind == Tk::coloncolon;
+      // C23 standard parameter identifiers have equivalent __name__ spellings (N3096 §6.10/5).
+      if (c && !scoped && name.size() > 4 && name.starts_with("__") && name.ends_with("__"))
+        name = name.substr(2, name.size() - 4);
       if (scoped) {
         ++i;
         if (i == line.size() || line[i++].tok.kind != Tk::identifier) {
@@ -2045,7 +2050,7 @@ private:
             (compatibility == ast::Compatibility::clang && name == "clang" && member == "offset"))
           parameter = EmbedParam::offset;
       } else if (name == "limit") parameter = EmbedParam::limit;
-      else if (name == "offset" && compatibility == ast::Compatibility::spec) parameter = EmbedParam::offset;
+      else if (name == "offset" && !c && compatibility == ast::Compatibility::spec) parameter = EmbedParam::offset;
       else if (name == "prefix") parameter = EmbedParam::prefix;
       else if (name == "suffix") parameter = EmbedParam::suffix;
       else if (name == "if_empty") parameter = EmbedParam::if_empty;
@@ -2229,11 +2234,14 @@ private:
       report(f, d, lex::LexDiag::embed_in_arguments);
       return;
     }
-    for (const PTok& token : line) {
-      if (token.tok.kind == Tk::identifier && embed_macro_name(s_->spellings.name(token.tok.payload)) &&
-          is_defined(token.tok.payload)) {
-        report(f, token, lex::LexDiag::embed_parameter_macro);
-        return;
+    // C uses ordinary macro replacement for computed operands and arguments (N3096 §6.10.3.1/11).
+    if (language() == lex::SourceLanguage::cxx) {
+      for (const PTok& token : line) {
+        if (token.tok.kind == Tk::identifier && embed_macro_name(s_->spellings.name(token.tok.payload)) &&
+            is_defined(token.tok.payload)) {
+          report(f, token, lex::LexDiag::embed_parameter_macro);
+          return;
+        }
       }
     }
     const bool saved = std::exchange(f.in_embed_directive, true);
@@ -2682,10 +2690,11 @@ private:
         if (!angle || kind == Tk::greater) mode = LineMode::embed_params;
       } else if (mode == LineMode::embed_params) {
         if (depth == 0) {
-          // Offset uses [cpp.cond], including a defined operand protected from macro replacement.
+          // The standard C++ offset uses [cpp.cond], protecting a defined operand from replacement.
           // Limit's explicit ban on defined is checked when its expression is parsed.
           if (kind == Tk::l_paren) f.in_condition = offset;
-          offset = is_name(t, "offset") && (out.empty() || out.back().tok.kind != Tk::coloncolon);
+          offset = language() == lex::SourceLanguage::cxx && is_name(t, "offset") &&
+                   (out.empty() || out.back().tok.kind != Tk::coloncolon);
         }
         if (kind == Tk::l_paren) ++depth;
         if (kind == Tk::r_paren && depth != 0 && --depth == 0) f.in_condition = condition;
