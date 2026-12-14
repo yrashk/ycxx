@@ -1469,6 +1469,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Data the front end needs
 
+- **Carry each project's source language into its preprocessing configuration.** Resolve
+  the authored override or suffix while planning a source and reuse the setting for
+  target, host and inspection requests. The configuration fingerprints the language
+  and sends unsupported C inputs to the preprocessing guard.
+  [#3416](https://github.com/yrashk/ycxx/issues/3416)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP

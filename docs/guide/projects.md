@@ -38,6 +38,15 @@ Write paths in `sources` from the workspace root. For example, use `"lib/main.cc
 YCXX reserves `.ycxx` for build state. Refer to a declared generator output with
 `artifact(target, output)`.
 
+Paths ending in lowercase `.c` select C23. Other paths, including `.C`, select C++26.
+The same suffix rule applies to glob matches and generated source paths. A source record
+overrides the suffix, as in `sources = ["main.cc", {path = "bridge.c", language = "c++"}]`.
+The accepted values of `language` are `"c"` and `"c++"`. Included headers use the
+including source's language.
+
+Project builds report `C23 preprocessing is unavailable` when a source selects C23.
+[#3418](https://github.com/yrashk/ycxx/issues/3418)
+
 ### Run source checks and policies
 
 Select a catalog for a C++ target with `check_catalogs` and set each rule by

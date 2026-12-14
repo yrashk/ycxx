@@ -1,4 +1,4 @@
-"""C++ target settings for the translation unit's language: `compat` and `proposals` (#1919).
+"""Project translation-unit settings and source language selection (#1919, #3416).
 
 `compat` selects `-fcompat=` for a target's sources, and a target without one takes its
 libraries' mode; a different mode is an error. `proposals` enables proposals for a target's own
@@ -103,6 +103,71 @@ cpp.executable "app" {
     assert p.returncode != 0 and 'public_proposals requires a library target' in p.stderr, p.stderr
 
 
+def check_source_language(ycxx, root, env):
+    scope = root / 'source-language'
+    definition = '''\
+cpp.executable "app" {{
+    sources = {sources}
+    compat = "gcc"
+}}
+'''
+    explicit_cxx = '[{path = "entry.c", language = "c++"}, "helper.cpp"]'
+    gcc_only = '#if __cplusplus != 202400L\n#error expected the GCC C++ profile\n#endif\n'
+    write(scope, definition.format(sources=explicit_cxx), {
+        'entry.c': gcc_only + 'int helper();\nint main() { return helper() - 23; }\n',
+        'helper.cpp': gcc_only + 'int helper() { return 23; }\n',
+    })
+    p = build(ycxx, scope, env)
+    assert p.returncode == 0, p.stderr
+    executable = scope / '.ycxx/out/app'
+    p = run_client(executable, scope, env)
+    assert p.returncode == 0, p.stderr
+    published = executable.read_bytes()
+
+    got = facts(ycxx, scope, env)
+    manifest_line = definition.format(sources=explicit_cxx).splitlines()[1]
+    for source in ('entry.c', 'helper.cpp'):
+        item = got['source', 'app', source]
+        assert item['value'] == source and item['origin'] == 'declared in sources', item
+        assert (item['line'], item['column']) == (2, manifest_line.index(f'"{source}"') + 1), item
+
+    # Change only the manifest so the resident build sees the same bytes in two language modes.
+    guarded = (
+        ('["entry.c", "helper.cpp"]', 'entry.c'),
+        ('[{path = "entry.c", language = "c++"}, {path = "helper.cpp", language = "c"}]', 'helper.cpp'),
+    )
+    for sources, source in guarded:
+        write(scope, definition.format(sources=sources), {})
+        p = build(ycxx, scope, env)
+        errors = [line for line in p.stderr.splitlines() if ': error:' in line]
+        assert p.returncode == 1 and len(errors) == 1, p.stderr
+        assert f'{source}:1:1: error: C23 preprocessing is unavailable' in errors[0], p.stderr
+        assert executable.read_bytes() == published, source
+
+    write(scope, definition.format(sources=explicit_cxx), {})
+    p = build(ycxx, scope, env)
+    assert p.returncode == 0, p.stderr
+    p = run_client(executable, scope, env)
+    assert p.returncode == 0, p.stderr
+
+    invalid = (
+        ('[{path = "entry.c", language = "rust"}]', 'unknown source language "rust"'),
+        ('[{path = "entry.c"}]', "requires exactly 'path' and 'language' fields"),
+        ('[{path = "entry.c", language = "c", extra = "value"}]', "requires exactly 'path' and 'language' fields"),
+        ('[{path = [], language = "c"}]', 'expected a source path'),
+        ('[{path = "entry.c", language = []}]', 'expected a source language'),
+        ('["entry.c", {path = "entry.c", language = "c++"}]', 'duplicate source'),
+        ('[{path = "../outside.h", language = "c"}]', "C source path '../outside.h' contains a '..' component"),
+        ('["../outside.c"]', "C source path '../outside.c' contains a '..' component"),
+        ('[{path = "../outside.c", language = "c++"}]', "C++ source path '../outside.c' contains a '..' component"),
+        ('["../outside.cpp"]', "C++ source path '../outside.cpp' contains a '..' component"),
+    )
+    for sources, diagnostic in invalid:
+        write(scope, definition.format(sources=sources), {})
+        p = build(ycxx, scope, env)
+        assert p.returncode != 0 and 'build.ycxx:2:' in p.stderr and diagnostic in p.stderr, p.stderr
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with (
@@ -111,7 +176,7 @@ def main():
     ):
         root = Path(workspace).resolve()
         env = env_for(runtime)
-        for check in (check_compat, check_proposals):
+        for check in (check_compat, check_proposals, check_source_language):
             try:
                 check(ycxx, root, env)
             finally:

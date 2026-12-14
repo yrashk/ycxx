@@ -53,6 +53,7 @@ struct SourcePlan {
   // Its compatibility mode (`-fcompat=`, DECISIONS §1.8).
   ast::Compatibility compatibility = ast::Compatibility::spec;
   std::vector<sema::query::SourceCheck> checks = {};
+  lex::SourceStandard standard = lex::SourceStandard::cxx26;
 };
 
 struct ArtifactOutputPlan {
@@ -450,20 +451,20 @@ fs::path relative_path(std::string_view text, SourceLocation at, bool allow_root
   fail(at, std::format("invalid workspace path '{}'", text));
 }
 
-std::string source_path_cause(std::string_view path, WorkspacePathProblem problem) {
+std::string source_path_cause(std::string_view path, WorkspacePathProblem problem, std::string_view language) {
   using enum WorkspacePathProblem;
   switch (problem) {
-    case empty: return "a C++ source path is empty";
-    case null_byte: return "a C++ source path contains a null byte";
-    case absolute: return std::format("C++ source path '{}' is absolute", path);
-    case parent: return std::format("C++ source path '{}' contains a '..' component", path);
-    case no_filename: return std::format("C++ source path '{}' does not name a file", path);
-    case reserved: return std::format("C++ source path '{}' uses '.ycxx', which is reserved for build state", path);
+    case empty: return std::format("a {} source path is empty", language);
+    case null_byte: return std::format("a {} source path contains a null byte", language);
+    case absolute: return std::format("{} source path '{}' is absolute", language, path);
+    case parent: return std::format("{} source path '{}' contains a '..' component", language, path);
+    case no_filename: return std::format("{} source path '{}' does not name a file", language, path);
+    case reserved: return std::format("{} source path '{}' uses '.ycxx', which is reserved for build state", language, path);
   }
   std::unreachable();
 }
 
-std::string_view source_path_help(WorkspacePathProblem problem) {
+std::string_view source_path_help(WorkspacePathProblem problem, std::string_view language) {
   using enum WorkspacePathProblem;
   switch (problem) {
     case absolute:
@@ -474,7 +475,9 @@ std::string_view source_path_help(WorkspacePathProblem problem) {
     case reserved: return "move the source out of '.ycxx' or use artifact(...) for a declared generator output";
     case empty:
     case null_byte:
-    case no_filename: return "write a path from the workspace root that names a C++ source file";
+    case no_filename:
+      return language == "C" ? "write a path from the workspace root that names a C source file"
+                             : "write a path from the workspace root that names a C++ source file";
   }
   std::unreachable();
 }
@@ -1750,9 +1753,11 @@ class Planner {
   }
 
   [[noreturn]] void invalid_source_path(const TargetDecl& decl, const Value& value, std::size_t index,
-                                       std::string_view path, WorkspacePathProblem problem) const {
-    auto cause = source_path_cause(path, problem);
+                                       std::string_view path, WorkspacePathProblem problem,
+                                       lex::SourceStandard standard) const {
     const auto written = value.written_string();
+    const auto language = written && lex::source_language(standard) == lex::SourceLanguage::c ? "C" : "C++";
+    auto cause = source_path_cause(path, problem, language);
     if (!written) {
       const auto lowered = primitives_.find(decl.name);
       if (lowered != primitives_.end() && lowered->second.generated_sources.expansion) {
@@ -1769,7 +1774,7 @@ class Planner {
     auto message = std::format("build.ycxx:{}:{}: {}", at.line, at.column, cause);
     throw PlanningError{.message = std::move(message),
                         .source_path = InvalidSourcePath{at, written, std::move(cause),
-                                                        std::string(source_path_help(problem))}};
+                                                        std::string(source_path_help(problem, language))}};
   }
 
   static sema::query::CheckLevel check_level(const Value& value, std::string_view setting) {
@@ -1861,13 +1866,27 @@ class Planner {
                       bool emit_generated_facts, bool allow_role_bindings) {
     std::set<std::string> source_paths;
     const auto checks = source_checks(decl);
-    const auto add = [&](std::string path, SourceLocation at, std::string_view origin, bool generated = false) {
+    const auto source_standard = [](std::string_view path, std::optional<lex::SourceStandard> selected) {
+      return selected.value_or(path.ends_with(".c") ? lex::SourceStandard::c23 : lex::SourceStandard::cxx26);
+    };
+    const auto add = [&](std::string path, SourceLocation at, std::string_view origin, bool generated = false,
+                         std::optional<lex::SourceStandard> selected = std::nullopt) {
       if (!source_paths.insert(path).second) fail(at, std::format("duplicate source '{}'", path));
+      const auto standard = source_standard(path, selected);
       if (generated ? emit_generated_facts : emit_facts) {
         const auto display = display_path(path);
         fact("source", decl, display, display, origin, at);
       }
-      sources.push_back({std::move(path), includes, proposal_set, compatibility, checks});
+      sources.push_back({std::move(path), includes, proposal_set, compatibility, checks, standard});
+    };
+    const auto add_path = [&](const Value& value, std::size_t index,
+                              std::optional<lex::SourceStandard> standard = std::nullopt) {
+      const auto& path = as<std::string>(value, "a source path");
+      const auto checked = check_relative_path(path, false);
+      if (!checked) invalid_source_path(decl, value, index, path, checked.error(), source_standard(path, standard));
+      const auto absolute = cwd_ / *checked;
+      observe(absolute);
+      add(path_text(absolute), value.location, "declared in sources", false, standard);
     };
     const auto add_glob = [&](const Glob& glob, SourceLocation at) {
       const auto matches = expand_glob(glob, [&](std::string_view dir) {
@@ -1887,17 +1906,24 @@ class Planner {
       if (const auto* glob = std::get_if<Glob>(&files->data)) {
         add_glob(*glob, files->location);
       } else {
-        for (const auto& [index, value] : as<List>(*files, "a list of C++ sources or a glob") | std::views::enumerate) {
-          if (const auto* path = std::get_if<std::string>(&value.data)) {
-            const auto checked = check_relative_path(*path, false);
-            if (!checked) invalid_source_path(decl, value, static_cast<std::size_t>(index), *path, checked.error());
-            const auto absolute = cwd_ / *checked;
-            observe(absolute);
-            add(path_text(absolute), value.location, "declared in sources");
+        for (const auto& [index, value] : as<List>(*files, "a list of sources or a glob") | std::views::enumerate) {
+          const auto* record = std::get_if<Record>(&value.data);
+          const auto* path = record ? field(*record, "path") : nullptr;
+          const auto* language = record ? field(*record, "language") : nullptr;
+          if (std::holds_alternative<std::string>(value.data)) {
+            add_path(value, static_cast<std::size_t>(index));
+          } else if (path || language) {
+            if (!path || !language || record->size() != 2)
+              fail(value.location, "a source record requires exactly 'path' and 'language' fields");
+            const auto& name = as<std::string>(*language, "a source language ('c' or 'c++')");
+            if (name != "c" && name != "c++")
+              fail(language->location, std::format("unknown source language {:?} (expected 'c' or 'c++')", name));
+            add_path(*path, static_cast<std::size_t>(index),
+                     name == "c" ? lex::SourceStandard::c23 : lex::SourceStandard::cxx26);
           } else if (const auto* glob = std::get_if<Glob>(&value.data)) {
             add_glob(*glob, value.location);
           } else if (std::holds_alternative<ArtifactRef>(value.data) ||
-                     (allow_role_bindings && std::holds_alternative<Record>(value.data))) {
+                     (allow_role_bindings && record)) {
             const auto [ref, location, binding] = artifact_operand(value, "sources", host != nullptr);
             const bool emit_edge = binding ? emit_generated_facts : emit_facts;
             auto path = host ? host_artifact(ref, decl, *host, "sources", location, emit_edge, binding)
