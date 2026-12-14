@@ -309,6 +309,34 @@ clang = "Same as spec."
 evidence = ["tests/daemon/compatibility.py", "tests/own/pp/function-multiline.pp.cpp"]
 
 [[divergence]]
+id = "c23-identifier-ucn-newer-spellings"
+status = "recorded"
+mode_status = { spec = "pending", gcc = "pending", clang = "pending" }
+reference = "N3096 and N3220 §§5.1.1.2, 6.4 and 6.4.3/1; #3892"
+probe = "Preprocess and syntax-check C identifiers written with a delimited or named escape. Compare a fixed-width UCN and conditional exclusion under strict C23, GNU C23 and C++26."
+spec = "Apply the fixed-width C23 identifier UCN grammar. Preserve a backslash preprocessing token for other spellings and diagnose a surviving token during conversion."
+gcc = "Apply the same grammar in C23 mode. GNU C23 acceptance is a separate observed extension."
+clang = "The initial slice uses the specification grammar. Clang's ordinary C23 acceptance and pedantic diagnostic timing remain pending."
+gcc_observed = "Pinned GCC 16.2.0 preserves the raw live spellings in preprocessing, rejects them during C23 syntax checking and accepts them in GNU C23. It accepts the excluded lines under strict C23."
+clang_observed = "Pinned Clang 23.1.6 accepts both forms in ordinary C23. Under -pedantic-errors it diagnoses both forms at identifier start and the tested delimited continuation, but accepts the named escape for LATIN SMALL LETTER E WITH ACUTE after caf. It also diagnoses a delimited escape in excluded text."
+limits = "Identifier escapes outside literals. Native verification and published-edition reconciliation remain pending."
+evidence = ["tests/unit/lex/lex_test.cpp", "https://github.com/yrashk/ycxx/issues/3892"]
+
+[[divergence]]
+id = "c23-whitespace-before-spliced-newline"
+status = "recorded"
+mode_status = { spec = "unavailable", gcc = "unavailable", clang = "unavailable" }
+reference = "ISO/IEC 9899:2024 and WG14 N3220 §5.1.1.2 phase 2, #3441"
+probe = "Preprocess int value = 3, a backslash, space, newline, and +4; with -std=c23 -pedantic-errors -E -P."
+spec = "Splice an immediate backslash-newline pair. A space before the newline prevents splicing."
+gcc = "Splice across whitespace as an extension and warn for the probe."
+clang = "Splice across whitespace as an extension and warn for the probe."
+gcc_observed = "GCC 16.2.0 on x86-64 Linux emits int value = 3+4; and warns."
+clang_observed = "Clang 23.1.6 on x86-64 Linux emits int value = 3+4; with -Wbackslash-newline-escape."
+limits = "Source preparation supports both splice rules and isolates their snapshots. C source selection, profile routing, and diagnostics are tracked in #3418."
+evidence = ["https://github.com/yrashk/ycxx/issues/3441"]
+
+[[divergence]]
 id = "imported-macro-conflict"
 status = "partial"
 mode_status = { spec = "supported", gcc = "supported", clang = "partial" }
