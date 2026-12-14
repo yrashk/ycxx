@@ -26,7 +26,9 @@ constexpr std::span<const ast::Builtin> ordinary_integer_candidates(lex::IntSuff
     case lex::IntSuffix::ll: return decimal ? signed_decimal.last(1) : all_nondecimal.last(2);
     case lex::IntSuffix::ull: return all_unsigned.last(1);
     case lex::IntSuffix::z:
-    case lex::IntSuffix::uz: return {};
+    case lex::IntSuffix::uz:
+    case lex::IntSuffix::wb:
+    case lex::IntSuffix::uwb: return {};
   }
   std::unreachable();
 }
