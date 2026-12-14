@@ -17,11 +17,15 @@ using unit::check;
 
 namespace {
 
+constexpr std::string_view internal_header = "/c23-unit/internal.h";
+constexpr std::string_view internal_prototypes = "static int local_step(int value);\nstatic int spare(void);\n";
+
 class HeaderHost final : public pp::Host {
 public:
   std::optional<std::string> read(const std::string& path) override {
     if (path == "/c23-unit/api.h") return "extern int provider(void);\nstatic int helper(void);\n";
     if (path == "/c23-unit/call.h") return "extern int c23_probe(int left, int right);\n";
+    if (path == internal_header) return std::string(internal_prototypes);
     return std::nullopt;
   }
 };
@@ -177,6 +181,55 @@ int main() {
       const auto second = caller.region.locs[calling_definition.begin + 2 + arguments[1].at];
       check(first.offset == call_source.find('4') && second.offset == call_source.find('7'),
             "call arguments identify their own physical source bytes");
+    }
+  }
+  {
+    // A direct use requires a definition in this TU even on a branch that is never taken.
+    // N3096 §6.9/3; N3220 §6.9.1/3; #3610.
+    constexpr std::string_view path = "/c23-unit/internal-user.c";
+    const std::string prefix = "#include \"internal.h\"\nextern int local_step(int);\n";
+    constexpr std::string_view call = "int consumer(int value) { return local_step(value); }\n";
+    const auto tu_owner = ast::seed(path);
+    const auto with_definition = pp::preprocess(session,
+        prefix + std::string(call) + "int local_step(int value) { return value + 1; }\n", path);
+    const auto accepted = analyze(with_definition.region, tu_owner);
+    check(with_definition.diags.empty() && accepted && accepted->size() == 5,
+          "an internal call can precede its compatible definition");
+    if (accepted && accepted->size() == 5) {
+      const auto& first = accepted->front();
+      const auto& unused = (*accepted)[1];
+      const auto& use = (*accepted)[3];
+      const auto& definition = accepted->back();
+      const auto expression = use.definition ? returned_expression(in, *use.definition) : ast::NodeId::none;
+      check(definition.definition && definition.group.definition && definition.group.first == first.group.first &&
+                definition.declaration.linkage == ast::Linkage::internal &&
+                definition.declaration.entity == first.declaration.entity && in.ast.is<ast::Call>(expression) &&
+                in.ast.get<ast::Call>(expression).function == first.declaration.entity,
+            "the forward call and later definition use the header's internal function entity");
+      check(!unused.definition && !unused.group.definition && unused.declaration.linkage == ast::Linkage::internal,
+            "the separate unused static prototype needs no definition");
+    }
+
+    const auto no_call = pp::preprocess(session, prefix + "int consumer(int value) { return value; }\n", path);
+    const auto unused_tu = analyze(no_call.region, tu_owner);
+    check(no_call.diags.empty() && unused_tu && unused_tu->size() == 4 && !unused_tu->front().group.definition,
+          "even a redeclared static function needs no definition when it is unused");
+
+    for (const std::string_view body : {call,
+         std::string_view{"int consumer(int value) { if (0) return local_step(value); return value; }\n"}}) {
+      const auto text = prefix + std::string(body);
+      const auto input = pp::preprocess(session, text, path);
+      const auto rejected = analyze(input.region, tu_owner);
+      const auto at = [&](ast::Loc site, std::string_view file, std::size_t offset) {
+        if (site.item != item || site.offset >= input.region.locs.size()) return false;
+        const auto token = input.region.locs[site.offset];
+        return token.file < input.region.files.size() && input.region.files[token.file] == file && token.offset == offset;
+      };
+      const auto* problem = rejected ? nullptr : std::get_if<c23::TranslationUnitProblem>(&rejected.error().failure);
+      check(input.diags.empty() && problem && *problem == c23::TranslationUnitProblem::missing_internal_function_definition &&
+                at(rejected.error().at, path, text.find("local_step(value)")) && rejected.error().previous &&
+                at(*rejected.error().previous, internal_header, internal_prototypes.find("local_step")),
+            "a missing internal definition is diagnosed at the call with a note at the first declaration");
     }
   }
   constexpr std::string_view address_source =
