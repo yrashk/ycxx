@@ -1475,6 +1475,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   and sends unsupported C inputs to the preprocessing guard.
   [#3416](https://github.com/yrashk/ycxx/issues/3416)
 
+- **Keep the C parameter object type separate from the function signature.**
+  Preserve the written qualifiers for the body. Use the shared function type
+  constructor to remove top-level parameter qualifiers for compatibility.
+  Test a qualified pointer and a pointer to a qualified object separately.
+  [#3420](https://github.com/yrashk/ycxx/issues/3420)
+
 - **Keep shift precedence independent of operand sequencing.** C and C++
   shifts bind at the same relative rank and have different sequencing rules.
   Verify neighboring precedence levels and preserve the C++ parser's handling
