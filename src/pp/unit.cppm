@@ -771,6 +771,9 @@ private:
       }
       if (t.painted) return t;
       if (f.in_condition && (name == "defined" || condition_operator(t.tok.payload) != CondOp::none)) {
+        // A C macro argument can supply `defined` as an attribute name. Its
+        // role is known when the enclosing conditional rescans the replacement.
+        if (name == "defined" && f.replacing_argument != 0 && language() == lex::SourceLanguage::c) return t;
         if (!f.in_embed_probe) return condition(f, t);
         report(f, t, lex::LexDiag::embed_cond_operator);
         return t;
@@ -1789,7 +1792,7 @@ private:
     return out;
   }
 
-  // DECISIONS §1.5: `__has_builtin ( identifier )` in `#if` and ordinary C++ expressions (#1626).
+  // DECISIONS §1.5: `__has_builtin ( identifier )` in directives and ordinary expressions (#1626).
   PTok has_builtin(Frame& f, const PTok& t) {
     const bool gcc = s_->config.compatibility == ast::Compatibility::gcc;
     const bool saved_cond = f.in_condition;
@@ -1835,6 +1838,8 @@ private:
       report(f, bad, lex::LexDiag::cond_expected_rparen);
       return builtin_number(f, t, 0);
     }
+    // C has no native compiler builtin analysis yet (#3563). Target support alone is insufficient.
+    if (language() == lex::SourceLanguage::c) return builtin_number(f, t, 0);
     std::string_view name = s_->spellings.name(operand[0].tok.payload);
     if (name == lex::builtin_offsetof_name) return builtin_number(f, t, 1);
     const bool variadic = lex::va_builtin(name).has_value();
@@ -1850,8 +1855,60 @@ private:
     return builtin_number(f, t, supported ? 1 : 0);
   }
 
-  // Applies `defined` or a `__has_*` operator whose name `t` was read in a #if expression; its
-  // operand is read unreplaced (or, for a header, replaced if it is not one already).
+  bool c_attribute_identifier(const PTok& token) const {
+    if (token.tok.kind != Tk::identifier) return false;
+    const auto name = s_->spellings.name(token.tok.payload);
+    // N3096 §6.10.1/11 reserves these names for their conditional inclusion roles.
+    return name != "__has_include" && name != "__has_embed" && name != "__has_c_attribute";
+  }
+
+  PTok c_attribute_probe(Frame& f, const PTok& t) {
+    // N3096 §6.10.1/9,13: recognize the attribute token after macro replacement.
+    // Consume the replaced delimiters without running nested conditional operators.
+    const auto replaced = [&] {
+      const bool saved = std::exchange(f.in_condition, false);
+      const auto token = next(f);
+      f.in_condition = saved;
+      return token;
+    };
+    const auto open = s_->config.compatibility == ast::Compatibility::clang ? read(f) : replaced();
+    if (open.tok.kind != Tk::l_paren) {
+      report(f, open.tok.kind == Tk::eof ? t : open, lex::LexDiag::cond_expected_lparen);
+      return builtin_number(f, t, 0);
+    }
+    std::vector<PTok> operand;
+    PTok close = open;
+    for (std::size_t depth = 0;;) {
+      const auto token = replaced();
+      if (token.tok.kind == Tk::eof) {
+        report(f, t, lex::LexDiag::cond_expected_rparen);
+        return builtin_number(f, t, 0);
+      }
+      if (token.tok.kind == Tk::l_paren) ++depth;
+      if (token.tok.kind == Tk::r_paren) {
+        if (depth == 0) {
+          close = token;
+          break;
+        }
+        --depth;
+      }
+      operand.push_back(token);
+    }
+    const PTok* bad = nullptr;
+    if (operand.empty()) bad = &close;
+    else if (!c_attribute_identifier(operand[0])) bad = &operand[0];
+    else if (operand.size() > 1) {
+      if (operand[1].tok.kind != Tk::coloncolon) bad = &operand[1];
+      else if (operand.size() < 3) bad = &close;
+      else if (!c_attribute_identifier(operand[2])) bad = &operand[2];
+      else if (operand.size() > 3) bad = &operand[3];
+    }
+    if (bad) report(f, *bad, lex::LexDiag::cond_bad_token);
+    // The C frontend does not yet admit written standard or scoped attributes.
+    return builtin_number(f, t, 0);
+  }
+
+  // Applies `defined` or a `__has_*` operator whose name `t` was read in a #if expression.
   PTok condition(Frame& f, const PTok& t) {
     std::string_view n = s_->spellings.name(t.tok.payload);
     if (n == "defined") {
@@ -1870,6 +1927,7 @@ private:
     }
     CondOp op = condition_operator(t.tok.payload);
     if (op == CondOp::has_embed) return has_embed(f, t);
+    if (n == "__has_c_attribute" && language() == lex::SourceLanguage::c) return c_attribute_probe(f, t);
     // `__has_x ( balanced tokens )`.
     PTok open = read(f);
     if (open.tok.kind != Tk::l_paren) {

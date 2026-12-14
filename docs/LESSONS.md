@@ -1491,6 +1491,20 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   it. Test a header edit that changes reachability and an unchanged request
   with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
 
+- **A target's builtin support does not establish frontend support in both source languages.**
+  A C23 `__has_builtin(__atomic_load_n)` probe succeeded because the target can lower the operation,
+  then the C call failed because only C++ recognized the builtin.
+  - Do: check the effective translation-unit language before advertising a builtin. Exercise the same
+    authored probe in both languages and switch the resident configuration without editing the source.
+  - Learned on #3563.
+
+- **Validate a C conditional attribute probe after expanding its operand.** Expand the operand
+  as ordinary preprocessing tokens, then check for a simple or scoped attribute name, excluding
+  other reserved probe names. A replacement can supply a delimiter. Keep the closing parenthesis
+  as a diagnostic anchor for a missing name, and restore conditional operator handling when that
+  delimiter is consumed. Verify recovery after a resident edit and compare both peers' opening
+  parenthesis rules (#3573).
+
 - **Test a feature operator separately from its answers.** GCC exposes
   `__has_cpp_attribute` in C and Clang leaves it undefined. Even where the
   operator exists, a C++ attribute implementation alone cannot justify a
