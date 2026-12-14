@@ -1064,7 +1064,7 @@ int nested_probe = 0;
       warm.files.new_generation();
       pp::Session cold(host, config);
       const auto expected_probe = std::format("# {} \"probe.c\"\nint nested_probe = {};\n", line, value);
-      const auto expected_bytes = std::format("# 1 \"bytes.c\"\nunsigned char nested_bytes[] = {{{} }};\n", embedded);
+      const auto expected_bytes = std::format("# 1 \"bytes.c\"\nunsigned char nested_bytes[] = {{{}}};\n", embedded);
       for (const auto& [source, path, expected] : {
                std::tuple{probe, "probe.c", std::string_view(expected_probe)},
                std::tuple{bytes, "bytes.c", std::string_view(expected_bytes)}}) {
@@ -1076,9 +1076,9 @@ int nested_probe = 0;
     };
     check_state(8, 0, "0");
     host.files["inputs/inner.txt"] = "";
-    check_state(6, 2, "81, 82");
+    check_state(6, 2, "81, 82 ");
     host.files["inputs/inner.txt"] = "Z";
-    check_state(4, 1, "81");
+    check_state(4, 1, "81 ");
     host.files.erase("inputs/inner.txt");
     check_state(8, 0, "0");
     check(warm.stats.reused > 0, "the resource mutations use a resident preprocessing session");
