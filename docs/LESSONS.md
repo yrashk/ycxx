@@ -1491,6 +1491,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   it. Test a header edit that changes reachability and an unchanged request
   with `-pedantic-errors` before and after `-Wno-pedantic`. (#3754)
 
+- **Test a feature operator separately from its answers.** GCC exposes
+  `__has_cpp_attribute` in C and Clang leaves it undefined. Even where the
+  operator exists, a C++ attribute implementation alone cannot justify a
+  positive C result. Check a guarded query and a bare name in an embed
+  prefix when switching language or profile. (#4065)
+
 - **Use the C literal's encoding when destringizing a pragma.** The lexer
   has already recognized the entire prefix. Strip it before the shared
   quote and backslash handling. Verify the pragma's effect through a

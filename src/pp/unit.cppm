@@ -1754,12 +1754,19 @@ private:
 
   // The operators of a #if expression that are not macros ([cpp.cond]/1).
   enum class CondOp { none, defined, has_include, has_include_next, has_embed, has_attribute };
+  // GCC also exposes this operator to C. Its presence does not establish
+  // that the C frontend implements any particular attribute (#4065).
+  bool has_cpp_attribute_operator() const {
+    return language() == lex::SourceLanguage::cxx || s_->config.compatibility == ast::Compatibility::gcc;
+  }
+
   CondOp condition_operator(u32 name) const {
     std::string_view n = s_->spellings.name(name);
     if (n == "__has_include") return CondOp::has_include;
     if (n == "__has_include_next") return CondOp::has_include_next;
     if (n == "__has_embed") return CondOp::has_embed;
-    if (n == "__has_cpp_attribute" || n == "__has_attribute" || n == "__has_c_attribute" ||
+    if (n == "__has_cpp_attribute") return has_cpp_attribute_operator() ? CondOp::has_attribute : CondOp::none;
+    if (n == "__has_attribute" || n == "__has_c_attribute" ||
         n == "__has_feature" || n == "__has_extension")
       return CondOp::has_attribute;
     return CondOp::none;
@@ -1881,7 +1888,7 @@ private:
       operand.push_back(a);
     }
     if (op == CondOp::has_attribute) {
-      if (n == "__has_cpp_attribute" && operand.size() == 3 &&
+      if (language() == lex::SourceLanguage::cxx && n == "__has_cpp_attribute" && operand.size() == 3 &&
           operand[0].tok.kind == Tk::identifier && operand[1].tok.kind == Tk::coloncolon &&
           operand[2].tok.kind == Tk::identifier) {
         const std::string_view ns = s_->spellings.name(operand[0].tok.payload);
@@ -1995,7 +2002,7 @@ private:
       if (*parameter == EmbedParam::prefix || *parameter == EmbedParam::suffix || *parameter == EmbedParam::if_empty) {
         for (const PTok& token : argument) {
           if (token.tok.kind == Tk::header_name || is_name(token, "__has_include") ||
-              is_name(token, "__has_embed") || is_name(token, "__has_cpp_attribute")) {
+              is_name(token, "__has_embed") || (has_cpp_attribute_operator() && is_name(token, "__has_cpp_attribute"))) {
             report(f, token, lex::LexDiag::embed_cond_operator);
             return std::nullopt;
           }

@@ -1111,6 +1111,20 @@ clang_observed = 'Clang 23.1.6 shares the quote, backslash and LF escapes, emits
 evidence = ["tests/own/pp/function-multiline.pp.cpp", "tests/unit/pp/pp_test.cpp", "tests/daemon/compare.py"]
 
 [[divergence]]
+id = "c23-cpp-attribute-operator"
+status = "partial"
+mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
+reference = "WG14 N3096 §6.10.1 and N3220 §6.10.2, #4065"
+probe = "Guard a conditional __has_cpp_attribute(gnu::may_alias) with #ifdef or defined. Compare an unguarded call and a bare name in an embed prefix."
+spec = "Leave __has_cpp_attribute undefined in C. The C23 attribute probe is __has_c_attribute."
+gcc = "Expose the conditional operator in C and report zero for gnu::may_alias until C implements that attribute."
+clang = "Leave __has_cpp_attribute undefined in C."
+gcc_observed = "GCC 16.2.0 defines the operator and answers true for gnu::may_alias in C23 and C++26. A bare operator in a C23 embed prefix requires parentheses."
+clang_observed = "Clang 23.1.6 leaves the operator undefined in C23 and preserves the bare identifier in an embed prefix. It answers true for gnu::may_alias in C++26."
+limits = "GCC also evaluates a call in a C23 embed prefix. YCXX does not yet expand that extension. C++ attribute support stays separate."
+evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/4065"]
+
+[[divergence]]
 id = "c23-pragma-utf-encoding"
 status = "shared"
 mode_status = { spec = "supported", gcc = "partial", clang = "supported" }
