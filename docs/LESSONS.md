@@ -2126,6 +2126,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
     v3 (`src/lex/LICENSE.unicode`), and have the generator check the versions agree.
   - Learned on #40.
 
+- **Check C23 keyword spellings in both language tables.** ISO/IEC 9899:2024
+  and the public WG14 N3096 and N3220 §6.4.1 references identify the C keyword
+  inventory. Check a shared word such as `static_assert` and a C identifier
+  such as `class` in both tables. Append the C token kinds after existing
+  kinds, including the OpenMP marker, to preserve ordinals. Keyword lookup
+  supports the later preprocessing dispatch. (#3438, #3418)
+
 - **`git pull` leaves submodules where they were.** After a libycxx bump, a checkout whose
   `deps/libycxx` was not updated built the old library and hit a GCC ICE that the bump had fixed.
   - Do: `tools/build` and `tools/test` run `tools/sync-submodules` first, so the pin is enforced
@@ -2566,6 +2573,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   declaration specifier sequence. A C caller can locate the first invalid
   prefix because every nonempty subset of a valid ordinary multiset is valid.
   [#3965](https://github.com/yrashk/ycxx/issues/3965)
+
+- **Use the including source language when promoting identifiers.** Macro
+  replacement and included files supply preprocessing tokens. Select their
+  final keyword vocabulary at translation-unit promotion, and keep the
+  dynamic exception specification rewrite in C++ mode. [#3418](https://github.com/yrashk/ycxx/issues/3418)
 
 ## Evidence and tests
 
