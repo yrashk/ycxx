@@ -392,14 +392,33 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   std::vector<std::pair<u64, Diag>> diags;
   for (const auto& [at, d] : flat.diags) diags.emplace_back(u64(at) * 2, d);
   const std::vector<PTok>& pp = flat.tokens;
+  const auto language = lex::source_language(s.config.standard);
+  const bool c_language = language == lex::SourceLanguage::c;
+  std::map<FileId, lex::Source> number_sources;
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
-      Diag at{pp[i].loc.file, pp[i].loc.offset + offset, d, {a, b}, 0, std::nullopt};
+      const PTok& token = pp[i];
+      const TokLoc loc = token.loc;
+      Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
+      if (c_language && token.tok.kind == Tk::pp_number && offset != 0) {
+        const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
+        const FileId file = flat.files[loc.file];
+        // Prepare a map only for a numeric diagnostic that might cross a splice.
+        // The flat location still names the spelling, including a sourced macro token.
+        if (const auto* content = s.files.content(file);
+            content && loc.offset < content->text.size() && offset < spelling.size() &&
+            std::string_view(content->text).substr(loc.offset, std::size_t(offset) + 1).contains('\\')) {
+          std::vector<lex::LexDiagnostic> ignored;
+          const auto source = number_sources.try_emplace(file, content->text, ignored, false,
+                                                         detail::line_splicing(s.config)).first;
+          at.offset = detail::physical_spelling_byte(source->second, loc.offset, spelling, offset).value_or(at.offset);
+        }
+      }
       // A warning is hidden where its token's outermost expansion is in a system header, as Clang
       // and GCC decide. One spelled in a system header's macro and expanded elsewhere is reported
       // where the macro is used.
       if (hidden_in_system_header(d)) {
-        TokLoc l = pp[i].loc;
+        TokLoc l = loc;
         while (l.expansion != 0) {
           const Expansion& e = flat.expansions[l.expansion];
           l = TokLoc{e.site_file, e.parent, e.site_offset};
@@ -463,8 +482,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   };
   detail::Pragmas pragmas(s, flat, r);
   std::array<std::optional<u32>, 256> byte_literals;
-  const auto language = lex::source_language(s.config.standard);
-  const bool c_language = language == lex::SourceLanguage::c;
   for (std::size_t i = 0; i < pp.size(); ++i) {
     pragmas.advance(i, emit_openmp);
     const PTok& p = pp[i];

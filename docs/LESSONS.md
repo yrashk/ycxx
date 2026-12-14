@@ -1503,6 +1503,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
   [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
 
+- **Map ordinary C numeric diagnostics through phase 2.** A flattened token's
+  spelling starts at a physical byte, while its classifier offset is logical.
+  Reuse the directive spelling check and the translation unit's splice rule.
+  Verify the spelling at the resolved source site before mapping the offset.
+  [#4072](https://github.com/yrashk/ycxx/issues/4072)
+
 - **Check object-like macro spacing before normalizing replacement tokens.**
   Use logical token whitespace after phase 2 and comment removal. A splice can
   create adjacency, and a comment can supply the required space. Keep the cached

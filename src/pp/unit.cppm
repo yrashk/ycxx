@@ -29,6 +29,30 @@ import :cond;
 
 export namespace ycxx::pp {
 
+namespace detail {
+
+inline lex::LineSplicing line_splicing(const Config& config) {
+  return lex::source_language(config.standard) == lex::SourceLanguage::c &&
+         config.compatibility == ast::Compatibility::spec
+      ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
+}
+
+// A classifier reports offsets in the logical spelling. Verify that the token
+// is present at the claimed physical location before mapping a byte within it.
+inline std::optional<u32> physical_spelling_byte(const lex::Source& source, u32 at,
+                                                 std::string_view spelling, u32 offset) {
+  if (offset >= spelling.size()) return std::nullopt;
+  const auto text = source.text();
+  const auto logical = std::views::iota(u32{0}, u32(text.size()));
+  const auto physical = [&](u32 i) { return source.physical(i); };
+  const auto start = std::ranges::lower_bound(logical, at, {}, physical);
+  if (start == logical.end() || physical(*start) != at || !text.substr(*start).starts_with(spelling))
+    return std::nullopt;
+  return physical(*start + offset);
+}
+
+}  // namespace detail
+
 // What preprocessing shares across translation units: spellings, files, the configuration and
 // the regions computed so far.
 class Session {
@@ -145,11 +169,6 @@ public:
 
 private:
   lex::SourceLanguage language() const { return lex::source_language(s_->config.standard); }
-
-  lex::LineSplicing line_splicing() const {
-    return language() == lex::SourceLanguage::c && s_->config.compatibility == ast::Compatibility::spec
-        ? lex::LineSplicing::adjacent : lex::LineSplicing::allow_whitespace;
-  }
 
   Unit(Session& s, HeaderUnits* headers, std::size_t header_depth)
       : s_(&s), headers_(headers ? headers : &root_headers_), header_depth_(header_depth) {
@@ -300,7 +319,8 @@ private:
     f->text = c.text;
     f->counter_entry = counter_;
     // Editor-view buffers may contain unsaved source. Do not write them to a CI artifact.
-    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk, line_splicing());
+    f->src = std::make_unique<lex::Source>(c.text, f->lex_diags, s_->config.view == View::disk,
+                                          detail::line_splicing(s_->config));
     f->lexer = std::make_unique<lex::Lexer>(*f->src, f->tables, f->lex_diags, language());
     f->out.file = file;
     f->out.presumed = key.presumed;
@@ -588,14 +608,8 @@ private:
       }
     }
     // Phase-4 diagnostics use the current file and its presumed locations.
-    if (loc.file != 0 || offset >= spelling.size()) return fallback;
-    const auto text = f.src->text();
-    const auto logical = std::views::iota(u32{0}, u32(text.size()));
-    const auto physical = [&](u32 i) { return f.src->physical(i); };
-    const auto start = std::ranges::lower_bound(logical, loc.offset, {}, physical);
-    if (start == logical.end() || physical(*start) != loc.offset || !text.substr(*start).starts_with(spelling))
-      return fallback;
-    return physical(*start + offset);
+    if (loc.file != 0) return fallback;
+    return detail::physical_spelling_byte(*f.src, loc.offset, spelling, offset).value_or(fallback);
   }
 
   static u32 site(const Frame& f, const PTok& t) {
@@ -1166,7 +1180,7 @@ private:
   // The one preprocessing token `text` spells, or nothing if it spells none or several.
   std::optional<PTok> lex_one(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags, false, line_splicing());
+    lex::Source src(text, diags, false, detail::line_splicing(s_->config));
     lex::Tables tables;
     lex::Lexer lx(src, tables, diags, language());
     lex::PpToken t = lx.next();
@@ -1450,7 +1464,7 @@ private:
   // The preprocessing tokens of a text, in the session's spellings.
   std::vector<PTok> lex_all(std::string_view text) {
     std::vector<lex::LexDiagnostic> diags;
-    lex::Source src(text, diags, false, line_splicing());
+    lex::Source src(text, diags, false, detail::line_splicing(s_->config));
     lex::Tables tables;
     lex::Lexer lx(src, tables, diags, language());
     std::vector<PTok> out;
