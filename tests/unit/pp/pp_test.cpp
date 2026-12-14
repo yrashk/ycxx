@@ -782,6 +782,112 @@ void conditionals() {
   check(l.diags.size() == 1 && m.line == 1 && m.file == "x.cpp", "a diagnostic's presumed location");
 }
 
+void c_directive_comma() {
+  using lex::LexDiag;
+  MemHost host;
+  host.files["bytes.bin"] = "A";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+
+  // N3096 §§6.6/3, 6.10.1/13 and 6.10.3.2/3.
+  struct Rejection {
+    std::string_view input;
+    std::string_view location;
+    std::string_view peer_text = "selected";
+  };
+  constexpr std::array rejected{
+      Rejection{"#if (0, 1)\nselected\n#endif\n", ","},
+      Rejection{"#if 1 ? 0, 1 : 0\nselected\n#endif\n", ","},
+      Rejection{"#if 0\n#elif 1 && (0, 1)\nselected\n#endif\n", ","},
+      Rejection{"#define PAIR (0, 1)\n#if PAIR\nselected\n#endif\n", "PAIR"},
+      Rejection{"#embed \"bytes.bin\" limit((0, 1))\n", ",", "65"},
+      Rejection{"#if __has_embed(\"bytes.bin\" limit((0, 1)))\nselected\n#endif\n", ","},
+  };
+  constexpr std::string_view accepted =
+      "#define SECOND(a, b) b\n"
+      "#if (1 || (0, 1)) && (0 ? 0, 1 : 1) && SECOND(0, 1)\n"
+      "selected\n"
+      "#elif (0, 1)\n"
+      "skipped\n"
+      "#endif\n"
+      "#embed \"bytes.bin\" limit(0 ? 0, 1 : 1)\n";
+  const auto payload = [](std::string_view output) {
+    std::string value;
+    for (const auto part : output | std::views::split('\n')) {
+      const std::string_view line(part.begin(), part.end());
+      if (line.empty() || line.starts_with("# ")) continue;
+      if (!value.empty()) value += ' ';
+      value += line;
+    }
+    return value;
+  };
+
+  host.files["main.c"] =
+      "#include \"gate.h\"\n"
+      "#if TAKE && (0, 1)\n"
+      "selected\n"
+      "#else\n"
+      "fallback\n"
+      "#endif\n";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    config.compatibility = profile;
+    const bool intrinsic = profile == ast::Compatibility::spec;
+    const auto expected = intrinsic ? LexDiag::cond_c23_evaluated_comma : LexDiag::cond_c23_evaluated_comma_extension;
+    const auto diagnoses_comma = [&](const std::vector<pp::TextDiagnostic>& reports, std::string_view path,
+                                    std::size_t offset) {
+      return reports.size() == 1 && reports.front().kind == expected &&
+             reports.front().primary.offset == offset && reports.front().message.file == path &&
+             reports.front().message.error == intrinsic &&
+             reports.front().message.warning == (intrinsic ? lex::Warning::uncontrolled : lex::Warning::pedantic);
+    };
+
+    pp::Session warm(host, config);
+    for (const auto& test : rejected) {
+      const auto [output, reports] = pp::preprocess_to_text(warm, test.input, "condition.c");
+      check(diagnoses_comma(reports, "condition.c", test.input.rfind(test.location)) &&
+                payload(output) == (intrinsic ? std::string_view{} : test.peer_text),
+            "evaluated C commas diagnose the written token or macro use and preserve the peer selection");
+    }
+    const auto [skipped, skipped_reports] = pp::preprocess_to_text(warm, accepted, "condition.c");
+    check(skipped_reports.empty() && payload(skipped) == "selected 65",
+          "unevaluated commas, skipped directives and macro argument separators have no diagnostic");
+    if (!intrinsic) {
+      const auto [ignored, malformed] = pp::preprocess_to_text(warm, "#if (0,)\n#endif\n", "condition.c");
+      check(malformed.size() == 1 && malformed.front().kind == LexDiag::cond_bad_token,
+            "an absent right operand diagnoses bad syntax without a comma extension warning");
+    }
+
+    std::optional<std::string> before;
+    for (const bool live : {false, true, false}) {
+      host.files["gate.h"] = live ? "#define TAKE 1\n" : "#define TAKE 0\n";
+      warm.files.new_generation();
+      const auto& input = host.files.at("main.c");
+      const auto [resident, reports] = pp::preprocess_to_text(warm, input, "main.c");
+      pp::Session cold(host, config);
+      const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, input, "main.c");
+      check(resident == fresh && payload(resident) == (live && !intrinsic ? "selected" : "fallback"),
+            "a header edit changes comma reachability and the selected branch identically cold and resident");
+      if (live) {
+        check(diagnoses_comma(reports, "main.c", input.find(',')) &&
+                  diagnoses_comma(cold_reports, "main.c", input.find(',')) &&
+                  reports.front().message.line == 2 && cold_reports.front().message.line == 2,
+              "a live, edited condition reports the same physical comma in both sessions");
+      } else {
+        check(reports.empty() && cold_reports.empty() && (!before || *before == resident),
+              "an unevaluated comma is silent and restoring the header restores the original text");
+        before = resident;
+      }
+    }
+
+    auto cpp_config = config;
+    cpp_config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, cpp_config);
+    const auto [control, control_reports] = pp::preprocess_to_text(cpp, rejected.front().input, "condition.c");
+    check(control_reports.empty() && payload(control) == "selected",
+          "C++ preserves its parenthesized comma handling on the same path");
+  }
+}
+
 // What a region's value depends on beyond its trace: whether it is a main file, and how deep it
 // is nested (both found by review).
 void roots_and_depth() {
@@ -1445,6 +1551,7 @@ int main() {
   function_like();
   expansion_names();
   conditionals();
+  c_directive_comma();
   traces();
   reuse();
   roots_and_depth();
