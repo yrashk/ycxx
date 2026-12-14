@@ -1122,7 +1122,7 @@ clang = "Leave __has_cpp_attribute undefined in C."
 gcc_observed = "GCC 16.2.0 defines the operator and answers true for gnu::may_alias in C23 and C++26. A bare operator in a C23 embed prefix requires parentheses."
 clang_observed = "Clang 23.1.6 leaves the operator undefined in C23 and preserves the bare identifier in an embed prefix. It answers true for gnu::may_alias in C++26."
 limits = "GCC also evaluates a call in a C23 embed prefix. YCXX does not yet expand that extension. C++ attribute support stays separate."
-evidence = ["tests/unit/pp/pp_test.cpp", "https://github.com/yrashk/ycxx/issues/4065"]
+evidence = ["tests/daemon/c23_cpp_attribute_probe.py", "https://github.com/yrashk/ycxx/issues/4065"]
 
 [[divergence]]
 id = "c23-pragma-utf-encoding"
