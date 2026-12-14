@@ -40,6 +40,7 @@ struct IntReturnBodyError {
 
 using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
 
+// Parameter name offsets in the prototype must refer to identifiers in this region.
 // [begin, end) encloses the body before region EOF. The resolver sees declarations in
 // scope at the body. Errors identify a region token. The caller supplies its frame arena.
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
