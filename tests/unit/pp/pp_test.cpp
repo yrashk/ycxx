@@ -1037,6 +1037,232 @@ yes
   check(diagnostics.empty() && printed == "# 1 \"print.cpp\"\nint data[] = {0, 255 };\n", "embed -E follows Clang's byte spacing");
 }
 
+void c_embed_macro_rescanning() {
+  // N3096 6.10.1p5,7,13 and 6.10.3.2p3-4. N3220 6.10.2p5,7,13 and 6.10.4.2p3-4.
+  constexpr std::string_view macros = R"c(#define prefix(amount) ((amount) + 1)
+#define suffix 1
+#define STEP 1
+unsigned char regular[] = {
+#embed "inputs/resource.bin" limit(((prefix(STEP)) + suffix))
+};
+unsigned char alternate[] = {
+#embed "inputs/resource.bin" __limit__(((prefix(STEP)) - suffix))
+};
+#if __has_embed("inputs/resource.bin" limit(((prefix(STEP)) + suffix))) != __STDC_EMBED_FOUND__
+#error regular limit
+#endif
+#if __has_embed("inputs/resource.bin" __limit__(((prefix(0)) - suffix))) != __STDC_EMBED_EMPTY__
+#error alternate zero limit
+#endif
+int macros_ok;
+)c";
+  constexpr std::string_view macros_text =
+      "# 4 \"macros.c\"\n"
+      "unsigned char regular[] = {3, 17, 43 };\n\n\n"
+      "unsigned char alternate[] = {3 };\n"
+      "# 16 \"macros.c\"\n"
+      "int macros_ok;\n";
+  constexpr std::string_view rescanning = R"c(#define prefix 2
+#define COUNT prefix
+#define OPEN_LIMIT(kind) kind(
+unsigned char wrapped[] = {
+#embed "inputs/resource.bin" OPEN_LIMIT(limit) COUNT)
+};
+#if __has_embed("inputs/resource.bin" OPEN_LIMIT(__limit__) (COUNT - 2))) != __STDC_EMBED_EMPTY__
+#error wrapped zero limit
+#endif
+#undef prefix
+#define prefix "inputs/resource.bin"
+#define limit suffix
+#define LABEL limit
+unsigned char computed[] = {
+#embed prefix LABEL(, 99)
+};
+#if __has_embed(prefix limit(, 99)) != __STDC_EMBED_FOUND__
+#error computed resource
+#endif
+#undef limit
+#define PROBE_ARGS(path) path __limit__(0)
+#if __has_embed(PROBE_ARGS(prefix)) != __STDC_EMBED_EMPTY__
+#error wrapped computed probe
+#endif
+int rescanning_ok;
+)c";
+  constexpr std::string_view rescanning_text =
+      "# 4 \"rescanning.c\"\n"
+      "unsigned char wrapped[] = {3, 17 };\n"
+      "# 14 \"rescanning.c\"\n"
+      "unsigned char computed[] = {3, 17, 43, 61, 97 , 99};\n"
+      "# 25 \"rescanning.c\"\n"
+      "int rescanning_ok;\n";
+  constexpr std::string_view macro_guard = R"c(#define prefix suffix
+#embed "inputs/resource.bin" prefix(, 99)
+int recovered;
+)c";
+  constexpr std::string_view probe_guard = R"c(#define prefix 1
+#if __has_embed("inputs/resource.bin" limit(prefix))
+int continued;
+#endif
+int recovered;
+)c";
+  MemHost host;
+  host.files["inputs/resource.bin"] = "\003\021+=a";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    const auto [balanced, balanced_reports] = pp::preprocess_to_text(c, macros, "macros.c");
+    check(balanced_reports.empty() && balanced == macros_text,
+          "C embed arguments rescan macros at nested depth for both standard spellings");
+    const auto [rescanned, rescanned_reports] = pp::preprocess_to_text(c, rescanning, "rescanning.c");
+    check(rescanned_reports.empty() && rescanned == rescanning_text,
+          "C embed operands rescan computed resources, generated labels and generated parentheses");
+
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [recovered, reports] = pp::preprocess_to_text(cpp, macro_guard, "macro-guard.cpp");
+    check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_parameter_macro &&
+              reports.front().primary.offset == macro_guard.rfind("prefix") &&
+              recovered == "# 3 \"macro-guard.cpp\"\nint recovered;\n",
+          "C++ still diagnoses a macro with a standard embed parameter name in a directive");
+    const auto [continued, probe_reports] = pp::preprocess_to_text(cpp, probe_guard, "probe-guard.cpp");
+    check(probe_reports.size() == 1 && probe_reports.front().kind == lex::LexDiag::embed_parameter_macro &&
+              probe_reports.front().primary.offset == probe_guard.rfind("prefix") &&
+              continued == "# 3 \"probe-guard.cpp\"\nint continued;\n\nint recovered;\n",
+          "C++ still diagnoses a macro with a standard embed parameter name in a probe");
+  }
+}
+
+void c_embed_parameter_spellings() {
+  // N3096 6.10p5 and 6.10.3.2-5. N3220 6.10p5 and 6.10.4.2-5.
+  constexpr std::string_view spellings = R"c(#if __has_embed("inputs/resource.bin" __limit__(2) __prefix__(11,) __suffix__(,22) __if_empty__(33)) != __STDC_EMBED_FOUND__
+#error alternate nonempty
+#endif
+#if __has_embed("inputs/resource.bin" __limit__(0) __prefix__(44,) __suffix__(,55) __if_empty__(66,77)) != __STDC_EMBED_EMPTY__
+#error alternate empty
+#endif
+unsigned char spelled_nonempty[] = {
+#embed "inputs/resource.bin" __limit__(2) __prefix__(11,) __suffix__(,22) __if_empty__(33)
+};
+unsigned char ordinary_nonempty[] = {
+#embed "inputs/resource.bin" limit(2) prefix(11,) suffix(,22) if_empty(33)
+};
+unsigned char spelled_empty[] = {
+#embed "inputs/resource.bin" __limit__(0) __prefix__(44,) __suffix__(,55) __if_empty__(66,77)
+};
+unsigned char ordinary_empty[] = {
+#embed "inputs/resource.bin" limit(0) prefix(44,) suffix(,55) if_empty(66,77)
+};
+)c";
+  constexpr std::string_view spellings_text =
+      "# 7 \"spellings.c\"\n"
+      "unsigned char spelled_nonempty[] = {11,3, 17 ,22};\n\n\n"
+      "unsigned char ordinary_nonempty[] = {11,3, 17 ,22};\n\n\n"
+      "unsigned char spelled_empty[] = {66,77};\n\n\n"
+      "unsigned char ordinary_empty[] = {66,77};\n";
+  constexpr std::string_view duplicate = R"c(#embed "inputs/resource.bin" __limit__(1) limit(2)
+#if __has_embed("inputs/resource.bin" limit(1) __limit__(2))
+int invalid;
+#endif
+int recovered;
+)c";
+  constexpr std::string_view paired = R"c(#if __has_embed("inputs/outer.txt" __limit__(__has_embed("inputs/inner.txt"))) == __STDC_EMBED_FOUND__
+int paired_probe;
+#else
+int absent_probe;
+#endif
+unsigned char paired_bytes[] = {
+#embed "inputs/outer.txt" __limit__(__has_embed("inputs/inner.txt")) __if_empty__(0)
+};
+)c";
+  constexpr std::string_view paired_nonempty =
+      "# 2 \"paired.c\"\nint paired_probe;\n\n\n\nunsigned char paired_bytes[] = {81 };\n";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["inputs/resource.bin"] = "\003\021+=a";
+    host.files["inputs/outer.txt"] = "QRS";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    const auto [standard, standard_reports] = pp::preprocess_to_text(warm, spellings, "spellings.c");
+    check(standard_reports.empty() && standard == spellings_text,
+          "ordinary and alternate C embed labels give the same nonempty and empty output");
+    const auto [recovered, reports] = pp::preprocess_to_text(warm, duplicate, "duplicate.c");
+    check(reports.size() == 2 && reports[0].kind == lex::LexDiag::embed_duplicate_parameter &&
+              reports[0].primary.offset == duplicate.find("limit(2)") &&
+              reports[1].kind == lex::LexDiag::embed_duplicate_parameter &&
+              reports[1].primary.offset == duplicate.find("__limit__(2)") &&
+              recovered == "# 5 \"duplicate.c\"\nint recovered;\n",
+          "plain and alternate spellings collide at the second parameter in directives and probes");
+
+    const auto check_paired = [&](std::string_view expected) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto [resident, warm_reports] = pp::preprocess_to_text(warm, paired, "paired.c");
+      const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, paired, "paired.c");
+      check(warm_reports.empty() && cold_reports.empty() && resident == expected && fresh == resident,
+            "an alternate limit reflects the nested resource in resident and cold text");
+    };
+    host.files["inputs/inner.txt"] = "Z";
+    check_paired(paired_nonempty);
+    host.files["inputs/inner.txt"].clear();
+    check_paired("# 2 \"paired.c\"\nint paired_probe;\n\n\n\nunsigned char paired_bytes[] = {81, 82 };\n");
+    host.files.erase("inputs/inner.txt");
+    check_paired("# 4 \"paired.c\"\nint absent_probe;\n\nunsigned char paired_bytes[] = {0};\n");
+    host.files["inputs/inner.txt"] = "Z";
+    check_paired(paired_nonempty);
+  }
+}
+
+void c_embed_offset_profiles() {
+  using ast::Compatibility;
+  MemHost host;
+  host.files["inputs/resource.bin"] = "\003\021+=a";
+  for (auto profile : {Compatibility::spec, Compatibility::gcc, Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    for (std::string_view spelling : {"offset", "__offset__"}) {
+      const auto source = std::format(R"c(#if __has_embed("inputs/resource.bin" {}(1)) != __STDC_EMBED_NOT_FOUND__
+#error bare offset must be unsupported in C
+#endif
+#embed "inputs/resource.bin" {}(1) limit(1)
+int recovered;
+)c", spelling, spelling);
+      const auto [recovered, reports] = pp::preprocess_to_text(c, source, "bare-offset.c");
+      check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_unsupported_parameter &&
+                reports.front().primary.offset == source.rfind(spelling) &&
+                recovered == "# 5 \"bare-offset.c\"\nint recovered;\n",
+            "C rejects a bare offset directive at its label and the probe reports not found");
+    }
+
+    const auto check_offset = [](pp::Session& session, std::string_view spelling) {
+      const auto source = std::format(R"c(#if __has_embed("inputs/resource.bin" {}(4)) == __STDC_EMBED_FOUND__
+unsigned char found[] = {{
+#embed "inputs/resource.bin" {}(1) limit(1)
+}};
+#endif
+)c", spelling, spelling);
+      const auto [out, reports] = pp::preprocess_to_text(session, source, "offset.input");
+      check(reports.empty() && out == "# 2 \"offset.input\"\nunsigned char found[] = {17 };\n",
+            "the admitted offset spelling affects both resource availability and the emitted byte");
+    };
+    if (profile == Compatibility::gcc) {
+      check_offset(c, "gnu::offset");
+      check_offset(c, "__gnu__::__offset__");
+    }
+    if (profile == Compatibility::clang) check_offset(c, "clang::offset");
+    if (profile == Compatibility::spec) {
+      config.standard = lex::SourceStandard::cxx26;
+      pp::Session cpp(host, config);
+      check_offset(cpp, "offset");
+    }
+  }
+}
+
 void nested_c_embed_resources() {
   // N3096 6.10.1p7,13 and 6.10.3.2p3-4. N3220 6.10.2p7,13 and 6.10.4.2p3-4.
   constexpr std::string_view probe = R"c(#if __has_embed("inputs/outer.txt" limit(\
@@ -2022,6 +2248,9 @@ int main() {
   roots_and_depth();
   incremental_equals_cold();
   embed_resources();
+  c_embed_macro_rescanning();
+  c_embed_parameter_spellings();
+  c_embed_offset_profiles();
   nested_c_embed_resources();
   nested_c_embed_operand_roles();
   has_builtin_source_standard();
