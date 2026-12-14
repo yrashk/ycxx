@@ -24,6 +24,11 @@ int hidden(int n) {
   return match (n) { case _ => 0; };
 }
 #endif
+#ifdef __cplusplus
+int cxx_value;
+#else
+int c_value = __STDC_VERSION__;
+#endif
 int value;
 )";
   constexpr std::string_view path = "source.c";
@@ -54,14 +59,22 @@ int value;
             tokens.diags.size() == 1 && tokens.diags.front().offset == 0,
         "the token interface rejects C23 at the start of the source");
 
+  check(c.stats.computed == 0 && c.stats.reused == 0, "guarded semantic preprocessing computes and reuses no regions");
+
   const auto [output, reports] = pp::preprocess_to_text(c, input, path);
   const auto* text_input = c.files.content(c_file);
   check(text_input && text_input->text == input, "C23 text input keeps its authored bytes");
-  check(output.empty() && reports.size() == 1 && reports.front().message.error &&
-            reports.front().message.file == path && reports.front().message.line == 1 &&
-            reports.front().message.column == 1 && reports.front().message.text == "C23 preprocessing is unavailable",
-        "the text interface reports C23 at the authored source");
-  check(c.stats.computed == 0 && c.stats.reused == 0, "rejected preprocessing computes and reuses no regions");
+  check(reports.empty() && output.contains("int c_value = 202311L;") && output.contains("int value;") &&
+            !output.contains("cxx_value") && !output.contains(support_header),
+        "C23 text preprocessing uses C macros and does not inject the C++ proposal header");
+  const auto reused = c.stats.reused;
+  const auto [resident, text_reports] = pp::preprocess_to_text(c, input, path);
+  check(resident == output && text_reports.empty() && c.stats.reused > reused,
+        "repeated C23 text reuses the original preprocessing result");
+  const auto semantic_again = pp::preprocess(c, input, path);
+  check(semantic_again.region.size() == 1 && semantic_again.region.tokens.front().kind == lex::Tk::eof &&
+            semantic_again.diags.size() == 1 && semantic_again.diags.front().offset == 0,
+        "successful C23 text preprocessing does not enable semantic tokens in the same session");
 
   engine::Db db;
   constexpr pp::FileId file{0};
@@ -121,6 +134,7 @@ int darwin_default;
 #endif
 )";
   constexpr pp::FileId file{0};
+  pp::DiskHost host;
   engine::Db db;
   db.set<pp::FileText>(file, std::string(input));
   std::set<Fp128> identities;
@@ -197,6 +211,11 @@ int darwin_default;
       check(accepted.size() == 4 && accepted.spelling(accepted.tokens[1]) == entry.declaration &&
                 db.diags_of<pp::Pp>(file).empty(),
             "resident C++ sees only the selected target's predefined macros");
+      pp::Session text(host, c.config);
+      const auto [c_output, c_reports] = pp::preprocess_to_text(text, input, c.path);
+      check(c_reports.empty() && c_output.contains(std::format("int {};", entry.declaration)),
+            "C text sees the selected target's predefined macros across the original profile matrix");
+
       db.set<pp::SourceOf>(file, c);
       const auto& rejected = db.get<pp::Pp>(file);
       check(rejected.size() == 1 && rejected.error_details.contains("C23 preprocessing is unavailable") &&
