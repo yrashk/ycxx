@@ -1485,6 +1485,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   file. Otherwise use the existing invocation location. [#3485](https://github.com/yrashk/ycxx/issues/3485)
   [#3604](https://github.com/yrashk/ycxx/issues/3604) · [#4031](https://github.com/yrashk/ycxx/issues/4031)
 
+- **Check object-like macro spacing before normalizing replacement tokens.**
+  Use logical token whitespace after phase 2 and comment removal. A splice can
+  create adjacency, and a comment can supply the required space. Keep the cached
+  diagnostic separate from the driver's warning and strict-error presentation.
+  [#3778](https://github.com/yrashk/ycxx/issues/3778)
+
 - **Check C preprocessing commas on the evaluated path.** Parse an unevaluated
   comma in the middle operand of `?:` even in strict C. Keep a peer extension
   warning with the cached branch and apply the warning flags when displaying

@@ -261,6 +261,7 @@ class WarningOptions {
       case lex::Warning::unused_variable: return promoted(WarningFlag::unused_variable);
       case lex::Warning::unused_label: return promoted(WarningFlag::unused_label);
       case lex::Warning::global_module: return promoted(WarningFlag::global_module);
+      case lex::Warning::c_macro_name_spacing: return pedantic_errors_ || warnings_as_errors_;
       case lex::Warning::pedantic:
         return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_error_.value_or(warnings_as_errors_)
                                                         : promoted(WarningFlag::pedantic, pedantic_errors_);
@@ -291,6 +292,7 @@ class WarningOptions {
       case lex::Warning::unused_label:
         return selected(WarningFlag::unused_label).value_or(selected(WarningFlag::all).value_or(false));
       case lex::Warning::global_module: return selected(WarningFlag::global_module).value_or(true);
+      case lex::Warning::c_macro_name_spacing: return true;
       case lex::Warning::pedantic:
         return compatibility_ == ast::Compatibility::gcc ? gcc_pedantic_enabled_
             : selected(WarningFlag::pedantic).value_or(pedantic_errors_);

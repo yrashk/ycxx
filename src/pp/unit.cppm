@@ -2344,6 +2344,10 @@ private:
         ++i;
       }
       ++i;
+    } else if (language() == lex::SourceLanguage::c && i < line.size() && !line[i].tok.has(tok_flag::space_before)) {
+      // N3096 §6.10.4p3 requires whitespace before a nonempty object-like replacement list.
+      const PTok& at = s_->config.compatibility == ast::Compatibility::gcc ? *name : line[i];
+      report(f, at, lex::LexDiag::c23_macro_name_spacing);
     }
     for (std::size_t k = i; k < line.size(); ++k) {
       Tok t = line[k].tok;

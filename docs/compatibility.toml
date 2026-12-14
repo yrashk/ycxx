@@ -1167,6 +1167,19 @@ limits = "GCC parity is partial for this case because YCXX accepts the valid UTF
 evidence = ["tests/unit/pp/pp_test.cpp"]
 
 [[divergence]]
+id = "c23-object-macro-whitespace"
+status = "selectable"
+mode_status = { spec = "supported", gcc = "supported", clang = "supported" }
+reference = "N3096 §6.10.4p3, N3220 §6.10.5p3, #3778"
+probe = "Preprocess an object-like definition such as #define BRIGHT+2 with C23 default warning options, -pedantic-errors, and -w. Repeat with a line splice before +2 and with a comment between the name and replacement."
+spec = "Warn at the first replacement token and keep the macro usable. Promote the warning with -pedantic-errors or -Werror."
+gcc = "Use the same severity and point to the macro name."
+clang = "Use the same severity and point to the first replacement token."
+gcc_observed = "GCC 16.2.0 warns by default at the macro name, promotes with -pedantic-errors and -Werror, and honors -w. It retains the definition when preprocessing continues."
+clang_observed = "Clang 23.1.6 warns by default at the first replacement token, promotes with -pedantic-errors and -Werror, and honors -w. It retains the definition when preprocessing continues."
+evidence = ["tests/unit/pp/pp_test.cpp", "tests/daemon/c23_macro_spacing.py"]
+
+[[divergence]]
 id = "c23-evaluated-pp-comma"
 status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
