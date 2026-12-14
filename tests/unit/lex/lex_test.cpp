@@ -371,6 +371,117 @@ void floating_literals() {
   check(u.region.tokens[3].kind == Tk::float_lit && u.region.names[lit(u, 3).ud_suffix] == "e", "1.2e is 1.2 with e");
 }
 
+void number_classifier_languages() {
+  using lex::FloatSuffix;
+  using lex::IntSuffix;
+  using lex::SourceLanguage;
+  struct Classified {
+    Tk kind;
+    lex::Literal literal;
+    std::string suffix;
+    std::vector<lex::LexDiagnostic> diagnostics;
+    bool operator==(const Classified&) const = default;
+  };
+  const auto classify = [](std::string_view spelling, std::optional<SourceLanguage> language) {
+    lex::Literal literal;
+    literal.spelling = spelling;
+    lex::Tables names;
+    std::vector<lex::LexDiagnostic> diagnostics;
+    const auto report = [&](lex::u32 byte, LexDiag kind, lex::u64 a, lex::u64 b) {
+      diagnostics.push_back({byte, kind, {a, b}});
+    };
+    const auto kind = language ? lex::classify_number(literal, names, report, *language)
+                               : lex::classify_number(literal, names, report);
+    const auto suffix = literal.ud_suffix == lex::no_name ? std::string{} : names.names.at(literal.ud_suffix);
+    return Classified{kind, std::move(literal), suffix, std::move(diagnostics)};
+  };
+  const auto c = [&](std::string_view spelling) { return classify(spelling, SourceLanguage::c); };
+  const auto cxx = [&](std::string_view spelling) {
+    auto original = classify(spelling, std::nullopt);
+    check(original == classify(spelling, SourceLanguage::cxx), spelling);
+    return original;
+  };
+  const auto c_integer = [&](std::string_view spelling, unsigned base, lex::u64 value, IntSuffix suffix) {
+    const auto result = c(spelling);
+    check(result.kind == Tk::int_lit && !result.literal.bad && !result.literal.overflow &&
+              result.diagnostics.empty() && result.literal.spelling == spelling &&
+              result.literal.ud_suffix == lex::no_name && result.literal.base == base &&
+              result.literal.value == value && result.literal.int_suffix == suffix, spelling);
+  };
+  const auto c_error = [&](std::string_view spelling, Tk kind, LexDiag diagnostic, unsigned byte) {
+    const auto result = c(spelling);
+    check(result.kind == kind && result.literal.bad && result.literal.spelling == spelling &&
+              result.literal.ud_suffix == lex::no_name && result.diagnostics.size() == 1 &&
+              result.diagnostics.front().kind == diagnostic && result.diagnostics.front().offset == byte, spelling);
+  };
+
+  // N3096 §6.4.4.1 and N3220 §6.4.4.2, including digit separators and suffix order.
+  c_integer("0", 8, 0, IntSuffix::none);
+  c_integer("0b10'01u", 2, 9, IntSuffix::u);
+  c_integer("014LU", 8, 12, IntSuffix::ul);
+  c_integer("1'024LL", 10, 1024, IntSuffix::ll);
+  c_integer("0xF'0ULL", 16, 240, IntSuffix::ull);
+  for (std::string_view spelling : {"37wb", "37WB"})
+    c_integer(spelling, 10, 37, IntSuffix::wb);
+  for (std::string_view spelling : {"37uwb", "37Uwb", "37uWB", "37UWB", "37wbu", "37wbU", "37WBu", "37WBU"})
+    c_integer(spelling, 10, 37, IntSuffix::uwb);
+  c_integer("0b10'01wb", 2, 9, IntSuffix::wb);
+  c_integer("0xffff'ffff'ffff'ffffuWB", 16, std::numeric_limits<lex::u64>::max(), IntSuffix::uwb);
+  c_error("18446744073709551616wb", Tk::int_lit, LexDiag::bit_precise_literal_range, 0);
+  c_error("0x1'0000'0000'0000'0000WBU", Tk::int_lit, LexDiag::bit_precise_literal_range, 0);
+  for (std::string_view spelling : {"1wB", "1Wb", "1uwB", "1WbU", "1wbL", "1WBll", "1wb_more",
+                                   "1uuWB", "1z", "1Zu", "1_km", "1lL", "0o17"})
+    c_error(spelling, Tk::int_lit, LexDiag::invalid_number, 1);
+  c_error("1'2uWb", Tk::int_lit, LexDiag::invalid_number, 3);
+  c_integer("0xffffffffffffffffwb", 16, std::numeric_limits<lex::u64>::max(), IntSuffix::wb);
+
+  // N3096 §6.4.4.2 and N3220 §6.4.4.3 keep ordinary decimal and hex constants.
+  const auto c_float = [&](std::string_view spelling, unsigned base, FloatSuffix suffix, double value) {
+    const auto result = c(spelling);
+    const auto number = suffix == FloatSuffix::f
+        ? static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(result.literal.value)))
+        : std::bit_cast<double>(result.literal.value);
+    check(result.kind == Tk::float_lit && !result.literal.bad && result.diagnostics.empty() &&
+              result.literal.spelling == spelling && result.literal.ud_suffix == lex::no_name &&
+              result.literal.base == base && result.literal.float_suffix == suffix && number == value, spelling);
+  };
+  c_float("1.25", 10, FloatSuffix::none, 1.25);
+  c_float("1.25F", 10, FloatSuffix::f, 1.25);
+  c_float("1.25L", 10, FloatSuffix::l, 1.25);
+  c_float("0x1.fp2f", 16, FloatSuffix::f, 7.75);
+  c_float("0x1p-2", 16, FloatSuffix::none, 0.25);
+
+  // Decimal and Annex H forms have recognized syntax even when their types are unavailable.
+  constexpr auto unavailable = LexDiag::unsupported_c23_number_suffix;
+  for (std::string_view spelling : {"1.0df", "1.0DF", "1.0dd", "1.0DD", "1.0dl", "1.0DL",
+                                   "1.0f16", "1.0F32x", "1.0f128", "1.0f4294967296",
+                                   "1.0d96", "1.0D256", "1.0d64x"})
+    c_error(spelling, Tk::float_lit, unavailable, 3);
+  c_error("0x1.fp2f32", Tk::float_lit, unavailable, 7);
+  for (std::string_view spelling : {"1.0dF", "1.0Df", "1.0fL", "1.0f32X", "1.0f129", "1.0bf16", "1.0_tag"})
+    c_error(spelling, Tk::float_lit, LexDiag::invalid_number, 3);
+  c_error("0x1p0df", Tk::float_lit, LexDiag::invalid_number, 5);
+  c_error("0x1p0d64", Tk::float_lit, LexDiag::invalid_number, 5);
+
+  const auto z = cxx("37z");
+  const auto uz = cxx("37Uz");
+  check(z.kind == Tk::int_lit && z.diagnostics.empty() && z.literal.int_suffix == IntSuffix::z &&
+            uz.kind == Tk::int_lit && uz.diagnostics.empty() && uz.literal.int_suffix == IntSuffix::uz &&
+            z.literal.value == 37 && uz.literal.value == 37, "the original C++ API retains both size suffixes");
+  for (const auto& [spelling, expected] : {std::pair{"37_km", "_km"}, std::pair{"37wb", "wb"},
+                                            std::pair{"1.0_tag", "_tag"}}) {
+    const auto result = cxx(spelling);
+    check(!result.literal.bad && result.diagnostics.empty() && result.suffix == expected, spelling);
+  }
+  for (const auto& [spelling, suffix] : {std::pair{"1.5f16", FloatSuffix::f16}, std::pair{"1.5f32", FloatSuffix::f32},
+                                          std::pair{"1.5F64", FloatSuffix::f64}, std::pair{"1.5f128", FloatSuffix::f128},
+                                          std::pair{"1.5BF16", FloatSuffix::bf16}}) {
+    const auto result = cxx(spelling);
+    check(result.kind == Tk::float_lit && !result.literal.bad && result.diagnostics.empty() &&
+              result.literal.float_suffix == suffix && result.literal.ud_suffix == lex::no_name, spelling);
+  }
+}
+
 void character_literals() {
   auto v = [](std::string_view s) {
     auto p = pp::preprocess(s);
@@ -591,6 +702,7 @@ int main() {
   preprocessing_token_dialects();
   integer_literals();
   floating_literals();
+  number_classifier_languages();
   character_literals();
   string_literals();
   directives();

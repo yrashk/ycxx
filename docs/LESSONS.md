@@ -1475,6 +1475,13 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   invalid bytes. Check the root marker and both transitions around an include.
   - Learned on #4058.
 
+- **Select numeric suffix rules at pp-number conversion.** Share the spelling scan and
+  value decoding. Use the source language for suffix selection and preserve the original
+  suffix offset for diagnostics. Keep a matched `wb` or `WB` pair signed unless it also
+  carries `u` or `U`. Check lexer magnitude limits separately from the directive evaluator's
+  signed range. [#3485](https://github.com/yrashk/ycxx/issues/3485)
+  [#3604](https://github.com/yrashk/ycxx/issues/3604)
+
 - **When the draft says "when needed", keep the unsubstituted form with its bindings.** #2170
   substituted a class template member's requires-clause when the class was instantiated, in
   conjunction order, so that a mapping after an unsatisfied conjunct was not instantiated. A CRTP

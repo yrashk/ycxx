@@ -144,6 +144,8 @@ enum class LexDiag : u32 {
   include_absolute_not_readable [[=message{Severity::error, "cannot open the header at the absolute path"}]],
   include_next_not_found [[=message{Severity::error, "#include_next found no readable header later in the include search"}]],
   unavailable_c23 [[=message{Severity::error, "C23 preprocessing is unavailable"}]],
+  bit_precise_literal_range [[=message{Severity::error, "bit-precise integer exceeds the supported 64-bit literal value range"}]],
+  unsupported_c23_number_suffix [[=message{Severity::error, "this C23 numeric suffix is not supported yet"}]],
 };
 
 // A diagnostic as the lexer produces it, before it reaches a query's context.

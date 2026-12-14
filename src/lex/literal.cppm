@@ -16,6 +16,7 @@ import :tok;
 import :diag;
 import :unicode;
 import :lexer;
+import :source;
 import ycxx.fp;
 
 export namespace ycxx::lex {
@@ -25,10 +26,13 @@ export namespace ycxx::lex {
 template <class F>
 concept Reporter = std::invocable<F&, u32, LexDiag, u64, u64>;
 
-// Phase 6 for a pp-number: `int_lit` or `float_lit`, the literal it most resembles when it is
-// ill-formed (reported, and `bad` set).
+// Convert a pp-number to `int_lit` or `float_lit`, reporting ill-formed spellings and setting `bad`.
+// The three-argument entry uses C++ suffix rules.
 template <Reporter R>
 Tk classify_number(Literal& l, Tables& names, R&& report);
+
+template <Reporter R>
+Tk classify_number(Literal& l, Tables& names, R&& report, SourceLanguage language);
 
 // The exact spelling passed to a raw numeric literal operator, before the ud-suffix.
 std::string_view raw_numeric_spelling(const Literal& literal);
@@ -136,7 +140,7 @@ std::size_t digit_sequence(std::string_view s, std::size_t i, bool (*ok)(char), 
 }
 
 // The standard suffixes, exactly.
-std::optional<IntSuffix> int_suffix(std::string_view s) {
+std::optional<IntSuffix> int_suffix(std::string_view s, SourceLanguage language) {
   std::string t(s);
   for (char& c : t) c = static_cast<char>(c | 0x20);
   // `lL` and `Ll` are not long-long-suffixes.
@@ -147,8 +151,18 @@ std::optional<IntSuffix> int_suffix(std::string_view s) {
   if (t == "ul" || t == "lu") return IntSuffix::ul;
   if (t == "ll") return IntSuffix::ll;
   if (t == "ull" || t == "llu") return IntSuffix::ull;
-  if (t == "z") return IntSuffix::z;
-  if (t == "uz" || t == "zu") return IntSuffix::uz;
+  if (language == SourceLanguage::cxx) {
+    if (t == "z") return IntSuffix::z;
+    if (t == "uz" || t == "zu") return IntSuffix::uz;
+  }
+  if (language == SourceLanguage::c && s.size() >= 2 && s.size() <= 3) {
+    auto precision = s;
+    if (t.front() == 'u') precision.remove_prefix(1);
+    else if (t.back() == 'u') precision.remove_suffix(1);
+    // The bit-precise pair must use matching case (N3096 §6.4.4.1/1).
+    if (precision == "wb" || precision == "WB")
+      return precision.size() == s.size() ? IntSuffix::wb : IntSuffix::uwb;
+  }
   return std::nullopt;
 }
 
@@ -164,6 +178,30 @@ std::optional<FloatSuffix> float_suffix(std::string_view s) {
     if (t == s) return k;
   }
   return std::nullopt;
+}
+
+// Recognize spellings for unavailable C decimal and Annex H.5.2 floating types.
+bool c23_extended_float_suffix(std::string_view suffix, bool hex) {
+  constexpr std::array<std::string_view, 6> decimal{"df", "dd", "dl", "DF", "DD", "DL"};
+  if (std::ranges::contains(decimal, suffix)) return !hex;
+  if (suffix.size() < 2) return false;
+  const bool binary = suffix.front() == 'f' || suffix.front() == 'F';
+  const bool decimal_family = suffix.front() == 'd' || suffix.front() == 'D';
+  if (!binary && (!decimal_family || hex)) return false;
+
+  suffix.remove_prefix(1);
+  const bool extended = suffix.ends_with('x');
+  if (extended) suffix.remove_suffix(1);
+  if (suffix.empty() || suffix.starts_with('0') || !std::ranges::all_of(suffix, is_dec)) return false;
+  if (extended && suffix.size() > 3) return false;
+  // Interchange widths have no upper bound. Five decimal digits preserve the remainder modulo 32.
+  constexpr std::size_t remainder_digits = 5;
+  const auto digits = suffix.size() > remainder_digits ? suffix.substr(suffix.size() - remainder_digits) : suffix;
+  u32 width = 0;
+  static_cast<void>(std::from_chars(digits.data(), digits.data() + digits.size(), width));
+  if (extended) return (binary && width == 32) || width == 64 || width == 128;
+  if (suffix.size() > 3 || width >= 128) return width % 32 == 0;
+  return (binary && width == 16) || width == 32 || width == 64 || (decimal_family && width == 96);
 }
 
 template <class T>
@@ -437,22 +475,37 @@ std::string_view raw_numeric_spelling(const Literal& literal) {
 
 template <Reporter R>
 Tk classify_number(Literal& l, Tables& names, R&& report) {
+  return ycxx::lex::classify_number(l, names, std::forward<R>(report), SourceLanguage::cxx);
+}
+
+template <Reporter R>
+Tk classify_number(Literal& l, Tables& names, R&& report, SourceLanguage language) {
   const std::string_view s = l.spelling;
   const auto [digits, fraction, exponent, i, base, is_float] = scan_numeric_spelling(s);
   l.base = base;
   const bool hex = base == 16;
   std::string_view rest = s.substr(i);
+  const auto reject_suffix = [&](Tk kind, LexDiag problem = LexDiag::invalid_number) {
+    report(u32(i), problem, u64(static_cast<unsigned char>(rest.front())), 0);
+    l.bad = true;
+    return kind;
+  };
   if (is_float) {
-    if (auto fs = float_suffix(rest)) {
+    const auto fs = float_suffix(rest);
+    // N3096 §6.4.4.2 and N3220 §6.4.4.3. C supports the ordinary f and l suffixes.
+    const bool ordinary = fs == FloatSuffix::none || fs == FloatSuffix::f || fs == FloatSuffix::l;
+    if (language == SourceLanguage::c && !ordinary) {
+      const bool unavailable = c23_extended_float_suffix(rest, hex);
+      return reject_suffix(Tk::float_lit, unavailable ? LexDiag::unsupported_c23_number_suffix : LexDiag::invalid_number);
+    }
+    if (fs) {
       l.float_suffix = *fs;
     } else if (auto id = suffix_identifier(rest); id && !rest.empty()) {
       l.ud_suffix = suffix_name(*id, u32(i), names, report);
       // The cooked argument is long double. Sema selects it before reporting range warnings.
       l.float_suffix = FloatSuffix::l;
     } else {
-      report(u32(i), LexDiag::invalid_number, u64(static_cast<unsigned char>(s[i])), 0);
-      l.bad = true;
-      return Tk::float_lit;
+      return reject_suffix(Tk::float_lit);
     }
     const bool single = l.float_suffix == FloatSuffix::f || l.float_suffix == FloatSuffix::f32;
     if (single || l.float_suffix == FloatSuffix::none || l.float_suffix == FloatSuffix::l ||
@@ -505,14 +558,12 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
     }
     return Tk::float_lit;
   }
-  if (auto is = int_suffix(rest)) {
+  if (auto is = int_suffix(rest, language)) {
     l.int_suffix = *is;
-  } else if (auto id = suffix_identifier(rest); id && !rest.empty()) {
+  } else if (auto id = suffix_identifier(rest); language == SourceLanguage::cxx && id && !rest.empty()) {
     l.ud_suffix = suffix_name(*id, u32(i), names, report);
   } else {
-    report(u32(i), LexDiag::invalid_number, u64(static_cast<unsigned char>(s[i])), 0);
-    l.bad = true;
-    return Tk::int_lit;
+    return reject_suffix(Tk::int_lit);
   }
   u64 v = 0;
   u64 radix = l.base;
@@ -523,7 +574,8 @@ Tk classify_number(Literal& l, Tables& names, R&& report) {
   }
   l.value = l.overflow ? 0 : v;
   if (l.overflow && l.ud_suffix == no_name) {
-    report(0, LexDiag::integer_too_large, 0, 0);
+    const bool bit_precise = l.int_suffix == IntSuffix::wb || l.int_suffix == IntSuffix::uwb;
+    report(0, bit_precise ? LexDiag::bit_precise_literal_range : LexDiag::integer_too_large, 0, 0);
     l.bad = true;
     return Tk::int_lit;
   }
