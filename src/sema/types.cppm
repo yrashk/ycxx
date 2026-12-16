@@ -679,6 +679,10 @@ enum class EntityKind : u8 {
   vtt  // an Itanium VTT, with its class as `scope`
 };
 
+inline Fp128 module_namespace_branch(bool is_inline) {
+  return ast::seed(is_inline ? "ycxx.clang.namespace-view.inline" : "ycxx.clang.namespace-view.ordinary");
+}
+
 // The structure behind an entity id (§4.3): for a function `(scope, name, canonical type)`, with
 // `::` as the scope of a function with C language linkage ([dcl.link]); for a variable
 // `(scope, name, language linkage)`: redeclarations must agree on the language linkage

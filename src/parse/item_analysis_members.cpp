@@ -444,7 +444,9 @@ auto ItemAnalysis::define_namespace_member(const parse::Declarator& d, ast::Decl
   };
   std::optional<ReturnConflict> return_conflict;
   bool ambiguous_return_conflict = false;
-  for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false)) {
+  for (DeclId p : p_->declared_in(p_->world().ins.names.spelling(d.name), ns, k_, false,
+                                   /*inhabit=*/false, /*bound_functions=*/false, Program::HideTags::none,
+                                   std::nullopt, *d.scope.ns)) {
     auto ds = p_->decl_sema(p);
     if (!ds || ds->entity == EntityId::none) continue;
     if (ds->anonymous_union_object != EntityId::none) {
@@ -887,7 +889,7 @@ auto ItemAnalysis::namespace_definition() -> void {
       s_.diag(n.offset, Diag::namespace_reopened_inline, p_->world().ins.names.intern(n.name));
       return bad();
     }
-    ast::DeclSema sem = class_decl(p_->namespace_entity(path), true);
+    ast::DeclSema sem = class_decl(p_->local_namespace_lookup_entity(path, k_), true);
     sem.kind = ast::DeclKind::namespace_;
     sem.type = s_.builtin(sema::Builtin::void_);
     decls_.push_back(sem);

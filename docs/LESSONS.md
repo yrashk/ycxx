@@ -5147,3 +5147,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   can mistake left-margin footer numbers for paragraphs and skip a lowercase
   heading such as `void`. Compare marker sequences page by page against PDF
   coordinates and preserve each draft's own raw anchors. (#3913)
+
+- **Inline namespace lookup needs the defining binding.** Clang keeps separately imported inline
+  and ordinary definitions with the same path. It injects only members of the inline definition
+  into its enclosing namespace. An already resolved namespace alias or using-directive keeps its
+  earlier binding after the conflicting import.
+  - Preserve the namespace association when projecting a declaration through a re-export and when
+    resolving a local reopening. Check the import point and a provider edit in the same daemon.
+  - Learned on #3961.

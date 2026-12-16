@@ -2277,6 +2277,14 @@ public:
     std::optional<QualType> type;
   };
   static Scope global_scope() { return {EntityId::none, std::nullopt}; }
+  bool is_module_namespace_branch(const Scope& scope) const {
+    for (EntityId ns = scope.ns.value_or(EntityId::none); ns != EntityId::none;) {
+      const auto& entity = w_->entities.rec(ns);
+      if (entity.head == module_namespace_branch(false) || entity.head == module_namespace_branch(true)) return true;
+      ns = entity.scope;
+    }
+    return false;
+  }
   static bool competing_qualifier(EntityId ns, std::span<const ast::DeclSema> declarations) {
     return std::ranges::any_of(declarations, [&](const ast::DeclSema& declaration) {
       return declaration.entity != ns && (declaration.kind == ast::DeclKind::namespace_ || is_type(declaration.kind));
