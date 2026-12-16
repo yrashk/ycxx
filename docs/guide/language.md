@@ -445,6 +445,11 @@ operand as in `Holder h(Tag(n), Tag(n + 1));`, and a conversion with several ope
   build a separate importer with `ycxx cxx -fmodule-file=example=example.ycmi main.cpp example.o -o main`.
   The importer can use the artifact after the provider source has been removed.
   [#2878](https://github.com/yrashk/ycxx/issues/2878)
+- Source and compiled interfaces retain inline namespace lookup for supported exported
+  ordinary functions. A separate importer can use the enclosing namespace or the function's
+  full qualification. The function keeps its original object symbol. Rebuild both the artifact
+  and its provider object when the namespace's inline property changes.
+  [#3960](https://github.com/yrashk/ycxx/issues/3960)
 - A primary interface can ordinarily import another compiled primary interface in this
   function subset. Supply the dependency mapping when building the derived interface and
   when consuming it. Pass every provider object at link time. The same mappings work in a

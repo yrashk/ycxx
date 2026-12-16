@@ -5147,3 +5147,8 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   can mistake left-margin footer numbers for paragraphs and skip a lowercase
   heading such as `void`. Compare marker sequences page by page against PDF
   coordinates and preserve each draft's own raw anchors. (#3913)
+
+- **Fingerprint compiled lookup data alongside declaration types.** Removing `inline` changes
+  which forms of a call are valid while preserving the function's object symbol. Test the symbol
+  in both objects and use the same artifact path for edit and restoration. Keep existing format
+  versions and their fingerprints stable when the added lookup data is absent. (#3960)

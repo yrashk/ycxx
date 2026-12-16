@@ -204,10 +204,10 @@ reference = "[module.import]/7, #3874"
 spec = "The native artifact format verifies the configured ordinary dependency's declaration fingerprint. A body edit retains the declaration fingerprint."
 gcc = "An old facade is accepted after a body-only edit and diagnosed after a dependency signature edit."
 clang = "With a configured dependency map, syntax checking accepts the old facade after both edits. The old facade object still references the prior overload after a signature edit."
-gcc_observed = "GCC 16.2 preserves the leaf artifact bytes for the body edit. A signature edit yields a leaf CRC mismatch."
-clang_observed = "Clang 23.1.6 changes the leaf PCM for the body edit and accepts the old facade. Its explicit module map and prebuilt search path both accept the stale facade for syntax checking after the signature edit."
+gcc_observed = "GCC 16.2 preserves the leaf artifact bytes for the body edit. A signature edit or a change to the inline property of the exporting namespace yields a leaf CRC mismatch."
+clang_observed = "Clang 23.1.6 changes the leaf PCM for the body edit and accepts the old facade. Its explicit module map and prebuilt search path both accept the stale facade for syntax checking after the signature edit. A change to the inline property of the exporting namespace keeps the same object symbol, and the old facade still links with the replacement provider object."
 limits = "This covers supported ordinary primary-to-primary imports and function exports. Re-exported declarations and persisted aliases remain in #3874."
-evidence = ["tests/daemon/module_interface_dependency.py", "https://github.com/yrashk/ycxx/issues/3874#issuecomment-7658654432"]
+evidence = ["tests/daemon/module_interface_dependency.py", "tests/daemon/module_interface_loader.py", "https://github.com/yrashk/ycxx/issues/3874#issuecomment-7658654432", "https://github.com/yrashk/ycxx/issues/3960"]
 
 [[divergence]]
 id = "module-import-empty-initializer-reference"
@@ -233,8 +233,8 @@ reference = "[basic.link], [basic.def.odr], Itanium C++ ABI §5.1, #2903"
 spec = "The native link diagnoses different declaration fingerprints when both a compiled-interface importer and a selected provider object carry native module metadata."
 gcc = "GCC 16.2 links an old importer to a rebuilt provider after the exported function's return type changes from short to long. The mangled symbol stays the same."
 clang = "Clang 23.1.6 links the same mismatched source and separately compiled consumers."
-limits = "All three native modes enforce known pairs on ELF and Mach-O. Unstamped objects, including objects produced by pinned GCC and Clang, follow ordinary symbol resolution. The recorded control covers an import-free primary interface with ordinary namespace functions."
-evidence = ["tests/daemon/module_interface_pairing.py", "https://github.com/yrashk/ycxx/issues/2903"]
+limits = "All three native modes enforce known pairs on ELF and Mach-O. Unstamped objects, including objects produced by pinned GCC and Clang, follow ordinary symbol resolution. The recorded controls cover ordinary namespace functions, including a same-symbol change to the inline namespace property."
+evidence = ["tests/daemon/module_interface_pairing.py", "tests/daemon/module_interface_loader.py", "https://github.com/yrashk/ycxx/issues/2903", "https://github.com/yrashk/ycxx/issues/3960"]
 example = '''
 // Provider before producing the interface for the consumer
 export module pairing;
@@ -5081,5 +5081,5 @@ gcc = "Same as spec."
 clang = "Preserve the inline lookup set for a provider with consistent namespace definitions. Conflicting inline definitions currently diagnose at the import."
 gcc_observed = "GCC 16.2 diagnoses incompatible definitions of a namespace in two imports at the second import in either order. It also diagnoses an imported inline definition following a non-inline textual definition."
 clang_observed = "Clang 23.1.6 keeps only the inline provider's member visible in its enclosing namespace, and reports ambiguity when the importer explicitly names the conflicting namespace. A preceding non-inline textual definition does not acquire enclosing-namespace visibility through the conflicting import."
-limits = "Clang-compatible lookup for conflicting definitions is tracked in #3961. The current native BMI format omits inline namespace metadata."
+limits = "Clang-compatible lookup for conflicting definitions is tracked in #3961."
 evidence = ["tests/daemon/project_primary_reexports.py", "https://github.com/yrashk/ycxx/issues/3960", "https://github.com/yrashk/ycxx/issues/3961"]

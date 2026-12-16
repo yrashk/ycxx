@@ -17,11 +17,13 @@ namespace ycxx::pipeline {
 
 // Version 1 stores declarations. Version 2 also records which functions the primary defines.
 // Version 3 carries the declaration projection and the signatures of ordinary direct dependencies.
+// Version 5 also preserves inline namespace lookup. Version 4 is reserved for re-exports (#3962).
 // The integer fields use the engine serializer's fixed widths and little-endian encoding.
 constexpr std::array<std::uint8_t, 7> module_interface_signature{'y', 'c', 'x', 'x', 'B', 'M', 'I'};
 constexpr std::uint8_t declaration_interface_version = 1;
 constexpr std::uint8_t definition_interface_version = 2;
 constexpr std::uint8_t dependency_interface_version = 3;
+constexpr std::uint8_t inline_namespace_interface_version = 5;
 
 constexpr auto interface_builtin_names = [] consteval {
   std::array<std::string_view, ast::builtin_count> names{};
@@ -69,21 +71,28 @@ struct StoredModuleInterface {
   ModuleInterface declarations;
   std::optional<std::vector<std::uint32_t>> defined_functions;
   std::vector<ModuleArtifactDependency> dependencies{};
+  std::vector<std::string> inline_namespaces{};
 };
 
 std::vector<std::uint8_t> encode_module_interface(const StoredModuleInterface& stored) {
   engine::Sink sink;
   sink.raw(std::as_bytes(std::span(module_interface_signature)));
-  if (!stored.dependencies.empty()) sink.uint(dependency_interface_version);
+  if (!stored.inline_namespaces.empty()) sink.uint(inline_namespace_interface_version);
+  else if (!stored.dependencies.empty()) sink.uint(dependency_interface_version);
   else sink.uint(stored.defined_functions ? definition_interface_version : declaration_interface_version);
   engine::serialize(sink, stored.declarations);
-  if (!stored.dependencies.empty()) engine::serialize(sink, stored.dependencies);
+  if (!stored.inline_namespaces.empty()) {
+    engine::serialize(sink, stored.defined_functions);
+    engine::serialize(sink, stored.dependencies);
+    engine::serialize(sink, stored.inline_namespaces);
+  } else if (!stored.dependencies.empty()) engine::serialize(sink, stored.dependencies);
   else if (stored.defined_functions) engine::serialize(sink, *stored.defined_functions);
   return sink.bytes() | std::views::transform([](std::byte byte) { return std::to_integer<std::uint8_t>(byte); }) |
          std::ranges::to<std::vector>();
 }
 
-Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
+Fp128 module_declaration_fingerprint(const StoredModuleInterface& stored) {
+  const auto& interface = stored.declarations;
   auto namespaces = interface.namespaces;
   auto functions = interface.functions;
   std::ranges::sort(namespaces);
@@ -93,10 +102,15 @@ Fp128 module_declaration_fingerprint(const ModuleInterface& interface) {
   });
   engine::Sink sink;
   sink.raw(std::as_bytes(std::span(module_interface_signature)));
-  // Existing provider and importer objects share the declaration-only fingerprint.
-  sink.uint(declaration_interface_version);
+  // Keep the declaration-only fingerprint for projections without inline lookup metadata.
+  sink.uint(stored.inline_namespaces.empty() ? declaration_interface_version : inline_namespace_interface_version);
   engine::serialize(sink, namespaces);
   engine::serialize(sink, functions);
+  if (!stored.inline_namespaces.empty()) {
+    auto inline_namespaces = stored.inline_namespaces;
+    std::ranges::sort(inline_namespaces);
+    engine::serialize(sink, inline_namespaces);
+  }
   return fingerprint128(sink.bytes());
 }
 
@@ -119,16 +133,23 @@ std::optional<StoredModuleInterface> decode_module_interface(std::string_view by
     return std::nullopt;
   const auto version = source.uint<std::uint8_t>();
   if (version != declaration_interface_version && version != definition_interface_version &&
-      version != dependency_interface_version)
+      version != dependency_interface_version && version != inline_namespace_interface_version)
     return std::nullopt;
   StoredModuleInterface stored{engine::deserialize<ModuleInterface>(source), std::nullopt};
   if (version == definition_interface_version)
     stored.defined_functions = engine::deserialize<std::vector<std::uint32_t>>(source);
   if (version == dependency_interface_version)
     stored.dependencies = engine::deserialize<std::vector<ModuleArtifactDependency>>(source);
+  if (version == inline_namespace_interface_version) {
+    stored.defined_functions = engine::deserialize<std::optional<std::vector<std::uint32_t>>>(source);
+    stored.dependencies = engine::deserialize<std::vector<ModuleArtifactDependency>>(source);
+    stored.inline_namespaces = engine::deserialize<std::vector<std::string>>(source);
+  }
   const auto& interface = stored.declarations;
   if (source.failed() || !source.done() || !lex::primary_module_spelling(interface.name) || interface.target.empty() ||
-      (version == dependency_interface_version && stored.dependencies.empty()))
+      (version == dependency_interface_version && stored.dependencies.empty()) ||
+      (version == inline_namespace_interface_version && stored.inline_namespaces.empty()) ||
+      (stored.defined_functions && !stored.dependencies.empty()))
     return std::nullopt;
   if (stored.defined_functions && !stored.defined_functions->empty()) {
     const auto& definitions = *stored.defined_functions;
@@ -154,6 +175,9 @@ std::optional<StoredModuleInterface> decode_module_interface(std::string_view by
       return std::nullopt;
     }
   }
+  std::set<std::string_view> inline_namespaces;
+  for (const auto& path : stored.inline_namespaces)
+    if (!namespaces.contains(path) || !inline_namespaces.insert(path).second) return std::nullopt;
   std::set<std::tuple<std::string_view, std::string_view, std::vector<std::string_view>, bool>> signatures;
   for (const auto& function : interface.functions) {
     if (!interface_function_name(function.name) ||
@@ -220,8 +244,9 @@ ast::DeclSema module_binding_declaration(sema::World& world, EntityId entity, as
   return result;
 }
 
-std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInterface& interface, sema::World& world,
+std::vector<parse::Program::ModuleExport> restore_module_exports(const StoredModuleInterface& stored, sema::World& world,
                                                                 std::span<const std::uint32_t> defined_functions) {
+  const auto& interface = stored.declarations;
   auto& in = world.ins;
   const auto module = in.names.intern(interface.name);
   const auto no_name = in.names.intern("");
@@ -235,6 +260,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
   const auto namespaces = interface.namespaces | std::views::transform([](const std::string& path) {
     return std::string_view(path);
   }) | std::ranges::to<std::set>();
+  const std::set<std::string_view> inline_namespaces(stored.inline_namespaces.begin(), stored.inline_namespaces.end());
   // Every recorded parent sorts before its children. Restore without recursing on file input.
   for (const auto path : namespaces) {
     const auto split = path.rfind("::");
@@ -245,7 +271,7 @@ std::vector<parse::Program::ModuleExport> restore_module_exports(const ModuleInt
     scopes.emplace(path, entity);
     const auto declaration =
         module_binding_declaration(world, entity, world.types.builtin(ast::Builtin::void_), ast::DeclKind::namespace_);
-    exports.push_back({std::string(parent), name, declaration});
+    exports.push_back({std::string(parent), name, declaration, inline_namespaces.contains(path)});
   }
   for (std::uint32_t i = 0; i < interface.functions.size(); ++i) {
     const auto& function = interface.functions[i];
@@ -299,8 +325,8 @@ struct ModuleArtifactExports {
       co_return Value{std::nullopt, "compiled interface lacks implicit primary binding information"};
     std::span<const std::uint32_t> definitions;
     if (key.implicit && stored.defined_functions) definitions = *stored.defined_functions;
-    co_return Value{restore_module_exports(interface, *universe().world_for(key.world), definitions), {},
-                    module_declaration_fingerprint(interface), stored.dependencies};
+    co_return Value{restore_module_exports(stored, *universe().world_for(key.world), definitions), {},
+                    module_declaration_fingerprint(stored), stored.dependencies};
   }
 };
 
@@ -326,9 +352,7 @@ struct CompiledModuleInterface {
         !std::ranges::all_of(dependencies, [&](const auto& dependency) { return written.contains(dependency.module); }))
       co_return std::nullopt;
     const auto& exports = sema.primary_module_exports;
-    // The persisted namespace paths do not yet encode inline lookup.
-    if (!exports || std::ranges::any_of(*exports, &parse::Program::ModuleExport::inline_namespace))
-      co_return std::nullopt;
+    if (!exports) co_return std::nullopt;
 
     const auto& config = cx.fetch<pp::SourceOf>(file).config;
     auto& world = *universe().world_for(*config.target);
@@ -352,6 +376,7 @@ struct CompiledModuleInterface {
       const std::string name(world.ins.names.spelling(entry.name));
       if (entry.declaration.kind == ast::DeclKind::namespace_) {
         interface.namespaces.push_back(entry.scope.empty() ? name : entry.scope + "::" + name);
+        if (entry.inline_namespace) stored.inline_namespaces.push_back(interface.namespaces.back());
       } else {
         if (stored.defined_functions && definitions.contains(entry.declaration.entity))
           stored.defined_functions->push_back(static_cast<std::uint32_t>(interface.functions.size()));
@@ -377,7 +402,7 @@ struct ModuleObjectDeclarations {
     if (sema.primary_module_exports) {
       const auto& interface = co_await cx.fetch<CompiledModuleInterface>(tu);
       if (interface)
-        records.push_back({interface->declarations.name, module_declaration_fingerprint(interface->declarations), true});
+        records.push_back({interface->declarations.name, module_declaration_fingerprint(*interface), true});
     }
     co_return records;
   }

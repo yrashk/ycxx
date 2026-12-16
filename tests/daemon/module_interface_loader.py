@@ -184,6 +184,115 @@ int main() { return implementation_value() != 42; }
         run_client(ycxx, scope, resident, 'ctl', 'shutdown')
 
 
+def check_inline_namespace(ycxx, scope, resident, mode):
+    scope.mkdir()
+    cold = {key: value for key, value in resident.items() if key != 'YCXX_DAEMON'}
+    cold['YCXX_NO_DAEMON'] = '1'
+    provider = '''\
+export module example.inline_scope;
+namespace outer { inline namespace v1 { export int value(int n) { return n + 1; } } }
+export int implementation_value();
+'''
+    module_import = 'import example.inline_scope;\n'
+    files = {
+        'provider.cppm': provider,
+        'consumer.cpp': module_import + 'using outer::value;\nint main() { return value(41) != 42; }\n',
+        'qualified.cpp': module_import + 'int main() { return outer::v1::value(41) != 42; }\n',
+        'implementation.cpp': 'module example.inline_scope;\n'
+                              'int implementation_value() { return outer::value(41); }\n',
+        'implementation-consumer.cpp': module_import + 'int main() { return implementation_value() != 42; }\n',
+        'bridge.cppm': 'export module example.inline_bridge;\n' + module_import +
+                       'namespace bridge { inline namespace v2 { export int call() { return outer::value(41); } } }\n',
+        'bridge-consumer.cpp': 'import example.inline_bridge;\nint main() { return bridge::call() != 42; }\n',
+    }
+    for name, text in files.items():
+        (scope / name).write_text(text, encoding='utf-8')
+    artifact = scope / 'inline.ycmi'
+    mapping = '-fmodule-file=example.inline_scope=inline.ycmi'
+    bridge_mapping = '-fmodule-file=example.inline_bridge=bridge.ycmi'
+
+    def run(env, *args, diagnostic=None):
+        result = run_client(ycxx, scope, env, 'cxx', '-std=c++26', f'-fcompat={mode}', *args)
+        if diagnostic:
+            assert result.returncode == 1 and diagnostic in result.stderr, (mode, args, result.stderr)
+        else:
+            assert result.returncode == 0, (mode, args, result.stderr)
+
+    def replace(content):
+        stage = artifact.with_suffix('.next')
+        stage.write_bytes(content)
+        stage.replace(artifact)
+
+    def link_and_run(env, caller, *objects):
+        program = scope / 'program'
+        program.unlink(missing_ok=True)
+        run(env, mapping, caller, *objects, '-o', program.name)
+        assert subprocess.run([program], cwd=scope, timeout=15).returncode == 0, mode
+
+    try:
+        run(cold, '--precompile', 'provider.cppm', '-o', artifact.name)
+        with_inline = artifact.read_bytes()
+        assert with_inline.startswith(b'ycxxBMI\x05')
+        run(cold, '-c', 'provider.cppm', '-o', 'provider.o')
+        run(cold, '--precompile', mapping, 'bridge.cppm', '-o', 'bridge.ycmi')
+        assert (scope / 'bridge.ycmi').read_bytes().startswith(b'ycxxBMI\x05')
+        run(cold, mapping, '-c', 'bridge.cppm', '-o', 'bridge.o')
+        (scope / 'bridge.cppm').unlink()
+        (scope / 'provider.cppm').write_text(provider.replace('inline namespace', 'namespace'), encoding='utf-8')
+        run(cold, '--precompile', 'provider.cppm', '-o', 'ordinary.ycmi')
+        ordinary = (scope / 'ordinary.ycmi').read_bytes()
+        assert ordinary.startswith(b'ycxxBMI\x02')
+        run(cold, '-c', 'provider.cppm', '-o', 'ordinary-provider.o')
+        (scope / 'provider.cppm').unlink()
+        for provider_object in ('provider.o', 'ordinary-provider.o'):
+            symbols = subprocess.check_output(['nm', provider_object], cwd=scope, text=True, timeout=15)
+            definitions = {fields[-1].lstrip('_') for fields in map(str.split, symbols.splitlines())
+                           if len(fields) >= 2 and fields[-2] == 'T'}
+            assert 'ZN5outer2v1W7exampleW12inline_scope5valueEi' in definitions, (mode, provider_object, symbols)
+
+        for env in (resident, cold):
+            link_and_run(env, 'consumer.cpp', 'provider.o')
+            link_and_run(env, 'qualified.cpp', 'provider.o')
+            run(env, mapping, '-c', 'implementation.cpp', '-o', 'implementation.o')
+            link_and_run(env, 'implementation-consumer.cpp', 'implementation.o', 'provider.o')
+            run(env, mapping, bridge_mapping, 'bridge-consumer.cpp', 'bridge.o', 'provider.o', '-o', 'bridge-program')
+            assert subprocess.run([scope / 'bridge-program'], cwd=scope, timeout=15).returncode == 0, mode
+            (scope / 'program').unlink()
+            run(env, mapping, 'qualified.cpp', 'ordinary-provider.o', '-o', 'program',
+                diagnostic='compiled module interface mismatch')
+            assert not (scope / 'program').exists()
+        daemon = daemon_identity(ycxx, scope, resident)
+        assert daemon is not None
+
+        replace(ordinary)
+        for env in (resident, cold):
+            run(env, mapping, '-fsyntax-only', 'consumer.cpp', diagnostic="no member named 'value'")
+            run(env, mapping, '-fsyntax-only', 'implementation.cpp', diagnostic="no member named 'value'")
+            link_and_run(env, 'qualified.cpp', 'ordinary-provider.o')
+            diagnostic = None if mode == 'clang' else 'has a different declaration fingerprint'
+            run(env, mapping, bridge_mapping, '-fsyntax-only', 'bridge-consumer.cpp',
+                diagnostic=diagnostic)
+            if mode == 'clang':
+                (scope / 'stale-program').unlink(missing_ok=True)
+                run(env, mapping, bridge_mapping, 'bridge-consumer.cpp', 'bridge.o', 'ordinary-provider.o',
+                    '-o', 'stale-program', diagnostic='compiled module interface mismatch')
+                assert not (scope / 'stale-program').exists()
+
+        marker = b'outer::v1'
+        assert with_inline.endswith(marker)
+        for damaged in (with_inline[:-1], with_inline[:-len(marker)] + b'outer::v2'):
+            replace(damaged)
+            for env in (resident, cold):
+                run(env, mapping, '-fsyntax-only', 'qualified.cpp', diagnostic='invalid compiled module interface')
+
+        replace(with_inline)
+        for env in (resident, cold):
+            link_and_run(env, 'consumer.cpp', 'provider.o')
+        assert daemon_identity(ycxx, scope, resident) == daemon
+    finally:
+        run_client(ycxx, scope, resident, 'ctl', 'shutdown')
+
+
 def main():
     ycxx = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='ycxx-module-loader-') as temporary, \
@@ -191,6 +300,7 @@ def main():
         root = Path(temporary).resolve()
         for mode in ('spec', 'gcc', 'clang'):
             check(ycxx, root / mode, env_for(runtime), mode)
+            check_inline_namespace(ycxx, root / ('inline-' + mode), env_for(runtime), mode)
 
 
 if __name__ == '__main__':
