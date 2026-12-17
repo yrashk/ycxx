@@ -2698,6 +2698,11 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
 
 ## Evidence and tests
 
+- **Make a mixed-language peer test prove both language modes.** A C23 companion can check
+  `__STDC_VERSION__` and `__cplusplus` before exporting an ordinary C symbol. Give its C++
+  companion the same filename stem and call both functions to expose peer object overwrites.
+  [#3786](https://github.com/yrashk/ycxx/issues/3786)
+
 - **Replay a resource lookup in its original search path.** An explicit
   resource directory can select different bytes from an identically spelled
   include. Replay lookups and misses against the same ordered directories.
@@ -5259,8 +5264,3 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   C analysis units. Construct the active expected alternative directly and
   avoid forwarding a second temporary result for a local read. Check all
   changed units even when CI stops at the first one. (#4079)
-  author wrote when it is spelled through an alias. (#3640)
-- **A new lowering path keeps the shared checks.** #3160 returned its virtual-delete node before
-  the static type's deallocator lookup, so a private or deleted `operator delete` was accepted.
-  Branch to the new node after the checks every path owes, and probe the reject cases against
-  GCC and Clang, not only the run case. (#3141)
