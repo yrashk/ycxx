@@ -556,7 +556,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
       for (u32 id : ids) run.push_back(&tables.literals[id]);
       lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t k, u32 offset, lex::LexDiag d, u64 a, u64 b) {
         report_at(i + k)(offset, d, a, b);
-      });
+      }, language);
       for (std::size_t k = i; k <= j; ++k) {
         pragmas.advance(k, emit_openmp);
         Tok t = pp[k].tok;

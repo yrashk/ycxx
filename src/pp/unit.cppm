@@ -1385,7 +1385,7 @@ private:
       Literal* run[] = {&decoded};
       lex::concatenate_strings(std::span<Literal*>(run), [&](std::size_t, u32 offset, lex::LexDiag k, u64 a, u64 b) {
         report(f, condition_site(f, s, offset), k, a, b);
-      });
+      }, language());
       if (decoded.bad) return;
       name.emplace(decoded.units.begin(), decoded.units.end());
       used = 2;
