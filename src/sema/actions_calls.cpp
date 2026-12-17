@@ -4343,11 +4343,12 @@ auto Sema::integer_literal(const lex::Literal& lit, u32 begin, u32 end) -> Ex {
   auto list = ordinary_integer_candidates(lit.int_suffix, lit.base == 10);
   if (lit.int_suffix == lex::IntSuffix::z) list = signed_size;
   if (lit.int_suffix == lex::IntSuffix::uz) list = unsigned_size;
-  const auto chosen = lit.overflow ? std::nullopt : select_integer_literal_type(w_->target, list, lit.value);
+  const auto chosen = select_integer_literal_type(w_->target, lit, list);
   if (!chosen && !lit.overflow) diag(begin, Diag::integer_literal_too_large);  // [lex.icon]/3
   // Recover with the last candidate when the lexer or this check diagnoses a value that does not fit.
-  QualType t = builtin(chosen.value_or(list.back()));
-  return literal(t, w_->values.integer(t, lit.value), ValueCategory::prvalue, begin, end);
+  const auto type = chosen.value_or(list.empty() ? Builtin::int_ : list.back());
+  const auto value = integer_literal_node(ins(), w_->target, type, lit.value);
+  return node(value, begin, end, value.info);
 }
 
 auto Sema::numeric_user_literal(NameId name, const lex::Literal& lit, lex::Tk number, u32 begin, u32 end) -> Ex {
