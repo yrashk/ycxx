@@ -245,13 +245,28 @@ private:
     return IntExpression{convert_pointer(pointer_value(value), type), type};
   }
 
+  // Restrictions on evaluated effects apply only to a selected association.
+  // Defer them while parsing a component, including a default before a match.
+  // Name binding, type checks and internal definition obligations still apply.
+  struct Effects {
+    u32 count = 0;
+    std::optional<IntExpressionError> restricted;
+  };
+  bool forbidden_effect(u32 at, IntExpressionProblem problem) {
+    if (!calls_ || calls_->allow_evaluated_effects) return false;
+    if (!selecting_) return true;
+    if (!effects_.restricted) effects_.restricted = IntExpressionError{at, problem};
+    return false;
+  }
+
   Expression call(u32& depth, ExpressionUse use) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
     };
     const u32 begin = pos_;
-    if (constant_ || !calls_ || (!unevaluated_ && !calls_->allow_evaluated_effects))
+    if (constant_ || !calls_ ||
+        (!unevaluated_ && forbidden_effect(begin, IntExpressionProblem::unsupported_nested_call)))
       return failure(IntExpressionProblem::unsupported_nested_call);
     const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
     if (calls_->hidden(name)) return fail(begin, unsupported_designator);
@@ -269,7 +284,7 @@ private:
         (!discarded_void && !admitted_integer_value(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
     const auto params = in_.seqs.elements(fn.params);
-    const auto prior_effects = effect_count_;
+    const auto prior_effects = effects_.count;
     std::vector<ast::Child> args;
     pos_ += 2;
     if (kind() != Tk::r_paren) {
@@ -344,12 +359,95 @@ private:
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
     // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
-    const bool interleaved = args.size() > 1 && effect_count_ != prior_effects;
-    if (!unevaluated_) ++effect_count_;
+    const bool interleaved = args.size() > 1 && effects_.count != prior_effects;
+    if (!unevaluated_) ++effects_.count;
     const auto make = [&]<class Node>() {
       return builder_.add(Node{info, decl->entity, {callee, 0}, builder_.list(args)}, pos_ - begin);
     };
     return IntExpression{interleaved ? make.operator()<ast::UnsequencedCall>() : make.operator()<ast::Call>(), fn.ret};
+  }
+
+  std::expected<ast::QualType, IntExpressionError> generic_type() {
+    using enum IntExpressionProblem;
+    const u32 begin = pos_;
+    BuiltinSpecifiers specs;
+    while (specs.add(kind(), pos_, calls_ ? calls_->lookup_typedef : std::nullopt)) ++pos_;
+    const auto resolved = specs.resolve(in_);
+    if (!resolved) return std::unexpected(IntExpressionError{resolved.error().token, invalid_generic_type});
+    if (!*resolved || kind() == Tk::star || kind() == Tk::l_square || kind() == Tk::l_paren)
+      return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
+    const auto type = in_.canonical(**resolved);
+    if (ast::is_void(in_, type)) return std::unexpected(IntExpressionError{begin, invalid_generic_type});
+    if (!admitted_integer_value(in_, type))
+      return std::unexpected(IntExpressionError{begin, unsupported_generic_type});
+    return type;
+  }
+
+  Expression generic_selection(u32& depth) {
+    using enum IntExpressionProblem;
+    const u32 begin = pos_++;
+    if (kind() != Tk::l_paren) return failure(expected_generic_open_paren);
+
+    // N3096 §6.5.1.1/2–4, N3220 §6.5.2.1/2–4. The controller undergoes
+    // type-domain lvalue conversion, without an actual load or promotion.
+    const u32 controller_at = ++pos_;
+    const auto outer = effects_;
+    const bool nested = std::exchange(selecting_, true);
+    const auto controller = assignment(depth);
+    if (!controller) return controller;
+    if (kind() != Tk::comma) return failure(expected_generic_comma);
+    const auto type = ast::without_cv(in_.canonical(controller->type));
+    if (!admitted_integer_value(in_, type)) return failure_at(controller_at, unsupported_generic_controller);
+
+    struct Choice {
+      IntExpression value;
+      u32 at;
+      Effects effects;
+    };
+    std::vector<ast::QualType> types;
+    std::optional<Choice> selected;
+    bool has_default = false;
+    do {
+      const u32 association_at = ++pos_;
+      bool choose;
+      if (kind() == Tk::kw_default) {
+        if (has_default) return failure(duplicate_generic_default);
+        has_default = true;
+        choose = !selected;
+        ++pos_;
+      } else {
+        const auto association = generic_type();
+        if (!association) return std::unexpected(association.error());
+        // Canonical equality is compatibility for the admitted integer types.
+        if (std::ranges::contains(types, *association)) return failure_at(association_at, duplicate_generic_type);
+        types.push_back(*association);
+        choose = *association == type;
+      }
+      if (kind() != Tk::colon) return failure(expected_generic_colon);
+      const u32 result_at = ++pos_;
+      effects_ = outer;
+      u32 arm_depth = 0;
+      const auto value = assignment(arm_depth);
+      if (!value) return value;
+      depth = std::max(depth, arm_depth);
+      if (choose) selected = Choice{*value, result_at, effects_};
+    } while (kind() == Tk::comma);
+
+    if (kind() != Tk::r_paren) return invalid_continuation(expected_generic_close_paren);
+    ++pos_;
+    if (++depth > max_depth) return failure_at(begin, nested_too_deeply);
+    if (!selected) return failure_at(controller_at, unmatched_generic_type);
+    selecting_ = nested;
+    effects_ = selected->effects;
+    if (!selecting_ && effects_.restricted) return std::unexpected(*effects_.restricted);
+
+    // Only this child reaches the committed AST. Preserve its category,
+    // pre-decay type and null-constant provenance across the full span.
+    auto value = selected->value;
+    const ast::ExprInfo info{value.type, value.category, 0};
+    const ast::Paren group{info, {value.node, selected->at - begin}, ast::GroupingForm::generic_selection};
+    value.node = builder_.add(group, pos_ - begin);
+    return value;
   }
 
   Expression primary(u32& depth) {
@@ -431,6 +529,7 @@ private:
         return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,
                              inner->category, inner->array_type, inner->literal_token};
       }
+      case Tk::kw__Generic: return generic_selection(depth);
       case Tk::char_lit: return character_constant();
       case Tk::string_lit: {
         if (constant_ && !unevaluated_) return failure(unsupported_literal_type);
@@ -521,14 +620,14 @@ private:
   // including prefix, and the lvalue is evaluated only once.
   Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
     using enum IntExpressionProblem;
-    if (!unevaluated && calls_ && !calls_->allow_evaluated_effects)
+    if (!unevaluated && forbidden_effect(op_at, unsupported_assignment_effect))
       return failure_at(op_at, unsupported_assignment_effect);
     const auto type = object.type;
     const bool pointer = admitted_call_pointer(in_, type) && ast::cv_of(type) == ast::Cv::none &&
                          !ast::is_void(in_, ast::pointee_of(in_, type));
     if (object.category != ast::ValueCategory::lvalue || (!pointer && !admitted_integer_value(in_, type)))
       return failure_at(op_at, invalid_update_target);
-    if (!unevaluated) ++effect_count_;
+    if (!unevaluated) ++effects_.count;
     using U = ast::UnaryOp;
     const bool increment = region_.tokens[op_at].kind == Tk::plusplus;
     const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
@@ -771,7 +870,7 @@ private:
     u32 start = pos_;
     auto value = expression(depth);
     while (value && kind() == Tk::equal) {
-      if (!unevaluated_ && calls_ && !calls_->allow_evaluated_effects)
+      if (!unevaluated_ && forbidden_effect(pos_, unsupported_assignment_effect))
         return failure(unsupported_assignment_effect);
       auto node = value->node;
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
@@ -787,7 +886,7 @@ private:
       value = expression(depth);
     }
     if (!value || stores.empty()) return value;
-    if (!unevaluated_) ++effect_count_;
+    if (!unevaluated_) ++effects_.count;
     for (const auto& target : stores | std::views::reverse) {
       depth = 1 + std::max(depth, target.depth);
       if (depth > max_depth) return failure_at(target.equal, nested_too_deeply);
@@ -980,7 +1079,8 @@ private:
   const IntCallContext* calls_;
   bool constant_ = false;
   bool unevaluated_ = false;
-  u32 effect_count_ = 0;
+  Effects effects_;
+  bool selecting_ = false;
   u32 frames_ = 0;
   u32 root_ = 0;
 };
