@@ -29,17 +29,16 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
-// N3096 §§6.5.16, 6.8.5.1 and [expr.assign], [stmt.while]. The assignment
+// N3096 §§6.5.16, 6.8.5 and [expr.assign], [stmt.while], [stmt.for]. The assignment
 // category differs, but the discarded operation on a plain slot has the same L1.
-void equivalent_loop() {
+void equivalent_loop(std::string_view program) {
   pl::Session session;
   const auto lower = [&](pl::TuId id, ycxx::lex::SourceStandard standard, std::string file, std::string linkage) {
     pp::Config config;
     config.target = &ycxx::ast::x86_64_linux;
     config.freestanding = true;
     config.standard = standard;
-    session.set_source(id, std::move(file), linkage +
-        "int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }", "loop.o", {}, config);
+    session.set_source(id, std::move(file), linkage + std::string(program), "loop.o", {}, config);
     const auto& unit = session.get<pl::TuUnit>(id);
     if (unit.functions.size() != 1) return std::string{};
     const auto& ir = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
@@ -47,7 +46,7 @@ void equivalent_loop() {
   };
   const auto c = lower(tu, ycxx::lex::SourceStandard::c23, "loop.c", "");
   const auto cpp = lower(pl::TuId{1}, ycxx::lex::SourceStandard::cxx26, "loop.cpp", "extern \"C\" ");
-  check(!c.empty() && c == cpp, "C and C++ lower the equivalent discarded assignment loop to the same L1");
+  check(!c.empty() && c == cpp, std::format("C and C++ produce equivalent loop L1 for {}", program));
 }
 
 void resident(const std::optional<std::filesystem::path>& output) {
@@ -105,7 +104,8 @@ void write_fixture(const char* input, const char* output) {
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture(argv[1], argv[2]);
   else {
-    equivalent_loop();
+    equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
+    equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");

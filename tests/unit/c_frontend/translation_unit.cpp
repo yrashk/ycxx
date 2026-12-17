@@ -1056,6 +1056,10 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *p) { for (; 0; p++) {} return 0; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_for_step_target);
+  });
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
