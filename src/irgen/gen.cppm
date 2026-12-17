@@ -518,6 +518,11 @@ class Gen {
     std::uint64_t imms[] = {std::to_underlying(e.storage)};
     stateful(ir::Op::dealloc, {}, ops, imms);
   }
+  // Uninitialized automatic storage follows the declaration (N3096 §6.7.10,
+  // [basic.indet]), independently of the enclosing function's language linkage.
+  static ir::Init automatic_fill(const ast::LocalRec& rec) {
+    return (rec.flags & ast::local_flag::indeterminate) ? ir::Init::indeterminate : ir::Init::erroneous;
+  }
   void begin_bypassed(At at, const Ending& e, ir::Flags flags = 0) {
     // Sema has rejected bypassing nonvacuous initialization ([stmt.dcl]/2).
     if (!e.vacuous_local) unsupported(at, "past a declaration");
@@ -525,7 +530,8 @@ class Gen {
       bypassed_locals_.insert(*e.vacuous_local);
       return;
     }
-    Place p = begin_object(e.place.type, ir::Init::erroneous);
+    const auto rec = in_.seqs.at(fn_.body.locals, *e.vacuous_local);
+    Place p = begin_object(e.place.type, automatic_fill(rec));
     begin_lifetime(p, flags);
     store(jump_bindings_.at(*e.vacuous_local), p.ptr);
   }
@@ -715,7 +721,7 @@ class Gen {
       // An enclosing automatic nullptr_t can be converted without reading its object (CWG 2907).
       // Give that synthetic object ordinary automatic storage's initial fill ([basic.indet]).
       bool automatic_nullptr = is_nullptr(t);
-      Place p = begin_object(t, automatic_nullptr ? ir::Init::erroneous : ir::Init::indeterminate);
+      Place p = begin_object(t, automatic_nullptr ? automatic_fill(rec) : ir::Init::indeterminate);
       if (i < fn_.local_values.size() && fn_.local_values[i]) {
         store(initializing_place(p), constant(t, *fn_.local_values[i]));
         start_lifetime(p);
@@ -1671,7 +1677,7 @@ class Gen {
     const bool selection = has_init && !peer_root && selects_class_initializer(initializer);
     bool zeroed = has_init && value_initializes(initializer);
     // Conversion of nullptr_t during initialization does not access its object ([conv.lval]).
-    // Its storage starts with erroneous bytes ([basic.indet]).
+    // Its storage retains the automatic initial fill ([basic.indet]).
     bool indeterminate = has_init && !zeroed && !is_nullptr(rec.type) && !default_initializes(initializer);
     Place p;
     bool ordered_elements = false;  // a flat record array's ordered element initialization
@@ -1684,7 +1690,7 @@ class Gen {
       const auto alloc = stateful(ir::Op::alloc_peer_root, results, {}, imms);
       p = {b_.result(alloc, 1), rec.type};
     } else {
-      const ir::Init init = zeroed ? ir::Init::zero : indeterminate ? ir::Init::indeterminate : ir::Init::erroneous;
+      const ir::Init init = zeroed ? ir::Init::zero : indeterminate ? ir::Init::indeterminate : automatic_fill(rec);
       bool ordered = false;
       if constexpr (F::evaluating_constants) {
         // The flat element profile initializes each element's fields in order. Other records
