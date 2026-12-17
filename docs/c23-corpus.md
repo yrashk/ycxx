@@ -67,7 +67,7 @@ validation without a PDF.
 ## Standalone corpus
 
 The [standalone runner][#3502] discovers 220 C23 cases
-(13 preprocessing, 13 acceptance, 94 rejection and 100 execution) and four
+(13 preprocessing, 13 acceptance, 94 rejection and 100 execution) and five
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
@@ -222,6 +222,9 @@ qualification and name hiding by function parameters and block locals.
 The value comma fixtures (#4101) check left-to-right effects,
 short circuiting, argument and initializer boundaries, and the array decay
 inside sizeof. A separate C++ control takes the address of a comma result.
+The C non-lvalue rejection is pending until unary address-of can distinguish
+a non-lvalue from an unsupported operand. A rejection at the operator
+alone does not establish coverage.
 
 ## Procedural C workloads
 
