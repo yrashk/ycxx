@@ -602,7 +602,15 @@ void common_binary_operator_table() {
     const auto shared = sema::common_binary_operator(token);
     check(shared && shared->precedence == precedence && shared->cpp_op == cpp && shared->c_op == c,
           std::format("the common operator '{}' has the standard rank and both identities", lex::spelling(token)));
+    // [expr.shift], [expr.log.and], [expr.log.or] require sequencing in C++.
+    const auto op = sema::Sema::unsequenced_binary_op(cpp);
+    const auto* expected = std::get_if<BinaryOp>(&c);
+    check(expected ? op == *expected : op == std::nullopt,
+          std::format("the unsequenced AST mapping for '{}'", lex::spelling(token)));
   }
+  for (auto cpp : {CppOp::comma, CppOp::spaceship, CppOp::dot_star, CppOp::arrow_star})
+    check(sema::Sema::unsequenced_binary_op(cpp) == std::nullopt,
+          "comma, three-way comparison and member-pointer access need separate handling");
 
   constexpr std::array precedence{
       Precedence::logical_or, Precedence::logical_and, Precedence::bitwise_or, Precedence::bitwise_xor,
