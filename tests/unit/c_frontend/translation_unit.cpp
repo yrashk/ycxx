@@ -427,6 +427,32 @@ int main() {
       }
     }
   }
+  {
+    // N3096 §§6.5, 6.5.2.2. The nested call occurs in just the second
+    // argument. Its own literal arguments permit the shared leaf form.
+    constexpr std::string_view text =
+        "int combine(int, int); int leaf(int, int); int run(void) { return combine(1, leaf(2, 3)); }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/sequencing.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto result = returned_expression(in, *tu->back().definition);
+      check(in.ast.is<ast::UnsequencedCall>(result), "the enclosing C call preserves unsequenced arguments");
+      if (in.ast.is<ast::UnsequencedCall>(result)) {
+        const auto outer = in.ast.get<ast::UnsequencedCall>(result);
+        const auto args = in.ast.children(outer.args);
+        check(outer.function == tu->front().declaration.entity &&
+              outer.info.type == ast::builtin(in, ast::Builtin::int_) &&
+              args.size() == 2 && in.ast.is<ast::Literal>(args[0].id) && in.ast.is<ast::Call>(args[1].id),
+              "preserve the outer signature and source argument order");
+        if (args.size() == 2 && in.ast.is<ast::Call>(args[1].id)) {
+          const auto inner = in.ast.get<ast::Call>(args[1].id);
+          check(inner.function == (*tu)[1].declaration.entity && in.ast.children(inner.args).size() == 2,
+                "the two-argument leaf retains the shared call representation");
+        }
+      }
+    }
+  }
   for (const auto text : {
            "int f(int,int); int g(void); int m(void) { return f(4,g()); }",
            "int f(long); int m(void) { return f(4); }",

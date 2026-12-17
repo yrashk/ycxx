@@ -23,6 +23,14 @@ static_assert(relation<Subscript>(0, 1) == Relation::before);
 static_assert(operands<Call>.size() == 2 && !operands<Call>[0].list && operands<Call>[1].list);
 static_assert(relation<Call>(0, 1) == Relation::before);
 static_assert(relation<Call>(1, 1) == Relation::indeterminately_sequenced);
+// N3096 §§6.5, 6.5.2.2. Neither the function designator nor any argument
+// evaluation is ordered before another by the C call itself.
+static_assert(is_expression(^^UnsequencedCall));
+static_assert(operands<UnsequencedCall>.size() == 2 && !operands<UnsequencedCall>[0].list &&
+              operands<UnsequencedCall>[1].list);
+static_assert(relation<UnsequencedCall>(0, 1) == Relation::unsequenced);
+static_assert(relation<UnsequencedCall>(1, 0) == Relation::unsequenced);
+static_assert(relation<UnsequencedCall>(1, 1) == Relation::unsequenced);
 
 // ---------------------------------------------------------------- the checks reject what they must
 
@@ -85,6 +93,7 @@ struct SameShapeB { u32 x; };
 struct Renamed { u32 y; };
 static_assert(schema_seed_v<SameShapeA> != schema_seed_v<SameShapeB>);  // the kind is identity
 static_assert(schema_seed_v<Binary> != schema_seed_v<OrderedBinary>);
+static_assert(schema_seed_v<Call> != schema_seed_v<UnsequencedCall>);
 consteval Fp128 seed_of_shape_a_renamed() { return schema_seed(^^Renamed); }
 static_assert(seed_of_shape_a_renamed() != schema_seed_v<SameShapeA>);
 
