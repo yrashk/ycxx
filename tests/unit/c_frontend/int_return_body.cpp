@@ -1039,6 +1039,38 @@ int main() {
     check(input.diags.empty() && analyze(input.region), text);
   }
 
+  // N3096 §§6.2.1, 6.8.4.2. A completed inner scope leaves its
+  // local slots in the body, but a later label bypasses no live binding.
+  for (const auto text : {
+           "int f(void) { int n=0; switch(n) { case 0: { int n=2; ++n; } case 1: ++n; } return n; }",
+           "int f(void) { int n=0; switch(n) { case 0: for(int n=0; n; ++n) ; default: ++n; } return n; }"}) {
+    const auto input = pp::preprocess(text, "switch-scope.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto slots = in.seqs.elements(body->locals);
+    check(slots.size() == 2 && slots[0].name == slots[1].name, "retain two distinct shadowed slots");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "dispatch after the inner scope has closed");
+  }
+  // On LP64, unary minus wraps at unsigned int width before the case
+  // converts to long. Thus -1u and -1L are distinct (N3096 §§6.5.3.3, 6.8.4.2).
+  {
+    const auto input = pp::preprocess("int f(void) { switch(0L) { case -1u: ; case -1L: ; } return 0; }",
+                                      "switch-width.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "widen the unsigned negation before checking label uniqueness");
+    if (body) {
+      const auto root = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto sw = in.ast.get<ast::Switch>(root.front().id);
+      const auto labels = in.ast.children(in.ast.get<ast::Compound>(sw.body.id).stmts);
+      const auto type = ast::builtin(in, ast::Builtin::long_);
+      check(labels.size() == 2 && in.ast.get<ast::Case>(labels[0].id).value == ast::int_value(in, target, type, 4294967295L) &&
+            in.ast.get<ast::Case>(labels[1].id).value == ast::int_value(in, target, type, -1),
+            "converted long cases hold UINT_MAX and negative one");
+    }
+  }
+
   // N3096 §§6.8.1, 6.8.4.2. Case values use the promoted controlling
   // type. Consecutive labels and fallthrough are distinct entry edges.
   {
@@ -1429,6 +1461,14 @@ int main() {
                  IntReturnBodyProblem::duplicate_case, 10);
   expect_failure("int f(void) { switch (0U) { case -1: ; case 0xffffffffU: ; } return 1; }",
                  IntReturnBodyProblem::duplicate_case, 11);
+  expect_failure("int f(void) { switch(0L) { case -1u: ; case 4294967295L: ; } return 0; }",
+                 IntReturnBodyProblem::duplicate_case, 11);
+  // YCXX currently cannot lower jumps past active initialized declarations.
+  // Shadowing changes the declaration count even if the set of names is unchanged.
+  expect_failure("int f(void) { int n=0; switch(n) { case 0: int n=2; case 1: break; } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 19);
+  expect_failure("int f(void) { int n=0; switch(n) { for(int n=0; n; ++n) { default: break; } } return n; }",
+                 IntReturnBodyProblem::unsupported_case_entry, 24);
   expect_failure("int f(void) { switch (0) { default: ; default: ; } return 1; }",
                  IntReturnBodyProblem::duplicate_default, 9);
   expect_failure("int f(void) { switch (1) { case 2 break; } return 0; }", IntReturnBodyProblem::expected_case_colon, 8);
