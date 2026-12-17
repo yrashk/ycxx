@@ -414,6 +414,10 @@ int main() {
 
   expect_width(chain(depth_limit, "&&"), full_width, "truth conversions add no source nesting");
   expect_failure(chain(depth_limit + 1, "||"), IntExpressionProblem::nested_too_deeply, full_width);
+  const auto choices = chain(depth_limit, "?1:");
+  expect_width(choices, 4 * depth_limit + 1, "128 right-associated choices retain their full range");
+  expect_failure("1?1:" + choices, IntExpressionProblem::nested_too_deeply, 1);
+  expect_failure("1?" + choices + ":0", IntExpressionProblem::nested_too_deeply, 1);
   const auto unary_chain = std::string(depth_limit, '!') + "1";
   expect_width(unary_chain, depth_limit + 1, "128 unary operations retain their source range");
   expect_failure("~" + unary_chain, IntExpressionProblem::nested_too_deeply, 0);
