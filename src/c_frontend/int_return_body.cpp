@@ -18,7 +18,8 @@ namespace ycxx::c23 {
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use) {
+    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use,
+    std::optional<LookupTypedef> lookup_typedef) {
   using enum lex::Tk;
   using enum IntReturnBodyProblem;
   using ast::u32;
@@ -113,10 +114,17 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return index;
   };
   const auto hidden = [&](ast::NameId name) { return find_local(name).has_value(); };
+  const auto visible_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    // Parameters and in-scope locals hide file-scope typedefs, including
+    // within their own initializers (both drafts §§6.2.1/4,7, 6.2.3/1).
+    if (!lookup_typedef || hidden(name_at(token - begin))) return std::nullopt;
+    return (*lookup_typedef)(token);
+  };
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
   const auto call_context = [&] {
-    return IntCallContext{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden, find_local};
+    return IntCallContext{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden, find_local,
+                          LookupTypedef{visible_typedef}};
   };
   const auto expression_error = [](IntExpressionError error) {
     if (error.call) return IntReturnBodyError{error.token, *error.call};

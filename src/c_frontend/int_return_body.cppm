@@ -3,6 +3,7 @@ export module ycxx.c23.int_return_body;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 export import ycxx.c23.int_expression;
@@ -76,6 +77,7 @@ struct IntReturnBodyError {
 std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     ast::Interners& in, const ast::Target& target, const DirectPrototype& prototype,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::pmr::memory_resource* arena,
-    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt);
+    LookupReturnFunction lookup, std::optional<NoteFunctionUse> note_function_use = std::nullopt,
+    std::optional<LookupTypedef> lookup_typedef = std::nullopt);
 
 }  // namespace ycxx::c23
