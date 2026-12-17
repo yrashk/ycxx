@@ -1379,7 +1379,7 @@ private:
         report(f, s, lex::LexDiag::line_bad_name);
         return;
       }
-      // N3096 §6.10.4 and [cpp.line]: use the string value, not its spelling.
+      // N3096 §6.10.5 and [cpp.line]: use the string value, not its spelling.
       // Decode a copy so a shared macro token retains its original spelling and state.
       Literal decoded = s_->spellings.literal(s.tok.payload);
       Literal* run[] = {&decoded};
