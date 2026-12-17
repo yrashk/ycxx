@@ -233,7 +233,8 @@ void discarded_call_results() {
 void assignment_arguments() {
   namespace ir = ycxx::ir;
   pl::Session session;
-  for (const std::string_view args : {"x, y", "x=1, y", "x, y=1", "sizeof(x=1), y", "x, y"}) {
+  for (const std::string_view args : {"x, y", "x=1, y", "x, y=1", "sizeof(x=1), y",
+                                      "x++, y", "x, --y", "sizeof(x++), y", "x, sizeof(--y)", "x, y"}) {
     const auto text = std::format("int pair(int,int); int f(int x, int y) {{ return pair({}); }}", args);
     source(session, "/c23-address/assignment-arguments.c", text);
     const auto& unit = session.get<pl::TuUnit>(tu);
@@ -244,8 +245,8 @@ void assignment_arguments() {
     if (!generated.body) continue;
     const auto& nodes = generated.body->nodes;
     const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
-    const bool store_first = args == "x=1, y";
-    const bool evaluated = store_first || args == "x, y=1";
+    const bool store_first = args == "x=1, y" || args == "x++, y";
+    const bool evaluated = store_first || args == "x, y=1" || args == "x, --y";
     check(count(ir::Op::call) == 1 && count(ir::Op::useq__begin) == evaluated &&
           count(ir::Op::useq__next) == evaluated && count(ir::Op::useq__end) == evaluated, text);
     if (!evaluated) continue;
@@ -257,8 +258,68 @@ void assignment_arguments() {
     check(first < next && next < last && last < call && call != nodes.end() &&
           std::ranges::count(first, next, store_first ? ir::Op::store : ir::Op::load, &ir::Node::op) == 1 &&
           std::ranges::count(next, last, store_first ? ir::Op::load : ir::Op::store, &ir::Node::op) == 1,
-          "the assignment and sibling read are separate operands and the call is outside the group");
+          "the write and sibling read are separate operands and the call is outside the group");
   }
+}
+
+// N3096 §§6.5.2.4, 6.5.3.1 and 6.5.3.4. Count the evaluations
+// of a nested designator independently of its new or old result.
+void value_updates() {
+  namespace ir = ycxx::ir;
+  constexpr auto file = "/c23-address/update.c";
+  pl::Session warm;
+  const auto verify = [&](const char* text, auto shape) {
+    source(warm, file, text);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    check(unit.functions.size() == 1, text);
+    if (unit.functions.size() != 1) return;
+    const auto& generated = warm.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    const auto count = [&](ir::Op op) { return std::ranges::count(generated.body->nodes, op, &ir::Node::op); };
+    check(generated.body && ir::verify(*generated.body) && shape(count), text);
+  };
+  verify("int next(void); int f(int *p) { return ++p[next()]; }", [](auto count) {
+    return count(ir::Op::call) == 1 && count(ir::Op::ptr_add) == 1 && count(ir::Op::add) == 1;
+  });
+  verify("int f(int *p, int i) { return p[i++]++; }", [](auto count) {
+    return count(ir::Op::ptr_add) == 1 && count(ir::Op::add) == 2;
+  });
+  verify("int f(int *p) { return *p++; }", [](auto count) {
+    return count(ir::Op::ptr_add) == 1 && count(ir::Op::load) == 2;
+  });
+  verify("extern int number; int f(void) { return ++number; }", [](auto count) {
+    return count(ir::Op::global) == 1 && count(ir::Op::load) == 1 && count(ir::Op::store) == 1;
+  });
+  verify("extern int number; int f(void) { return sizeof ++number + sizeof(number--); }", [](auto count) {
+    return !count(ir::Op::global) && !count(ir::Op::load) && !count(ir::Op::store);
+  });
+  verify("int f(void) { bool flag = true; return ++flag; }", [](auto count) {
+    return count(ir::Op::add) == 1 && count(ir::Op::tobool) == 1;
+  });
+  constexpr auto post = "int main(void) { int n = 3; return n++; }";
+  constexpr auto pre = "int main(void) { int n = 3; return ++n; }";
+  source(warm, file, post);
+  const auto initial = image(warm);
+  source(warm, file, pre);
+  const auto changed = image(warm);
+  check(initial && changed && initial != changed, "moving ++ changes the observable return value");
+  constexpr std::string_view invalid = "int main(void) { const int n = 3; return ++n; }";
+  source(warm, file, std::string(invalid));
+  const auto& front = warm.get<pl::TuFront>(tu);
+  check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == invalid.find("++") &&
+        !image(warm), "a const edit diagnoses the update and suppresses native output");
+  source(warm, file, pre);
+  pl::Session cold;
+  source(cold, file, pre);
+  check(changed && image(warm) == changed && image(cold) == changed, "repair matches the cold prefix result");
+
+  // C++ [expr.pre.incr] still yields a modifiable lvalue.
+  constexpr auto assign = "int f(int n) { (++n) = 7; return n; }";
+  pp::Config config;
+  config.target = &ycxx::ast::x86_64_linux;
+  config.standard = ycxx::lex::SourceStandard::cxx26;
+  warm.set_source(tu, "/c23-address/update.cpp", assign, "update.o", {}, config);
+  const auto& cpp = warm.get<pl::Tu>({tu});
+  check(cpp.errors.empty() && cpp.object, "C++ can store through the prefix result");
 }
 
 // N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
@@ -527,6 +588,7 @@ int main(int argc, char** argv) {
     resident_address();
     discarded_call_results();
     assignment_arguments();
+    value_updates();
     void_definitions();
     conditional_byte_load();
     integer_casts();

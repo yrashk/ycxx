@@ -1482,6 +1482,44 @@ int main() {
   for (const auto& [step, op, name_at] : std::array{
            Step{"++i", ast::UnaryOp::pre_inc, 1}, Step{"--i", ast::UnaryOp::pre_dec, 1},
            Step{"i++", ast::UnaryOp::post_inc, 0}, Step{"i--", ast::UnaryOp::post_dec, 0}}) {
+    // N3096 §§6.5.2.4/2 and 6.5.3.1/2. The same read feeds the
+    // update and the old result. A prefix result is the stored value.
+    {
+      const auto program = std::format("int f(void) {{ int i = 7; return {}; }}", step);
+      const auto input = pp::preprocess(program, "step-value.c");
+      const auto body = analyze(input.region);
+      check(input.diags.empty() && body, program);
+      if (!body) continue;
+      const auto start = body_begin(input.region);
+      const auto stmt = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts).back();
+      const auto result = in.ast.get<ast::Return>(stmt.id).value;
+      check(in.ast.is<ast::Unary>(result.id), "C returns the update value without an lvalue conversion");
+      if (!in.ast.is<ast::Unary>(result.id)) continue;
+      const auto update = in.ast.get<ast::Unary>(result.id);
+      const auto operand = in.ast.get<ast::LocalRef>(update.operand.id);
+      check(update.op == op && update.info.category == ast::ValueCategory::prvalue && update.info.type == int_type &&
+            update.operand.at == name_at && operand.local == 0 && operand.info.category == ast::ValueCategory::lvalue &&
+            input.region.locs[start + stmt.at + result.at + name_at].offset == program.rfind('i'), program);
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body), program);
+      if (!lowered) continue;
+      const auto& graph = lowered->body;
+      std::vector<ir::NodeId> loads, stores;
+      for (const auto id : graph.nodes_of(ir::BlockId{0})) {
+        if (graph.node(id).op == ir::Op::load) loads.push_back(id);
+        if (graph.node(id).op == ir::Op::store) stores.push_back(id);
+      }
+      check(loads.size() == 1 && stores.size() == 2, "initialize once, then read and update the slot once");
+      if (loads.size() != 1 || stores.size() != 2) continue;
+      const auto old = graph.results_of(loads.front()).back();
+      const auto written = graph.operands_of(stores.back()).back();
+      const auto arithmetic = ir::NodeId(graph.value(written).def);
+      const auto ret = graph.terminator(ir::BlockId{0});
+      check(graph.node(arithmetic).op == (step.contains("++") ? ir::Op::add : ir::Op::sub) &&
+            graph.operands_of(arithmetic).front() == old &&
+            graph.operands_of(stores.back())[1] == graph.operands_of(loads.front()).back() &&
+            graph.node(ret).op == ir::Op::ret && graph.operands_of(ret).back() == (name_at ? written : old), program);
+    }
     const auto text = std::format(
         "int f(void) {{ unsigned long i = 0; int run = 1; for (; run; {0}) {{ {0}; run = 0; }} return i == 0; }}", step);
     const auto input = pp::preprocess(text, "step.c");
@@ -1499,7 +1537,8 @@ int main() {
       const auto slot = in.ast.get<ast::LocalRef>(update.operand.id);
       const auto at = parent + expression.at + discard.operand.at;
       check(discard.conversion == ast::ConversionKind::to_void && in.ast.width(expression.id) == 2 &&
-            update.op == op && slot.local == 0 && slot.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
+            update.op == op && update.info.category == ast::ValueCategory::prvalue &&
+            update.info.type == slot.info.type && slot.local == 0 && slot.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
             update.operand.at == name_at && input.region.locs[at].offset == byte &&
             input.region.locs[at + name_at].offset == byte + step.find('i'), text);
     };
@@ -1579,6 +1618,7 @@ int main() {
     const auto count_type = ast::builtin(in, ast::Builtin::unsigned_int);
     check(discard.conversion == ast::ConversionKind::to_void &&
           step.op == (prefix ? ast::UnaryOp::pre_inc : ast::UnaryOp::post_dec) &&
+          step.info.category == ast::ValueCategory::prvalue && step.info.type == count_type &&
           bin.op == ast::UnaryOp::deref && bin.info.category == ast::ValueCategory::lvalue &&
           bin.info.type == count_type && address.op == ast::BinaryOp::add &&
           index.conversion == ast::ConversionKind::lvalue_to_rvalue && index.info.type == int_type &&
