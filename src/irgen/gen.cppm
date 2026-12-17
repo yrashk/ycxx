@@ -4476,7 +4476,7 @@ class Gen {
   // any `useq` group.
   int effects(At a) {
     if (a.id == NodeId::none || is<ast::ConstantProbe>(a)) return 0;
-    if (is<ast::Assign>(a) || is<ast::ExplicitDestroy>(a)) return 2;
+    if (is<ast::Assign>(a) || is<ast::ScalarAssign>(a) || is<ast::ExplicitDestroy>(a)) return 2;
     if (is<ast::VariadicBuiltin>(a) && get<ast::VariadicBuiltin>(a).op != ast::VaOp::end) return 2;
     if (is<ast::Unary>(a)) {
       auto op = get<ast::Unary>(a).op;
@@ -4540,6 +4540,7 @@ class Gen {
     if (is<ast::Unary>(a)) return unary(a);
     if (is<ast::Binary>(a)) return binary(a);
     if (is<ast::OrderedBinary>(a)) return ordered(a);
+    if (is<ast::ScalarAssign>(a)) return scalar_assign(a);
     if (is<ast::NewObject>(a)) return new_object(a);
     if (is<ast::DeleteObject>(a)) {
       delete_object(a);
@@ -7458,6 +7459,18 @@ class Gen {
       }
     }
     unsupported(a, "as a glvalue");
+  }
+
+  ValueId scalar_assign(At a) {
+    const auto assignment = get<ast::ScalarAssign>(a);
+    Place destination;
+    ValueId value{};
+    unsequenced(std::array{child(a, assignment.lhs), child(a, assignment.rhs)}, [&](std::size_t i, At operand) {
+      if (i == 0) destination = lvalue(operand);
+      else value = rvalue(operand);
+    });
+    store(destination, value);
+    return value;
   }
 
   // `a = b` and `a op= b` ([expr.assign]): the right operand is sequenced before the left. In a

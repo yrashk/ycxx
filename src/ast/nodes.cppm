@@ -116,6 +116,16 @@ struct Assign {
   QualType computation;
 };
 
+// A simple C assignment to a nonvolatile scalar outside a bit-field. The store
+// follows the operand value computations. The right operand has already been
+// converted to the unqualified destination type and supplies the prvalue result
+// (N3096 §§6.5.16, 6.5.16.1, N3220 §§6.5.17.1–2).
+struct ScalarAssign {
+  ExprInfo info;
+  [[=unsequenced]] Child lhs;
+  [[=unsequenced]] Child rhs;
+};
+
 // `c ? a : b` ([expr.cond]): the condition is sequenced before the operand that is evaluated,
 // and only one of `then_` and `else_` is evaluated. The condition is converted to bool; the two
 // operands are converted to the result type.
@@ -1184,7 +1194,7 @@ using BaseNodes = closed_list<Literal, DeclRef, Paren, Unary, Binary, OrderedBin
                           OpenMpSimdData, OpenMpTeams, OpenMpParallelConditionBody, OpenMpTile, OpenMpStripe,
                           OpenMpFuse, OpenMpFuseLoop, OpenMpFlatten, OpenMpScope, OpenMpOrdered, OpenMpOrderedLoop>;
 
-using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall>;
+using Nodes = BaseNodes::append<ExpansionStmt, UnsequencedCall, ScalarAssign>;
 static_assert(Nodes::size < max_node_kinds);
 
 template <class T>

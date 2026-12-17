@@ -778,6 +778,13 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
   return CommaOperand{*value, parser.next()};
 }
 
+IntExpression assign_integer(ast::Builder& builder, IntExpression object, IntExpression value, u32 rhs_at, u32 width) {
+  const auto type = ast::without_cv(object.type);
+  const auto converted = convert_int_expression(builder, value, type);
+  const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+  return {builder.add(ast::ScalarAssign{info, {object.node, 0}, {converted, rhs_at}}, width), type};
+}
+
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {
   // An ordinary identifier designating an object is an lvalue (N3096 §6.5.1/3, N3220 §6.5.2/3).
   const auto ref = builder.add(ast::LocalRef{{int_type, ast::ValueCategory::lvalue, 0}, index}, 1);

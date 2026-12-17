@@ -433,7 +433,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
   using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
   const auto step_token = [](lex::Tk token) { return token == plusplus || token == minusminus; };
-  // These stores are always discarded. The shared prefix and assignment
+  // These stores are always discarded. The shared prefix and compound
   // lvalue categories never escape the void conversion as C expression results.
   const auto discard = [&](ast::NodeId value, u32 width) {
     const auto void_type = ast::builtin(in, ast::Builtin::void_);
@@ -540,11 +540,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       value = rhs->expression;
       rhs_end = rhs->next - begin;
     }
+    const u32 assignment_width = rhs_end - at;
+    if (!compound) {
+      const auto store = assign_integer(builder, object, value, rhs_at - at, assignment_width);
+      return std::pair{discard(store.node, assignment_width), rhs_end};
+    }
     // Non-shift integer compounds compute in the common type and convert
     // back once at the store (N3096 §§6.3.1.8, 6.5.16.2/3). Only a distinct
     // pointer slot can advance during evaluation of the right operand.
     auto computation = slot_type;
-    if (compound && !ast::is_pointer(in, slot_type)) {
+    if (!ast::is_pointer(in, slot_type)) {
       const auto common = ast::usual_arithmetic(in, target, slot_type, value.type);
       if (!common) return failure(unsupported_compound_assignment_operand, rhs_at);
       computation = *common;
@@ -553,7 +558,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // promoting only the offset for the shared scaled addition or subtraction.
     const auto operand = ast::is_pointer(in, slot_type) ? ast::promoted(in, target, value.type) : computation;
     const auto converted = convert_int_expression(builder, value, operand);
-    const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.
     // Normalize the storage operation under a void conversion. The shared RHS-first
     // lowering is valid because designating the nonvolatile object has no observable
