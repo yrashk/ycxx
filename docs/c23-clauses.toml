@@ -296,6 +296,7 @@ tests = [
   "object-reads/external-reader.run.c",
   "object-reads/prior-extern.run.c",
   "procedural/mixed",
+  "unary-address/global-identity.run.c",
 ]
 
 [[clauses]]
@@ -514,6 +515,9 @@ tests = [
   "object-reads/prior-extern.run.c",
   "object-reads/shadowing.run.c",
   "typedef-chain/const-parameter-store.reject.c",
+  "unary-address/discarded-qualifier.reject.c",
+  "unary-address/grouped-objects.run.c",
+  "unary-address/qualified-objects.run.c",
 ]
 
 [[clauses]]
@@ -780,6 +784,8 @@ tests = [
   "search/two-integer-subscript.reject.c",
   "search/two-pointer-subscript.reject.c",
   "string-length/byte-cursor.run.c",
+  "unary-address/one-past.run.c",
+  "unary-address/single-index.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
@@ -879,6 +885,15 @@ tests = [
   "string-length/integer-stride.run.c",
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
+  "unary-address/arithmetic-result.reject.c",
+  "unary-address/canceled-indirection.run.c",
+  "unary-address/discarded-qualifier.reject.c",
+  "unary-address/global-identity.run.c",
+  "unary-address/grouped-objects.run.c",
+  "unary-address/invalid-cancellation.reject.c",
+  "unary-address/one-past.run.c",
+  "unary-address/qualified-objects.run.c",
+  "unary-address/single-index.run.c",
 ]
 
 [[clauses]]
@@ -978,6 +993,7 @@ tests = [
   "string-length/integer-stride.run.c",
   "string-length/mutable-copies.run.c",
   "string-length/void-difference.reject.c",
+  "unary-address/one-past.run.c",
 ]
 
 [[clauses]]
@@ -1151,6 +1167,7 @@ tests = [
   "pointer-stores/replaced-local.run.c",
   "procedural/insertion-sort.run.c",
   "string-length/drop-const.reject.c",
+  "unary-address/discarded-qualifier.reject.c",
 ]
 
 [[clauses]]
@@ -1477,6 +1494,7 @@ tests = [
   "string-length/mutable-copies.run.c",
   "string-length/plain-char-byte.run.c",
   "string-length/too-short.reject.c",
+  "unary-address/discarded-qualifier.reject.c",
 ]
 
 [[clauses]]
