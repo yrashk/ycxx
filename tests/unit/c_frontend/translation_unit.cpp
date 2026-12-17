@@ -468,26 +468,34 @@ int main() {
 
   // Exercise N3096 §6.5.2.2 calls at the §5.2.4.1 parenthesis nesting scale.
   // YCXX counts each call in the same 128-level expression depth budget.
-  for (const auto depth : {63u, 129u}) {
+  struct Nesting {
+    unsigned calls;
+    unsigned parentheses;
+    bool accepted;
+  };
+  for (const auto& [calls, parentheses, accepted] : std::array{
+           Nesting{63, 0, true}, Nesting{128, 0, true}, Nesting{129, 0, false}, Nesting{4096, 0, false},
+           Nesting{64, 64, true}, Nesting{64, 65, false}}) {
     std::string text = "int id(int); int run(void) { return ";
     const auto outermost = text.size();
-    for (unsigned i = 0; i < depth; ++i) text += "id(";
+    for (unsigned i = 0; i < calls; ++i) text += "id(";
+    text.append(parentheses, '(');
     text += '1';
-    text.append(depth, ')');
+    text.append(calls + parentheses, ')');
     text += "; }";
     const auto input = pp::preprocess(session, text, "/c23-unit/call-depth.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty(), "preprocess nested one-argument calls");
-    if (depth == 63) {
+    if (accepted) {
       check(tu && tu->size() == 2 && tu->back().definition &&
-            in.ast.width(returned_expression(in, *tu->back().definition)) == 3 * depth + 1,
-            "retain the entire nested call expression at 63 levels");
+            in.ast.width(returned_expression(in, *tu->back().definition)) == 3 * calls + 2 * parentheses + 1,
+            std::format("retain the whole expression with {} calls and {} parentheses", calls, parentheses));
     } else {
       const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
       check(error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
             tu.error().at.item == item && tu.error().at.offset < input.region.locs.size() &&
             input.region.locs[tu.error().at.offset].offset == outermost,
-            "the 129th enclosing call exceeds the expression budget at the outermost designator");
+            std::format("locate excessive nesting of {} calls and {} parentheses at the outer call", calls, parentheses));
     }
   }
 
