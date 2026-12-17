@@ -1,4 +1,4 @@
-"""Check guarded C23 source selection in the cold command-line driver (#3416)."""
+"""Check C23 text and semantic source selection in the cold driver (#3416, #3419, #4061)."""
 import os
 from pathlib import Path
 import subprocess
@@ -6,7 +6,8 @@ import sys
 import tempfile
 
 
-GUARD = 'C23 preprocessing is unavailable'
+CXX_REQUIRED = 'expected_cxx'
+C_ONLY = 'selected_c'
 CXX_ONLY = 'selected_cxx'
 CXX_MISMATCH = "'-std=c23' does not apply to c++ source"
 
@@ -105,6 +106,62 @@ def normalized_source_paths(root, run):
     assert escaped.read_bytes() == lexical_source
 
 
+def text_source_selection(root, run):
+    source = root / 'text-source.input'
+    source.write_text(
+        '#include "context.h"\n'
+        '#ifdef __cplusplus\n'
+        'int text_cxx = CONTEXT;\n'
+        'const char *raw = R"(raw text)";\n'
+        '#else\n'
+        '#ifndef __STDC__\n#error missing_c_predefines\n#endif\n'
+        '#ifdef __cpp_concepts\n#error cxx_feature_leak\n#endif\n'
+        'int text_c = CONTEXT;\n'
+        'long version = __STDC_VERSION__;\n'
+        '// Adjacent splice\\\nint hidden_adjacent;\n'
+        '// Whitespace before the newline\\ \nint visible_in_c_spec;\n'
+        '#endif\n',
+        encoding='utf-8',
+    )
+    for directory, name, value in (('c-route', 'selected.c', 41), ('cxx-route', 'selected.C', 67)):
+        alias_dir = root / directory
+        alias_dir.mkdir()
+        (alias_dir / name).symlink_to('../text-source.input')
+        (alias_dir / 'context.h').write_text(f'#define CONTEXT {value}\n', encoding='utf-8')
+    c_alias = 'c-route/selected.c'
+    cxx_alias = 'cxx-route/selected.C'
+
+    def preprocess(*flags, profile):
+        result = run(*flags, profile=profile, action='-E')
+        assert result.returncode == 0 and not result.stderr, (profile, flags, result)
+        return result.stdout
+
+    for profile in ('spec', 'gcc', 'clang'):
+        c_text = preprocess(c_alias, profile=profile)
+        cxx_text = preprocess(cxx_alias, profile=profile)
+        assert 'int text_c = 41;' in c_text and 'long version = 202311L;' in c_text, c_text
+        assert 'text_cxx' not in c_text and 'hidden_adjacent' not in c_text, c_text
+        assert ('visible_in_c_spec' in c_text) == (profile == 'spec'), (profile, c_text)
+        assert 'int text_cxx = 67;' in cxx_text and 'R"(raw text)"' in cxx_text, cxx_text
+        assert 'text_c =' not in cxx_text and 'version' not in cxx_text, cxx_text
+
+        for left, right, first, second in (
+            (c_alias, cxx_alias, 'int text_c = 41;', 'int text_cxx = 67;'),
+            (cxx_alias, c_alias, 'int text_cxx = 67;', 'int text_c = 41;'),
+        ):
+            combined = preprocess(left, right, profile=profile)
+            assert combined.count(first) == combined.count(second) == 1, combined
+            assert combined.index(first) < combined.index(second), combined
+
+        # A single lexical path can appear twice with different effective languages.
+        for first, second in (('c', 'c++'), ('c++', 'c')):
+            combined = preprocess('-x', first, c_alias, '-x', second, c_alias, profile=profile)
+            c = 'int text_c = 41;'
+            cpp = 'int text_cxx = 41;'
+            assert combined.count(c) == combined.count(cpp) == 1, combined
+            assert (combined.index(c) < combined.index(cpp)) == (first == 'c'), combined
+
+
 def main():
     (compiler,) = sys.argv[1:]
     compiler = Path(compiler).resolve()
@@ -120,32 +177,46 @@ def main():
             return subprocess.run([*common, f'-fcompat={profile}', *arguments], cwd=root, env=env,
                                   capture_output=True, text=True, timeout=30)
 
-        cpp = '#ifndef __cplusplus\n#error expected_cxx\n#endif\nint selected() { return 6; }\n'
+        cpp = f'#ifndef __cplusplus\n#error {CXX_REQUIRED}\n#endif\nint selected(void) {{ return 6; }}\n'
         for name in ('lower.c', 'upper.C', 'root.h', 'source.o'):
             (root / name).write_text(cpp, encoding='utf-8')
         (root / 'alias_c.c').symlink_to('upper.C')
         (root / 'alias_cpp.C').symlink_to('lower.c')
-        (root / 'shared.h').write_text(f'#ifdef __cplusplus\n#error {CXX_ONLY}\n#endif\n', encoding='utf-8')
+        (root / 'shared.h').write_text(
+            f'#ifdef __cplusplus\n#error {CXX_ONLY}\n#else\n#error {C_ONLY}\n#endif\nint selected(void);\n',
+            encoding='utf-8',
+        )
         (root / 'ordered.rsp').write_text('-xc++ lower.c -xnone upper.C lower.c\n', encoding='utf-8')
+        native = ('#if defined(__cplusplus) || __STDC_VERSION__ != 202311L\n#error expected_c23\n#endif\n'
+                  'int adjust(int);\nint adjust(int input) { return (input + 2) * 3; }\n')
+        for name in ('native.c', 'native.C'):
+            (root / name).write_text(native, encoding='utf-8')
+        (root / 'native-bad.c').write_text('int jump(void) {\n  goto done;\ndone:\n  return 4;\n}\n', encoding='utf-8')
 
         for profile in ('spec', 'gcc', 'clang'):
-            expect(run('lower.c', profile=profile), 1, ('lower.c:', GUARD))
+            expect(run('lower.c', profile=profile), 1, ('lower.c:', CXX_REQUIRED))
             expect(run('upper.C', profile=profile), 0)
             expect(run('-xc++', 'lower.c', '-x', 'c++', 'root.h', profile=profile), 0)
-            expect(run('-x', 'c', 'upper.C', profile=profile), 1, ('upper.C:', GUARD))
-            expect(run('-xc', 'source.o', profile=profile), 1, ('source.o:', GUARD))
-            expect(run('alias_c.c', 'alias_cpp.C', profile=profile), 1, ('alias_c.c:', GUARD))
-            expect(run('lower.c', '-std=c2x', profile=profile), 1, ('lower.c:', GUARD))
-            expect(run('@ordered.rsp', profile=profile), 1, ('lower.c:', GUARD))
+            expect(run('-x', 'c', 'upper.C', profile=profile), 1, ('upper.C:', CXX_REQUIRED))
+            expect(run('-xc', 'source.o', profile=profile), 1, ('source.o:', CXX_REQUIRED))
+            expect(run('alias_c.c', 'alias_cpp.C', profile=profile), 1, ('alias_c.c:', CXX_REQUIRED))
+            expect(run('lower.c', '-std=c2x', profile=profile), 1, ('lower.c:', CXX_REQUIRED))
+            expect(run('@ordered.rsp', profile=profile), 1, ('lower.c:', CXX_REQUIRED))
             expect(run('-xc', 'shared.h', '-xc++', 'shared.h', profile=profile), 1,
-                   ('shared.h:', GUARD), ('shared.h:', CXX_ONLY))
+                   ('shared.h:', C_ONLY), ('shared.h:', CXX_ONLY))
             expect(run('-x', 'c++', 'shared.h', '-x', 'c', 'shared.h', profile=profile), 1,
-                   ('shared.h:', CXX_ONLY), ('shared.h:', GUARD))
+                   ('shared.h:', CXX_ONLY), ('shared.h:', C_ONLY))
+            expect(run('native.c', '-o', 'native.o', profile=profile, action='-c'), 0)
+            assert (root / 'native.o').stat().st_size > 0, profile
+            (root / 'native.o').unlink()
+            expect(run('-xc', 'native.C', profile=profile), 0)
+            expect(run('native.C', profile=profile), 1, ('native.C:', 'expected_c23'))
+            expect(run('native-bad.c', profile=profile), 1, ('native-bad.c:2:3:', 'unsupported C statement'))
+            expect(run('-xc++', 'native-bad.c', profile=profile), 0)
 
         expect(run('upper.C', '-std=c23'), 1, ("'-std=c23' matches no c source in this request",))
-        for args in (('-x', 'cc', 'upper.C'), ('-x',)):
-            result = run(*args)
-            assert result.returncode == 1 and not result.stdout and GUARD not in result.stderr, result
+        expect(run('-x', 'cc', 'upper.C'), 1, ("unsupported source language 'cc'",))
+        expect(run('-x'), 1, ("argument to '-x' is missing",))
         expect(run('upper.C', '-std=c23', '-pedantic-errors', profile='gcc'), 0,
                ('upper.C:', 'warning:', CXX_MISMATCH))
         expect(run('upper.C', '-std=c23', '-Werror', profile='gcc'), 1,
@@ -154,19 +225,20 @@ def main():
             expect(run('upper.C', '-std=c23', *flags, profile='gcc'), 0)
         expect(run('upper.C', '-std=c23', '-w', profile='clang'), 1,
                ('upper.C:', 'error:', CXX_MISMATCH))
-        expect(run('lower.c', 'upper.C', '-std=c23', '-std=c++26'), 1, ('lower.c:', GUARD))
+        expect(run('lower.c', 'upper.C', '-std=c23', '-std=c++26'), 1, ('lower.c:', CXX_REQUIRED))
         expect(run('lower.c', 'upper.C', '-std=c23', '-std=c++26', profile='clang'), 1,
                ('lower.c:', 'error:', "'-std=c++26' does not apply to c source"))
 
         for flags in (('-Werror', '-w'), ('-w', '-Werror')):
             emitted = root / 'upper.o'
             expect(run('lower.c', 'upper.C', '-std=c23', *flags, profile='gcc', action='-c'), 1,
-                   ('lower.c:', GUARD))
+                   ('lower.c:', CXX_REQUIRED))
             assert emitted.is_file() and emitted.stat().st_size and not (root / 'lower.o').exists(), list(root.iterdir())
             emitted.unlink()
         expect(run('upper.C', 'lower.c', '-std=c23', '-Werror', profile='gcc', action='-c'), 1,
-               ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', GUARD))
+               ('upper.C:', 'error:', CXX_MISMATCH), ('lower.c:', CXX_REQUIRED))
         assert not (root / 'lower.o').exists() and not (root / 'upper.o').exists(), list(root.iterdir())
+        text_source_selection(root, run)
         source_output_collisions(root, run)
         normalized_source_paths(root, run)
 

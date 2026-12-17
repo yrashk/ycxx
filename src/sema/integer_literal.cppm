@@ -42,4 +42,22 @@ std::optional<ast::Builtin> select_integer_literal_type(
   return std::nullopt;
 }
 
+// The lexer records overflow separately from the low bits. Only a language
+// with additional suffixes needs to supply a replacement candidate list.
+std::optional<ast::Builtin> select_integer_literal_type(
+    const ast::Target& target, const lex::Literal& literal, std::span<const ast::Builtin> candidates = {}) {
+  if (literal.overflow) return std::nullopt;
+  if (candidates.empty()) candidates = ordinary_integer_candidates(literal.int_suffix, literal.base == 10);
+  return select_integer_literal_type(target, candidates, literal.value);
+}
+
+// Both languages materialize a nondependent prvalue. Source ranges and
+// recovery after an unrepresentable magnitude belong to the caller.
+ast::Literal integer_literal_node(ast::Interners& in, const ast::Target& target, ast::Builtin builtin,
+                                  ast::u64 magnitude) {
+  const auto type = ast::builtin(in, builtin);
+  const auto value = ast::int_value(in, target, type, ast::Bits128{magnitude, 0});
+  return {{type, ast::ValueCategory::prvalue, 0}, value};
+}
+
 }  // namespace ycxx::sema

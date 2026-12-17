@@ -1,0 +1,125 @@
+"""Native x86-64 C23 pipeline and driver acceptance with cold and resident parity (#3419)."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from process import Env, failures
+
+
+PURE = """#include "values.h"
+#if !defined(__STDC_VERSION__) || __STDC_VERSION__ != 202311L
+#error expected C23 preprocessing
+#endif
+int choose(int value) {
+    int threshold = THRESHOLD;
+    if (value >= threshold) return value * 6;
+    return value + 1;
+}
+int main(void) { return choose(7); }
+"""
+CALLER = """int inspect(const int *);
+int bias(int value) { return value + 9; }
+int main(void) { int stored = STORED; return inspect(&stored); }
+"""
+PROVIDER = """extern "C" int bias(int);
+extern "C" int inspect(const int *value) { return bias(*value); }
+"""
+TARGET = '--target=x86_64-pc-linux-gnu'
+
+
+def execute(path, status):
+    outcome = subprocess.run([path], cwd=path.parent, capture_output=True, timeout=15)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (status, b'', b''), outcome
+
+
+def driver_image(world, work, profile, inputs, output):
+    flags = [TARGET, f'-fcompat={profile}', '-nostdinc']
+    args = [*flags, *inputs, '-o', output.name]
+    for env in (world.cold, world.daemon):
+        output.unlink(missing_ok=True)
+        result = world.cxx(args, work, env)
+        assert result == (0, b'', b''), (args, result)
+        current = output.read_bytes()
+        assert current.startswith(b'\x7fELF\x02\x01') and current[18:20] == b'\x3e\x00', args
+        if env is world.cold:
+            reference = current
+        else:
+            assert current == reference, args
+    return reference
+
+
+def check_pipeline(world, unit):
+    work = world.scope / 'pipeline'
+    work.mkdir()
+    subprocess.run([unit, work], cwd=work, check=True, timeout=120)
+    for name, status in (('initial', 42), ('edited', 47), ('restored', 42)):
+        execute(work / name, status)
+
+    source = work / 'pipeline-caller.c'
+    source.write_text('#define STORED 33\n' + CALLER)
+    (work / 'provider.cpp').write_text(PROVIDER)
+    subprocess.run([unit, source, work / 'caller.o'], cwd=work, check=True, timeout=120)
+    mixed = work / 'mixed'
+    driver_image(world, work, 'spec', ['caller.o', 'provider.cpp'], mixed)
+    execute(mixed, 42)
+
+
+def check_driver(world, pid):
+    for profile in ('spec', 'gcc', 'clang'):
+        work = world.scope / profile
+        work.mkdir()
+        (work / 'main.c').write_text(PURE)
+        (work / 'caller.c').write_text('#include "values.h"\n' + CALLER)
+        (work / 'provider.cpp').write_text(PROVIDER)
+        header = work / 'values.h'
+
+        def edit(threshold, stored, broken=False):
+            replacement = header.with_suffix('.incoming')
+            replacement.write_text(f'#define THRESHOLD {threshold}\n#define STORED {stored}\n' +
+                                   ('#error native C header edit\n' if broken else ''))
+            replacement.replace(header)
+
+        # The homogeneous C command uses an explicit standard. The mixed command
+        # selects its standard per operand, including in the peer profiles.
+        cases = ((['-std=c23', 'main.c'], work / 'pure', 42, 8),
+                 (['caller.c', 'provider.cpp'], work / 'mixed', 42, 51))
+        edit(3, 33)
+        originals = []
+        for inputs, output, initial, _ in cases:
+            originals.append(driver_image(world, work, profile, inputs, output))
+            execute(output, initial)
+
+        edit(9, 42)
+        changed = []
+        for (inputs, output, _, updated), original in zip(cases, originals):
+            image = driver_image(world, work, profile, inputs, output)
+            assert image != original, (profile, output)
+            changed.append(image)
+            execute(output, updated)
+
+        edit(9, 42, broken=True)
+        for (inputs, output, _, updated), image in zip(cases, changed):
+            args = [TARGET, f'-fcompat={profile}', '-nostdinc', *inputs, '-o', output.name]
+            cold, resident = (world.cxx(args, work, env) for env in (world.cold, world.daemon))
+            assert cold == resident and cold[:2] == (1, b'') and b'values.h:3:' in cold[2] and \
+                b'native C header edit' in cold[2], (args, cold, resident)
+            assert output.read_bytes() == image, args
+            execute(output, updated)
+
+        edit(3, 33)
+        for (inputs, output, initial, _), original in zip(cases, originals):
+            assert driver_image(world, work, profile, inputs, output) == original, (profile, output)
+            execute(output, initial)
+        world.same_daemon(f'C23 native activation in {profile}', pid)
+
+
+if __name__ == '__main__':
+    world = Env(os.path.abspath(sys.argv[1]))
+    try:
+        check_pipeline(world, os.path.abspath(sys.argv[2]))
+        check_driver(world, world.pid())
+    finally:
+        world.close()
+    sys.exit(bool(failures))

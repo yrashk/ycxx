@@ -68,10 +68,8 @@ private:
 
   IntExpression integer_value(ast::Builtin builtin, ast::u64 value) {
     ++pos_;
-    const auto type = ast::builtin(in_, builtin);
-    const auto constant = ast::int_value(in_, target_, type, ast::Bits128{value, 0});
-    const auto literal = builder_.add(ast::Literal{{type, ast::ValueCategory::prvalue, 0}, constant}, 1);
-    return {literal, type};
+    const auto literal = sema::integer_literal_node(in_, target_, builtin, value);
+    return {builder_.add(literal, 1), literal.info.type};
   }
 
   Expression character_constant() {
@@ -114,10 +112,8 @@ private:
       case Tk::int_lit: {
         const auto& literal = region_.literal(region_.tokens[pos_]);
         if (literal.bad) return failure(invalid_integer_constant);
-        if (literal.ud_suffix != lex::no_name || literal.overflow)
-          return failure(unsupported_integer_constant);
-        const auto candidates = sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10);
-        const auto type = sema::select_integer_literal_type(target_, candidates, literal.value);
+        if (literal.ud_suffix != lex::no_name) return failure(unsupported_integer_constant);
+        const auto type = sema::select_integer_literal_type(target_, literal);
         if (!type) return failure(unsupported_integer_constant);
         return integer_value(*type, literal.value);
       }

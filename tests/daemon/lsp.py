@@ -28,6 +28,7 @@ from process import Env, fail, failures, slow_source, wait_until  # noqa: E402
 
 TIMEOUT = 120  # a debug build's first diagnosis builds the standard library's headers
 UNDECLARED = "use of undeclared identifier 'gg'"
+UNSUPPORTED_C_STATEMENT = 'unsupported C statement'
 
 
 class Editor:
@@ -238,13 +239,20 @@ def compile_commands(env):
                  {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}})],
                'the listed source reports the invocation diagnostic with its code')
     c_source = d / 'src' / 'm.c'
-    c_source.write_text('int c_main(void) { return 0; }\n')
+    c_source_text = 'int class(void) { return 0; }\n'
+    c_source.write_text(c_source_text)
     ed.open(header, header_text)
     expect(ed.diagnostics(header, 1, 'explicit.h listed'), [(0, header_text.index('gg'), 1, UNDECLARED)],
            'the listed c++-header language checks the header as C++')
-    ed.open(c_source, c_source.read_text())
-    expect(ed.diagnostics(c_source, 1, 'm.c listed'), [(0, 0, 1, 'C23 preprocessing is unavailable')],
-           'the listed C source reaches the C preprocessing guard')
+    ed.open(c_source, c_source_text)
+    expect(ed.diagnostics(c_source, 1, 'm.c listed'), [], 'the listed C source accepts the identifier class')
+    bad_c = 'int class(void) { static int held = 0; return held; }\n'
+    ed.change(c_source, bad_c, 2)
+    expect(ed.diagnostics(c_source, 2, 'm.c unsupported statement'),
+           [(0, bad_c.index('static'), 1, UNSUPPORTED_C_STATEMENT)],
+           'the listed C source diagnoses the unsupported statement in the unsaved buffer')
+    ed.change(c_source, c_source_text, 3)
+    expect(ed.diagnostics(c_source, 3, 'm.c repaired'), [], 'repairing the listed C source clears its diagnostic')
     for path in (header, c_source):
         ed.notify('textDocument/didClose', {'textDocument': {'uri': path.as_uri()}})
     # The database changes: Y's definition goes, and b.cpp is checked with the new line.
@@ -354,6 +362,8 @@ def unlisted_language_aliases(env):
     d.mkdir()
     good = 'int answer() { return 7; }\n'
     bad = 'int answer() { return gg(); }\n'
+    c_good = 'int class(void) { return 7; }\n'
+    c_bad = 'int class(void) { static int held = 7; return held; }\n'
     (d / 'target_cpp.C').write_text(good)
     (d / 'target_c.c').write_text(good)
     (d / 'target_header.cpp').write_text(bad)
@@ -363,9 +373,15 @@ def unlisted_language_aliases(env):
     header.symlink_to('target_header.cpp')
 
     ed = Editor(env, d)
-    ed.open(c_name, good)
-    expect(ed.diagnostics(c_name, 1, 'the written C alias'), [(0, 0, 1, 'C23 preprocessing is unavailable')],
-           'a C alias of a C++ root reaches the C guard at its opened URI')
+    ed.open(c_name, c_good)
+    expect(ed.diagnostics(c_name, 1, 'the written C alias'), [],
+           'a C alias of a C++ root accepts the C identifier in the unsaved buffer')
+    ed.change(c_name, c_bad, 2)
+    expect(ed.diagnostics(c_name, 2, 'the C alias unsupported statement'),
+           [(0, c_bad.index('static'), 1, UNSUPPORTED_C_STATEMENT)],
+           'the unsupported statement in the C buffer is diagnosed at its opened URI')
+    ed.change(c_name, c_good, 3)
+    expect(ed.diagnostics(c_name, 3, 'repair the C alias'), [], 'editing the C alias repairs its diagnostic')
     ed.open(cpp_name, bad)
     expect(ed.diagnostics(cpp_name, 1, 'the written C++ alias'), [(0, bad.index('gg'), 1, UNDECLARED)],
            'a C++ alias of a C root uses the unsaved C++ buffer at its opened URI')

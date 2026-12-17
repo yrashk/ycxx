@@ -1,0 +1,101 @@
+"""Exchange native C objects with x86-64 Linux C compilers (#3419)."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from c23_native_activation import TARGET, driver_image, execute
+from process import Env, failures
+
+
+# N3096 §§6.2.2, 6.5.2.2 and 6.5.3.2. System V AMD64 psABI §3.2.3 passes the
+# seventh INTEGER argument on the stack. The call back reads a live automatic
+# object through a pointer. A permutation of the first six values reduces the sum.
+CALLER = """int relay(int, int, int, int, int, int, int);
+int inspect(const int *p) { return *p; }
+int main(void) { return relay(1, 2, 3, 4, 5, 6, 42); }
+"""
+PROVIDER = """int inspect(const int *);
+int relay(int a, int b, int c, int d, int e, int f, int g) {
+    int stored = g;
+    if (a + 2*b + 3*c + 4*d + 5*e + 6*f != 91) return 1;
+    return inspect(&stored);
+}
+"""
+
+
+def peers(host):
+    # Match the C23 driver's oracle settings. The bootstrap lane can have
+    # only a host C compiler with the provisional spelling of the standard.
+    found = {}
+    for var, name in (('YCXX_GCC', 'gcc-16'), ('YCXX_CLANG', 'clang-23')):
+        compiler = shutil.which(os.environ.get(var) or name)
+        if compiler:
+            found[Path(compiler).resolve()] = (compiler, '-std=c23')
+        elif os.environ.get(var):
+            raise AssertionError(f'{var}={os.environ[var]} is not executable')
+        else:
+            print(f'{name} unavailable')
+    if not found:
+        yield host, '-std=c2x'
+    yield from found.values()
+
+
+def native(work, *args):
+    return subprocess.run(args, cwd=work, check=True, capture_output=True, text=True, timeout=30).stdout
+
+
+def symbols(work, readelf, owner):
+    for part, defined, imported in (('caller', 'inspect', 'relay'), ('provider', 'relay', 'inspect')):
+        rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
+        for name, external in ((defined, False), (imported, True)):
+            entry, = [row.split() for row in rows if row.split()[-1:] == [name]]
+            assert entry[4] == 'GLOBAL' and (entry[6] == 'UND') == external, (owner, part, entry)
+
+
+def check(world, host, readelf):
+    work = world.scope
+    (work / 'caller.c').write_text(CALLER)
+    (work / 'provider.c').write_text(PROVIDER)
+    for part in ('caller', 'provider'):
+        obj = work / f'ycxx-{part}.o'
+        args = [TARGET, '-std=c23', '-nostdinc', '-c', f'{part}.c', '-o', obj.name]
+        for env in (world.cold, world.daemon):
+            obj.unlink(missing_ok=True)
+            result = world.cxx(args, work, env)
+            assert result == (0, b'', b''), (args, result)
+            if env is world.cold:
+                reference = obj.read_bytes()
+            else:
+                assert obj.read_bytes() == reference, part
+    pid = world.pid()
+    symbols(work, readelf, 'ycxx')
+    for compiler, standard in peers(host):
+        version = native(work, compiler, '--version').splitlines()[0]
+        print(compiler, version, flush=True)
+        # The native ELF reader does not ingest Clang's .llvm_addrsig metadata (#489).
+        flags = ['-fno-addrsig'] if 'clang' in version.lower() else []
+        for level in ('-O0', '-O2'):
+            for part in ('caller', 'provider'):
+                native(work, compiler, standard, level, '-pedantic-errors', '-fno-lto', '-fno-pie', *flags,
+                       '-c', f'{part}.c', '-o', f'peer-{part}.o')
+            symbols(work, readelf, 'peer')
+            for caller, provider in (('ycxx', 'peer'), ('peer', 'ycxx')):
+                inputs = [f'{caller}-caller.o', f'{provider}-provider.o']
+                print(level, *inputs, flush=True)
+                native(work, compiler, '-no-pie', *inputs, '-o', 'system')
+                execute(work / 'system', 42)
+                driver_image(world, work, 'spec', ['-nostdlib', *inputs], work / 'native')
+                execute(work / 'native', 42)
+    world.same_daemon('C23 native peer objects', pid)
+
+
+if __name__ == '__main__':
+    world = Env(os.path.abspath(sys.argv[1]))
+    try:
+        check(world, *sys.argv[2:])
+    finally:
+        world.close()
+    sys.exit(bool(failures))

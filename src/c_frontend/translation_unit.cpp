@@ -202,6 +202,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
   if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
+      case unsupported_statement: return "unsupported C statement";
       case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
@@ -210,7 +211,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       default: break;
     }
   }
-  if (std::holds_alternative<IntExpressionProblem>(body.problem)) return "invalid or unsupported C expression";
+  if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";
+    return "invalid or unsupported C expression";
+  }
   return "invalid or unsupported C function body";
 }
 

@@ -235,6 +235,47 @@ void header_unit_macros() {
         "recursive header imports diagnose the cycle in the independently preprocessed header");
 }
 
+void header_unit_embed_queries() {
+  constexpr auto main = "/job/src/importer.cpp";
+  constexpr auto early = "/job/early/payload.bin";
+  constexpr auto late = "/job/late/payload.bin";
+  constexpr std::string_view input = "import \"relay.h\";\nint observed = RESOURCE_QUERY;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["/job/src/relay.h"] = "import \"probe.h\";\n";
+    host.files["/job/src/probe.h"] = R"cpp(#if __has_embed(<payload.bin>) == __STDC_EMBED_FOUND__
+#define RESOURCE_QUERY 29
+#elif __has_embed(<payload.bin>) == __STDC_EMBED_EMPTY__
+#define RESOURCE_QUERY 43
+#else
+#define RESOURCE_QUERY 11
+#endif
+)cpp";
+    pp::Config config;
+    config.compatibility = mode;
+    config.embed_dirs = {"/job/early", "/job/late"};
+    pp::Session warm(host, config);
+    const auto check_state = [&](int value) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto [live, live_reports] = pp::preprocess_to_text(warm, input, main);
+      const auto [fresh, fresh_reports] = pp::preprocess_to_text(cold, input, main);
+      check(live_reports.empty() && fresh_reports.empty() && live == fresh &&
+                live.contains(std::format("int observed = {};", value)),
+            "an unchanged importer observes the ordered embed resource search of its nested header unit");
+    };
+    check_state(11);
+    host.files[late] = "q";
+    check_state(29);
+    host.files[early] = "";
+    check_state(43);
+    host.files.erase(early);
+    check_state(29);
+    host.files.erase(late);
+    check_state(11);
+  }
+}
+
 void header_unit_parameter_spellings() {
   constexpr std::string_view left =
       "#define ADD(x, ...) x __VA_OPT__(+ __VA_ARGS__)\n"
@@ -558,6 +599,43 @@ void source_target() {
   }
 }
 
+void c23_object_macro_spacing() {
+  // N3096 6.10.4p3 and N3220 6.10.5p3.
+  constexpr std::string_view source = R"c(#define DIRECT+2
+#define SPLICED\
++3
+#define COMMENT/**/+4
+#define SPACED \
++5
+#define CALL(argument) +argument
+#define EMPTY
+DIRECT SPLICED COMMENT SPACED CALL(6) [EMPTY]
+)c";
+  constexpr auto path = "macro-spacing.h";
+  constexpr std::string_view expected = "# 9 \"macro-spacing.h\"\n+2 +3 +4 +5 +6 []\n";
+  MemHost host;
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    const auto [out, reports] = pp::preprocess_to_text(c, source, path);
+    const auto at = [&](const pp::TextDiagnostic& report, std::string_view spelling) {
+      return report.kind == lex::LexDiag::c23_macro_name_spacing &&
+             report.message.file == path && report.primary.offset == source.find(spelling);
+    };
+    const bool gcc = profile == ast::Compatibility::gcc;
+    check(reports.size() == 2 && at(reports[0], gcc ? "DIRECT" : "+2") && at(reports[1], gcc ? "SPLICED" : "+3"),
+          "only adjacent object-like replacement lists diagnose at the profile's physical byte offsets");
+    check(out == expected, "comments, surviving splice whitespace, empty and function-like definitions expand");
+
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [control, control_reports] = pp::preprocess_to_text(cpp, source, path);
+    check(control_reports.empty() && control == out, "C++ preserves the expansion and emits no spacing diagnostic");
+  }
+}
+
 void object_like() {
   MemHost h;
   pp::Session s(h);
@@ -782,6 +860,112 @@ void conditionals() {
   check(l.diags.size() == 1 && m.line == 1 && m.file == "x.cpp", "a diagnostic's presumed location");
 }
 
+void c_directive_comma() {
+  using lex::LexDiag;
+  MemHost host;
+  host.files["bytes.bin"] = "A";
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+
+  // N3096 §§6.6/3, 6.10.1/13 and 6.10.3.2/3.
+  struct Rejection {
+    std::string_view input;
+    std::string_view location;
+    std::string_view peer_text = "selected";
+  };
+  constexpr std::array rejected{
+      Rejection{"#if (0, 1)\nselected\n#endif\n", ","},
+      Rejection{"#if 1 ? 0, 1 : 0\nselected\n#endif\n", ","},
+      Rejection{"#if 0\n#elif 1 && (0, 1)\nselected\n#endif\n", ","},
+      Rejection{"#define PAIR (0, 1)\n#if PAIR\nselected\n#endif\n", "PAIR"},
+      Rejection{"#embed \"bytes.bin\" limit((0, 1))\n", ",", "65"},
+      Rejection{"#if __has_embed(\"bytes.bin\" limit((0, 1)))\nselected\n#endif\n", ","},
+  };
+  constexpr std::string_view accepted =
+      "#define SECOND(a, b) b\n"
+      "#if (1 || (0, 1)) && (0 ? 0, 1 : 1) && SECOND(0, 1)\n"
+      "selected\n"
+      "#elif (0, 1)\n"
+      "skipped\n"
+      "#endif\n"
+      "#embed \"bytes.bin\" limit(0 ? 0, 1 : 1)\n";
+  const auto payload = [](std::string_view output) {
+    std::string value;
+    for (const auto part : output | std::views::split('\n')) {
+      const std::string_view line(part.begin(), part.end());
+      if (line.empty() || line.starts_with("# ")) continue;
+      if (!value.empty()) value += ' ';
+      value += line;
+    }
+    return value;
+  };
+
+  host.files["main.c"] =
+      "#include \"gate.h\"\n"
+      "#if TAKE && (0, 1)\n"
+      "selected\n"
+      "#else\n"
+      "fallback\n"
+      "#endif\n";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    config.compatibility = profile;
+    const bool intrinsic = profile == ast::Compatibility::spec;
+    const auto expected = intrinsic ? LexDiag::cond_c23_evaluated_comma : LexDiag::cond_c23_evaluated_comma_extension;
+    const auto diagnoses_comma = [&](const std::vector<pp::TextDiagnostic>& reports, std::string_view path,
+                                    std::size_t offset) {
+      return reports.size() == 1 && reports.front().kind == expected &&
+             reports.front().primary.offset == offset && reports.front().message.file == path &&
+             reports.front().message.error == intrinsic &&
+             reports.front().message.warning == (intrinsic ? lex::Warning::uncontrolled : lex::Warning::pedantic);
+    };
+
+    pp::Session warm(host, config);
+    for (const auto& test : rejected) {
+      const auto [output, reports] = pp::preprocess_to_text(warm, test.input, "condition.c");
+      check(diagnoses_comma(reports, "condition.c", test.input.rfind(test.location)) &&
+                payload(output) == (intrinsic ? std::string_view{} : test.peer_text),
+            "evaluated C commas diagnose the written token or macro use and preserve the peer selection");
+    }
+    const auto [skipped, skipped_reports] = pp::preprocess_to_text(warm, accepted, "condition.c");
+    check(skipped_reports.empty() && payload(skipped) == "selected 65",
+          "unevaluated commas, skipped directives and macro argument separators have no diagnostic");
+    if (!intrinsic) {
+      const auto [ignored, malformed] = pp::preprocess_to_text(warm, "#if (0,)\n#endif\n", "condition.c");
+      check(malformed.size() == 1 && malformed.front().kind == LexDiag::cond_bad_token,
+            "an absent right operand diagnoses bad syntax without a comma extension warning");
+    }
+
+    std::optional<std::string> before;
+    for (const bool live : {false, true, false}) {
+      host.files["gate.h"] = live ? "#define TAKE 1\n" : "#define TAKE 0\n";
+      warm.files.new_generation();
+      const auto& input = host.files.at("main.c");
+      const auto [resident, reports] = pp::preprocess_to_text(warm, input, "main.c");
+      pp::Session cold(host, config);
+      const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, input, "main.c");
+      check(resident == fresh && payload(resident) == (live && !intrinsic ? "selected" : "fallback"),
+            "a header edit changes comma reachability and the selected branch identically cold and resident");
+      if (live) {
+        check(diagnoses_comma(reports, "main.c", input.find(',')) &&
+                  diagnoses_comma(cold_reports, "main.c", input.find(',')) &&
+                  reports.front().message.line == 2 && cold_reports.front().message.line == 2,
+              "a live, edited condition reports the same physical comma in both sessions");
+      } else {
+        check(reports.empty() && cold_reports.empty() && (!before || *before == resident),
+              "an unevaluated comma is silent and restoring the header restores the original text");
+        before = resident;
+      }
+    }
+
+    auto cpp_config = config;
+    cpp_config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, cpp_config);
+    const auto [control, control_reports] = pp::preprocess_to_text(cpp, rejected.front().input, "condition.c");
+    check(control_reports.empty() && payload(control) == "selected",
+          "C++ preserves its parenthesized comma handling on the same path");
+  }
+}
+
 // What a region's value depends on beyond its trace: whether it is a main file, and how deep it
 // is nested (both found by review).
 void roots_and_depth() {
@@ -931,6 +1115,670 @@ yes
   check(diagnostics.empty() && printed == "# 1 \"print.cpp\"\nint data[] = {0, 255 };\n", "embed -E follows Clang's byte spacing");
 }
 
+void c_embed_macro_rescanning() {
+  // N3096 6.10.1p5,7,13 and 6.10.3.2p3-4. N3220 6.10.2p5,7,13 and 6.10.4.2p3-4.
+  constexpr std::string_view macros = R"c(#define prefix(amount) ((amount) + 1)
+#define suffix 1
+#define STEP 1
+unsigned char regular[] = {
+#embed "inputs/resource.bin" limit(((prefix(STEP)) + suffix))
+};
+unsigned char alternate[] = {
+#embed "inputs/resource.bin" __limit__(((prefix(STEP)) - suffix))
+};
+#if __has_embed("inputs/resource.bin" limit(((prefix(STEP)) + suffix))) != __STDC_EMBED_FOUND__
+#error regular limit
+#endif
+#if __has_embed("inputs/resource.bin" __limit__(((prefix(0)) - suffix))) != __STDC_EMBED_EMPTY__
+#error alternate zero limit
+#endif
+int macros_ok;
+)c";
+  constexpr std::string_view macros_text =
+      "# 4 \"macros.c\"\n"
+      "unsigned char regular[] = {3, 17, 43 };\n\n\n"
+      "unsigned char alternate[] = {3 };\n"
+      "# 16 \"macros.c\"\n"
+      "int macros_ok;\n";
+  constexpr std::string_view rescanning = R"c(#define prefix 2
+#define COUNT prefix
+#define OPEN_LIMIT(kind) kind(
+unsigned char wrapped[] = {
+#embed "inputs/resource.bin" OPEN_LIMIT(limit) COUNT)
+};
+#if __has_embed("inputs/resource.bin" OPEN_LIMIT(__limit__) (COUNT - 2))) != __STDC_EMBED_EMPTY__
+#error wrapped zero limit
+#endif
+#undef prefix
+#define prefix "inputs/resource.bin"
+#define limit suffix
+#define LABEL limit
+unsigned char computed[] = {
+#embed prefix LABEL(, 99)
+};
+#if __has_embed(prefix limit(, 99)) != __STDC_EMBED_FOUND__
+#error computed resource
+#endif
+#undef limit
+#define PROBE_ARGS(path) path __limit__(0)
+#if __has_embed(PROBE_ARGS(prefix)) != __STDC_EMBED_EMPTY__
+#error wrapped computed probe
+#endif
+int rescanning_ok;
+)c";
+  constexpr std::string_view rescanning_text =
+      "# 4 \"rescanning.c\"\n"
+      "unsigned char wrapped[] = {3, 17 };\n"
+      "# 14 \"rescanning.c\"\n"
+      "unsigned char computed[] = {3, 17, 43, 61, 97 , 99};\n"
+      "# 25 \"rescanning.c\"\n"
+      "int rescanning_ok;\n";
+  constexpr std::string_view macro_guard = R"c(#define prefix suffix
+#embed "inputs/resource.bin" prefix(, 99)
+int recovered;
+)c";
+  constexpr std::string_view probe_guard = R"c(#define prefix 1
+#if __has_embed("inputs/resource.bin" limit(prefix))
+int continued;
+#endif
+int recovered;
+)c";
+  MemHost host;
+  host.files["inputs/resource.bin"] = "\003\021+=a";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    const auto [balanced, balanced_reports] = pp::preprocess_to_text(c, macros, "macros.c");
+    check(balanced_reports.empty() && balanced == macros_text,
+          "C embed arguments rescan macros at nested depth for both standard spellings");
+    const auto [rescanned, rescanned_reports] = pp::preprocess_to_text(c, rescanning, "rescanning.c");
+    check(rescanned_reports.empty() && rescanned == rescanning_text,
+          "C embed operands rescan computed resources, generated labels and generated parentheses");
+
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [recovered, reports] = pp::preprocess_to_text(cpp, macro_guard, "macro-guard.cpp");
+    check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_parameter_macro &&
+              reports.front().primary.offset == macro_guard.rfind("prefix") &&
+              recovered == "# 3 \"macro-guard.cpp\"\nint recovered;\n",
+          "C++ still diagnoses a macro with a standard embed parameter name in a directive");
+    const auto [continued, probe_reports] = pp::preprocess_to_text(cpp, probe_guard, "probe-guard.cpp");
+    check(probe_reports.size() == 1 && probe_reports.front().kind == lex::LexDiag::embed_parameter_macro &&
+              probe_reports.front().primary.offset == probe_guard.rfind("prefix") &&
+              continued == "# 3 \"probe-guard.cpp\"\nint continued;\n\nint recovered;\n",
+          "C++ still diagnoses a macro with a standard embed parameter name in a probe");
+  }
+}
+
+void c_embed_parameter_spellings() {
+  // N3096 6.10p5 and 6.10.3.2-5. N3220 6.10p5 and 6.10.4.2-5.
+  constexpr std::string_view spellings = R"c(#if __has_embed("inputs/resource.bin" __limit__(2) __prefix__(11,) __suffix__(,22) __if_empty__(33)) != __STDC_EMBED_FOUND__
+#error alternate nonempty
+#endif
+#if __has_embed("inputs/resource.bin" __limit__(0) __prefix__(44,) __suffix__(,55) __if_empty__(66,77)) != __STDC_EMBED_EMPTY__
+#error alternate empty
+#endif
+unsigned char spelled_nonempty[] = {
+#embed "inputs/resource.bin" __limit__(2) __prefix__(11,) __suffix__(,22) __if_empty__(33)
+};
+unsigned char ordinary_nonempty[] = {
+#embed "inputs/resource.bin" limit(2) prefix(11,) suffix(,22) if_empty(33)
+};
+unsigned char spelled_empty[] = {
+#embed "inputs/resource.bin" __limit__(0) __prefix__(44,) __suffix__(,55) __if_empty__(66,77)
+};
+unsigned char ordinary_empty[] = {
+#embed "inputs/resource.bin" limit(0) prefix(44,) suffix(,55) if_empty(66,77)
+};
+)c";
+  constexpr std::string_view spellings_text =
+      "# 7 \"spellings.c\"\n"
+      "unsigned char spelled_nonempty[] = {11,3, 17 ,22};\n\n\n"
+      "unsigned char ordinary_nonempty[] = {11,3, 17 ,22};\n\n\n"
+      "unsigned char spelled_empty[] = {66,77};\n\n\n"
+      "unsigned char ordinary_empty[] = {66,77};\n";
+  constexpr std::string_view duplicate = R"c(#embed "inputs/resource.bin" __limit__(1) limit(2)
+#if __has_embed("inputs/resource.bin" limit(1) __limit__(2))
+int invalid;
+#endif
+int recovered;
+)c";
+  constexpr std::string_view paired = R"c(#if __has_embed("inputs/outer.txt" __limit__(__has_embed("inputs/inner.txt"))) == __STDC_EMBED_FOUND__
+int paired_probe;
+#else
+int absent_probe;
+#endif
+unsigned char paired_bytes[] = {
+#embed "inputs/outer.txt" __limit__(__has_embed("inputs/inner.txt")) __if_empty__(0)
+};
+)c";
+  constexpr std::string_view paired_nonempty =
+      "# 2 \"paired.c\"\nint paired_probe;\n\n\n\nunsigned char paired_bytes[] = {81 };\n";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["inputs/resource.bin"] = "\003\021+=a";
+    host.files["inputs/outer.txt"] = "QRS";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    const auto [standard, standard_reports] = pp::preprocess_to_text(warm, spellings, "spellings.c");
+    check(standard_reports.empty() && standard == spellings_text,
+          "ordinary and alternate C embed labels give the same nonempty and empty output");
+    const auto [recovered, reports] = pp::preprocess_to_text(warm, duplicate, "duplicate.c");
+    check(reports.size() == 2 && reports[0].kind == lex::LexDiag::embed_duplicate_parameter &&
+              reports[0].primary.offset == duplicate.find("limit(2)") &&
+              reports[1].kind == lex::LexDiag::embed_duplicate_parameter &&
+              reports[1].primary.offset == duplicate.find("__limit__(2)") &&
+              recovered == "# 5 \"duplicate.c\"\nint recovered;\n",
+          "plain and alternate spellings collide at the second parameter in directives and probes");
+
+    const auto check_paired = [&](std::string_view expected) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto [resident, warm_reports] = pp::preprocess_to_text(warm, paired, "paired.c");
+      const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, paired, "paired.c");
+      check(warm_reports.empty() && cold_reports.empty() && resident == expected && fresh == resident,
+            "an alternate limit reflects the nested resource in resident and cold text");
+    };
+    host.files["inputs/inner.txt"] = "Z";
+    check_paired(paired_nonempty);
+    host.files["inputs/inner.txt"].clear();
+    check_paired("# 2 \"paired.c\"\nint paired_probe;\n\n\n\nunsigned char paired_bytes[] = {81, 82 };\n");
+    host.files.erase("inputs/inner.txt");
+    check_paired("# 4 \"paired.c\"\nint absent_probe;\n\nunsigned char paired_bytes[] = {0};\n");
+    host.files["inputs/inner.txt"] = "Z";
+    check_paired(paired_nonempty);
+  }
+}
+
+void c_embed_offset_profiles() {
+  using ast::Compatibility;
+  MemHost host;
+  host.files["inputs/resource.bin"] = "\003\021+=a";
+  for (auto profile : {Compatibility::spec, Compatibility::gcc, Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session c(host, config);
+    for (std::string_view spelling : {"offset", "__offset__"}) {
+      const auto source = std::format(R"c(#if __has_embed("inputs/resource.bin" {}(1)) != __STDC_EMBED_NOT_FOUND__
+#error bare offset must be unsupported in C
+#endif
+#embed "inputs/resource.bin" {}(1) limit(1)
+int recovered;
+)c", spelling, spelling);
+      const auto [recovered, reports] = pp::preprocess_to_text(c, source, "bare-offset.c");
+      check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_unsupported_parameter &&
+                reports.front().primary.offset == source.rfind(spelling) &&
+                recovered == "# 5 \"bare-offset.c\"\nint recovered;\n",
+            "C rejects a bare offset directive at its label and the probe reports not found");
+    }
+
+    const auto check_offset = [](pp::Session& session, std::string_view spelling) {
+      const auto source = std::format(R"c(#if __has_embed("inputs/resource.bin" {}(4)) == __STDC_EMBED_FOUND__
+unsigned char found[] = {{
+#embed "inputs/resource.bin" {}(1) limit(1)
+}};
+#endif
+)c", spelling, spelling);
+      const auto [out, reports] = pp::preprocess_to_text(session, source, "offset.input");
+      check(reports.empty() && out == "# 2 \"offset.input\"\nunsigned char found[] = {17 };\n",
+            "the admitted offset spelling affects both resource availability and the emitted byte");
+    };
+    if (profile == Compatibility::gcc) {
+      check_offset(c, "gnu::offset");
+      check_offset(c, "__gnu__::__offset__");
+    }
+    if (profile == Compatibility::clang) check_offset(c, "clang::offset");
+    if (profile == Compatibility::spec) {
+      config.standard = lex::SourceStandard::cxx26;
+      pp::Session cpp(host, config);
+      check_offset(cpp, "offset");
+    }
+  }
+}
+
+void nested_c_embed_resources() {
+  // N3096 6.10.1p7,13 and 6.10.3.2p3-4. N3220 6.10.2p7,13 and 6.10.4.2p3-4.
+  constexpr std::string_view probe = R"c(#if __has_embed("inputs/outer.txt" limit(\
+    __has_embed("inputs/outer.txt" limit(\
+        __has_embed("inputs/inner.txt") == __STDC_EMBED_FOUND__)) == __STDC_EMBED_FOUND__)) == __STDC_EMBED_FOUND__
+int nested_probe = 1;
+#elif __has_embed("inputs/outer.txt" limit((__has_embed("inputs/inner.txt") == __STDC_EMBED_EMPTY__))) == __STDC_EMBED_FOUND__
+int nested_probe = 2;
+#else
+int nested_probe = 0;
+#endif
+)c";
+  constexpr std::string_view bytes = R"c(unsigned char nested_bytes[] = {
+#embed "inputs/outer.txt" limit(__has_embed("inputs/inner.txt")) if_empty(0)
+};
+)c";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["inputs/outer.txt"] = "QRS";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    const auto check_state = [&](unsigned line, unsigned value, std::string_view embedded) {
+      warm.files.new_generation();
+      pp::Session cold(host, config);
+      const auto expected_probe = std::format("# {} \"probe.c\"\nint nested_probe = {};\n", line, value);
+      const auto expected_bytes = std::format("# 1 \"bytes.c\"\nunsigned char nested_bytes[] = {{{}}};\n", embedded);
+      for (const auto& [source, path, expected] : {
+               std::tuple{probe, "probe.c", std::string_view(expected_probe)},
+               std::tuple{bytes, "bytes.c", std::string_view(expected_bytes)}}) {
+        const auto [resident, reports] = pp::preprocess_to_text(warm, source, path);
+        const auto [fresh, cold_reports] = pp::preprocess_to_text(cold, source, path);
+        check(reports.empty() && cold_reports.empty() && resident == expected && fresh == resident,
+              "nested C probes and emitted bytes follow the inner resource in cold and resident text");
+      }
+    };
+    check_state(8, 0, "0");
+    host.files["inputs/inner.txt"] = "";
+    check_state(6, 2, "81, 82 ");
+    host.files["inputs/inner.txt"] = "Z";
+    check_state(4, 1, "81 ");
+    host.files.erase("inputs/inner.txt");
+    check_state(8, 0, "0");
+    check(warm.stats.reused > 0, "the resource mutations use a resident preprocessing session");
+  }
+}
+
+void nested_c_embed_depth() {
+  // N3096 §§6.10.1, 6.10.3.2 and N3220 §§6.10.2, 6.10.4.2. Count active
+  // __has_embed operators, not the surrounding directive or limit parentheses.
+  const auto probes = [](unsigned count) {
+    std::string expression = "__has_embed(\"data.bin\")";
+    for (unsigned i = 1; i < count; ++i)
+      expression = std::format("__has_embed(\"data.bin\" limit({}))", expression);
+    return expression;
+  };
+  const auto allowed = probes(64);
+  const auto excessive = probes(65);
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    host.files["data.bin"] = "QR";
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto verify = [&](bool directive) {
+      const auto source = directive
+          ? std::format("#embed \"data.bin\" limit({}) if_empty(99)\n", allowed)
+          : std::format("#if {} == __STDC_EMBED_FOUND__\nint found;\n#endif\n", allowed);
+      const auto [output, reports] = pp::preprocess_to_text(session, source, "depth.c");
+      check(reports.empty() && output == (directive ? "# 1 \"depth.c\"\n81\n" : "# 2 \"depth.c\"\nint found;\n"),
+            "64 simultaneous C embed probes select a nonempty resource and limit the output to one byte");
+    };
+    for (bool directive : {false, true}) {
+      verify(directive);
+      const auto failed = directive
+          ? std::format("#embed \"data.bin\" limit({}) if_empty(99)\n", excessive)
+          : std::format("#if {}\nint leaked;\n#endif\n", excessive);
+      const auto source = failed + std::format("#if {} == __STDC_EMBED_FOUND__\nint recovered;\n#endif\n", allowed);
+      const auto [output, reports] = pp::preprocess_to_text(session, source, "depth.c");
+      check(reports.size() == 1 && reports.front().kind == lex::LexDiag::embed_probe_depth &&
+                reports.front().primary.offset == failed.rfind("__has_embed") &&
+                output == std::format("# {} \"depth.c\"\nint recovered;\n", directive ? 3 : 5),
+            "the 65th probe diagnoses once, emits no fallback and restores the full budget in the same file");
+      verify(directive);
+    }
+  }
+}
+
+void nested_c_embed_operand_roles() {
+  using lex::LexDiag;
+  MemHost host;
+  host.files["outer.txt"] = "Q";
+  host.files["__has_embed"] = "R";
+  constexpr std::string_view nested = R"c(#if __has_embed("outer.txt" limit(__has_embed("outer.txt"))) == __STDC_EMBED_FOUND__
+int found;
+#else
+int recovered;
+#endif
+)c";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.angle_dirs = {"."};
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto rejects = [&](std::string_view source, std::string_view path, std::size_t offset, LexDiag kind,
+                             unsigned recovery_line) {
+      const auto [out, diagnostics] = pp::preprocess_to_text(session, source, path);
+      check(diagnostics.size() == 1 && diagnostics.front().kind == kind &&
+                diagnostics.front().primary.offset == offset && diagnostics.front().message.file == path &&
+                out == std::format("# {} \"{}\"\nint recovered;\n", recovery_line, path),
+            "a reserved or malformed nested operator reports its location and skips the failed conditional");
+    };
+    for (std::string_view parameter : {"__has_embed(\"outer.txt\")", "__has_embed::vendor", "vendor::__has_embed",
+                                       "suffix(__has_embed(\"outer.txt\"))", "vendor::other(__has_embed(\"outer.txt\"))"}) {
+      const auto source = std::format("#if __has_embed(\"outer.txt\" {})\nint bad_name;\n#endif\nint recovered;\n",
+                                      parameter);
+      rejects(source, "parameter.c", source.rfind("__has_embed"), LexDiag::embed_cond_operator, 4);
+    }
+    constexpr std::string_view computed = R"c(#define ANGLE <__has_embed>
+#if __has_embed(ANGLE)
+int bad_name;
+#endif
+int recovered;
+)c";
+    rejects(computed, "computed.c", computed.rfind("ANGLE"), LexDiag::embed_cond_operator, 5);
+    constexpr std::string_view malformed = R"c(#if __has_embed("outer.txt" limit(1 + __has_embed))
+int bad_nested;
+#endif
+int recovered;
+)c";
+    rejects(malformed, "malformed.c", malformed.rfind("__has_embed"), LexDiag::cond_expected_lparen, 4);
+
+    const auto [literal, literal_reports] = pp::preprocess_to_text(session, R"c(#if __has_embed(<__has_embed>) == __STDC_EMBED_FOUND__
+int found;
+#endif
+)c", "literal.c");
+    check(literal_reports.empty() && literal == "# 2 \"literal.c\"\nint found;\n", "an explicitly written resource name stays opaque");
+
+    const auto [strict, strict_reports] = pp::preprocess_to_text(session, nested, "nested.c");
+    check(strict_reports.empty() && strict == "# 2 \"nested.c\"\nint found;\n",
+          "a nonempty resource can supply the limit of its own C availability probe");
+    config.standard = lex::SourceStandard::cxx26;
+    pp::Session cpp(host, config);
+    const auto [control, reports] = pp::preprocess_to_text(cpp, nested, "nested.c");
+    const auto inner = nested.rfind("__has_embed");
+    check(reports.size() == 2 && reports[0].kind == LexDiag::embed_cond_operator && reports[0].primary.offset == inner &&
+              reports[1].kind == LexDiag::cond_bad_token && reports[1].primary.offset == nested.find('(', inner) &&
+              control == "# 4 \"nested.c\"\nint recovered;\n",
+          "C++ continues to diagnose the nested operator and select its recovery branch");
+  }
+}
+
+void marker_names() {
+  // Put a hex digit after ESC as well as valid and invalid UTF-8 in one path.
+  // The marker spelling must preserve the bytes without extending an escape.
+  const std::string directory =
+      "space \" slash\\n line\nreturn\r tab\t esc\x1b" "f del\x7f caf\xc3\xa9-\xff";
+  const std::string shown =
+      R"(space \" slash\\n line\nreturn\015 tab\t esc\033f del\177 caf)" "\xc3\xa9-" R"(\377)";
+  const std::string source = "./" + directory + "/./source.cpp";
+  const std::string header = "./" + directory + "/./payload.h";
+  constexpr std::string_view input = "int first = __LINE__;\n#include \"payload.h\"\nint resumed = __LINE__;\n";
+
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    for (unsigned line : {1u, 2u, 1u}) {
+      host.files[directory + "/payload.h"] = std::string(line - 1, '\n') + "int included = __LINE__;\n";
+      warm.files.new_generation();
+      const auto [resident, diagnostics] = pp::preprocess_to_text(warm, input, source);
+      pp::Session cold(host, config);
+      const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, input, source);
+      const auto expected = std::format(
+          "# 1 \"./{0}/./source.cpp\"\nint first = 1;\n"
+          "# {1} \"./{0}/./payload.h\"\nint included = {1};\n"
+          "# 3 \"./{0}/./source.cpp\"\nint resumed = 3;\n", shown, line);
+      check(diagnostics.empty() && cold_diagnostics.empty() && resident == expected && fresh == expected,
+            "line markers keep their spelling and physical line through a header edit and restoration");
+    }
+
+    host.files[directory + "/payload.h"] = "\n#error header_marker_provenance\n";
+    warm.files.new_generation();
+    const auto [ignored, diagnostics] = pp::preprocess_to_text(warm,
+        std::string(input) + "#error root_marker_provenance\n", source);
+    const auto diagnostic_at = [&](std::string_view written, std::string_view physical, unsigned line) {
+      return std::ranges::any_of(diagnostics, [&](const pp::TextDiagnostic& diagnostic) {
+        return diagnostic.kind == lex::LexDiag::error_directive && diagnostic.message.file == written &&
+               diagnostic.message.line == line && warm.files.path(diagnostic.primary.file) == physical;
+      });
+    };
+    check(diagnostics.size() == 2 && diagnostic_at(header, directory + "/payload.h", 2) &&
+              diagnostic_at(source, directory + "/source.cpp", 4),
+          "marker escaping leaves the root and header diagnostics' names and input file identities intact");
+  }
+}
+
+void presumed_pragma_markers() {
+  // [cpp.line], N3096 §6.10.5, N3220 §6.10.6. The first two pragmas share
+  // the next ordinary token's index. The filename changes at a constant line
+  // delta, then the number changes without replacing the presumed filename.
+  constexpr std::string_view input =
+      "#line 40 \"first.h\"\n"
+      "#pragma first\n"
+      "#line 42 \"second.h\"\n"
+      "#pragma second\n"
+      "#line 8\n"
+      "int line = __LINE__;\n"
+      "#line 90 \"last.h\"\n"
+      "#pragma last\n";
+  constexpr std::string_view expected =
+      "# 40 \"first.h\"\n#pragma first\n"
+      "# 42 \"second.h\"\n#pragma second\n"
+      "# 8 \"second.h\"\nint line = 8;\n"
+      "# 90 \"last.h\"\n#pragma last\n";
+  for (const auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = standard;
+    pp::Session session(host, config);
+    const auto [output, diagnostics] = pp::preprocess_to_text(session, input, "physical.h");
+    check(diagnostics.empty() && output == expected,
+          "each pragma retains its own presumed marker before a shared token and at end of file");
+  }
+}
+
+void escaped_line_names() {
+  // [cpp.line], N3096 §6.10.5 and N3220 §6.10.6. Decode the filename once.
+  // A literal backslash before t stays distinct from a tab. The digit after
+  // a three-digit octal escape starts a new character.
+  constexpr std::string_view input = R"src(#line 21 "tab\tand\\t.h"
+const char *first = __FILE__;
+#line 43 "octal\1017\011\0337.h"
+const char *second = __FILE__;
+)src";
+  constexpr std::string_view expected = R"src(# 21 "tab\tand\\t.h"
+const char *first = "tab\tand\\t.h";
+# 43 "octalA7\t\0337.h"
+const char *second = "octalA7\t\0337.h";
+)src";
+  for (auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      MemHost host;
+      pp::Config config;
+      config.standard = standard;
+      config.compatibility = profile;
+      pp::Session session(host, config);
+      const auto [output, diagnostics] = pp::preprocess_to_text(session, input, "physical.h");
+      check(diagnostics.empty() && output == expected,
+            "line markers and __FILE__ quote decoded tab and octal filename escapes identically");
+    }
+  }
+}
+
+void file_macro_names() {
+  struct PathCase {
+    std::string directory;
+    std::string quoted;
+  };
+  const std::array paths{
+      PathCase{"ordinary space", "ordinary space"},
+      PathCase{"quote \" slash\\n line\n7 return\r8 tab\t9 esc\x1b" "7 del\x7f" "8 "
+               "caf\xc3\xa9 C1\xc2\x85" "7 LS\xe2\x80\xa8" "8 PS\xe2\x80\xa9" "9 byte\xff" "7",
+               R"(quote \" slash\\n line\n7 return\0158 tab\t9 esc\0337 del\1778 caf)" "\xc3\xa9"
+               R"( C1\302\2057 LS\342\200\2508 PS\342\200\2519 byte\3777)"},
+  };
+  constexpr std::string_view input =
+      "const char *first = __FILE__;\n"
+      "#include \"payload.h\"\n"
+      "const char *resumed = __FILE__;\n"
+      "#line 37 \"presumed \\\"quote\\\" slash\\\\name\"\n"
+      "const char *renamed = __FILE__;\n";
+  constexpr std::string_view header_code = "const char *included = __FILE__;\n";
+  constexpr std::string_view logical = "presumed \"quote\" slash\\name";
+  constexpr std::string_view logical_quoted = R"("presumed \"quote\" slash\\name")";
+
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.compatibility = profile;
+    pp::Session warm(host, config);
+    for (const auto& item : paths) {
+      const std::string source = "./" + item.directory + "/./source.cpp";
+      const std::string include = "./" + item.directory + "/./payload.h";
+      const std::string root_literal = "\"./" + item.quoted + "/./source.cpp\"";
+      const std::string header_literal = "\"./" + item.quoted + "/./payload.h\"";
+      const std::string root_path = item.directory + "/source.cpp";
+      const std::string header_path = item.directory + "/payload.h";
+
+      const auto decoded = [&](const pp::Preprocessed& result, unsigned line) {
+        if (!result.diags.empty()) return false;
+        const auto& region = result.region;
+        struct Expected {
+          std::string_view literal, value, physical;
+          std::size_t offset;
+        };
+        const std::array expected{
+            Expected{root_literal, source, root_path, input.find("__FILE__")},
+            Expected{header_literal, include, header_path, header_code.find("__FILE__") + line - 1},
+            Expected{root_literal, source, root_path, input.find("__FILE__", input.find("resumed"))},
+            Expected{logical_quoted, logical, root_path, input.rfind("__FILE__")},
+        };
+        std::size_t seen = 0;
+        for (std::size_t i = 0; i < region.tokens.size(); ++i) {
+          const auto token = region.tokens[i];
+          if (token.kind != Tk::string_lit) continue;
+          if (seen == expected.size()) return false;
+          const auto& want = expected[seen++];
+          const auto& literal = region.literal(token);
+          const auto location = region.site(i);
+          if (literal.bad || literal.spelling != want.literal ||
+              !std::ranges::equal(literal.units, want.value, {}, std::identity{},
+                                  [](unsigned char value) { return value; }) ||
+              region.files[location.file] != want.physical || location.offset != want.offset) return false;
+        }
+        return seen == expected.size();
+      };
+
+      for (const unsigned line : {1u, 3u, 1u}) {
+        host.files[header_path] = std::string(line - 1, '\n') + std::string(header_code);
+        warm.files.new_generation();
+        pp::Session cold(host, config);
+        const auto [resident, resident_diagnostics] = pp::preprocess_to_text(warm, input, source);
+        const auto [fresh, fresh_diagnostics] = pp::preprocess_to_text(cold, input, source);
+        const auto expected = std::format(
+            "# 1 {0}\nconst char *first = {0};\n"
+            "# {2} {1}\nconst char *included = {1};\n"
+            "# 3 {0}\nconst char *resumed = {0};\n"
+            "# 37 {3}\nconst char *renamed = {3};\n", root_literal, header_literal, line, logical_quoted);
+        check(resident_diagnostics.empty() && fresh_diagnostics.empty() && resident == expected && fresh == expected,
+              "__FILE__ and line markers quote the same source names during header edits and repair");
+        check(decoded(pp::preprocess(warm, input, source), line) && decoded(pp::preprocess(cold, input, source), line),
+              "__FILE__ decodes to the original bytes with the macro occurrences in their original physical files");
+      }
+    }
+  }
+}
+
+void c23_pragma_text_encodings() {
+  constexpr std::string_view path = "/c23-pragma-encoding/operand.c";
+  constexpr std::array prefixes{"", "L", "u8", "u", "U"};
+  // N3096 §6.10.10 and N3220 §6.10.11 remove the encoding prefix before destringization.
+  const auto source = [](std::string_view prefix) {
+    return std::format(R"c(  _Pragma({}"proof_marker \"folder\\\\leaf\"")
+int after_pragma;
+)c", prefix);
+  };
+  const auto malformed = [&](const auto& diagnostics, std::string_view input) {
+    return diagnostics.size() == 1 && diagnostics.front().kind == lex::LexDiag::pragma_operator_malformed &&
+        diagnostics.front().message.file == path && diagnostics.front().message.line == 1 &&
+        diagnostics.front().primary.offset == input.find("_Pragma");
+  };
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp_config;
+    cpp_config.compatibility = mode;
+    auto c_config = cpp_config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session cpp(host, cpp_config);
+    pp::Session c(host, c_config);
+    const auto [ordinary, ordinary_diagnostics] = pp::preprocess_to_text(c, source(""), path);
+    check(ordinary_diagnostics.empty() && ordinary.contains(R"c(#pragma proof_marker "folder\\leaf")c") &&
+              ordinary.contains("int after_pragma;"),
+          "the ordinary pragma destringizes quotes and backslashes and keeps following source");
+    for (const auto prefix : prefixes) {
+      const auto input = source(prefix);
+      pp::Session cold(host, c_config);
+      const auto [resident, warm_diagnostics] = pp::preprocess_to_text(c, input, path);
+      const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, input, path);
+      check(warm_diagnostics.empty() && cold_diagnostics.empty() && resident == ordinary && fresh == ordinary,
+            "all C encodings destringize identically through cold and resident text preprocessing");
+
+      const auto [cxx_text, cxx_diagnostics] = pp::preprocess_to_text(cpp, input, path);
+      const auto utf = std::string_view(prefix).starts_with('u') || std::string_view(prefix).starts_with('U');
+      check(utf ? malformed(cxx_diagnostics, input) : cxx_diagnostics.empty() && cxx_text == ordinary,
+            "C++ keeps its existing UTF diagnostic and ordinary and wide output");
+    }
+
+    for (const std::string_view operand : {"17", R"c(u8"one" u8"two")c", R"c(u9"proof_marker")c",
+                                           R"c(R"(proof_marker)")c", R"c(u8R"(proof_marker)")c"}) {
+      const auto input = std::format("  _Pragma({})\nint after_pragma;\n", operand);
+      const auto [c_text, c_diagnostics] = pp::preprocess_to_text(c, input, path);
+      const auto [cpp_text, cpp_diagnostics] = pp::preprocess_to_text(cpp, input, path);
+      check(malformed(c_diagnostics, input) && malformed(cpp_diagnostics, input) &&
+                !c_text.contains("#pragma proof_marker") && !cpp_text.contains("#pragma proof_marker"),
+            "nonliteral, multiple, malformed-prefix and raw operands diagnose at the pragma operator");
+    }
+  }
+}
+
+void c23_pragma_text_once_edits() {
+  constexpr auto header = "/c23-pragma-encoding/once.h";
+  constexpr std::array roots{"/c23-pragma-encoding/first.c", "/c23-pragma-encoding/second.c"};
+  constexpr auto source = "#include \"once.h\"\n#include \"once.h\"\nint after_both;\n";
+  constexpr auto once = "#define RUN(literal) _Pragma(literal)\nRUN(u8\"once\")\nint in_header;\n";
+  constexpr auto neutral = "#define RUN(literal) _Pragma(literal)\nRUN(u8\"proof_marker\")\nint in_header;\n";
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp;
+    cpp.compatibility = mode;
+    auto c = cpp;
+    c.standard = lex::SourceStandard::c23;
+    pp::Session warm(host, c);
+    std::array<std::string, roots.size()> original;
+    for (const auto [step, definition] : std::array{
+             std::pair{0, once}, std::pair{1, neutral}, std::pair{2, once}}) {
+      host.files[header] = definition;
+      warm.files.new_generation();
+      for (std::size_t i = 0; i < roots.size(); ++i) {
+        pp::Session cold(host, c);
+        const auto [resident, warm_diagnostics] = pp::preprocess_to_text(warm, source, roots[i]);
+        const auto [fresh, cold_diagnostics] = pp::preprocess_to_text(cold, source, roots[i]);
+        const auto declarations = std::ranges::count_if(resident | std::views::split('\n'), [](auto line) {
+          return std::ranges::equal(line, std::string_view("int in_header;"));
+        });
+        check(warm_diagnostics.empty() && cold_diagnostics.empty() && resident == fresh &&
+                  resident.contains("int after_both;") && declarations == (step == 1 ? 2 : 1) &&
+                  resident.contains("#pragma proof_marker") == (step == 1),
+              "an expanded UTF pragma applies once per C source and tracks fixed-path header edits");
+        if (step == 0) original[i] = resident;
+        if (step == 2) check(resident == original[i], "restoring the UTF once pragma restores the exact C output");
+      }
+    }
+    pp::Session cxx(host, cpp);
+    const auto [ignored, diagnostics] = pp::preprocess_to_text(cxx, source, roots.front());
+    check(!diagnostics.empty() && std::ranges::all_of(diagnostics, [&](const auto& diagnostic) {
+            return diagnostic.kind == lex::LexDiag::pragma_operator_malformed && diagnostic.message.file == header;
+          }), "the same expanded header still diagnoses in C++");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(warm, source, roots.front());
+    check(restored_diagnostics.empty() && restored == original.front(),
+          "preprocessing the same header in C++ leaves the resident C result intact");
+  }
+}
+
 void spacing() {
   using pp::detail::separate;
   check(separate("", "-", "-") && separate("", "<", ":") && separate("", "/", "*") && separate("", "x", "y"), "pastes");
@@ -978,6 +1826,516 @@ void pool() {
     check(preprocess_all(parallel) == want, "pp on 8 workers equals pp on one");
   }
   fs::remove_all(dir);
+}
+
+std::string text_without_markers(std::string_view output) {
+  std::string body;
+  while (!output.empty()) {
+    const auto newline = output.find('\n');
+    const auto line = output.substr(0, newline);
+    if (!line.empty() && !line.starts_with("# ")) {
+      body += line;
+      body += '\n';
+    }
+    if (newline == std::string_view::npos) break;
+    output.remove_prefix(newline + 1);
+  }
+  return body;
+}
+
+void embed_directories(lex::SourceStandard standard) {
+  MemHost host;
+  constexpr auto main = "/job/source/main.cpp";
+  host.files[main] = R"cpp(
+#include <normal.h>
+#if __has_include(<resource-only.h>)
+#error a resource directory must not participate in header lookup
+#endif
+#embed "local.bin"
+#embed "choice.bin"
+#if __has_embed(<data.bin>) == __STDC_EMBED_FOUND__
+#embed <data.bin>
+#elif __has_embed(<data.bin>) == __STDC_EMBED_EMPTY__
+empty
+#else
+missing
+#endif
+)cpp";
+  host.files["/job/include/normal.h"] = "header";
+  host.files["/job/include/choice.bin"] = "I";
+  host.files["/job/include/data.bin"] = "J";
+  host.files["/job/source/local.bin"] = "L";
+  host.files["/job/source/choice.bin"] = "Q";
+  host.files["/job/choice.bin"] = "C";
+  host.files["/job/one/choice.bin"] = "A";
+  host.files["/job/two/choice.bin"] = "B";
+  host.files["/job/one/data.bin"] = "X";
+  host.files["/job/two/data.bin"] = "Y";
+  host.files["/job/one/resource-only.h"] = "#error this header is only in a resource directory\n";
+
+  pp::Config base;
+  base.standard = standard;
+  base.nostdinc = true;
+  base.angle_dirs = {"/job/include"};
+  pp::Session original(host, base);
+  const auto preprocess = [&](pp::Session& session) {
+    return pp::preprocess_to_text(session, host.files.at(main), main);
+  };
+  const auto words = [](std::string_view output) {
+    std::istringstream input{text_without_markers(output)};
+    std::string body;
+    for (std::string word; input >> word;) {
+      if (!body.empty()) body += ' ';
+      body += word;
+    }
+    return body;
+  };
+  const auto [legacy, legacy_reports] = preprocess(original);
+  check(legacy_reports.empty() && legacy.contains("# ") && words(legacy) == "header 76 81 74",
+        "without a resource option text preprocessing uses the existing search");
+
+  constexpr std::string_view flags[] = {"--embed-dir=one", "--embed-dir=two"};
+  for (std::size_t i = 0; i != std::size(flags); ++i) {
+    const auto taken = pp::take_option(flags, i, base);
+    check(taken && *taken, "parse each explicit embed directory");
+  }
+  // Remove the local quoted shadow so GCC and Clang have different next choices.
+  host.files.erase("/job/source/choice.bin");
+  auto ordered = pp::with_system_dirs(base, "/job");
+  pp::Session warm(host, ordered);
+  const auto check_state = [&](std::string_view expected) {
+    warm.files.new_generation();
+    const auto [resident, resident_reports] = preprocess(warm);
+    pp::Session cold(host, ordered);
+    const auto [fresh, fresh_reports] = preprocess(cold);
+    check(resident_reports.empty() && fresh_reports.empty() && words(resident) == expected && resident == fresh,
+          "explicit embed resolves bytes and availability identically in cold and resident text");
+  };
+  check_state("header 76 65 88");
+  const auto computed = warm.stats.computed;
+  host.files["/job/two/data.bin"] = "Z";
+  check_state("header 76 65 88");
+  check(warm.stats.computed == computed, "edits to an unselected resource reuse the resident region");
+  host.files["/job/one/data.bin"] = "D";
+  check_state("header 76 65 68");
+  host.files["/job/one/data.bin"].clear();
+  check_state("header 76 65 empty");
+  host.files.erase("/job/one/data.bin");
+  check_state("header 76 65 90");
+  host.files.erase("/job/two/data.bin");
+  check_state("header 76 65 missing");
+  host.files["/job/one/data.bin"] = "X";
+  host.files["/job/two/data.bin"] = "Y";
+  check_state("header 76 65 88");
+
+  auto clang = base;
+  clang.compatibility = ast::Compatibility::clang;
+  clang = pp::with_system_dirs(std::move(clang), "/job");
+  pp::Session clang_session(host, clang);
+  const auto [clang_output, clang_reports] = preprocess(clang_session);
+  check(clang_reports.empty() && words(clang_output) == "header 76 67 88",
+        "Clang tries cwd only for the quoted resource before its explicit directories");
+  auto gcc_after_clang = clang;
+  gcc_after_clang.compatibility = ast::Compatibility::gcc;
+  gcc_after_clang.nostdinc = true;
+  gcc_after_clang = pp::with_system_dirs(std::move(gcc_after_clang), "/job");
+  pp::Session gcc_session(host, gcc_after_clang);
+  const auto [gcc_output, gcc_reports] = preprocess(gcc_session);
+  check(gcc_reports.empty() && gcc_after_clang.embed_quote_cwd.empty() && words(gcc_output) == "header 76 65 88",
+        "reconfiguring for GCC clears Clang's request working directory");
+  std::ranges::reverse(ordered.embed_dirs);
+  pp::Session reversed(host, ordered);
+  const auto [reversed_output, reversed_reports] = preprocess(reversed);
+  check(reversed_reports.empty() && words(reversed_output) == "header 76 66 89" &&
+            ordered.fingerprint() != warm.config.fingerprint(),
+        "explicit resource order changes results and the key");
+
+  if (standard == lex::SourceStandard::c23) {
+    pp::Session cold(host, warm.config);
+    const auto resident = run(warm, host, main);
+    const auto fresh = run(cold, host, main);
+    check(resident.diags.empty() && fresh.diags.empty() && resident.region == fresh.region &&
+              text(resident.region) == "header 76 65 88",
+          "C token production resolves embedded resources identically cold and resident");
+  }
+
+  engine::Db db;
+  db.set_provider<pp::FileContent>(pp::read_disk);
+  for (const auto& [path, contents] : host.files) db.set<pp::FileContent>(pp::path_id(path), contents);
+  const pp::FileId file{0};
+  db.set<pp::FileText>(file, host.files.at(main));
+  const auto source_mode = [&](const pp::Config& config, std::string_view expected) {
+    db.set<pp::SourceOf>(file, {main, "/job", config});
+    const auto& region = db.get<pp::Pp>(file);
+    check(text(region) == expected && db.diags_of<pp::Pp>(file).empty(),
+          "one resident path follows the current ordered resource configuration");
+  };
+  source_mode(warm.config, "header 76 65 88");
+  source_mode(ordered, "header 76 66 89");
+  source_mode(clang, "header 76 67 88");
+  source_mode(warm.config, "header 76 65 88");
+}
+
+void embed_directory_encoding(lex::SourceStandard standard) {
+  pp::Config config;
+  config.standard = standard;
+  config.compatibility = ast::Compatibility::clang;
+  config.nostdinc = true;
+  config.embed_dirs = {"first", "", "second"};
+  config.openmp = true;
+  config.threadsafe_statics = false;
+  config = pp::with_system_dirs(std::move(config), "/work");
+  pp::Source source{"main.cpp", "/work", config};
+  const auto encode = [](const pp::Source& input) {
+    engine::Sink bytes;
+    engine::serialize(bytes, input);
+    return bytes;
+  };
+  const auto configured = encode(source);
+  engine::Source read(configured.bytes());
+  const auto restored = engine::deserialize<pp::Source>(read).config;
+  check(!read.failed() && read.done() && restored.standard == standard && restored.openmp && !restored.threadsafe_statics &&
+        restored.embed_dirs == std::vector<std::string>{"/work/first", "/work", "/work/second"} &&
+        restored.embed_quote_cwd == "/work" && restored.fingerprint() == config.fingerprint(),
+        "the source codec retains ordered directories, cwd, and the existing option bits");
+
+  auto legacy = source;
+  legacy.config.embed_dirs.clear();
+  legacy.config.embed_quote_cwd.clear();
+  const auto plain = encode(legacy);
+  engine::Source old_read(plain.bytes());
+  const auto old_source = engine::deserialize<pp::Source>(old_read);
+  check(!old_read.failed() && old_read.done() && old_source.config.embed_dirs.empty() &&
+        old_source.config.embed_quote_cwd.empty() &&
+        old_source.config.fingerprint() != config.fingerprint(),
+        "a source without explicit resource options keeps its base encoding");
+  const std::array legacy_options{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+      standard == lex::SourceStandard::c23 ? std::byte{3} : std::byte{1},
+      std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+  check(plain.bytes().size() >= legacy_options.size() &&
+            std::ranges::equal(plain.bytes().last(legacy_options.size()), legacy_options),
+        "with no explicit directories the final option word and statics byte keep their legacy byte layout");
+  const auto bit = std::ranges::mismatch(plain.bytes(), configured.bytes());
+  if (configured.bytes().size() > plain.bytes().size() && bit.in1 != plain.bytes().end()) {
+    const auto flag_offset = static_cast<std::size_t>(bit.in1 - plain.bytes().begin());
+    auto prefix = std::ranges::to<std::vector>(configured.bytes().first(plain.bytes().size()));
+    prefix[flag_offset] ^= std::byte{0x80};
+    check(flag_offset == plain.bytes().size() - 2 && std::ranges::equal(prefix, plain.bytes()),
+          "the explicit resource tail changes only bit 63 of the preceding legacy record");
+    engine::Sink tail;
+    engine::serialize(tail, config.embed_dirs);
+    engine::serialize(tail, config.embed_quote_cwd);
+    check(std::ranges::equal(configured.bytes().subspan(plain.bytes().size()), tail.bytes()),
+          "the optional tail retains its directory order and quoted cwd");
+    auto invalid = std::vector<std::byte>(configured.bytes().begin(), configured.bytes().end());
+    invalid[flag_offset] |= std::byte{0x40};
+    engine::Source reserved(invalid);
+    (void)engine::deserialize<pp::Source>(reserved);
+    check(reserved.failed(), "another high bit remains invalid");
+  } else {
+    check(false, "the explicit option must set a wire bit before the tail");
+  }
+  engine::Source truncated(configured.bytes().first(configured.bytes().size() - 1));
+  (void)engine::deserialize<pp::Source>(truncated);
+  check(truncated.failed(), "a truncated resource search tail is rejected");
+  auto wrong_cwd = source;
+  wrong_cwd.config.compatibility = ast::Compatibility::gcc;
+  const auto invalid_cwd = encode(wrong_cwd);
+  engine::Source gcc_read(invalid_cwd.bytes());
+  (void)engine::deserialize<pp::Source>(gcc_read);
+  check(gcc_read.failed(), "a GCC resource configuration cannot carry Clang's cwd");
+
+  auto first = config;
+  auto second = config;
+  first.embed_dirs = {std::string("a\0b", 3), "c"};
+  second.embed_dirs = {"a", std::string("b\0c", 3)};
+  check(first.fingerprint() != second.fingerprint(), "the key retains directory boundaries even for framed inputs");
+}
+
+bool text_error_at(const std::vector<pp::TextDiagnostic>& diagnostics, pp::FileId file, std::size_t offset) {
+  return diagnostics.size() == 1 && diagnostics.front().message.error && diagnostics.front().primary.file == file &&
+         diagnostics.front().primary.offset == offset;
+}
+
+void balanced_conditional_probe_operands() {
+  using lex::LexDiag;
+  struct Rejection {
+    std::string_view condition, anchor;
+    LexDiag diagnostic;
+    bool c_only = false;
+    bool closed = true;
+  };
+  constexpr std::array rejected{
+      Rejection{"__has_c_attribute(scope(inner))", "(inner", LexDiag::cond_bad_token, true},
+      Rejection{"__has_builtin((__builtin_memcmp))", "(__builtin", LexDiag::cond_expected_rparen},
+      Rejection{"__has_include((\"absent.h\"))", "(\"", LexDiag::include_expected},
+      Rejection{"__has_include((\"absent.h\")", "__has_include", LexDiag::cond_expected_rparen, false, false},
+  };
+  constexpr std::string_view path = "conditional-probe.src";
+  MemHost host;
+  host.files["virtual/nested)name.h"] = "";
+  for (const auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      pp::Config config;
+      config.standard = standard;
+      config.compatibility = profile;
+      config.angle_dirs = {"virtual"};
+      pp::Session session(host, config);
+      const auto [included, reports] = pp::preprocess_to_text(session,
+          "#if __has_include(<nested)name.h>)\nint present;\n#endif\n", path);
+      check(reports.empty() && text_without_markers(included) == "int present;\n",
+            "a closing parenthesis inside a header-name token leaves the probe open");
+      for (const auto& test : rejected) {
+        if (test.c_only && standard != lex::SourceStandard::c23) continue;
+        std::string input = "#define KEEP 1\n#if ";
+        input += test.condition;
+        if (test.closed) input += " || defined(KEEP)";
+        input += "\nint same_directive;\n#endif\n#if defined(KEEP)\nint next_directive;\n#endif\n";
+        const auto [output, diagnostics] = pp::preprocess_to_text(session, input, path);
+        check(text_error_at(diagnostics, session.files.id(path), input.find(test.anchor)) &&
+                  diagnostics.front().kind == test.diagnostic, test.condition);
+        check(text_without_markers(output) == (test.closed ? "int same_directive;\nint next_directive;\n"
+                                                          : "int next_directive;\n"),
+              "probe recovery reaches the following conditional tokens and the next directive");
+      }
+    }
+  }
+}
+
+void has_builtin_source_standard() {
+  constexpr std::string_view input = R"(
+#if __has_builtin(__atomic_load_n)
+int atomic_probe = 1;
+#else
+int atomic_probe = 0;
+#endif
+#define PROBE(name) __has_builtin(name)
+int memory_probe = PROBE(__builtin_memcmp);
+int offset_probe = __has_builtin(__builtin_offsetof);
+int unknown_probe = __has_builtin(__ycxx_missing);
+)";
+  constexpr std::string_view path = "builtin-probe.src";
+  constexpr std::string_view cpp_body =
+      "int atomic_probe = 1;\nint memory_probe = 1;\nint offset_probe = 1;\nint unknown_probe = 0;\n";
+  constexpr std::string_view c_body =
+      "int atomic_probe = 0;\nint memory_probe = 0;\nint offset_probe = 0;\nint unknown_probe = 0;\n";
+  for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config cpp;
+    cpp.target = &ast::x86_64_linux;
+    cpp.compatibility = profile;
+    auto c = cpp;
+    c.standard = lex::SourceStandard::c23;
+    pp::Session cold_cpp(host, cpp);
+    pp::Session cold_c(host, c);
+    const auto [cpp_output, cpp_diagnostics] = pp::preprocess_to_text(cold_cpp, input, path);
+    const auto [c_output, c_diagnostics] = pp::preprocess_to_text(cold_c, input, path);
+    check(cpp_diagnostics.empty() && text_without_markers(cpp_output) == cpp_body,
+          "C++ preserves its builtin probe answers");
+    check(c_diagnostics.empty() && text_without_markers(c_output) == c_body,
+          "C does not advertise unsupported builtins");
+
+    for (const auto* config : {&cpp, &c, &cpp}) {
+      const auto [output, diagnostics] = pp::preprocess_to_text(pp::session_for(*config), input, path);
+      check(output == (config == &c ? c_output : cpp_output) && diagnostics.empty(),
+            "resident text builtin probes match cold text after each language change");
+    }
+  }
+}
+
+void c23_attribute_operand() {
+  constexpr std::string_view valid = R"(
+#define ATTRIBUTE project_vendor :: unused_attribute
+#ifndef __has_c_attribute
+#error missing C attribute operator
+#endif
+#if !defined(__has_c_attribute)
+#error missing defined operator result
+#endif
+#if __has_c_attribute(unknown_attribute) || __has_c_attribute(ATTRIBUTE)
+#error unknown attribute advertised
+#endif
+#if __has_c_attribute(defined)
+#error unknown identifier advertised
+#endif
+int marker;
+)";
+  constexpr std::string_view bad_macro = "#define ATTRIBUTE 17\n#if __has_c_attribute(ATTRIBUTE)\n#endif\n";
+  constexpr std::string_view macro_close = R"(
+#define CLOSE some_attribute )
+#define FLAG 1
+#if __has_c_attribute(CLOSE || !defined(FLAG)
+#error incorrect expansion across the closing parenthesis
+#endif
+int marker;
+)";
+  constexpr std::string_view macro_open = "#define OPEN (\n#if __has_c_attribute OPEN unknown)\n#endif\nint marker;\n";
+  constexpr std::string_view path = "c23-attribute.c";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    pp::Session session(host, config);
+    const auto [accepted, accepted_diagnostics] = pp::preprocess_to_text(session, valid, path);
+    check(accepted_diagnostics.empty() && text_without_markers(accepted) == "int marker;\n",
+          "C attribute probes recognize the operator and report unknown valid attribute names as unavailable");
+    for (const auto& [input, anchor] : std::array{
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(17)\n#endif\n", "17"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(vendor::)\n#endif\n", ")"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(vendor name)\n#endif\n", "name"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(__has_include)\n#endif\n", "__has_include"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(scope::__has_embed)\n#endif\n", "__has_embed"},
+           std::pair<std::string_view, std::string_view>{"#if __has_c_attribute(__has_c_attribute::name)\n#endif\n", "__has_c_attribute"}}) {
+      const auto [rejected, diagnostics] = pp::preprocess_to_text(session, input, path);
+      check(text_error_at(diagnostics, session.files.id(path), input.rfind(anchor)),
+            "C attribute probes reject a malformed attribute token at the first bad token");
+    }
+    const auto [expanded, expanded_diagnostics] = pp::preprocess_to_text(session, bad_macro, path);
+    check(expanded_diagnostics.size() == 1, "C attribute probes validate the macro replacement of the operand");
+    const auto [closed, closed_diagnostics] = pp::preprocess_to_text(session, macro_close, path);
+    check(closed_diagnostics.empty() && text_without_markers(closed) == "int marker;\n",
+          "C attribute probes accept a macro-supplied closing parenthesis");
+    const auto [opened, opened_diagnostics] = pp::preprocess_to_text(session, macro_open, path);
+    if (profile == ast::Compatibility::clang) {
+      check(!opened_diagnostics.empty() && opened_diagnostics.front().primary.file == session.files.id(path) &&
+                opened_diagnostics.front().primary.offset == macro_open.rfind("OPEN"),
+            "Clang compatibility requires the initial attribute-probe parenthesis to be present before expansion");
+    } else {
+      check(opened_diagnostics.empty() && text_without_markers(opened) == "int marker;\n",
+            "spec and GCC recognize an initial macro-supplied attribute-probe parenthesis");
+    }
+
+    pp::Session resident(host, config);
+    const auto [initial, initial_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(initial == accepted && initial_diagnostics.empty(), "the resident C attribute probe matches its cold result");
+    const auto [invalid, invalid_diagnostics] = pp::preprocess_to_text(resident, bad_macro, path);
+    check(invalid == expanded && expanded_diagnostics.size() == 1 &&
+              text_error_at(invalid_diagnostics, resident.files.id(path), expanded_diagnostics.front().primary.offset) &&
+              invalid_diagnostics.front().kind == expanded_diagnostics.front().kind,
+          "editing the operand macro to a number invalidates the resident probe at the cold diagnostic site");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(restored == accepted && restored_diagnostics.empty(),
+          "restoring the operand macro restores the cold C attribute probe result");
+    const auto [closed_again, closed_again_diagnostics] = pp::preprocess_to_text(resident, macro_close, path);
+    check(closed_again == closed && closed_again_diagnostics.empty(),
+          "the resident C attribute probe accepts the same replacement close as the cold preprocessor");
+    const auto [opened_again, opened_again_diagnostics] = pp::preprocess_to_text(resident, macro_open, path);
+    check(opened_again == opened && opened_again_diagnostics.size() == opened_diagnostics.size() &&
+              (opened_diagnostics.empty() || opened_again_diagnostics.front().primary.offset ==
+                                                  opened_diagnostics.front().primary.offset),
+          "the resident C attribute probe enforces the selected opening-parenthesis rule");
+  }
+}
+
+void c23_attribute_macro_argument() {
+  constexpr std::string_view valid = R"fixture(// PP-EXPECT: int protected_direct_defined;
+// PP-EXPECT: int direct_attribute_operand;
+// PP-EXPECT: int wrapped_attribute_operand;
+// PP-EXPECT: int scoped_attribute_prefix;
+// PP-EXPECT: int scoped_attribute_identifier;
+// PP-EXPECT: int trimmed_attribute_operand;
+#define INSPECT_ATTRIBUTE(operand) __has_c_attribute(operand)
+#define REMOVE_TRAILING_TOKENS()
+#define ACTIVE_ALIAS absent_name_3577
+
+#if defined ACTIVE_ALIAS && defined(ACTIVE_ALIAS) && !defined(absent_name_3577)
+int protected_direct_defined;
+#else
+#error an ordinary defined operand expanded
+#endif
+
+#if __has_c_attribute(defined) == 0
+int direct_attribute_operand;
+#else
+#error invented direct attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined) == 0
+int wrapped_attribute_operand;
+#else
+#error invented wrapped attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined::survey_slot_3577) == 0
+int scoped_attribute_prefix;
+#else
+#error invented attribute prefix reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(survey_scope_3577::defined) == 0
+int scoped_attribute_identifier;
+#else
+#error invented scoped attribute reported supported
+#endif
+
+#if INSPECT_ATTRIBUTE(defined REMOVE_TRAILING_TOKENS()) == 0
+int trimmed_attribute_operand;
+#else
+#error invented trimmed attribute reported supported
+#endif
+)fixture";
+  constexpr std::string_view malformed = R"fixture(#define INSPECT_ATTRIBUTE(operand) __has_c_attribute(operand)
+#if INSPECT_ATTRIBUTE(defined 73)
+int accepted_malformed_operand;
+#endif
+)fixture";
+  constexpr std::string_view adjacent = R"fixture(// PP-EXPECT: int direct_defined_resumed;
+// PP-EXPECT: int negated_absence_resumed;
+#define PROBE_ATTRIBUTE(tokens) __has_c_attribute(tokens)
+#define THROUGH_ATTRIBUTE_WRAPPER(tokens) PROBE_ATTRIBUTE(tokens)
+#define ACTIVE_ALIAS missing_direct_operand_3577
+
+#if THROUGH_ATTRIBUTE_WRAPPER(defined) || defined(ACTIVE_ALIAS)
+int direct_defined_resumed;
+#else
+#error defined failed after nested attribute probe
+#endif
+
+#if THROUGH_ATTRIBUTE_WRAPPER(defined::invented_token_3577) == 0 && !defined(missing_direct_operand_3577)
+int negated_absence_resumed;
+#else
+#error negated defined failed after nested attribute probe
+#endif
+)fixture";
+  constexpr std::string_view expected =
+      "int protected_direct_defined;\nint direct_attribute_operand;\nint wrapped_attribute_operand;\n"
+      "int scoped_attribute_prefix;\nint scoped_attribute_identifier;\nint trimmed_attribute_operand;\n";
+  for (const auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.compatibility = profile;
+    constexpr std::string_view path = "c23-attribute-macro-argument.c";
+    pp::Session session(host, config);
+    const auto [accepted, accepted_diagnostics] = pp::preprocess_to_text(session, valid, path);
+    check(accepted_diagnostics.empty() && text_without_markers(accepted) == expected,
+          "C macro arguments preserve defined as an attribute name and direct defined protects its operand");
+    const auto [boundary, boundary_diagnostics] = pp::preprocess_to_text(session, adjacent, path);
+    check(boundary_diagnostics.empty() &&
+              text_without_markers(boundary) == "int direct_defined_resumed;\nint negated_absence_resumed;\n",
+          "ordinary defined resumes after a nested C attribute probe");
+    const auto [rejected, rejected_diagnostics] = pp::preprocess_to_text(session, malformed, path);
+    check(text_error_at(rejected_diagnostics, session.files.id(path), malformed.find("73")) &&
+              rejected_diagnostics.front().kind == lex::LexDiag::cond_bad_token &&
+              rejected_diagnostics.front().message.file == path && rejected_diagnostics.front().message.line == 2 &&
+              rejected_diagnostics.front().message.column == 31,
+          "a malformed wrapped C attribute points at the written non-identifier");
+
+    pp::Session resident(host, config);
+    const auto [initial, initial_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(initial == accepted && initial_diagnostics.empty(),
+          "resident C preprocessing accepts defined as a wrapped attribute name");
+    const auto [invalid, invalid_diagnostics] = pp::preprocess_to_text(resident, malformed, path);
+    check(invalid == rejected && text_error_at(invalid_diagnostics, resident.files.id(path), malformed.find("73")) &&
+              invalid_diagnostics.front().kind == lex::LexDiag::cond_bad_token &&
+              invalid_diagnostics.front().message.file == path && invalid_diagnostics.front().message.line == 2 &&
+              invalid_diagnostics.front().message.column == 31,
+          "a resident edit reports the malformed wrapped C attribute at the written token");
+    const auto [restored, restored_diagnostics] = pp::preprocess_to_text(resident, valid, path);
+    check(restored == accepted && restored_diagnostics.empty(),
+          "repairing a wrapped C attribute restores the resident result");
+  }
 }
 
 void has_builtin_expressions() {
@@ -1304,6 +2662,7 @@ int main() {
   module_import_operands();
   module_import_angle_arguments();
   header_unit_macros();
+  header_unit_embed_queries();
   header_unit_parameter_spellings();
   included_module_imports();
   linux_system_includes();
@@ -1311,16 +2670,38 @@ int main() {
   explicit_and_relocated_resources();
   source_target();
   target_versioning_and_environments();
+  c23_object_macro_spacing();
   object_like();
   function_like();
   expansion_names();
   conditionals();
+  c_directive_comma();
   traces();
   reuse();
   roots_and_depth();
   incremental_equals_cold();
   embed_resources();
+  for (const auto standard : {lex::SourceStandard::cxx26, lex::SourceStandard::c23}) {
+    embed_directories(standard);
+    embed_directory_encoding(standard);
+  }
+  c_embed_macro_rescanning();
+  c_embed_parameter_spellings();
+  c_embed_offset_profiles();
+  nested_c_embed_resources();
+  nested_c_embed_depth();
+  nested_c_embed_operand_roles();
+  balanced_conditional_probe_operands();
+  has_builtin_source_standard();
+  c23_attribute_operand();
+  c23_attribute_macro_argument();
   has_builtin_expressions();
+  marker_names();
+  presumed_pragma_markers();
+  escaped_line_names();
+  file_macro_names();
+  c23_pragma_text_encodings();
+  c23_pragma_text_once_edits();
   spacing();
   pool();
   return unit::result("unit.pp");

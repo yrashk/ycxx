@@ -12,3 +12,6 @@ run
 incremental
 # First native CPU slice (#2722). Host parity is tracked by #2723.
 openmp-experimental linux-x86_64 # PARITY: #2723
+
+# C23 text preprocessing uses the same -E path in cold and resident builds (#3418).
+c23-preprocess

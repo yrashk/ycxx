@@ -85,9 +85,8 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
         if (literal.bad) return failure(invalid_integer_constant, pos);
         // An unsuffixed integer constant has type int if it fits (N3096 §6.4.4.1/6,
         // N3220 §6.4.4.2/6).
-        const auto candidates = sema::ordinary_integer_candidates(literal.int_suffix, literal.base == 10);
-        if (literal.int_suffix != lex::IntSuffix::none || literal.ud_suffix != lex::no_name || literal.overflow ||
-            sema::select_integer_literal_type(target, candidates, literal.value) != ast::Builtin::int_)
+        if (literal.int_suffix != lex::IntSuffix::none || literal.ud_suffix != lex::no_name ||
+            sema::select_integer_literal_type(target, literal) != ast::Builtin::int_)
           return failure(unsupported_argument, pos);
       }
       parsed_arguments.push_back({argument_at, local, address});
@@ -122,8 +121,7 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
       }
     } else {
       const auto& literal = region.literal(region.tokens[argument.token]);
-      const auto constant = ast::int_value(in, target, int_type, ast::Bits128{literal.value, 0});
-      value = builder.add(ast::Literal{integer_value, constant}, 1);
+      value = builder.add(sema::integer_literal_node(in, target, ast::Builtin::int_, literal.value), 1);
     }
     arguments.push_back({value, argument.token - begin});
   }

@@ -63,6 +63,49 @@ int main() {
     for (const auto suffix : {z, uz}) {
       check(!choose(suffix, true, 1) && !choose(suffix, false, 1), "language-specific suffixes have no ordinary type");
     }
+
+    // N3096 §6.4.4.1/6, N3220 §6.4.4.2/6 and [lex.icon]. Check the
+    // decoded token and the exact type and bits published to the common AST.
+    ast::Interners in;
+    const auto verify = [&](ast::u8 base, lex::IntSuffix suffix, ast::u64 magnitude, ast::Builtin expected) {
+      lex::Literal token;
+      token.base = base;
+      token.int_suffix = suffix;
+      token.value = magnitude;
+      const auto selected = select_integer_literal_type(*target, token);
+      check(selected == expected, "the decoded token selects the first fitting target type");
+      if (!selected) return;
+      const auto node = sema::integer_literal_node(in, *target, *selected, magnitude);
+      const auto type = ast::builtin(in, expected);
+      check(node.info == ast::ExprInfo{type, ast::ValueCategory::prvalue, 0, 0},
+            "an ordinary integer literal is an unqualified prvalue without flags or bit-field width");
+      check(node.value == in.intern_value(ast::VInt{type, {magnitude, 0}}),
+            "the interned integer preserves its exact rank and unsigned magnitude");
+    };
+    verify(10, none, 0, int_);
+    verify(10, none, int_boundary, wide_signed);
+    verify(16, none, int_boundary, unsigned_int);
+    verify(8, l, int_boundary, ilp32 ? unsigned_long : long_);
+    verify(2, u, unsigned_int_boundary, wide_unsigned);
+    verify(16, ul, unsigned_max, wide_unsigned);
+    verify(10, ll, signed_boundary - 1, long_long);
+    verify(10, ull, unsigned_max, unsigned_long_long);
+
+    lex::Literal token;
+    token.base = 10;
+    token.value = signed_boundary;
+    check(!select_integer_literal_type(*target, token), "a decimal token exceeding every signed candidate has no type");
+    token.value = 1;
+    token.overflow = true;
+    check(!select_integer_literal_type(*target, token), "overflow cannot be hidden by a small low word");
+    token.overflow = false;
+    token.ud_suffix = 0;
+    check(select_integer_literal_type(*target, token) == int_, "the caller owns user-defined suffix handling");
+    token.ud_suffix = lex::no_name;
+    for (const auto suffix : {wb, uwb, z, uz}) {
+      token.int_suffix = suffix;
+      check(!select_integer_literal_type(*target, token), "bit-precise and size suffixes need language-specific handling");
+    }
   }
   return unit::result("sema.integer_literal");
 }
