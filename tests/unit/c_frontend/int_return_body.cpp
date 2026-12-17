@@ -971,6 +971,91 @@ int main() {
           input.region.locs[body.error().token].offset == text.find(token, text.find("+=")), text);
   }
 
+  // N3096 §6.8.4.1. The else belongs to the nearest unmatched if.
+  // Braces around the inner selection instead leave the outer if unmatched.
+  for (const bool braced : {false, true}) {
+    const auto text = std::format("int f(void) {{ int n=1; if (n) {}if (n < 2) n=3;{} else {{ n=4; n+=1; }} return n; }}",
+                                  braced ? "{ " : "", braced ? " }" : "");
+    const auto input = pp::preprocess(text, "dangling.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (!body) continue;
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    check(stmts.size() == 3 && in.ast.is<ast::If>(stmts[1].id), text);
+    if (stmts.size() != 3 || !in.ast.is<ast::If>(stmts[1].id)) continue;
+    const auto outer = in.ast.get<ast::If>(stmts[1].id);
+    const auto outer_at = body_begin(input.region) + stmts[1].at;
+    auto nested = outer.then_;
+    auto inner_at = outer_at + nested.at;
+    if (braced) {
+      const auto items = in.ast.children(in.ast.get<ast::Compound>(nested.id).stmts);
+      check(items.size() == 1, "the braces contain only the inner selection");
+      if (items.size() != 1) continue;
+      nested = items.front();
+      inner_at += nested.at;
+    }
+    const auto inner = in.ast.get<ast::If>(nested.id);
+    const auto alternative = braced ? outer.else_ : inner.else_;
+    const auto at = (braced ? outer_at : inner_at) + alternative.at;
+    check((braced ? inner.else_ : outer.else_).id == ast::NodeId::none &&
+          in.ast.is<ast::Compound>(alternative.id) && input.region.locs[at].offset == text.rfind('{'),
+          "only the nearest eligible if owns the else block, at its written brace");
+    if (!in.ast.is<ast::Compound>(alternative.id)) continue;
+    const auto assignments = in.ast.children(in.ast.get<ast::Compound>(alternative.id).stmts);
+    check(assignments.size() == 2 && input.region.locs[at + assignments[0].at].offset == text.find("n=4") &&
+          input.region.locs[at + assignments[1].at].offset == text.find("n+=1"),
+          "the alternative preserves both assignment sites in source order");
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "verify both nested selection shapes in common L1");
+  }
+
+  // N3096 §§6.5.2.1 and 6.5.13. i is one past the last element.
+  // Evaluating the right operand on the false path would access outside a.
+  {
+    const auto input = pp::preprocess(
+        "int f(void) { int a[] = {7}; int i = 1; if (i < 1 && a[i] == 7) return 1; return 0; }", "guarded.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, "a short-circuit guard protects the subscript");
+    if (body) {
+      const auto lowered = generate(*body, body_begin(input.region));
+      check(lowered && ir::verify(lowered->body).has_value(), "verify the guarded read in shared L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        const auto loads = [&](ir::BlockId block) {
+          return std::ranges::count(graph.nodes_of(block), ir::Op::load,
+                                    [&](ir::NodeId node) { return graph.node(node).op; });
+        };
+        const auto entry = ir::BlockId{0};
+        const auto edges = graph.succs_of(graph.terminator(entry));
+        check(edges.size() == 2 && loads(entry) == 1 && loads(edges.front().target) == 2 &&
+              loads(edges.back().target) == 0,
+              "only the true edge reloads the index and reads the array element");
+      }
+    }
+  }
+
+  for (const auto text : {"int f(void) { if (1) { return 7; } return 11; }",
+                          "int f(void) { if (1) if (2) return 7; return 11; }",
+                          "int f(void) { if (1) return 7; else return 11; return 13; }",
+                          "int f(void) { while (0) {} return 0; }",
+                          "int f(void) { int n=0; while (n) { while (n) n=0; } return n; }"}) {
+    const auto input = pp::preprocess(text, "nested.c");
+    check(input.diags.empty() && analyze(input.region), text);
+  }
+
+  for (const auto levels : {128u, 129u, 4096u}) {
+    const auto text = "int f(void) {" + std::string(levels, '{') + std::string(levels, '}') + "return 0; }";
+    const auto input = pp::preprocess(text, "statement-depth.c");
+    const auto body = analyze(input.region);
+    if (levels == 128) {
+      check(body.has_value(), "128 nested compounds fit within the statement budget");
+    } else {
+      check(!body && has_problem(body.error(), IntReturnBodyProblem::statement_nesting_too_deep) &&
+            body.error().token == body_begin(input.region) + 129,
+            "stop at the first excess block even on much deeper input");
+    }
+  }
+
   auto expect_failure = [&](std::string_view text, auto problem, ast::u32 relative) {
     const auto input = pp::preprocess(text, "unsupported.c");
     const auto result = analyze(input.region);
@@ -1003,19 +1088,20 @@ int main() {
   expect_failure("int f(void) { if (1 return 7; return 11; }", IntReturnBodyProblem::expected_if_close_paren, 4);
   expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);
   expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
-  expect_failure("int f(void) { if (1) { return 7; } return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (1) if (2) return 7; return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
-  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { if (1) int x=0; return 1; }", IntReturnBodyProblem::unsupported_statement, 5);
+  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 12);
+  expect_failure("int f(void) { if (1) return 7; else ; return 0; }", IntReturnBodyProblem::unsupported_statement, 9);
   expect_failure("int f(void) { while 1) n=0; return 0; }", IntReturnBodyProblem::expected_while_open_paren, 2);
   expect_failure("int f(void) { while (1 return 0; }", IntReturnBodyProblem::expected_while_close_paren, 4);
   expect_failure("int f(void) { while (1) { n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 6);
-  expect_failure("int f(void) { while (0) {} return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
-  expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }", IntReturnBodyProblem::unsupported_while_body, 6);
+  expect_failure("int f(void) { while (0) ; return 0; }", IntReturnBodyProblem::unsupported_statement, 5);
+  expect_failure("int f(void) { while (0) { while (0) n=0; } return 0; }",
+                 IntReturnBodyProblem::unsupported_while_assignment_target, 10);
   expect_failure("int f(void) { int n=2; while(n) { n=1; n=; } return n; }",
                  IntReturnBodyProblem::missing_assignment_value, 17);
   expect_failure("int f(void) { int n=2; while(n) { n=1 } return n; }", IntReturnBodyProblem::expected_semicolon, 14);
   expect_failure("int f(void) { int n=2; while(n) { n=1; return n; }",
-                 IntReturnBodyProblem::expected_while_compound_close, 15);
+                 IntReturnBodyProblem::expected_close_brace, 19);
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
   expect_failure("int f(void) { int n=2; while(n) n+=step(); return n; }",
                  c23::IntExpressionProblem::unsupported_nested_call, 12);

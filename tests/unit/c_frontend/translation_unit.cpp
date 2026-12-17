@@ -680,6 +680,58 @@ int main() {
     }
   }
 
+  // N3096 §§6.5/3, 6.5.2.1 and 6.3.2.1. E1[E2] designates the
+  // element through unsequenced addition, preserving both source positions.
+  for (const bool reversed : {false, true}) {
+    const auto text = std::format("int at(const int *p, int i) {{ return {}; }}", reversed ? "i[p]" : "p[i]");
+    const auto input = pp::preprocess(session, text, "/c23-unit/element.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+    const auto& fn = *tu->front().definition;
+    const auto id = returned_expression(in, fn);
+    const auto read = in.ast.get<ast::ImplicitConversion>(id);
+    const auto deref = in.ast.get<ast::Unary>(read.operand.id);
+    const auto add = in.ast.get<ast::Binary>(deref.operand.id);
+    const auto element = ast::builtin(in, ast::Builtin::int_, ast::Cv::const_);
+    check(read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          read.info.type == ast::builtin(in, ast::Builtin::int_) && deref.op == ast::UnaryOp::deref &&
+          deref.info.category == ast::ValueCategory::lvalue && deref.info.type == element &&
+          add.op == ast::BinaryOp::add && add.info.type == ast::pointer_to(in, element) && in.ast.width(id) == 4,
+          "the dereference preserves const until the element is read as int");
+    const auto pointer = reversed ? add.rhs : add.lhs;
+    const auto index = reversed ? add.lhs : add.rhs;
+    const auto pointer_read = in.ast.get<ast::ImplicitConversion>(pointer.id);
+    const auto index_read = in.ast.get<ast::ImplicitConversion>(index.id);
+    const auto begin = fn.begin + 2 + read.operand.at + deref.operand.at;
+    check(in.ast.get<ast::LocalRef>(pointer_read.operand.id).local == 0 &&
+          in.ast.get<ast::LocalRef>(index_read.operand.id).local == 1 &&
+          input.region.locs[begin + pointer.at].offset == text.rfind('p') &&
+          input.region.locs[begin + index.at].offset == text.rfind('i'),
+          "the two operands retain their written order and their own slots");
+  }
+  for (const auto levels : {64u, 65u, 4096u}) {
+    std::string text = "int f(int *p) { return ";
+    const auto start = text.size();
+    for (unsigned i = 0; i < levels; ++i) text += "p[";
+    text += '0';
+    text.append(levels, ']');
+    text += "; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/subscript-depth.c");
+    const auto tu = analyze(input.region, owner);
+    if (levels == 64) {
+      check(tu && tu->size() == 1 && tu->front().definition &&
+            in.ast.width(returned_expression(in, *tu->front().definition)) == 3 * levels + 1,
+            "64 nested subscripts fit the budget of 128 additions and dereferences");
+    } else {
+      const auto* error = tu ? nullptr : std::get_if<c23::IntReturnBodyError>(&tu.error().failure);
+      check(error && has_return_problem(*error, c23::IntExpressionProblem::nested_too_deeply) &&
+            tu.error().at.item == item && tu.error().at.offset < input.region.locs.size() &&
+            input.region.locs[tu.error().at.offset].offset == start + (levels == 65 ? 1 : 0),
+            "locate the outer bracket on excess tree depth or the root on excessive parser recursion");
+    }
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -925,8 +977,23 @@ int main() {
       "int target(void); int f(void) { int target = target; return 1; }", "target", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::self_initializer);
   });
-  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "{", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[0; }", ";", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_token);
+  });
+  for (const auto text : {"int f(int *p) { return p[p]; }", "int f(int i) { return i[1]; }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "[", {}, [](auto error) {
+      return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+    });
+  }
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { if (1) { int x = 1; } else { return x; } return 0; }", "x", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>("int f(void) { { return 1; } }", "}", {}, [](auto error) {
+    return error.token == 11 && has_return_problem(error, c23::IntReturnBodyProblem::unsupported_statement);
   });
   return unit::result("c23.translation_unit");
 }

@@ -225,10 +225,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";
-      case expected_while_compound_close: return "expected '}' or another block item in C while body";
-      case unsupported_while_body: return "expected a C assignment or a braced loop body";
-      case unsupported_while_assignment_target: return "C while assignment needs an initialized integer target";
-      case expected_while_assignment: return "C while body requires '=' or '+='";
+      case statement_nesting_too_deep: return "C statement nested too deeply";
+      case expected_close_brace: return "expected '}' after C block";
+      case unsupported_while_assignment_target: return "C assignment needs an initialized integer target";
+      case expected_while_assignment: return "C assignment requires '=' or '+='";
       case missing_assignment_value: return "expected a value after C assignment operator";
       default: break;
     }
