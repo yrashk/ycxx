@@ -13,7 +13,8 @@ namespace ycxx::c23 {
 bool admitted_array_element(const ast::Interners& in, ast::QualType element) {
   const auto b = ast::builtin_of(in, element);
   return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
-         (b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int || b == ast::Builtin::unsigned_char);
+         (b == ast::Builtin::int_ || b == ast::Builtin::unsigned_int ||
+          b == ast::Builtin::char_ || b == ast::Builtin::unsigned_char);
 }
 
 bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
@@ -308,8 +309,28 @@ private:
                              inner->category};
       }
       case Tk::char_lit: return character_constant();
+      case Tk::string_lit: {
+        // N3096 §§6.4.5, 6.3.2.1. Phase 5 stores the decoded run in
+        // its first token. Preserve the whole run for source positions.
+        // C uses char[N], while C++ passes const char to the same builder.
+        const auto begin = pos_;
+        const auto& token = region_.tokens[begin];
+        const auto& literal = region_.literal(token);
+        if ((token.flags & lex::tok_flag::continued) || literal.bad || literal.raw ||
+            literal.encoding != lex::Encoding::ordinary || literal.ud_suffix != lex::no_name)
+          return failure(unsupported_literal_type);
+        ++pos_;
+        while (kind() == Tk::string_lit && (region_.tokens[pos_].flags & lex::tok_flag::continued)) ++pos_;
+        sema::Types types(in_, target_);
+        sema::Values values(in_, types);
+        const auto element = ast::builtin(in_, ast::Builtin::char_);
+        const auto [array, value] = sema::make_string_literal(types, values, element, literal.units);
+        const auto object = builder_.add(ast::Literal{{array, ast::ValueCategory::lvalue, 0}, value}, pos_ - begin);
+        const auto pointer = ast::adjust_parameter(in_, array);
+        const auto decay = ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, pointer);
+        return IntExpression{builder_.add(decay, pos_ - begin), pointer};
+      }
       case Tk::float_lit:
-      case Tk::string_lit:
       case Tk::kw_true:
       case Tk::kw_false:
       case Tk::kw_nullptr: return failure(unsupported_literal_type);
