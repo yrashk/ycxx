@@ -14,6 +14,7 @@ OPTIONS = (
     ((), (None, None)),
     (('-Werror',), (None, None)),
     (('-Wpedantic',), ('warning', 'warning')),
+    (('-pedantic',), ('warning', 'warning')),
     (('-pedantic-errors',), ('error', 'error')),
     (('-Wpedantic', '-Werror'), ('error', 'error')),
     (('-pedantic-errors', '-w'), (None, None)),
