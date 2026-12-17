@@ -69,6 +69,20 @@ int main() {
   NodeId wider = a.intern(s, 4);
   check(wider != ta.sum && a.ast.fp(wider) != a.ast.fp(ta.sum), "wider != ta.sum && a.ast.fp(wider) != a.ast.fp(ta.sum)");
 
+  // Hold the operand, offset and width fixed to isolate the written form (#3566).
+  static_assert(operands<Paren>.size() == 1 && operands<Paren>[0].seq == sequenced && !operands<Paren>[0].list);
+  const Paren group{s.info, {ta.sum, 1}};
+  const Paren selection{s.info, group.operand, GroupingForm::generic_selection};
+  const auto parens = a.intern(group, 5);
+  const auto generic = a.intern(selection, 5);
+  check(group.form == GroupingForm::parenthesized &&
+            parens == a.intern(Paren{s.info, group.operand, GroupingForm::parenthesized}, 5),
+        "two-field construction still denotes written parentheses");
+  check(!Interners::same(group, {}, selection, {}) && parens != generic && a.ast.fp(parens) != a.ast.fp(generic),
+        "grouping form participates in structural equality and node identity");
+  check(Interners::same(a.ast.get<Paren>(generic), {}, selection, {}) && a.intern(selection, 5) == generic,
+        "the selected operand and its grouping form survive interning");
+
   // Re-interning a stored node as a new one, with its lists read from the edge pool itself while
   // the pool grows (it never moves).
   Call stored = a.ast.get<Call>(ta.call);
