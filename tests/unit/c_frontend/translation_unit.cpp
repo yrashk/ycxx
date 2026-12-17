@@ -219,6 +219,8 @@ int main() {
          std::string_view{"int consumer(int value) { if (0) return local_step(value); return value; }\n"},
          std::string_view{"int consumer(int value) { if (local_step(value)) return 1; return 0; }\n"},
          std::string_view{"int consumer(int value) { return 2 + local_step(value); }\n"},
+         std::string_view{"int consumer(int value) { while (0) { value = 1; value = local_step(value); } return value; }\n"},
+         std::string_view{"int consumer(int value) { int next = local_step(value); return next; }\n"},
          std::string_view{"int wrap(int); int consumer(int value) { return wrap(local_step(value)); }\n"}}) {
       const auto text = prefix + std::string(body);
       const auto input = pp::preprocess(session, text, path);
@@ -366,13 +368,14 @@ int main() {
     std::string_view spelling;
     ast::Builtin type;
   };
-  for (const auto& [spelling, type] : std::array{
-           IntegerCase{"int", ast::Builtin::int_},
-           IntegerCase{"unsigned int", ast::Builtin::unsigned_int},
-           IntegerCase{"long", ast::Builtin::long_},
-           IntegerCase{"unsigned long", ast::Builtin::unsigned_long},
-           IntegerCase{"long long", ast::Builtin::long_long},
-           IntegerCase{"unsigned long long", ast::Builtin::unsigned_long_long}}) {
+  constexpr std::array integer_cases{
+      IntegerCase{"int", ast::Builtin::int_},
+      IntegerCase{"unsigned int", ast::Builtin::unsigned_int},
+      IntegerCase{"long", ast::Builtin::long_},
+      IntegerCase{"unsigned long", ast::Builtin::unsigned_long},
+      IntegerCase{"long long", ast::Builtin::long_long},
+      IntegerCase{"unsigned long long", ast::Builtin::unsigned_long_long}};
+  for (const auto& [spelling, type] : integer_cases) {
     const auto text = std::format("{0} id({0}); {0} id({0} n) {{ return n; }} int use(void) {{ return id(4); }}", spelling);
     const auto input = pp::preprocess(session, text, "/c23-unit/typed.c");
     const auto tu = analyze(input.region, owner);
@@ -462,6 +465,86 @@ int main() {
            "int g(void); int f(void) { if (g()) return 7; return 11; }",
            "int get(const int *); int id(int); int f(void) { int n = 2; return id(get(&n) + 1); }"}) {
     const auto input = pp::preprocess(session, text, "/c23-unit/nested.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
+  // N3096 §§6.8.5.1 and 6.5.16.1. No implicit narrowing to int may
+  // intervene between the high-bit-only operand and the truth conversion.
+  {
+    constexpr std::string_view text =
+        "unsigned long clear(unsigned long n) { while (n & 4294967296UL) n = 0; return n; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/wide-loop.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto& fn = *tu->front().definition;
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      check(stmts.size() == 2 && in.ast.is<ast::While>(stmts[0].id) && in.ast.is<ast::Return>(stmts[1].id),
+            "the unbraced loop ends before the return");
+      if (stmts.size() == 2 && in.ast.is<ast::While>(stmts[0].id)) {
+        const auto loop = in.ast.get<ast::While>(stmts[0].id);
+        const auto truth = in.ast.get<ast::ImplicitConversion>(loop.condition.id);
+        const auto mask = in.ast.get<ast::Binary>(truth.operand.id);
+        const auto wide = ast::builtin(in, ast::Builtin::unsigned_long);
+        check(truth.conversion == ast::ConversionKind::boolean && mask.op == ast::BinaryOp::bit_and && mask.info.type == wide &&
+              in.ast.get<ast::Literal>(mask.rhs.id).value == ast::int_value(in, target, wide, 4294967296ULL),
+              "the mask and the complete condition preserve bit 32");
+        const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
+        const auto discard = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
+        const auto store = in.ast.get<ast::Assign>(discard.operand.id);
+        const auto value = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+        check(discard.conversion == ast::ConversionKind::to_void && store.computation == wide &&
+              value.conversion == ast::ConversionKind::integral && value.info.type == wide &&
+              in.ast.get<ast::LocalRef>(store.lhs.id).local == 0 &&
+              input.region.locs[fn.begin + stmts[0].at + loop.body.at].offset == text.find("n = 0"),
+              "convert the assignment to the wide parameter and discard its result");
+      }
+    }
+  }
+
+  // N3096 §§6.2.1, 6.5.2.2 and 6.7.10. The comma between arguments
+  // belongs to the call. The next comma introduces a new declarator.
+  for (const auto& [spelling, type] : integer_cases) {
+    const auto text = std::format(
+        "{0} combine({0}, {0}); {0} f({0} x) {{ {0} first = combine(x, 3), copy = first; "
+        "while (copy) {{ {0} before = x, x = combine(before, copy), after = x; copy = 0; }} return x; }}",
+        spelling);
+    const auto input = pp::preprocess(session, text, "/c23-unit/scope.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
+    if (!tu || tu->size() != 2 || !tu->back().definition) continue;
+    const auto& fn = *tu->back().definition;
+    const auto slots = in.seqs.elements(fn.body.locals);
+    const auto expected = ast::builtin(in, type);
+    check(slots.size() == 6 && std::ranges::all_of(slots, [&](const auto& slot) { return slot.type == expected; }),
+          "all declarators retain the common type, including the shadowing local");
+    if (slots.size() != 6) continue;
+    const auto initializer = [&](ast::u32 slot) { return in.ast.get<ast::LocalVar>(slots[slot].decl).init.id; };
+    const auto reads = [&](ast::NodeId id, ast::u32 slot) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = in.ast.get<ast::ImplicitConversion>(id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == expected &&
+             in.ast.is<ast::LocalRef>(read.operand.id) && in.ast.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    check(slots[0].name == slots[4].name && reads(initializer(2), 1) && reads(initializer(3), 0) &&
+          reads(initializer(5), 4) && reads(returned_expression(in, fn), 0),
+          "before and after the loop-local binding, x denotes the parameter");
+    for (const auto index : {1u, 4u}) {
+      const auto init = in.ast.get<ast::Call>(initializer(index));
+      const auto args = in.ast.children(init.args);
+      check(init.function == tu->front().declaration.entity && init.info.type == expected && args.size() == 2 &&
+            (index == 1 ? reads(args[0].id, 0) : reads(args[0].id, 3) && reads(args[1].id, 2)),
+            "initializer calls read the completed objects in scope at each declaration");
+    }
+  }
+  for (const auto text : {
+           "int f(void) { int x = 1 + 2; return x; }",
+           "int f(void) { int x = 1; int y = x + 1; return y; }",
+           "int f(void) { int x = 1u; return x; }",
+           "int f(void) { while (0) { int n=0; } return 0; }",
+           "int g(void); int f(void) { while (0) { int g = 1; } while (0) { int g = 2; } return g(); }"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/local.c");
     const auto tu = analyze(input.region, owner);
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
@@ -636,6 +719,26 @@ int main() {
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { if (g()) return 7; return 11; } int g(void);", "g", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int n) { while (n) n = absent(n); return n; }", "absent", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int g(void); int f(long n) { while (n) { n = 0; g = 1; } return n; }", "g", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(long n) { while (n) { n = 0; n = unknown; } return n; }", "unknown", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(long n) { while (n) { n = 0; n += 1; } return n; }", "+=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::expected_while_assignment);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(int *p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int g(int); int f(int x) { if (x) return g(missing); return 11; }", "missing", {}, [](auto error) {

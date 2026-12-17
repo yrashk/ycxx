@@ -1,4 +1,4 @@
-// C23 integer-returning bodies with initialized int locals and direct reads through int pointers.
+// C23 integer-returning bodies with initialized int locals, simple control flow and direct pointer reads.
 export module ycxx.c23.int_return_body;
 
 import std;
@@ -32,6 +32,13 @@ enum class IntReturnBodyProblem {
   missing_indirection_operand,
   unsupported_indirection,
   indirection_requires_pointer,
+  expected_while_open_paren,
+  expected_while_close_paren,
+  expected_while_compound_close,
+  unsupported_while_body,
+  unsupported_while_assignment_target,
+  expected_while_assignment,
+  missing_assignment_value,
 };
 
 struct IntReturnBodyError {

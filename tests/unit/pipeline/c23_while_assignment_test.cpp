@@ -1,0 +1,112 @@
+import std;
+import ycxx.ast;
+import ycxx.lex;
+import ycxx.obj;
+import ycxx.pipeline;
+import ycxx.pp;
+import ycxx.unit;
+
+namespace pl = ycxx::pipeline;
+namespace pp = ycxx::pp;
+using ycxx::unit::check;
+
+namespace {
+
+constexpr pl::TuId tu{0};
+
+void source(pl::Session& session, std::string file, std::string text) {
+  pp::Config config;
+  config.standard = ycxx::lex::SourceStandard::c23;
+  config.target = &ycxx::ast::x86_64_linux;
+  session.set_source(tu, std::move(file), std::move(text), "while-assignment.o", {}, config);
+}
+
+std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
+  const auto& generated = session.get<pl::Tu>({tu});
+  if (!generated.object || !generated.errors.empty()) return std::nullopt;
+  auto linked = pl::link_executable(std::span(&*generated.object, 1), "while-assignment");
+  if (!linked) return std::nullopt;
+  return std::move(*linked);
+}
+
+// N3096 §§6.5.16, 6.8.5.1 and [expr.assign], [stmt.while]. The assignment
+// category differs, but the discarded operation on a plain slot has the same L1.
+void equivalent_loop() {
+  pl::Session session;
+  const auto lower = [&](pl::TuId id, ycxx::lex::SourceStandard standard, std::string file, std::string linkage) {
+    pp::Config config;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.freestanding = true;
+    config.standard = standard;
+    session.set_source(id, std::move(file), linkage +
+        "int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }", "loop.o", {}, config);
+    const auto& unit = session.get<pl::TuUnit>(id);
+    if (unit.functions.size() != 1) return std::string{};
+    const auto& ir = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
+    return ir.body && !ir.error ? pl::FunctionIr::show(ir) : std::string{};
+  };
+  const auto c = lower(tu, ycxx::lex::SourceStandard::c23, "loop.c", "");
+  const auto cpp = lower(pl::TuId{1}, ycxx::lex::SourceStandard::cxx26, "loop.cpp", "extern \"C\" ");
+  check(!c.empty() && c == cpp, "C and C++ lower the equivalent discarded assignment loop to the same L1");
+}
+
+void resident(const std::optional<std::filesystem::path>& output) {
+  constexpr auto file = "/c23-while/count.c";
+  const std::string definition = "int count_down(int count) {\n"
+      "  int step = 2;\n"
+      "  while (count > 0) count = count - step;\n"
+      "  return count + 40;\n"
+      "}\n";
+  const std::string initial = definition + "int main(void) { return count_down(5); }\n";
+  const std::string changed = definition + "int main(void) { return count_down(0); }\n";
+  pl::Session warm;
+  source(warm, file, initial);
+  const auto first = image(warm);
+  check(first.has_value(), "the parameter loop compiles and links through the native pipeline");
+  source(warm, file, changed);
+  const auto updated = image(warm);
+  check(first && updated && first != updated, "changing the loop input updates the executable");
+  pl::Session cold;
+  source(cold, file, changed);
+  check(updated && image(cold) == updated, "the zero-trip input yields identical cold and resident executables");
+
+  auto invalid = initial;
+  invalid.replace(invalid.find("count = count - step"), std::string_view("count = count - step").size(), "count -= step");
+  source(warm, file, invalid);
+  const auto& diagnosed = warm.get<pl::TuFront>(tu);
+  check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
+        diagnosed.messages.front().text == "C while body needs a simple assignment operator" &&
+        diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
+        "a compound assignment in the loop reports its unsupported operator before object emission");
+  source(warm, file, initial);
+  const auto restored = image(warm);
+  check(first && restored == first, "repair restores the original native image");
+
+  if (output && first && updated && restored) {
+    check(!pl::write_file(*output / "initial", *first, true), "write the initial executable");
+    check(!pl::write_file(*output / "zero-trips", *updated, true), "write the zero-trip executable");
+    check(!pl::write_file(*output / "restored", *restored, true), "write the repaired executable");
+  }
+}
+
+void write_fixture(const char* input, const char* output) {
+  std::ifstream file(input);
+  std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  check(!text.empty(), "read the independent C loop fixture");
+  pl::Session session;
+  source(session, input, std::move(text));
+  const auto executable = image(session);
+  check(executable.has_value(), "compile and link the independent C loop fixture");
+  if (executable) check(!pl::write_file(output, *executable, true), "write the independent native executable");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 3) write_fixture(argv[1], argv[2]);
+  else {
+    equivalent_loop();
+    resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+  }
+  return ycxx::unit::result("pipeline.c23_while_assignment");
+}
