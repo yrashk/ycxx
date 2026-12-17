@@ -5670,11 +5670,31 @@ class Gen {
     }
     if (cls(t) == TypeClass::floating)
       return pure(inc ? ir::Op::fadd : ir::Op::fsub, t, {old, float_constant(t, 1.0)});
-    if (cls(t) != TypeClass::integer) throw Unsupported{"++ or -- of a non-integer type"};
+    const bool boolean = cls(t) == TypeClass::bool_;
+    if (!boolean && cls(t) != TypeClass::integer) throw Unsupported{"++ or -- of a non-integer type"};
     ast::QualType p = facts_.promoted(t, bit_width);
     ValueId v = same_type(p, t) ? old : pure(ir::Op::iconv, p, {old});
     ValueId r = arith(inc ? ast::BinaryOp::add : ast::BinaryOp::sub, p, v, int_constant(p, 1));
+    // For C bool, both 2 and -1 convert to true (N3096 §6.3.1.2/1).
+    if (boolean) return pure(ir::Op::tobool, t, {r});
     return same_type(p, t) ? r : pure(ir::Op::iconv, t, {r});
+  }
+
+  // C++ prefix designates the object. C prefix yields its new value and
+  // postfix yields the old value (N3096 §§6.5.3.1, 6.5.2.4). Evaluate once.
+  struct Update {
+    Place place;
+    ValueId old;
+    ValueId next;
+  };
+
+  Update unary_update(At operand, ast::UnaryOp op) {
+    const Place p = lvalue(operand);
+    const ValueId old = load(p);
+    const bool inc = op == ast::UnaryOp::pre_inc || op == ast::UnaryOp::post_inc;
+    const ValueId next = step(p.type, old, inc, info(operand).bit_width);
+    store(p, next);
+    return {p, old, next};
   }
 
   std::optional<ValueId> unary(At a) {
@@ -5698,13 +5718,10 @@ class Gen {
       case ast::UnaryOp::not_: return pure(ir::Op::xor_, t, {rvalue(o), int_constant(t, 1)});
       case ast::UnaryOp::compl_: return pure(ir::Op::xor_, t, {rvalue(o), int_constant(t, -1)});
       case ast::UnaryOp::address_of: return address(o);
+      case ast::UnaryOp::pre_inc:
+      case ast::UnaryOp::pre_dec: return unary_update(o, u.op).next;
       case ast::UnaryOp::post_inc:
-      case ast::UnaryOp::post_dec: {
-        Place p = lvalue(o);
-        ValueId old = load(p);
-        store(p, step(p.type, old, u.op == ast::UnaryOp::post_inc, info(o).bit_width));
-        return old;
-      }
+      case ast::UnaryOp::post_dec: return unary_update(o, u.op).old;
       default: unsupported(a, "as a prvalue");
     }
   }
@@ -7411,11 +7428,7 @@ class Gen {
           slot = pure(ir::Op::ptr_add, elem_ptr, {slot, int_constant(pmf_adj_word_type(), 1)}, {word(ty(elem))});
         return {slot, t};
       }
-      if (u.op == ast::UnaryOp::pre_inc || u.op == ast::UnaryOp::pre_dec) {
-        Place p = lvalue(o);
-        store(p, step(p.type, load(p), u.op == ast::UnaryOp::pre_inc, info(o).bit_width));
-        return p;
-      }
+      if (u.op == ast::UnaryOp::pre_inc || u.op == ast::UnaryOp::pre_dec) return unary_update(o, u.op).place;
       unsupported(a, "as a glvalue");
     }
     if (is<ast::Subscript>(a)) {
