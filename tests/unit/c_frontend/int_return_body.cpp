@@ -281,18 +281,22 @@ int main() {
     const auto branches = graph.succs_of(graph.terminator(entry.front().target));
     check(branches.size() == 2, "enter the compound only on a true condition");
     if (branches.size() != 2) return;
-    std::vector<ir::NodeId> loads, stores;
+    // Beginning the next object's lifetime can advance the memory state
+    // between a store and a read. Compare slot addresses in block order.
+    std::vector<ir::NodeId> accesses;
     for (const auto node : graph.nodes_of(branches.front().target)) {
-      if (graph.node(node).op == ir::Op::load) loads.push_back(node);
-      if (graph.node(node).op == ir::Op::store) stores.push_back(node);
+      const auto op = graph.node(node).op;
+      if (op == ir::Op::load || op == ir::Op::store) accesses.push_back(node);
     }
-    check(loads.size() == 2 && stores.size() == 4, "execute both initializers on the iteration path");
-    if (loads.size() != 2 || stores.size() != 4) return;
-    for (std::size_t i = 0; i < 2; ++i) {
-      const auto load = graph.operands_of(loads[i]);
-      check(load.front() == graph.results_of(stores[i]).front() && load.back() == graph.operands_of(stores[i])[1] &&
-            loads[i] < stores[i + 1], "the next full expression reads the just-initialized slot");
-    }
+    constexpr std::array expected{ir::Op::store, ir::Op::load, ir::Op::store, ir::Op::load,
+                                  ir::Op::store, ir::Op::store};
+    const bool ordered = std::ranges::equal(accesses, expected, {}, [&](auto node) { return graph.node(node).op; });
+    check(ordered, "each initializer precedes its read and both precede the two assignments");
+    if (!ordered) return;
+    const auto base = graph.operands_of(accesses[0])[1];
+    const auto next = graph.operands_of(accesses[2])[1];
+    check(base != next && graph.operands_of(accesses[1]).back() == base &&
+          graph.operands_of(accesses[3]).back() == next, "each read uses the just-initialized slot");
   };
   check_declarators();
 
