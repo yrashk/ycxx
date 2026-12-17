@@ -17,6 +17,15 @@ std::unexpected<DirectPrototypeError> failure(PrototypeProblem problem, u32 toke
   return std::unexpected(DirectPrototypeError{PrototypeError{token, problem, prior_token}});
 }
 
+struct ParameterBinding {
+  u32 token;
+  ast::QualType type;
+};
+
+bool restrict_qualifier(Tk kind) {
+  return kind == Tk::kw_restrict || kind == Tk::kw___restrict || kind == Tk::kw___restrict__;
+}
+
 class PrototypeParser {
 public:
   PrototypeParser(ast::Interners& in, std::span<const Tok> tokens, u32 first_token)
@@ -28,7 +37,6 @@ public:
       return failure(PrototypeProblem::invalid_return_type, first_token_);
 
     std::vector<ParameterDeclaration> parameters;
-    std::unordered_map<u32, u32> names;
     bool variadic = false;
     // Empty parentheses specify the same prototype as a sole void parameter (N3096
     // §6.7.6.3/9,13). An ellipsis is permitted with or without typed parameters (§6.7.6/1).
@@ -50,8 +58,9 @@ public:
       }
       if (parameter->name) {
         const u32 name_token = *parameter->name;
-        const auto [previous, unique] = names.emplace(tokens_[name_token - first_token_].payload, name_token);
-        if (!unique) return failure(PrototypeProblem::repeated_parameter_name, name_token, previous->second);
+        const auto [previous, unique] = names_.emplace(tokens_[name_token - first_token_].payload,
+                                                     ParameterBinding{name_token, parameter->object_type});
+        if (!unique) return failure(PrototypeProblem::repeated_parameter_name, name_token, previous->second.token);
       }
       parameters.push_back(*parameter);
 
@@ -61,6 +70,19 @@ public:
       if (kind() == Tk::r_paren) return failure(PrototypeProblem::expected_parameter_type, token());
     }
     if (!take(Tk::r_paren)) return failure(PrototypeProblem::expected_close_paren, token());
+
+    if (kind() == Tk::l_brace) {
+      for (const auto& parameter : parameters) {
+        if (!parameter.array) continue;
+        const auto open = parameter.array->open;
+        const auto bound = tokens_[open - first_token_ + 1].kind;
+        // An omitted bound needs no evaluation before parameter adjustment.
+        if (bound == Tk::r_square) continue;
+        if (bound == Tk::star)
+          return failure(PrototypeProblem::star_array_parameter_definition, open + 1);
+        return failure(PrototypeProblem::unsupported_array_parameter_definition, open);
+      }
+    }
 
     // N3096 §6.7.6.3/4,14 (N3220 §6.7.7.4/4,14). Parameter object types keep their
     // qualifiers. The shared constructor drops top-level qualifier bits from the function's
@@ -83,6 +105,31 @@ private:
     if (kind() != k) return false;
     ++pos_;
     return true;
+  }
+
+  std::expected<ParameterArray, DirectPrototypeError> read_array() {
+    const u32 open = token();
+    ++pos_;  // [
+    std::optional<u32> bound;
+    if (kind() == Tk::identifier) {
+      // Only completed earlier declarators introduce names at this point
+      // (N3096 and N3220 §6.2.1/4,7).
+      const auto prior = names_.find(tokens_[pos_].payload);
+      if (prior == names_.end()) return failure(PrototypeProblem::unknown_array_bound_parameter, token());
+      if (in_.canonical(prior->second.type) != ast::builtin(in_, ast::Builtin::int_))
+        return failure(PrototypeProblem::unsupported_array_bound_parameter_type, token(), prior->second.token);
+      bound = prior->second.token;
+      ++pos_;
+    } else if (kind() == Tk::kw_static || kind() == Tk::kw_const || kind() == Tk::kw_volatile ||
+               restrict_qualifier(kind())) {
+      return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+    } else {
+      take(Tk::star);
+    }
+    if (take(Tk::r_square)) return ParameterArray{open, bound};
+    if (kind() == Tk::eof || kind() == Tk::r_paren || kind() == Tk::comma || kind() == Tk::semi)
+      return failure(PrototypeProblem::expected_array_close_bracket, token());
+    return failure(PrototypeProblem::unsupported_array_bound, token());
   }
 
   std::expected<ParameterDeclaration, DirectPrototypeError> read_parameter() {
@@ -108,12 +155,26 @@ private:
 
     std::optional<u32> name;
     if (take(Tk::identifier)) name = token() - 1;
+    if (kind() == Tk::l_square) {
+      const auto element = ast::builtin_of(in_, type);
+      const bool pointer_element = ast::is_pointer(in_, type) && ast::builtin_of(in_, ast::pointee_of(in_, type));
+      if (!element && !pointer_element) return failure(PrototypeProblem::unsupported_parameter_declarator, token());
+      if (element == ast::Builtin::void_) return failure(PrototypeProblem::invalid_array_element_type, token());
+      const auto array = read_array();
+      if (!array) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, array.error());
+      // No admitted bound needs evaluation. Retain its spelling separately
+      // and apply the shared parameter adjustment to the qualified element
+      // (N3096 §§6.7.6.2/4–5, 6.7.6.3/6, N3220 §§6.7.7.3/4–5, 6.7.7.4/6).
+      const auto unbounded = in_.intern_type(ast::TArray{type, ast::ConstId::none});
+      return ParameterDeclaration{ast::adjust_parameter(in_, unbounded), begin, token(), name, *array};
+    }
     return ParameterDeclaration{type, begin, token(), name};
   }
 
   ast::Interners& in_;
   std::span<const Tok> tokens_;
   u32 first_token_;
+  std::unordered_map<u32, ParameterBinding> names_;
   u32 pos_ = 0;
 };
 

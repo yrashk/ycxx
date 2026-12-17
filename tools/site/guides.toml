@@ -10,6 +10,11 @@ summary = 'Compile and run programs on macOS arm64, x86-64 and AArch64 Linux, an
 documents = ['docs/BUILDING.md', 'docs/design/wasm-target.md']
 
 [[guide]]
+slug = 'c23'
+path = 'docs/guide/c23.md'
+summary = 'Compile native C on x86-64 Linux, mix C and C++ sources and trace a header edit.'
+
+[[guide]]
 slug = 'diagnostics'
 path = 'docs/guide/diagnostics.md'
 summary = 'Source ranges, template and policy notes, safe repairs, and what to check when writing a report.'
