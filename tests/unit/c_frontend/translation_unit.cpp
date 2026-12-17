@@ -239,9 +239,11 @@ void direct_call_statements() {
             text);
     }
   }
-  {
-    constexpr std::string_view text =
-        "int inspect(const void *); int f(void) { return inspect((nullptr)) + inspect((0)); }";
+  for (const auto& [formal, element] : std::array{
+           std::pair{"const void *", ast::builtin(in, ast::Builtin::void_, ast::Cv::const_)},
+           std::pair{"volatile short *", ast::builtin(in, ast::Builtin::short_, ast::Cv::volatile_)}}) {
+    const auto text = std::format(
+        "int inspect({}); int f(void) {{ return inspect((nullptr)) + inspect((0)); }}", formal);
     const auto input = pp::preprocess(session, text, file);
     const auto tu = analyze(input.region);
     check(input.diags.empty() && tu && tu->size() == 2 && tu->back().definition, text);
@@ -252,10 +254,17 @@ void direct_call_statements() {
         const auto args = in.ast.children(call.args);
         check(call.function == tu->front().declaration.entity && args.size() == 1 &&
               args[0].at == 2 && in.ast.width(args[0].id) == 3 &&
-              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::null_pointer, text);
+              in.ast.get<ast::ImplicitConversion>(args[0].id).conversion == ast::ConversionKind::null_pointer &&
+              in.ast.get<ast::ImplicitConversion>(args[0].id).info.type == ast::pointer_to(in, element), text);
       }
     }
   }
+  // Null conversion needs no pointee access. The wider set of formals
+  // does not yet admit general pointer arguments, even from void *.
+  for (const std::string_view text : {
+           "int inspect(volatile short *); int f(void *p) { return inspect(p); }",
+           "int inspect(volatile short *); int f(void) { int n=1; return inspect(&n); }"})
+    reject(text, unsupported_prototype, text.rfind("inspect"));
   for (const std::string_view text : {"int f(int *p) { return p == (1U); }",
                                       "int f(int *p) { return 1 != p; }"})
     reject(text, c23::IntExpressionProblem::nonzero_pointer_comparison, text.find('1'));
