@@ -1,6 +1,7 @@
 // Feed shared preprocessing token fixtures directly to the C analyzer.
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.direct_prototype;
 import ycxx.c23.function_declarations;
@@ -25,6 +26,9 @@ public:
   std::optional<std::string> read(const std::string& path) override {
     if (path == "/c23-unit/api.h") return "extern int provider(void);\nstatic int helper(void);\n";
     if (path == "/c23-unit/call.h") return "extern int c23_probe(int left, int right);\n";
+    if (path == "/c23-unit/types.h")
+      return "typedef int Alias;\n#define DELTA_TYPE long\ntypedef DELTA_TYPE Delta;\n"
+             "int accept(Alias, Delta);\n";
     if (path == internal_header) return std::string(internal_prototypes);
     return std::nullopt;
   }
@@ -1202,8 +1206,107 @@ int main() {
     }
   }
 
+  // N3096 §§6.2.1, 6.2.3, 6.7, 6.7.6.3 and 6.7.8. Retain the
+  // written typedef chain while comparing the canonical function types.
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto alias_input = pp::preprocess(session,
+      "#include \"types.h\"\n"
+      "typedef signed int Alias;\n"
+      "int accept(int input, long offset);\n"
+      "Alias echo(Alias Alias) { return Alias; }\n",
+      "/c23-unit/alias-client.c");
+  const auto alias_tu = analyze(alias_input.region, owner);
+  check(alias_input.diags.empty() && alias_tu && alias_tu->size() == 3 && alias_tu->back().definition,
+        "builtin alias declarations do not emit functions and their names are usable in direct prototypes");
+  if (alias_tu && alias_tu->size() == 3 && alias_tu->back().definition) {
+    const auto& header = alias_tu->front();
+    const auto& repeated = (*alias_tu)[1];
+    const auto& definition = alias_tu->back();
+    const auto params = in.seqs.elements(header.declaration.params);
+    const auto written = in.seqs.elements(definition.declaration.params);
+    const auto canonical = in.types.get<ast::TFunction>(header.declaration.type);
+    const auto canonical_params = in.seqs.elements(canonical.params);
+    check(header.group.identity == repeated.group.identity && header.declaration.type == repeated.declaration.type &&
+          canonical_params.size() == 2 && canonical_params[0] == int_type &&
+          canonical_params[1] == ast::builtin(in, ast::Builtin::long_),
+          "same-type typedef redefinition and macro-expanded long preserve the prototype's canonical type");
+    if (params.size() == 2 && written.size() == 1) {
+      check(in.types.is<ast::STypedef>(params[0].type) && in.types.is<ast::STypedef>(params[1].type) &&
+            params[0].type == written[0].type && in.names.spelling(written[0].name) == "Alias" &&
+            in.canonical(written[0].type) == int_type,
+            "written alias type is retained even when a parameter of the same spelling hides the outer name");
+    } else {
+      check(false, "keep the written parameters in the prototype and definition");
+    }
+  }
+  const auto typedef_only = pp::preprocess("typedef int Alias;", "typedef-only.c");
+  const auto empty_alias_unit = analyze(typedef_only.region, owner);
+  check(typedef_only.diags.empty() && empty_alias_unit && empty_alias_unit->empty(),
+        "a translation-unit root containing only a supported typedef is valid");
+  const auto qualifiers = pp::preprocess(
+      "typedef const int Alias; int q(Alias const x); int q(int); typedef void Empty; int zero(Empty); int zero(void);",
+      "typedef-cv.c");
+  const auto qualifier_unit = analyze(qualifiers.region, owner);
+  check(qualifiers.diags.empty() && qualifier_unit && qualifier_unit->size() == 4,
+        "aliased outer qualifications adjust normally and aliased void describes an empty prototype");
+  if (qualifier_unit && qualifier_unit->size() == 4) {
+    const auto& qualified = qualifier_unit->front().declaration;
+    const auto params = in.seqs.elements(qualified.params);
+    check(params.size() == 1 && in.canonical(params[0].type) == ast::with_cv(int_type, ast::Cv::const_) &&
+          qualified.type == (*qualifier_unit)[1].declaration.type &&
+          (*qualifier_unit)[2].declaration.type == (*qualifier_unit)[3].declaration.type,
+          "preserve aliased object cv while adjusting the function parameter type");
+  }
+  const auto chain_input = pp::preprocess(
+      "typedef const int Base; typedef Base volatile Word; const Word typedef Last; "
+      "typedef volatile const int Last; typedef Last Last; int f(Last named); int f(int);",
+      "typedef-chain.c");
+  const auto chain = analyze(chain_input.region, owner);
+  check(chain_input.diags.empty() && chain && chain->size() == 2 &&
+        chain->front().declaration.type == chain->back().declaration.type,
+        "chained aliases preserve canonical type and admit an equal redeclaration");
+  if (chain && chain->size() == 2) {
+    const auto params = in.seqs.elements(chain->front().declaration.params);
+    const auto synonym = [&](ast::QualType type) -> std::optional<ast::STypedef> {
+      if (!in.types.is<ast::STypedef>(type)) return std::nullopt;
+      return in.types.get<ast::STypedef>(type);
+    };
+    check(params.size() == 1 && in.canonical(params[0].type) == ast::with_cv(int_type, ast::Cv::const_volatile),
+          "the written parameter retains the full qualifier union across the chain");
+    if (params.size() == 1) {
+      const auto last = synonym(params[0].type);
+      const auto word = last ? synonym(last->type) : std::nullopt;
+      const auto base = word ? synonym(word->type) : std::nullopt;
+      check(last && word && base && last->alias != word->alias && word->alias != base->alias &&
+            last->alias != base->alias && ast::cv_of(last->type) == ast::Cv::const_ &&
+            ast::cv_of(word->type) == ast::Cv::volatile_ && base->type == ast::with_cv(int_type, ast::Cv::const_),
+            "retain each alias in source order with the qualifiers written at its use");
+    }
+  }
+
+  const auto pointer_input = pp::preprocess(
+      "typedef int Scalar; typedef Scalar Word; int read(const int *); "
+      "Word read(const Word p[]) { return *p; }", "typedef-pointer.c");
+  const auto pointer_tu = analyze(pointer_input.region, owner);
+  check(pointer_input.diags.empty() && pointer_tu && pointer_tu->size() == 2 && pointer_tu->back().definition &&
+        pointer_tu->front().declaration.entity == pointer_tu->back().declaration.entity &&
+        pointer_tu->front().declaration.type == pointer_tu->back().declaration.type,
+        "an adjusted array of a qualified alias agrees with a pointer to its qualified underlying type");
+
+  if (pointer_tu && pointer_tu->size() == 2 && pointer_tu->back().definition) {
+    const auto& fn = pointer_tu->back();
+    const auto params = in.seqs.elements(fn.declaration.params);
+    const auto slots = in.seqs.elements(fn.definition->body.locals);
+    const auto canonical = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
+    check(params.size() == 1 && in.types.is<ast::TPointer>(params[0].type) &&
+          in.types.is<ast::STypedef>(in.types.get<ast::TPointer>(params[0].type).pointee) &&
+          in.canonical(params[0].type) == canonical && slots.size() == 1 && slots[0].type == canonical,
+          "the adjusted parameter retains the written alias and uses its canonical pointer in the body");
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
-                                                    std::optional<std::size_t> prior_offset, Predicate problem) {
+                                                    std::optional<std::size_t> prior_offset, Predicate problem,
+                                                    std::optional<ast::u32> primary_token = std::nullopt) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
     const auto rejected = analyze(input.region, owner);
     if (rejected) {
@@ -1214,10 +1317,63 @@ int main() {
     const auto* failure = std::get_if<Problem>(&error.failure);
     check(failure && problem(*failure) && error.at.item == item && error.at.offset < input.region.tokens.size() &&
           input.region.spelling(input.region.tokens[error.at.offset]) == spelling &&
+          (!primary_token || error.at.offset == *primary_token) &&
           error.previous.has_value() == prior_offset.has_value() &&
           (!error.previous || (error.previous->item == item && error.previous->offset < input.region.locs.size() &&
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Alias; typedef long Alias;", "Alias", 12, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 6);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Alias; int Alias(void);", "Alias", 12, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 5);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "int Alias(void); typedef int Alias;", "Alias", 4, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 8);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef const int Base; typedef Base Alias; typedef int Alias;", "Alias", 37, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::conflicting_typedef_type;
+  }, 11);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; int Clashes(void); typedef Base Clashes;", "Clashes", 22, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 12);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; typedef Base Clashes; int Clashes(void);", "Clashes", 31, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::ordinary_name_conflict;
+  }, 9);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef Missing Alias; typedef int Missing;", "Missing", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::missing_type_specifier;
+  }, 1);
+  reject.operator()<c23::TranslationUnitProblem>(
+      "typedef int Base; typedef Base *Alias;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 6);
+  reject.operator()<c23::BuiltinSpecifierError>(
+      "typedef int Base; typedef Base unsigned Alias;", "unsigned", {}, [](auto problem) {
+    return problem.problem == c23::BuiltinSpecifierProblem::incompatible;
+  }, 6);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int *Pointer;", "*", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 2);
+  reject.operator()<c23::TranslationUnitProblem>("typedef int Alias, Other;", ",", {}, [](auto problem) {
+    return problem == c23::TranslationUnitProblem::unsupported_typedef_declarator;
+  }, 3);
+  reject.operator()<c23::PrototypeError>(
+      "typedef int Alias; int f(int Alias, Alias other);", "Alias", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 10);
+  reject.operator()<c23::PrototypeError>("int f(Alias); typedef int Alias;", "Alias", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::unsupported_parameter_type;
+  }, 3);
+  reject.operator()<c23::PrototypeError>("typedef const void Empty; int f(Empty);", "Empty", {}, [](auto error) {
+    return error.problem == c23::PrototypeProblem::invalid_void_parameter;
+  }, 8);
   using enum c23::IntReturnBodyProblem;
   reject.operator()<c23::IntReturnBodyError>(
       R"(int use(const unsigned char *); int f(void) { return use("Q"); })", R"("Q")", {}, [](auto error) {
