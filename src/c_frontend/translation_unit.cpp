@@ -531,7 +531,7 @@ std::string describe(const TranslationUnitFailure& failure) {
       case expected_while_close_paren: return "expected ')' after C while condition";
       case statement_nesting_too_deep: return "C statement nested too deeply";
       case expected_close_brace: return "expected '}' after C block";
-      case unsupported_while_assignment_target: return "C assignment needs an initialized integer target";
+      case unsupported_while_assignment_target: return "C assignment requires a supported modifiable target";
       case expected_while_assignment: return "expected a C assignment operator";
       case unsupported_compound_assignment_operand:
         return "C compound assignment currently requires an ordinary integer right operand";

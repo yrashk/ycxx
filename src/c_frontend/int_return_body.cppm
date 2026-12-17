@@ -1,4 +1,4 @@
-// C23 integer-returning bodies with initialized int locals, simple control flow and direct pointer reads.
+// C23 integer-returning bodies with automatic objects, control flow and pointer reads.
 export module ycxx.c23.int_return_body;
 
 import std;
