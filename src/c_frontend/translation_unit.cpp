@@ -15,6 +15,11 @@ import ycxx.sema;
 namespace ycxx::c23 {
 namespace {
 
+struct TypedefBinding {
+  ast::QualType type;
+  ast::Loc at;
+};
+
 // Find an item boundary without parsing statements. The body analyzer owns the grammar.
 ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
   ast::u32 braces = 1;
@@ -41,6 +46,13 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
   };
   FileScopeFunctions functions(in, owner);
+  std::unordered_map<ast::NameId, TypedefBinding> typedefs;
+  const auto name_at = [&](u32 token) { return in.names.intern(region.name(tokens[token])); };
+  const auto lookup_typedef = [&](u32 token) -> std::optional<ast::QualType> {
+    const auto found = typedefs.find(name_at(token));
+    if (found == typedefs.end()) return std::nullopt;
+    return found->second.type;
+  };
   std::vector<FileScopeFunction> items;
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
@@ -54,19 +66,21 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
   while (kind(pos) != eof) {
     const u32 begin = pos;
     ast::Storage storage = ast::Storage::none;
+    bool is_typedef = false;
     BuiltinSpecifiers specifiers;
     for (;;) {
       const auto token = kind(pos);
       // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
-      // N3220 §§6.7.1/1, 6.7.2/2). This slice supports only ordinary, extern and static.
-      if (token == kw_extern || token == kw_static) {
-        if (storage != ast::Storage::none) return failure(pos, repeated_storage_class);
-        storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
-      } else if (token == kw_inline || token == kw_typedef || token == kw_constexpr ||
+      // N3220 §§6.7.1/1, 6.7.2/2).
+      if (token == kw_extern || token == kw_static || token == kw_typedef) {
+        if (is_typedef || storage != ast::Storage::none) return failure(pos, repeated_storage_class);
+        if (token == kw_typedef) is_typedef = true;
+        else storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
+      } else if (token == kw_inline || token == kw_constexpr ||
                  token == kw_register || token == kw_auto || token == kw_thread_local ||
                  token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
         return failure(pos, unsupported_declaration_specifier);
-      } else if (!specifiers.add(token, pos)) {
+      } else if (!specifiers.add(token, pos, LookupTypedef{lookup_typedef})) {
         break;
       }
       ++pos;
@@ -74,14 +88,43 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     const auto type = specifiers.resolve(in);
     if (!type) return failure(type.error().token, type.error());
     if (!*type) return failure(pos, missing_type_specifier);
+    if (is_typedef) {
+      // A typedef introduces a synonym in the ordinary identifier namespace
+      // (N3096 §6.7.8/3, N3220 §6.7.9/3). Preserve the written chain.
+      if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+        return failure(pos, unsupported_typedef_declarator);
+      if (kind(pos) != identifier) return failure(pos, expected_typedef_name);
+      const u32 name_token = pos++;
+      const auto name = name_at(name_token);
+      if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
+      if (const auto function = functions.lookup(name))
+        return failure(name_token, ordinary_name_conflict, function->first.at);
+      if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
+        // Same-type redefinitions keep the original binding and location
+        // (N3096 §6.7/3, N3220 §6.7.1/4).
+        if (!in.same_type(prior->second.type, **type))
+          return failure(name_token, conflicting_typedef_type, prior->second.at);
+      } else {
+        const auto identity = ast::mix(ast::mix(ast::seed("ycxx.c23.ordinary.file_type_alias"), owner),
+                                       in.names.fp(name));
+        const auto entity = in.entities.add<ast::EntityId>(identity);
+        typedefs.emplace(name, TypedefBinding{in.intern_type(ast::STypedef{**type, entity}),
+                                             {source_item, name_token}});
+      }
+      ++pos;
+      continue;
+    }
     if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
       return failure(pos, unsupported_declarator);
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
     const u32 name_token = pos++;
-    const auto name = in.names.intern(region.name(tokens[name_token]));
+    const auto name = name_at(name_token);
     if (kind(pos) != l_paren) return failure(pos, unsupported_declarator);
+    if (const auto alias = typedefs.find(name); alias != typedefs.end())
+      return failure(name_token, ordinary_name_conflict, alias->second.at);
 
-    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos);
+    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos,
+                                                  LookupPrototypeTypedef{lookup_typedef});
     if (!prototype) {
       if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
         const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
@@ -164,6 +207,10 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case repeated_storage_class: return "repeated C storage-class specifier";
       case unsupported_declaration_specifier: return "unsupported C declaration specifier";
       case unsupported_declarator: return "unsupported C declarator";
+      case expected_typedef_name: return "expected a C typedef name";
+      case unsupported_typedef_declarator: return "unsupported C typedef declarator";
+      case conflicting_typedef_type: return "conflicting types for C typedef";
+      case ordinary_name_conflict: return "C typedef and function use the same name";
       case expected_function_name: return "expected a C function name";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
