@@ -503,6 +503,7 @@ void direct_call_statements() {
                                       "int f(int n) { return ++(n,n); }",
                                       "int f(int n) { return ++n++; }",
                                       "int f(const int *p) { return ++*p; }",
+                                      "void f(int *p, const int *q) { p[q[0]++] = 1; }",
                                       "int f(void *p) { return sizeof(p++); }"})
     reject(text, c23::IntExpressionProblem::invalid_update_target, text.find("++"));
   for (const std::string_view text : {"int f(int n) { return (++n) = 3; }",
@@ -677,6 +678,7 @@ void direct_call_statements() {
            "int f(const int x) { return x=1; }",
            "int f(const int *p) { return p[0]=1; }",
            "int f(const int *p) { return *p=1; }",
+           "int g(int); int f(const int *p) { return g(*p=2); }",
            "int f(const unsigned char *p) { return (*p)=1; }",
            "int f(int *p) { return (*p=1)=2; }",
            "int f(int x) { return (x, x)=1; }",
