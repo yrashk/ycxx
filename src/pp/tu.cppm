@@ -405,6 +405,15 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   const auto language = lex::source_language(s.config.standard);
   const bool c_language = language == lex::SourceLanguage::c;
   std::map<FileId, lex::Source> literal_sources;
+  std::map<u16, std::vector<u32>> physical_lines;
+  auto lines_for = [&](u16 file) -> const std::vector<u32>& {
+    auto [entry, inserted] = physical_lines.try_emplace(file);
+    if (inserted) {
+      const Files::Content* content = s.files.content(flfiles[file]);
+      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
+    }
+    return entry->second;
+  };
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       const PTok& token = pp[i];
@@ -439,6 +448,19 @@ Preprocessed to_region(Session& s, const Flat& flat) {
           at.offset = l.offset;
         }
       }
+      // The run can cross a #line directive. Use the failing spelling's
+      // adjustment, not the first token's. The table describes expansion
+      // sites, so it cannot remap a macro definition's spelling.
+      if (c_language && token.tok.kind == Tk::string_lit && loc.expansion == 0) {
+        const auto next = std::ranges::upper_bound(flat.line_deltas, i, {}, &Flat::LineDelta::at);
+        if (next != flat.line_deltas.begin()) {
+          const auto& change = *(next - 1);
+          const auto& starts = lines_for(at.file);
+          const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
+          at.presumed_line = static_cast<u32>(static_cast<std::int64_t>(line) + change.delta);
+          at.presumed_name = change.name;
+        }
+      }
       diags.emplace_back(u64(i) * 2 + 1, at);
     };
   };
@@ -447,7 +469,6 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     if (l.ud_suffix != lex::no_name) l.ud_suffix = tables.name(s.spellings.name(l.ud_suffix));
     return tables.literal(std::move(l));
   };
-  std::map<u16, std::vector<u32>> physical_lines;
   std::map<u32, u32> presumed_files;
   std::size_t next_delta = 0;
   Flat::LineDelta adjustment{};
@@ -461,18 +482,14 @@ Preprocessed to_region(Session& s, const Flat& flat) {
     while (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at <= i)
       adjustment = flat.line_deltas[next_delta++];
     const TokLoc at = detail::source_line_site(flat.expansions, location, s.config.compatibility);
-    auto [entry, inserted] = physical_lines.try_emplace(at.file);
-    if (inserted) {
-      const Files::Content* content = s.files.content(flat.files[at.file]);
-      entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
-    }
-    const auto line = std::ranges::upper_bound(entry->second, at.offset) - entry->second.begin();
+    const auto& starts = lines_for(at.file);
+    const auto line = std::ranges::upper_bound(starts, at.offset) - starts.begin();
     r.presumed_lines.push_back(static_cast<u32>(static_cast<std::int64_t>(line) + adjustment.delta));
     if (flat.has_location_builtin) {
       const u32 name = adjustment.name.value_or(flat.file_names[at.file]);
       auto [file, fresh] = presumed_files.try_emplace(name, static_cast<u32>(r.presumed_files.size()));
       if (fresh) r.presumed_files.emplace_back(s.spellings.name(name));
-      r.presumed_sites.push_back({file->second, at.offset - entry->second[line - 1] + 1});
+      r.presumed_sites.push_back({file->second, at.offset - starts[line - 1] + 1});
     }
   };
   detail::OpenMpRequirements openmp_requirements(s.config.compatibility);
