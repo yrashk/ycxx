@@ -114,6 +114,9 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture(argv[1], argv[2]);
   else {
     equivalent_loop("int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }");
+    // N3096 §§6.5.16, 6.5.16.1 and [expr.assign]. The slot is inert,
+    // so narrowing and storing the RHS should produce the same L1.
+    equivalent_loop("unsigned int l1_store(unsigned long n) { unsigned int low = 0; low = n; return low; }");
     equivalent_loop("int l1_for(void) { int sum = 0; for (int i = 5; i; --i) sum += i; return sum; }");
     // N3096 §6.5.17 and [expr.comma]. All operands are discarded in these positions.
     equivalent_loop("int l1_comma(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) "
