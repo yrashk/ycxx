@@ -195,6 +195,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case wrong_argument_count: return "incorrect number of C function arguments";
       case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
       case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
+      case discarded_pointer_qualifiers: return "C argument discards pointed-to qualifiers";
       case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
       default: return "invalid or unsupported C function call";
     }

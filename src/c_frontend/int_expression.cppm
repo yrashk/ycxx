@@ -40,6 +40,7 @@ enum class DirectIntCallProblem {
   unsupported_address_operand,
   incompatible_address_argument,
   pointer_argument_requires_address,
+  discarded_pointer_qualifiers,
   invalid_integer_constant,
   wrong_argument_count,
   unexpected_token_after_call,

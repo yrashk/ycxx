@@ -198,11 +198,11 @@ private:
             if (!ast::is_pointer(in_, arg->type)) return fail(at, pointer_argument_requires_address);
             const auto from = ast::pointee_of(in_, arg->type);
             const auto to = ast::pointee_of(in_, param);
-            // Preserve all pointed-to qualifiers, including on conversion
-            // from an object pointer to void * (N3096 §§6.3.2.3, 6.5.16.1).
-            if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)) ||
-                (ast::is_void(in_, from) && !ast::is_void(in_, to)))
-              return fail(at, pointer_argument_requires_address);
+            // These families have either compatible pointees or one void
+            // pointee. C permits both directions, preserving qualifiers
+            // (N3096 §§6.3.2.3, 6.5.16.1).
+            if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
+              return fail(at, discarded_pointer_qualifiers);
             value = convert_pointer(*arg, param);
           } else {
             if (ast::is_pointer(in_, arg->type)) return fail(at, unsupported_argument);
