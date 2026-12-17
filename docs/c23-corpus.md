@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 81 C23 cases
-(13 preprocessing, 6 acceptance, 31 rejection and 31 execution) and one
+The [standalone runner][#3502] discovers 87 C23 cases
+(13 preprocessing, 6 acceptance, 33 rejection and 35 execution) and one
 C++26 control. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 79 distinct fixtures to 84 clause entries. These include
-77 standalone C cases and two multi-source directories,
+The inventory maps 85 distinct fixtures to 84 clause entries. These include
+83 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -123,6 +123,11 @@ orders, binding of an unbraced else and nested assignment (N3096 §§6.5.2.1,
 6.5.16, 6.8.4.1 and 6.8.5.1, N3220 §§6.5.3.2, 6.5.17.1, 6.8.5.2 and
 6.8.6.2). Nested assignment and writes to subscripted objects need their
 own positive implementation evidence.
+
+The [for-loop controls](../tests/own/c23/for-loops) exercise successive
+loops, zero trips, shadowing, scope errors, unsigned wrap and discarded
+steps (N3096 §§6.2.1, 6.2.5, 6.5.2.4, 6.5.3.1 and 6.8.5.3, N3220
+§§6.2.1, 6.2.5, 6.5.3.5, 6.5.4.1 and 6.8.6.4).
 
 ## Procedural C workloads
 
