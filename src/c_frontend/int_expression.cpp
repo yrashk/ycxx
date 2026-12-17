@@ -103,6 +103,22 @@ public:
   Expression run(ExpressionUse use, bool stop_at_comma = false) {
     const auto complete = [&] { return pos_ == end_ || (stop_at_comma && kind() == Tk::comma); };
     u32 depth = 0;
+    if (use == ExpressionUse::discarded_update) {
+      root_ = pos_;
+      auto result = unary(depth);
+      if (!result) return result;
+      if (!complete()) return failure(IntExpressionProblem::unsupported_token);
+      // Only an update may use this statement path. Keep grouping in the AST.
+      auto node = result->node;
+      while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
+        node = builder_.get<ast::Paren>(node).operand.id;
+      if (ast::kind_of(node) == ast::Nodes::index_of<ast::Unary>()) {
+        using enum ast::UnaryOp;
+        const auto op = builder_.get<ast::Unary>(node).op;
+        if (op == pre_inc || op == pre_dec || op == post_inc || op == post_dec) return result;
+      }
+      return failure_at(root_, IntExpressionProblem::invalid_update_target);
+    }
     if (use != ExpressionUse::integer_value) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
@@ -280,7 +296,8 @@ private:
         const auto arg = assignment(arg_depth);
         if (!arg) {
           const auto error = arg.error();
-          if (error.call || error.problem == IntExpressionProblem::nested_too_deeply) return arg;
+          if (error.call || error.problem == IntExpressionProblem::nested_too_deeply ||
+              error.problem == IntExpressionProblem::invalid_update_target) return arg;
           if (error.problem == IntExpressionProblem::nonzero_null_pointer_cast)
             return fail(error.token, nonzero_pointer_argument);
           if (error.problem == IntExpressionProblem::unsupported_address_operand)
@@ -330,7 +347,7 @@ private:
     const auto callee = builder_.add(ast::builtin_conversion(ref, ast::ConversionKind::function_to_pointer,
                                                               ast::pointer_to(in_, type)), 1);
     const ast::ExprInfo info{fn.ret, ast::ValueCategory::prvalue, 0};
-    // A nested call or assignment can change a value read by another
+    // A nested call, update or assignment can change a value read by another
     // argument. Preserve the C argument relation (N3096 §§6.5/3, 6.5.2.2/8).
     const bool interleaved = args.size() > 1 && effect_count_ != prior_effects;
     if (!unevaluated_) ++effect_count_;
@@ -447,8 +464,6 @@ private:
       }
       case Tk::float_lit: return failure(unsupported_literal_type);
       case Tk::star:
-      case Tk::plusplus:
-      case Tk::minusminus:
       case Tk::kw_alignof: return failure(unsupported_unary_operator);
       case Tk::eof:
       case Tk::colon:
@@ -500,10 +515,38 @@ private:
     return {node, element, ast::ValueCategory::lvalue};
   }
 
+  static bool step(Tk token) { return token == Tk::plusplus || token == Tk::minusminus; }
+
+  // N3096 §§6.5.2.4, 6.5.3.1, 6.5.16. Both C forms yield a value,
+  // including prefix, and the lvalue is evaluated only once.
+  Expression update(IntExpression object, u32 begin, u32 op_at, bool prefix, bool unevaluated) {
+    using enum IntExpressionProblem;
+    if (!unevaluated && calls_ && !calls_->allow_evaluated_effects)
+      return failure_at(op_at, unsupported_assignment_effect);
+    const auto type = object.type;
+    const bool pointer = admitted_call_pointer(in_, type) && ast::cv_of(type) == ast::Cv::none &&
+                         !ast::is_void(in_, ast::pointee_of(in_, type));
+    if (object.category != ast::ValueCategory::lvalue || (!pointer && !modifiable_local_integer(in_, type)))
+      return failure_at(op_at, invalid_update_target);
+    if (!unevaluated) ++effect_count_;
+    using U = ast::UnaryOp;
+    const bool increment = region_.tokens[op_at].kind == Tk::plusplus;
+    const auto op = prefix ? (increment ? U::pre_inc : U::pre_dec) : (increment ? U::post_inc : U::post_dec);
+    const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
+    const ast::Unary node{info, op, {object.node, u32(prefix)}};
+    return IntExpression{builder_.add(node, pos_ - begin), type};
+  }
+
   Expression postfix(u32& depth) {
     const auto begin = pos_;
     auto left = primary(depth);
-    while (left && kind() == Tk::l_square) {
+    while (left && (kind() == Tk::l_square || step(kind()))) {
+      if (step(kind())) {
+        const auto at = pos_++;
+        if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+        left = update(*left, begin, at, false, unevaluated_);
+        continue;
+      }
       const auto bracket = pos_++;
       if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
       const auto right_at = pos_;
@@ -580,7 +623,9 @@ private:
       ast::QualType type;
     };
     std::vector<Cast> casts;
-    bool sizeof_operand = false;
+    // An inner update in sizeof ++x is unevaluated, but an outer
+    // update such as ++*(&a[sizeof x]) still has its usual effect.
+    u32 first_sizeof = end_;
     BuiltinSpecifiers size_specs;
     for (u32 count = 0;; ++count) {
       if (kind() == Tk::kw_sizeof) {
@@ -590,7 +635,7 @@ private:
         if (end_ - pos_ > 2 && region_.tokens[pos_ + 1].kind == Tk::l_paren &&
             size_specs.add(region_.tokens[pos_ + 2].kind, pos_ + 2, calls_ ? calls_->lookup_typedef : std::nullopt))
           break;
-        sizeof_operand = true;
+        first_sizeof = std::min(first_sizeof, pos_);
         ++pos_;
       } else if (kind() == Tk::l_paren && pos_ + 1 < end_) {
         BuiltinSpecifiers specs;
@@ -618,7 +663,8 @@ private:
         }
         casts.push_back({pos_, next + 1, destination});
         pos_ = next + 1;
-      } else if (kind() == Tk::star || kind() == Tk::amp || sema::arithmetic_prefix_operator(kind())) {
+      } else if (kind() == Tk::star || kind() == Tk::amp || step(kind()) ||
+                 sema::arithmetic_prefix_operator(kind())) {
         ++pos_;
       } else {
         break;
@@ -627,7 +673,7 @@ private:
     }
     u32 at = pos_;
     const bool saved = unevaluated_;
-    unevaluated_ = saved || sizeof_operand;
+    unevaluated_ = saved || first_sizeof != end_;
     auto operand = kind() == Tk::kw_sizeof ? sizeof_type(depth, size_specs) : postfix(depth);
     unevaluated_ = saved;
     if (!operand && operand.error().token == at && at != begin && region_.tokens[at - 1].kind == Tk::amp &&
@@ -641,6 +687,11 @@ private:
       const bool cast = !casts.empty() && casts.back().operand == at;
       at = cast ? casts.back().begin : at - 1;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      if (!cast && step(region_.tokens[at].kind)) {
+        operand = update(*operand, at, at, true, saved || at > first_sizeof);
+        if (!operand) return operand;
+        continue;
+      }
       if (!cast && region_.tokens[at].kind == Tk::amp) {
         // N3096 §6.5.3.2/1,3. Keep the qualified lvalue under &. Shared
         // address lowering of *p returns p, so neither &*p nor &a[i]

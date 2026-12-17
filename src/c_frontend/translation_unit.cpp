@@ -403,6 +403,8 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_address_operand) return address_error;
     if (*problem == IntExpressionProblem::nonzero_pointer_comparison)
       return "nonzero C integer literal is not a null pointer constant";
+    if (*problem == IntExpressionProblem::invalid_update_target)
+      return "C increment or decrement requires a supported modifiable integer or object pointer";
     if (*problem == IntExpressionProblem::invalid_assignment_target)
       return "C assignment expression requires a modifiable integer or pointer variable in this subset";
     if (*problem == IntExpressionProblem::nonzero_null_pointer_cast)
@@ -412,7 +414,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     if (*problem == IntExpressionProblem::unsupported_pointer_assignment)
       return "C pointer assignment requires a compatible pointer or null pointer constant";
     if (*problem == IntExpressionProblem::unsupported_assignment_effect)
-      return "C assignment effects in indexed or compound updates are unsupported";
+      return "C assignments and updates in indexed or compound stores are unsupported";
     if (*problem == IntExpressionProblem::invalid_sizeof_type) return "invalid C type name in sizeof";
     if (*problem == IntExpressionProblem::incomplete_sizeof_type) return "C sizeof requires a complete object type";
     if (*problem == IntExpressionProblem::unsupported_sizeof_operand)
