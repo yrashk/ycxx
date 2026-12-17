@@ -46,6 +46,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
+  // The body has a single scope. Keep the ordered ABI slots independent of the
+  // lookup index so reads and redeclarations need no scan of earlier declarations.
+  std::unordered_map<ast::NameId, u32> slots;
+  slots.reserve(params.size());
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
     if (type != int_type && !readable_int_pointee(type)) {
@@ -55,6 +59,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (!param.name) return std::unexpected(IntReturnBodyError{param.end, unnamed_parameter});
     const auto name = in.names.intern(region.name(region.tokens[*param.name]));
     // Shared IR generation initializes the first body locals from the value parameters in order.
+    slots.emplace(name, u32(locals.size()));
     locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, sema::local_flag::parameter});
   }
 
@@ -64,9 +69,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return in.names.intern(region.name(tokens[offset]));
   };
   const auto find_local = [&](ast::NameId name) -> std::optional<u32> {
-    const auto local = std::ranges::find(locals, name, &ast::LocalRec::name);
-    if (local == locals.end()) return std::nullopt;
-    return u32(local - locals.begin());
+    const auto slot = slots.find(name);
+    if (slot == slots.end()) return std::nullopt;
+    return slot->second;
   };
   u32 statement_at = 1;
   while (kind(statement_at) == kw_int) {
@@ -88,9 +93,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(semicolon_at) != semi) return failure(unsupported_local_initializer, semicolon_at);
 
     const auto name = name_at(identifier_at);
-    if (find_local(name)) return failure(duplicate_local_name, identifier_at);
     const u32 index = u32(locals.size());
     // The new name is visible during initialization (N3096 and N3220 §6.2.1/7).
+    if (!slots.emplace(name, index).second) return failure(duplicate_local_name, identifier_at);
     locals.push_back({name, int_type, ast::EntityId::none, ast::NodeId::none, 0});
     ast::NodeId initializer;
     if (initializer_kind == identifier) {
