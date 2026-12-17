@@ -228,7 +228,7 @@ private:
             const auto type = local.type;
             const bool array = ast::is_array(in_, type) && local.decl != ast::NodeId::none;
             if (array || ast::is_pointer(in_, type)) {
-              const auto value = array ? ast::pointer_to(in_, in_.types.get<ast::TArray>(type).elem)
+              const auto value = array ? ast::adjust_parameter(in_, type)
                                        : ast::without_cv(type);
               const auto element = ast::pointee_of(in_, value);
               const auto integer = ast::builtin(in_, ast::Builtin::int_);
