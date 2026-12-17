@@ -4496,8 +4496,8 @@ class Gen {
   }
 
   // Evaluates unsequenced operands in order, inside a `useq` group when they can conflict.
-  template <std::size_t N, class Each>
-  void unsequenced(std::array<At, N> operands, Each&& each) {
+  template <class Operands, class Each>
+  void unsequenced(const Operands& operands, Each&& each) {
     int writers = 0, touchers = 0;
     for (At o : operands) {
       int e = effects(o);
@@ -4506,9 +4506,10 @@ class Gen {
     }
     bool group = writers >= 1 && touchers >= 2;
     if (group) stateful(ir::Op::useq__begin, {}, {});
-    for (std::size_t i = 0; i < N; ++i) {
+    std::size_t i = 0;
+    for (At operand : operands) {
       if (group && i) stateful(ir::Op::useq__next, {}, {});
-      each(i, operands[i]);
+      each(i++, operand);
     }
     if (group) stateful(ir::Op::useq__end, {}, {});
   }
@@ -6486,8 +6487,16 @@ class Gen {
     if (into) args.push_back(*into);
     const std::size_t callee_slots = through ? 1 : 0;
     uint32_t byval = 0;
-    for (ast::Child arg : ast_.children(c.args))
-      args.push_back(pass_argument(child(a, arg), args.size() - callee_slots, byval));
+    const auto arguments = ast_.children(c.args) | std::views::transform([&](ast::Child arg) { return child(a, arg); });
+    const auto pass = [&](At operand) {
+      args.push_back(pass_argument(operand, args.size() - callee_slots, byval));
+    };
+    // The direct C callee is inert. Keep sibling argument accesses in
+    // distinct segments before the call itself (N3096 §§6.5, 6.5.2.2).
+    if (is<ast::UnsequencedCall>(a))
+      unsequenced(arguments, [&](std::size_t, At operand) { pass(operand); });
+    else
+      for (At operand : arguments) pass(operand);
     if (evaluated) {
       const auto hidden_result = into ? 1 : 0;
       evaluated->values.assign(args.begin() + std::ptrdiff_t(callee_slots + hidden_result), args.end());

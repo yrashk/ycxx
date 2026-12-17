@@ -124,6 +124,40 @@ void discarded_call_results() {
   check(object(cxx) && verify_l1(cxx, true), "the equivalent C++ call has the same result and state shape");
 }
 
+// N3096 §§6.5/3, 6.5.2.2 and 6.5.16. The argument evaluations
+// precede the call and can be unsequenced with each other. Keep the
+// written and read objects distinct in these defined examples.
+void assignment_arguments() {
+  namespace ir = ycxx::ir;
+  pl::Session session;
+  for (const std::string_view args : {"x, y", "x=1, y", "x, y=1", "sizeof(x=1), y", "x, y"}) {
+    const auto text = std::format("int pair(int,int); int f(int x, int y) {{ return pair({}); }}", args);
+    source(session, "/c23-address/assignment-arguments.c", text);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    check(unit.functions.size() == 1, text);
+    if (unit.functions.size() != 1) continue;
+    const auto& generated = session.get<pl::FunctionIr>({tu, unit.functions.front().entity});
+    check(generated.body && ir::verify(*generated.body), text);
+    if (!generated.body) continue;
+    const auto& nodes = generated.body->nodes;
+    const auto count = [&](ir::Op op) { return std::ranges::count(nodes, op, &ir::Node::op); };
+    const bool store_first = args == "x=1, y";
+    const bool evaluated = store_first || args == "x, y=1";
+    check(count(ir::Op::call) == 1 && count(ir::Op::useq__begin) == evaluated &&
+          count(ir::Op::useq__next) == evaluated && count(ir::Op::useq__end) == evaluated, text);
+    if (!evaluated) continue;
+    const auto find = [&](ir::Op op) { return std::ranges::find(nodes, op, &ir::Node::op); };
+    const auto first = find(ir::Op::useq__begin);
+    const auto next = find(ir::Op::useq__next);
+    const auto last = find(ir::Op::useq__end);
+    const auto call = find(ir::Op::call);
+    check(first < next && next < last && last < call && call != nodes.end() &&
+          std::ranges::count(first, next, store_first ? ir::Op::store : ir::Op::load, &ir::Node::op) == 1 &&
+          std::ranges::count(next, last, store_first ? ir::Op::load : ir::Op::store, &ir::Node::op) == 1,
+          "the assignment and sibling read are separate operands and the call is outside the group");
+  }
+}
+
 // N3096 §§6.8.3 and 6.8.6.4. Both paths end in a state-only return.
 // No result value is manufactured for a discarded void call.
 void void_definitions() {
@@ -385,6 +419,7 @@ int main(int argc, char** argv) {
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     discarded_call_results();
+    assignment_arguments();
     void_definitions();
     conditional_byte_load();
     integer_casts();
