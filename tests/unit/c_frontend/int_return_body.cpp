@@ -921,8 +921,15 @@ int main() {
           "L1 loads the element through the old pointer and stores the new pointer in the original slot");
   }
 
-  {
-    const auto input = pp::preprocess("int f(void) { int n=0; while (n) n += 1UL; return n; }", "add.c");
+  // N3096 §§6.3.1.8, 6.5.16.2. Retain the operation and its computation type
+  // independently of the destination type, even for a discarded result.
+  for (const auto& [token, op] : std::array{
+           std::pair{"+=", ast::AssignOp::add}, std::pair{"-=", ast::AssignOp::sub},
+           std::pair{"*=", ast::AssignOp::mul}, std::pair{"/=", ast::AssignOp::div},
+           std::pair{"%=", ast::AssignOp::rem}, std::pair{"&=", ast::AssignOp::bit_and},
+           std::pair{"^=", ast::AssignOp::bit_xor}, std::pair{"|=", ast::AssignOp::bit_or}}) {
+    const auto text = std::format("int f(void) {{ int n=0; while (n) n {} 1UL; return n; }}", token);
+    const auto input = pp::preprocess(text, "compound.c");
     const auto body = analyze(input.region);
     check(input.diags.empty() && body, "integer compound assignment with a wider right operand");
     if (body) {
@@ -930,10 +937,10 @@ int main() {
       const auto loop = in.ast.get<ast::While>(stmts[1].id);
       const auto expr = in.ast.get<ast::ExprStmt>(loop.body.id);
       const auto discarded = in.ast.get<ast::ImplicitConversion>(expr.expr.id);
-      const auto add = in.ast.get<ast::Assign>(discarded.operand.id);
-      check(discarded.conversion == ast::ConversionKind::to_void && add.op == ast::AssignOp::add &&
-            add.info.type == int_type && add.computation == ast::builtin(in, ast::Builtin::unsigned_long),
-            "compute in unsigned long before converting back to int");
+      const auto update = in.ast.get<ast::Assign>(discarded.operand.id);
+      check(discarded.conversion == ast::ConversionKind::to_void && update.op == op &&
+            update.info.type == int_type && update.computation == ast::builtin(in, ast::Builtin::unsigned_long) &&
+            update.lhs.at == 0 && update.rhs.at == 2 && in.ast.width(discarded.operand.id) == 3, text);
     }
   }
 
@@ -1282,7 +1289,9 @@ int main() {
   expect_failure("int f(void) { while (1) n=0; return 0; }", IntReturnBodyProblem::unsupported_while_assignment_target, 5);
   expect_failure("int f(void) { int n=2; while(n) n+=step(); return n; }",
                  c23::IntExpressionProblem::unsupported_nested_call, 12);
-  expect_failure("int f(void) { int n=2; while(n) n-=1; return n; }", IntReturnBodyProblem::expected_while_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n<<=1; return n; }",
+                 IntReturnBodyProblem::unsupported_loop_shift_assignment, 11);
+  expect_failure("int f(void) { int n=2; while(n) n%=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=; return n; }", IntReturnBodyProblem::missing_assignment_value, 12);
   expect_failure("int f(void) { int n=2; while(n) n=1 }", IntReturnBodyProblem::expected_semicolon, 13);
   expect_failure("int f(void) { if (1) return 7; if (2) return 11; }", IntReturnBodyProblem::unsupported_statement, 15);

@@ -891,6 +891,9 @@ int main() {
            "int read(const unsigned int *p) { return p[0] == 42U; } "
            "int f(void) { unsigned int a[] = {42U}; return read(a); }",
            "void set(unsigned int *const p) { p[0] = 1; }",
+           "void f(int *p, int *q) { p[0] *= *q; 1[p] ^= 3UL; }",
+           "int f(int n, const int *p) { n *= *p++; return n; }",
+           "int f(int n) { for (n |= 1; n; n /= 2) n &= 15; return n; }",
            "void use(void *); void f(unsigned int *p) { use(p); }",
            "void use(unsigned int *); void f(void *p) { use(p); }"}) {
     const auto input = pp::preprocess(session, text, "/c23-unit/unsigned-pointer.c");
@@ -1081,8 +1084,17 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(long n) { while (n) { n = 0; n -= 1; } return n; }", "-=", {}, [](auto error) {
-    return has_return_problem(error, c23::IntReturnBodyProblem::expected_while_assignment);
+      "int f(long n) { while (n) { n = 0; n >>= 1; } return n; }", ">>=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_loop_shift_assignment);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int *p) { p *= 2; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_while_assignment_target);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int n, int *p) { n %= p; }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
+  });
+  reject.operator()<c23::IntReturnBodyError>("void f(int n) { n /= 1.0; }", "1.0", {}, [](auto error) {
+    return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_compound_assignment_operand);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int *p) { while (0) p = 0; return 1; }", "p", {}, [](auto error) {
