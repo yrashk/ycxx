@@ -86,6 +86,40 @@ void edit_header() {
         "restoring a failed header recovers the declaration and native object");
 }
 
+void edit_sizeof_header() {
+  constexpr auto root = "#include \"number.h\"\nint measure(void) { return 40 + sizeof(Total); }\n";
+  constexpr auto narrow = "typedef short Base;\ntypedef Base Total;\n";
+  constexpr auto wide = "typedef long Base;\ntypedef Base Total;\n";
+  const auto setup = [&](pl::Session& session, std::string alias) {
+    source(session, consumer, "/c23-alias/sizeof-source.c", root);
+    header(session, std::move(alias));
+  };
+  pl::Session resident;
+  setup(resident, narrow);
+  const auto first = object_bytes(resident);
+  check(first.has_value(), "emit code for sizeof of a chained typedef in an included file");
+
+  header(resident, wide);
+  const auto updated = object_bytes(resident);
+  pl::Session cold;
+  setup(cold, wide);
+  check(first && updated && first != updated && object_bytes(cold) == updated,
+        "editing the earlier typedef changes emitted bytes and matches an independent build");
+
+  header(resident, "typedef void Total;\n");
+  const auto& invalid = resident.get<pl::TuFront>(consumer);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().where.ends_with("sizeof-source.c:2:40") &&
+        invalid.messages.front().text == "C sizeof requires a complete object type" &&
+        !object_bytes(resident), "the incomplete alias is diagnosed at its use and invalidates the old object");
+
+  header(resident, narrow);
+  pl::Session fresh;
+  setup(fresh, narrow);
+  check(first && object_bytes(resident) == first && object_bytes(fresh) == first,
+        "restoring the original alias recovers the same native object in warm and fresh sessions");
+}
+
 void edit_pointer_header() {
   const std::string text = "#include \"number.h\"\nint inspect(Timer value) { return 7; }\n"
                            "int inspect(void *value);\n";
@@ -134,6 +168,7 @@ void edit_pointer_header() {
 
 int main() {
   edit_header();
+  edit_sizeof_header();
   edit_pointer_header();
   return ycxx::unit::result("pipeline.c23_typedef_chain");
 }
