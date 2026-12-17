@@ -763,6 +763,18 @@ tests = [
   "atomic/atomic-types.accept.c",
   "declarations/scalar-specifiers/duplicate-qualifiers.accept.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
+  "expressions/generic/generic-call-effects.run.c",
+  "expressions/generic/generic-default.run.c",
+  "expressions/generic/generic-duplicate-compatible.reject.c",
+  "expressions/generic/generic-duplicate-default.reject.c",
+  "expressions/generic/generic-invalid-unselected.reject.c",
+  "expressions/generic/generic-lvalue-address.run.c",
+  "expressions/generic/generic-no-match.reject.c",
+  "expressions/generic/generic-result-type.run.c",
+  "expressions/generic/generic-selected-lvalues.run.c",
+  "expressions/generic/generic-selected.run.c",
+  "expressions/generic/generic-unevaluated-division.run.c",
+  "expressions/generic/generic-unselected-assignment-constraint.reject.c",
 ]
 
 [[clauses]]
@@ -816,6 +828,7 @@ tests = [
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/missing-fixed-argument.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
+  "expressions/generic/generic-call-effects.run.c",
   "first-native/empty-parameter-list.reject.c",
   "first-native/scalar-call.run.c",
   "index-update/signed-index-stores.run.c",
@@ -911,6 +924,7 @@ title = "Address and indirection operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/generic/generic-lvalue-address.run.c",
   "expressions/value-comma/non-lvalue.reject.c",
   "first-native/pointer-roundtrip.run.c",
   "pointer-typedef/read-through-alias.run.c",
@@ -1175,6 +1189,7 @@ tests = [
   "expressions/assignment-values/converted-chain.run.c",
   "expressions/assignment-values/short-circuit.run.c",
   "expressions/assignment-values/unevaluated-byte.run.c",
+  "expressions/generic/generic-unselected-assignment-constraint.reject.c",
   "expressions/loop-comma/missing-body-value.reject.c",
   "expressions/loop-comma/nonmodifiable-later-target.reject.c",
   "index-update/const-index-store.reject.c",
