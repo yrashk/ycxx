@@ -42,6 +42,13 @@ bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {
           b == long_long || b == unsigned_long_long);
 }
 
+bool modifiable_local_integer(const ast::Interners& in, ast::QualType type) {
+  const auto b = ast::builtin_of(in, type);
+  return ast::cv_of(type) == ast::Cv::none && b &&
+         (*b == ast::Builtin::bool_ || *b == ast::Builtin::char_ ||
+          ast::is_standard_signed(*b) || ast::is_standard_unsigned(*b));
+}
+
 namespace {
 
 using ast::u32;
@@ -372,9 +379,10 @@ private:
         const auto decay = ast::builtin_conversion(object, ast::ConversionKind::array_to_pointer, pointer);
         return IntExpression{builder_.add(decay, pos_ - begin), pointer, ast::ValueCategory::prvalue, array};
       }
-      case Tk::float_lit:
+      // Predefined constants have type bool (N3096 §6.4.4.5/3, N3220 §6.4.4.6/3).
       case Tk::kw_true:
-      case Tk::kw_false:
+      case Tk::kw_false: return integer_value(ast::Builtin::bool_, kind() == Tk::kw_true);
+      case Tk::float_lit:
       case Tk::kw_nullptr: return failure(unsupported_literal_type);
       case Tk::star:
       case Tk::amp:
@@ -616,8 +624,7 @@ private:
       while (ast::kind_of(node) == ast::Nodes::index_of<ast::Paren>())
         node = builder_.get<ast::Paren>(node).operand.id;
       if (ast::kind_of(node) != ast::Nodes::index_of<ast::LocalRef>() ||
-          value->category != ast::ValueCategory::lvalue ||
-          (!admitted_call_integer(in_, value->type) && value->type != ast::builtin(in_, ast::Builtin::unsigned_char)))
+          value->category != ast::ValueCategory::lvalue || !modifiable_local_integer(in_, value->type))
         return failure(invalid_assignment_target);
       if (stores.size() == max_depth) return failure_at(stores.front().equal, nested_too_deeply);
       stores.push_back({*value, start, pos_, depth});
@@ -631,7 +638,7 @@ private:
     for (const auto& target : stores | std::views::reverse) {
       depth = 1 + std::max(depth, target.depth);
       if (depth > max_depth) return failure_at(target.equal, nested_too_deeply);
-      value = assign_integer(builder_, target.object, *value, target.equal + 1 - target.start, pos_ - target.start);
+      value = assign_integer(in_, builder_, target.object, *value, target.equal + 1 - target.start, pos_ - target.start);
     }
     return value;
   }
@@ -816,9 +823,20 @@ std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
   return CommaOperand{*value, parser.next()};
 }
 
-IntExpression assign_integer(ast::Builder& builder, IntExpression object, IntExpression value, u32 rhs_at, u32 width) {
+ast::NodeId integer_store_value(const ast::Interners& in, ast::Builder& builder, IntExpression value,
+                                ast::QualType destination) {
+  // Both drafts §§6.3.1.2–3. Test the entire source value against zero
+  // before any narrowing. An existing bool value is already normalized.
+  const auto type = ast::without_cv(destination);
+  if (ast::builtin_of(in, type) == ast::Builtin::bool_ && ast::without_cv(value.type) != type)
+    return int_truth_value(builder, value, type);
+  return convert_int_expression(builder, value, type);
+}
+
+IntExpression assign_integer(const ast::Interners& in, ast::Builder& builder, IntExpression object,
+                             IntExpression value, u32 rhs_at, u32 width) {
   const auto type = ast::without_cv(object.type);
-  const auto converted = convert_int_expression(builder, value, type);
+  const auto converted = integer_store_value(in, builder, value, type);
   const ast::ExprInfo info{type, ast::ValueCategory::prvalue, 0};
   return {builder.add(ast::ScalarAssign{info, {object.node, 0}, {converted, rhs_at}}, width), type};
 }
