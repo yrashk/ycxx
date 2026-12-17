@@ -404,22 +404,22 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   const std::vector<PTok>& pp = flat.tokens;
   const auto language = lex::source_language(s.config.standard);
   const bool c_language = language == lex::SourceLanguage::c;
-  std::map<FileId, lex::Source> number_sources;
+  std::map<FileId, lex::Source> literal_sources;
   auto report_at = [&](std::size_t i) {
     return [&, i](u32 offset, lex::LexDiag d, u64 a, u64 b) {
       const PTok& token = pp[i];
       const TokLoc loc = token.loc;
       Diag at{loc.file, loc.offset + offset, d, {a, b}, 0, std::nullopt};
-      if (c_language && token.tok.kind == Tk::pp_number && offset != 0) {
+      if (c_language && offset != 0 && (token.tok.kind == Tk::pp_number || token.tok.kind == Tk::string_lit)) {
         const std::string_view spelling = s.spellings.literal(token.tok.payload).spelling;
         const FileId file = flat.files[loc.file];
-        // Prepare a map only for a numeric diagnostic that might cross a splice.
+        // Prepare a map only for a literal diagnostic that might cross a splice.
         // The flat location still names the spelling, including a sourced macro token.
         if (const auto* content = s.files.content(file);
             content && loc.offset < content->text.size() && offset < spelling.size() &&
             std::string_view(content->text).substr(loc.offset, std::size_t(offset) + 1).contains('\\')) {
           std::vector<lex::LexDiagnostic> ignored;
-          const auto source = number_sources.try_emplace(file, content->text, ignored, false,
+          const auto source = literal_sources.try_emplace(file, content->text, ignored, false,
                                                          detail::line_splicing(s.config)).first;
           at.offset = detail::physical_spelling_byte(source->second, loc.offset, spelling, offset).value_or(at.offset);
         }
