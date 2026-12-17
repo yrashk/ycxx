@@ -15,11 +15,40 @@ namespace {
 
 constexpr pl::TuId tu{0};
 
-void source(pl::Session& session, std::string text) {
+void source(pl::Session& session, std::string text, bool freestanding = false) {
   pp::Config config;
+  config.freestanding = freestanding;
   config.standard = ycxx::lex::SourceStandard::c23;
   config.target = &ast::x86_64_linux;
   session.set_source(tu, "tentative.c", std::move(text), "tentative.o", {}, std::move(config));
+}
+
+// N3096 §§5.1.2.1, 5.1.2.2.1. Reuse the same source and resident
+// session when switching startup requirements in both directions.
+void main_object() {
+  pl::Session session;
+  source(session, "extern int main;");
+  const auto& declaration = session.get<pl::TuFront>(tu);
+  const auto& empty = session.get<pl::Tu>({tu}).object;
+  check(!declaration.has_errors() && declaration.declared.size() == 1 && empty && empty->symbols.empty(),
+        "a hosted declaration alone supplies no data symbol at the entry point");
+  for (const std::string text : {"int main;", "int main = 1;", "extern int main;\nint main = 1;"}) {
+    const auto reject_hosted = [&] {
+      source(session, text);
+      const auto& front = session.get<pl::TuFront>(tu);
+      check(front.has_errors() && front.messages.size() == 1 && front.messages.front().offset == text.rfind("main") &&
+            front.messages.front().text == "unsupported hosted C object definition of 'main'; startup requires a function" &&
+            !session.get<pl::Tu>({tu}).object, text);
+    };
+    reject_hosted();
+    source(session, text, true);
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    const auto& object = session.get<pl::Tu>({tu}).object;
+    check(!unit.front_failed && unit.variables.size() == 1 && unit.functions.empty() &&
+          object && object->symbols.size() == 1 && object->symbols.front().name_view() == "main" &&
+          object->symbols.front().defined(), "freestanding mode emits main as an ordinary data symbol");
+    reject_hosted();
+  }
 }
 
 // N3096 §§6.2.2, 6.9.2. Only definitions supply storage. Repeated
@@ -236,6 +265,7 @@ void mixed_declaration_order() {
 }  // namespace
 
 int main() {
+  main_object();
   tentative_definition();
   initialized_definition();
   initializer_subset();
