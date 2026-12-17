@@ -75,7 +75,7 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C while body requires '=' or '+='" &&
+        diagnosed.messages.front().text == "C assignment requires '=' or '+='" &&
         diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
         "the loop reports unsupported subtraction assignment before object emission");
   source(warm, file, initial);
