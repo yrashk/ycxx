@@ -1,0 +1,200 @@
+// Feed shared preprocessing token fixtures directly to the C analyzer.
+import std;
+import ycxx.ast;
+import ycxx.c23.direct_int_call;
+import ycxx.c23.int_expression;
+import ycxx.pp;
+import ycxx.unit;
+
+using namespace ycxx;
+using c23::DirectIntCallProblem;
+using c23::analyze_direct_int_call;
+using unit::check;
+
+int main() {
+  ast::Interners in;
+  ast::Builder builder(in);
+  const auto& target = ast::x86_64_linux;
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto long_type = ast::builtin(in, ast::Builtin::long_);
+  const auto int_params = std::array{int_type, int_type};
+  const auto fn_type = ast::function_type(in, int_type, int_params, {.linkage = ast::LangLinkage::c});
+  const auto entity = in.entities.add<ast::EntityId>(ast::seed("callee"));
+  const auto name = in.names.intern("callee");
+  const ast::DeclSema decl{entity, fn_type, ast::DeclKind::function, ast::Linkage::external,
+                          ast::Storage::none, ast::Access::none, 0, in.intern_seq(std::span<const ast::NodeId>{}),
+                          ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+                          in.intern_seq(std::span<const ast::ParamSema>{}),
+                          in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+  auto analyze = [&](const pp::Region& region, const ast::DeclSema& candidate,
+                     std::optional<c23::ResolveIntLocal> resolve = std::nullopt,
+                     std::optional<c23::ResolveIntLocal> resolve_address = std::nullopt) {
+    // A leading return and trailing semicolon put the call inside a larger real region.
+    return analyze_direct_int_call(in, builder, target, name, candidate, region, 1,
+                                   ast::u32(region.tokens.size() - 2), resolve, resolve_address);
+  };
+
+  constexpr std::string_view source = "return callee(4, 0x7);";
+  const auto pp_call = pp::preprocess(source, "call.c");
+  check(pp_call.diags.empty(), "preprocess the direct call");
+  const auto result = analyze(pp_call.region, decl);
+  check(result.has_value(), "two literal int arguments match a resolved C prototype");
+  if (!result) return unit::result("c23.direct_int_call");
+
+  const ast::Red root(in.ast, builder.commit(*result), 1);
+  const auto call = root.get<ast::Call>();
+  check(root.width() == 6 && call.function == entity && call.builtin == ast::LibraryBuiltin::none &&
+        call.info.type == int_type && call.info.category == ast::ValueCategory::prvalue,
+        "build a direct call with the resolved identity, int result, and entire token range");
+  const auto callee = in.ast.get<ast::ImplicitConversion>(call.callee.id);
+  const auto designator = in.ast.get<ast::DeclRef>(callee.operand.id);
+  check(call.callee.at == 0 && ast::pointee_of(in, callee.info.type) == fn_type &&
+        callee.info.category == ast::ValueCategory::prvalue && callee.operand.at == 0 &&
+        callee.conversion == ast::ConversionKind::function_to_pointer &&
+        designator.info.type == fn_type && designator.entity == entity,
+        "the named designator converts to a pointer to the same function at the name token");
+
+  const auto arguments = in.ast.children(call.args);
+  check(arguments.size() == 2, "preserve the two arguments");
+  if (arguments.size() == 2) {
+    const auto expected = std::array{4u, 7u};
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+      const auto& argument = arguments[i];
+      const auto node = in.ast.get<ast::Literal>(argument.id);
+      const auto spelling = i == 0 ? "4" : "0x7";
+      check(argument.at == 2 + i * 2 && in.ast.width(argument.id) == 1 &&
+            pp_call.region.locs[root.offset() + argument.at].offset == source.find(spelling),
+            "the argument points to its single source token");
+      check(node.info.type == int_type && node.info.category == ast::ValueCategory::prvalue &&
+            node.value == ast::int_value(in, target, int_type, expected[i]), "keep each typed literal in argument order");
+    }
+  }
+
+  const auto saved = in.names.intern("saved");
+  const auto resolve = [&](ast::NameId operand) -> std::expected<ast::u32, c23::IntExpressionProblem> {
+    if (operand == saved) return 3;
+    return std::unexpected(c23::IntExpressionProblem::unresolved_identifier);
+  };
+  constexpr std::string_view with_object = "return callee(6, saved);";
+  const auto pp_object = pp::preprocess(with_object, "call.c");
+  const auto read_call = analyze(pp_object.region, decl, c23::ResolveIntLocal{resolve});
+  check(read_call.has_value(), "resolve a plain int object alongside a literal");
+  if (read_call) {
+    const ast::Red read_root(in.ast, builder.commit(*read_call), 1);
+    const auto read_args = in.ast.children(read_root.get<ast::Call>().args);
+    check(read_args.size() == 2, "preserve both argument positions");
+    if (read_args.size() == 2) {
+      const auto literal = in.ast.get<ast::Literal>(read_args[0].id);
+      const auto converted = in.ast.get<ast::ImplicitConversion>(read_args[1].id);
+      const auto object = in.ast.get<ast::LocalRef>(converted.operand.id);
+      check(literal.value == ast::int_value(in, target, int_type, 6), "keep the first literal argument");
+      check(read_args[1].at == 4 && in.ast.width(read_args[1].id) == 1 && converted.operand.at == 0 &&
+            pp_object.region.locs[read_root.offset() + read_args[1].at].offset == with_object.find("saved"),
+            "the conversion and reference point to the written object token");
+      check(converted.conversion == ast::ConversionKind::lvalue_to_rvalue && converted.info.type == int_type &&
+            converted.info.category == ast::ValueCategory::prvalue && object.local == 3 &&
+            object.info.category == ast::ValueCategory::lvalue && object.info.type == int_type,
+            "convert the resolved int lvalue to an int argument value");
+    }
+  }
+  const auto pointer = ast::pointer_to(in, int_type);
+  const auto const_pointer = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
+  auto mixed = decl;
+  mixed.type = ast::function_type(in, int_type, std::array{int_type, pointer, const_pointer, int_type},
+                                 {.linkage = ast::LangLinkage::c});
+  constexpr std::string_view address_source = "return callee(6, &saved, &saved, saved);";
+  const auto addressed = pp::preprocess(address_source, "call.c");
+  const auto mixed_call = analyze(addressed.region, mixed, c23::ResolveIntLocal{resolve}, c23::ResolveIntLocal{resolve});
+  check(mixed_call.has_value(), "pass an initialized local's address to both writable and const pointer formals");
+  if (mixed_call) {
+    const ast::Red call_at(in.ast, builder.commit(*mixed_call), 1);
+    const auto args = in.ast.children(call_at.get<ast::Call>().args);
+    check(args.size() == 4 && call_at.width() == 12, "keep the complete source range and argument order");
+    if (args.size() == 4) {
+      const auto writable = in.ast.get<ast::Unary>(args[1].id);
+      const auto qualify = in.ast.get<ast::ImplicitConversion>(args[2].id);
+      const auto readonly = in.ast.get<ast::Unary>(qualify.operand.id);
+      check(qualify.conversion == ast::ConversionKind::qualification && qualify.info.type == const_pointer &&
+            qualify.operand.at == 0 && args[1].at == 4 && args[2].at == 7 &&
+            in.ast.width(args[1].id) == 2 && in.ast.width(args[2].id) == 2,
+            "add const to the pointed-to type at the second written ampersand");
+      for (const auto arg : {writable, readonly}) {
+        const auto local = in.ast.get<ast::LocalRef>(arg.operand.id);
+        check(arg.op == ast::UnaryOp::address_of && arg.info.type == pointer &&
+              arg.info.category == ast::ValueCategory::prvalue && arg.operand.at == 1 &&
+              local.local == 3 && local.info.type == int_type && local.info.category == ast::ValueCategory::lvalue,
+              "both addresses designate the original int slot without reading its value");
+      }
+      const auto last = in.ast.get<ast::ImplicitConversion>(args[3].id);
+      check(args[3].at == 10 && last.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+            in.ast.get<ast::LocalRef>(last.operand.id).local == 3,
+            "an adjacent int argument still reads the initialized value before the call");
+    }
+  }
+
+  auto no_params = decl;
+  no_params.type = ast::function_type(in, int_type, {}, {.linkage = ast::LangLinkage::c});
+  const auto empty = pp::preprocess("return callee();", "empty.c");
+  const auto no_arguments = analyze(empty.region, no_params);
+  check(no_arguments && builder.get<ast::Call>(*no_arguments).args.size == 0 &&
+        builder.width(*no_arguments) == 3, "a C23 empty prototype admits a call with zero arguments");
+
+  auto reject = [&](std::string_view expression, const ast::DeclSema& candidate, DirectIntCallProblem problem,
+                    ast::u32 relative, std::optional<c23::ResolveIntLocal> locals = std::nullopt,
+                    std::optional<c23::ResolveIntLocal> address_locals = std::nullopt) {
+    const auto input = pp::preprocess(std::format("return {};", expression), "reject.c");
+    const auto before = builder.draft_count();
+    const auto rejected = analyze(input.region, candidate, locals, address_locals);
+    check(!rejected && rejected.error().problem == problem && rejected.error().token == 1 + relative, expression);
+    check(builder.draft_count() == before, "a rejected call leaves the caller's builder untouched");
+  };
+  using enum DirectIntCallProblem;
+  reject("(callee)(4,7)", decl, unsupported_designator, 0);
+  reject("other(4,7)", decl, unresolved_function, 0);
+  auto unresolved = decl;
+  unresolved.entity = ast::EntityId::none;
+  reject("callee(4,7)", unresolved, unresolved_function, 0);
+  reject("callee", decl, expected_open_paren, 1);
+  reject("callee(4,7", decl, expected_close_paren, 5);
+  reject("callee(4,)", decl, expected_argument, 4);
+  reject("callee(4)", decl, wrong_argument_count, 3);
+  reject("callee(4,7,1)", decl, wrong_argument_count, 6);
+  reject("callee(4,++x)", decl, unsupported_argument, 4);
+  reject("callee(4,g())", decl, unsupported_argument, 4);
+  reject("callee(4,saved)", decl, unsupported_argument, 4);
+  reject("callee(4,missing)", decl, unsupported_argument, 4, c23::ResolveIntLocal{resolve});
+  reject("callee(saved,)", decl, expected_argument, 4, c23::ResolveIntLocal{resolve});
+  reject("callee(saved+3,7)", decl, unsupported_argument, 3, c23::ResolveIntLocal{resolve});
+  reject("callee(4+3,7)", decl, unsupported_argument, 3);
+  reject("callee(4,7u)", decl, unsupported_argument, 4);
+  reject("callee(4,2147483648)", decl, unsupported_argument, 4);
+  reject("callee(4,08)", decl, invalid_integer_constant, 4);
+  reject("callee(4,7)+1", decl, unexpected_token_after_call, 6);
+  auto with_pointer = decl;
+  with_pointer.type = ast::function_type(in, int_type, std::array{int_type, pointer}, {.linkage = ast::LangLinkage::c});
+  const c23::ResolveIntLocal slot{resolve};
+  reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot, slot);
+  reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
+  reject("callee(4,0)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
+  reject("callee(4,&(saved))", with_pointer, unsupported_address_operand, 5, slot, slot);
+  reject("callee(4,&missing)", with_pointer, unsupported_address_operand, 5, slot, slot);
+  reject("callee(4,&saved)", with_pointer, unsupported_address_operand, 5, slot);
+  reject("callee(4,&saved+1)", with_pointer, unsupported_argument, 6, slot, slot);
+
+  auto wrong = decl;
+  wrong.type = ast::function_type(in, int_type, int_params);
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  wrong.type = ast::function_type(in, int_type, int_params, {.variadic = true, .linkage = ast::LangLinkage::c});
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  wrong.type = ast::function_type(in, long_type, int_params, {.linkage = ast::LangLinkage::c});
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  wrong.type = ast::function_type(in, ast::with_cv(int_type, ast::Cv::const_), int_params,
+                                  {.linkage = ast::LangLinkage::c});
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  wrong.type = ast::function_type(in, int_type, std::array{int_type, long_type}, {.linkage = ast::LangLinkage::c});
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  wrong = decl;
+  wrong.kind = ast::DeclKind::variable;
+  reject("callee(4,7)", wrong, unsupported_prototype, 0);
+  return unit::result("c23.direct_int_call");
+}

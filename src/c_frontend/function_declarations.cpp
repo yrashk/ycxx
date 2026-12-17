@@ -1,0 +1,83 @@
+module ycxx.c23.function_declarations;
+
+import std;
+import ycxx.ast;
+
+namespace ycxx::c23 {
+namespace {
+
+bool supported_type(const ast::Interners& in, ast::QualType type, bool allows_void) {
+  type = in.canonical(type);
+  while (in.types.is<ast::TPointer>(type)) {
+    type = in.canonical(in.types.get<ast::TPointer>(type).pointee);
+    allows_void = true;
+  }
+
+  const auto builtin = ast::builtin_of(in, type);
+  if (!builtin) return false;
+  return (*builtin == ast::Builtin::void_ && allows_void) || *builtin == ast::Builtin::bool_ ||
+      *builtin == ast::Builtin::char_ || ast::is_standard_signed(*builtin) || ast::is_standard_unsigned(*builtin) ||
+      ast::is_standard_floating(*builtin);
+}
+
+bool supported_prototype(ast::Interners& in, ast::QualType type) {
+  const auto canonical = in.canonical(type);
+  if (!in.types.is<ast::TFunction>(canonical)) return false;
+  const auto fn = in.types.get<ast::TFunction>(canonical);
+  if (fn.linkage != ast::LangLinkage::c || fn.cv != ast::Cv::none || fn.ref != ast::RefQual::none ||
+      fn.noexcept_ != ast::bool_value(in, false) || !supported_type(in, fn.ret, true))
+    return false;
+  return std::ranges::all_of(in.seqs.elements(fn.params), [&](ast::QualType parameter) {
+    return supported_type(in, parameter, false);
+  });
+}
+
+}  // namespace
+
+std::expected<FunctionDeclarationGroup, FunctionDeclarationError> FileScopeFunctions::declare(
+    const FunctionDeclaration& declaration) {
+  using enum FunctionDeclarationProblem;
+  auto failure = [&](FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous = std::nullopt) {
+    return std::unexpected(FunctionDeclarationError{problem, declaration.prototype, previous});
+  };
+
+  if (!supported_prototype(in_, declaration.prototype.type)) return failure(unsupported_type);
+  const auto storage = declaration.storage;
+  if (storage != ast::Storage::none && storage != ast::Storage::extern_ && storage != ast::Storage::static_)
+    return failure(unsupported_storage);
+
+  const auto prior = groups_.find(declaration.name);
+  // A plain function declaration follows extern's inheritance rule. A written static
+  // declaration establishes internal linkage (N3096 and N3220 §6.2.2/3–5).
+  const auto inherited = prior == groups_.end() ? ast::Linkage::external : prior->second.linkage;
+  const auto linkage = storage == ast::Storage::static_ ? ast::Linkage::internal : inherited;
+
+  if (prior != groups_.end()) {
+    auto& group = prior->second;
+    // Mixed internal and external linkage in one TU is undefined (§6.2.2/7).
+    if (group.linkage != linkage) return failure(conflicting_linkage, group.first);
+    // Both inputs have adjusted C parameter types. For the admitted builtin and simple
+    // pointer types, compatibility here is canonical equality (N3096 §§6.7/4, 6.7.6.3/14).
+    if (!in_.same_type(group.first.type, declaration.prototype.type)) return failure(incompatible_type, group.first);
+    if (declaration.definition) {
+      if (group.definition) return failure(duplicate_definition, group.definition);
+      group.definition = declaration.prototype;
+    }
+    return group;
+  }
+
+  auto identity = ast::mix(ast::seed("ycxx.c23.ordinary.file_function_group"), owner_);
+  identity = ast::mix(ast::mix(identity, in_.names.fp(declaration.name)), std::to_underlying(linkage));
+  FunctionDeclarationGroup group{identity, linkage, declaration.prototype, std::nullopt};
+  if (declaration.definition) group.definition = declaration.prototype;
+  groups_.emplace(declaration.name, group);
+  return group;
+}
+
+std::optional<FunctionDeclarationGroup> FileScopeFunctions::lookup(ast::NameId name) const {
+  const auto found = groups_.find(name);
+  if (found == groups_.end()) return std::nullopt;
+  return found->second;
+}
+
+}  // namespace ycxx::c23

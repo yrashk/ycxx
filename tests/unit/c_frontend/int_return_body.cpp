@@ -1,0 +1,553 @@
+// Feed shared preprocessing token fixtures directly to the C body analyzer and common IR generator.
+import std;
+import ycxx.ast;
+import ycxx.c23.direct_prototype;
+import ycxx.c23.int_expression;
+import ycxx.c23.int_return_body;
+import ycxx.ir;
+import ycxx.irgen;
+import ycxx.lex;
+import ycxx.pp;
+import ycxx.unit;
+
+using namespace ycxx;
+using c23::IntReturnBodyProblem;
+using c23::analyze_int_return_body;
+using unit::check;
+
+namespace {
+
+struct Facts : irgen::TypeFacts {
+  using TypeFacts::TypeFacts;
+  bool is_constexpr(ast::EntityId) const { return false; }
+  bool is_main(ast::EntityId) const { return false; }
+  std::optional<std::uint32_t> ellipsis_after(ast::EntityId) const { return std::nullopt; }
+  ast::ConstId string_address(ast::ConstId) const { return ast::ConstId::none; }
+};
+
+ast::u32 body_begin(const pp::Region& region) {
+  auto brace = std::ranges::find(region.tokens, lex::Tk::l_brace, &lex::Tok::kind);
+  return ast::u32(brace - region.tokens.begin());
+}
+
+ast::u32 body_end(const pp::Region& region) {
+  // The unit inputs end after the body, with a real preprocessor EOF token immediately after.
+  return ast::u32(region.tokens.size() - 1);
+}
+
+template <class Problem>
+bool has_problem(const c23::IntReturnBodyError& error, Problem expected) {
+  const auto* problem = std::get_if<Problem>(&error.problem);
+  return problem && *problem == expected;
+}
+
+}  // namespace
+
+int main() {
+  ast::Interners in;
+  const auto& target = ast::x86_64_linux;
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto fn_type = ast::function_type(in, int_type, {}, {.linkage = ast::LangLinkage::c});
+  const c23::DirectPrototype prototype{fn_type, {}, 0};
+  std::pmr::monotonic_buffer_resource arena;
+  auto lookup = [](ast::NameId) -> const ast::DeclSema* { return nullptr; };
+  auto analyze = [&](const pp::Region& region) {
+    return analyze_int_return_body(in, target, prototype, region, body_begin(region), body_end(region), &arena, lookup);
+  };
+
+  const std::string_view source = "int answer(void) {\n  return 0x2a;\n}";
+  const auto pp_direct = pp::preprocess(source, "direct.c");
+  check(pp_direct.diags.empty(), "preprocess the literal return body");
+  const auto begin = body_begin(pp_direct.region);
+  const auto direct = analyze(pp_direct.region);
+  check(direct.has_value(), "analyze the real preprocessed region");
+  if (!direct) return unit::result("c23.int_return_body");
+
+  const auto cxx_type = ast::function_type(in, int_type, {});
+  const auto wrong_linkage = analyze_int_return_body(in, target, {cxx_type, {}, 0}, pp_direct.region, begin,
+                                                     body_end(pp_direct.region), &arena, lookup);
+  check(!wrong_linkage && has_problem(wrong_linkage.error(), IntReturnBodyProblem::unsupported_function_type) &&
+        wrong_linkage.error().token == begin, "the C body boundary requires a C function type");
+  const auto no_body = pp::preprocess("int answer(void);", "declaration.c");
+  const auto missing = analyze(no_body.region);
+  check(!missing && has_problem(missing.error(), IntReturnBodyProblem::expected_compound_statement) &&
+        missing.error().token == body_end(no_body.region), "a missing body points to the preprocessor EOF token");
+
+  const auto value = ast::int_value(in, target, int_type, 42);
+  const ast::Red root(in.ast, direct->tree, begin);
+  check(root.is<ast::Compound>() && root.offset() == begin && root.width() == 5, "compound token range");
+  check(root.find(begin + 1, [&](const ast::Red& cursor) {
+    check(cursor.is<ast::Return>() && cursor.width() == 3 &&
+          pp_direct.region.locs[cursor.offset()].offset == source.find("return"), "return statement range and source byte");
+  }), "find the return statement by its token");
+  check(root.find(begin + 2, [&](const ast::Red& cursor) {
+    check(cursor.is<ast::Literal>() && cursor.width() == 1 &&
+          pp_direct.region.locs[cursor.offset()].offset == source.find("0x2a"), "literal range and source byte");
+    if (cursor.is<ast::Literal>()) {
+      const auto literal = cursor.get<ast::Literal>();
+      check(literal.info.type == int_type && literal.info.category == ast::ValueCategory::prvalue &&
+            literal.value == value, "integer constant becomes the existing typed prvalue");
+    }
+  }), "find the literal by its token");
+
+  const auto pp_moved = pp::preprocess("extern int before;\n\nint answer(void) {return 0b10'1010;}", "moved.c");
+  const auto moved = analyze(pp_moved.region);
+  const auto moved_begin = body_begin(pp_moved.region);
+  check(moved && *moved == *direct && begin != moved_begin, "the relocated equivalent body shares its semantic value");
+  const auto pp_macro = pp::preprocess("#define ANSWER 052\nint answer(void) { return ANSWER; }", "expanded.c");
+  const auto expanded = analyze(pp_macro.region);
+  check(expanded && *expanded == *direct && pp_macro.region.locs[body_begin(pp_macro.region) + 2].expansion != 0,
+        "macro-expanded integer preserves the literal value and its preprocessing attribution");
+
+  Facts facts(in, target);
+  const ast::EntityId entity{1};
+  const ast::ItemId item{1};
+  const ast::DeclSema decl{entity, fn_type, ast::DeclKind::function, ast::Linkage::external, ast::Storage::none,
+                           ast::Access::none, 0, in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none,
+                           ast::ConstId::none, ast::NodeId::none, in.intern_seq(std::span<const ast::ParamSema>{}),
+                           in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+  auto generate = [&](ast::BodySema body, ast::u32 start) {
+    return irgen::function_ir(in, irgen::FunctionInput{entity, decl, body, item, start}, facts);
+  };
+  const auto generated = generate(*direct, begin);
+  check(generated.has_value(), "generate common L1 IR from the C body");
+  if (generated) {
+    const auto& instructions = generated->body;
+    check(ir::verify(instructions).has_value(), "the generated L1 IR verifies");
+    check(instructions.blocks.size() == 1 && instructions.nodes.size() == 2 &&
+          instructions.nodes[0].op == ir::Op::const_ && instructions.nodes[1].op == ir::Op::ret &&
+          instructions.imms_of(ir::NodeId{0}).size() == 1 &&
+          instructions.imms_of(ir::NodeId{0})[0] == std::to_underlying(value),
+          "L1 has one integer constant followed by a return");
+    if (instructions.nodes.size() == 2) {
+      const auto results = instructions.results_of(ir::NodeId{0});
+      const auto operands = instructions.operands_of(ir::NodeId{1});
+      check(results.size() == 1 && operands.size() == 2 && operands[1] == *results.begin(),
+            "the return operand is the integer constant's result");
+    }
+    check(generated->debug.loc.size() == 2 && generated->debug.loc[0] == ast::Loc{item, begin + 2} &&
+          generated->debug.loc[1] == ast::Loc{item, begin + 1}, "L1 debug offsets identify the literal and return");
+    if (moved) {
+      const auto relocated = generate(*moved, moved_begin);
+      check(relocated && relocated->body == instructions && !relocated->debug.loc.empty() &&
+            relocated->debug.loc[0] == ast::Loc{item, moved_begin + 2},
+            "moving the body changes its debug offsets without changing its L1 IR");
+    }
+  }
+
+  const auto pp_arithmetic = pp::preprocess("int answer(void) { return (2+3)*4; }", "arithmetic.c");
+  const auto arithmetic = analyze(pp_arithmetic.region);
+  check(arithmetic.has_value(), "analyze a grouped integer return using the shared body emitter");
+  if (arithmetic) {
+    const auto block = in.ast.get<ast::Compound>(arithmetic->tree);
+    const auto stmt = in.ast.children(block.stmts).front();
+    const auto returned = in.ast.get<ast::Return>(stmt.id).value;
+    const auto product = in.ast.get<ast::Binary>(returned.id);
+    const auto paren = in.ast.get<ast::Paren>(product.lhs.id);
+    const auto add = in.ast.get<ast::Binary>(paren.operand.id);
+    const auto right = body_begin(pp_arithmetic.region) + stmt.at + returned.at + product.rhs.at;
+    check(product.op == ast::BinaryOp::mul && add.op == ast::BinaryOp::add && stmt.at == 1 && returned.at == 1 &&
+          pp_arithmetic.region.spelling(pp_arithmetic.region.tokens[right]) == "4",
+          "keep grouped arithmetic and the last operand's position under return");
+    const auto lowered = generate(*arithmetic, body_begin(pp_arithmetic.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "the grouped return lowers to valid common L1");
+    if (lowered) {
+      const auto& nodes = lowered->body.nodes;
+      const auto add_at = std::ranges::find(nodes, ir::Op::add, &ir::Node::op);
+      const auto mul_at = std::ranges::find(nodes, ir::Op::mul, &ir::Node::op);
+      check(add_at < mul_at && mul_at != nodes.end() && nodes.back().op == ir::Op::ret,
+            "common L1 adds the grouped operands before multiplying and returning");
+    }
+  }
+
+  constexpr std::string_view local_source =
+      "int answer(void) { int first = 'A'; int second = first; return second; }";
+  const auto pp_locals = pp::preprocess(local_source, "locals.c");
+  const auto local_body = analyze(pp_locals.region);
+  check(pp_locals.diags.empty() && local_body, "analyze two initialized automatic int objects");
+  if (local_body) {
+    const auto locals = in.seqs.elements(local_body->locals);
+    const auto block = in.ast.get<ast::Compound>(local_body->tree);
+    const auto children = in.ast.children(block.stmts);
+    auto declarations = [&](std::size_t at) -> std::span<const ast::Child> {
+      if (at >= children.size() || !in.ast.is<ast::DeclStmt>(children[at].id)) return {};
+      return in.ast.children(in.ast.get<ast::DeclStmt>(children[at].id).decls);
+    };
+    const auto first_decls = declarations(0);
+    const auto second_decls = declarations(1);
+    check(locals.size() == 2 && children.size() == 3 && first_decls.size() == 1 && second_decls.size() == 1,
+          "keep two shared declaration statements before the body return");
+    if (locals.size() == 2 && children.size() == 3 && first_decls.size() == 1 && second_decls.size() == 1) {
+      const auto first = in.ast.get<ast::LocalVar>(first_decls[0].id);
+      const auto second = in.ast.get<ast::LocalVar>(second_decls[0].id);
+      const auto ret = in.ast.get<ast::Return>(children[2].id);
+      check(first.local == 0 && second.local == 1 && locals[0].decl == first_decls[0].id &&
+            locals[1].decl == second_decls[0].id && locals[0].entity == ast::EntityId::none &&
+            locals[1].entity == ast::EntityId::none && locals[0].flags == 0 && locals[1].flags == 0,
+            "each automatic local records its declaring AST node and its own frame slot");
+      check(in.ast.is<ast::Literal>(first.init.id), "the character initializer is a shared integer literal");
+      if (in.ast.is<ast::Literal>(first.init.id)) {
+        const auto initializer = in.ast.get<ast::Literal>(first.init.id);
+        const auto token = body_begin(pp_locals.region) + children[0].at + first_decls[0].at + first.init.at;
+        check(initializer.info.type == int_type && initializer.value == ast::int_value(in, target, int_type, 65) &&
+              pp_locals.region.locs[token].offset == local_source.find("'A'"),
+              "the character initializer has canonical int type, value and source byte");
+      }
+      for (std::size_t i = 0; i < 2; ++i) {
+        const auto expr = i == 0 ? second.init : ret.value;
+        const auto conversion = in.ast.get<ast::ImplicitConversion>(expr.id);
+        const auto ref = in.ast.get<ast::LocalRef>(conversion.operand.id);
+        const auto declaration_offset = i == 0 ? second_decls[0].at : 0;
+        const auto token = body_begin(pp_locals.region) + children[i + 1].at + declaration_offset + expr.at;
+        const auto spelling = i == 0 ? "first;" : "second;";
+        check(ref.local == i && conversion.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+              pp_locals.region.locs[token].offset == local_source.find(spelling),
+              "initializer and return read the corresponding earlier object at its written token");
+      }
+    }
+    const auto lowered = generate(*local_body, body_begin(pp_locals.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "initialized locals lower to verified common L1");
+    if (lowered) {
+      const auto& ir_body = lowered->body;
+      std::vector<ir::NodeId> stores, loads;
+      for (ast::u32 i = 0; i < ir_body.nodes.size(); ++i) {
+        if (ir_body.nodes[i].op == ir::Op::store) stores.push_back(ir::NodeId(i));
+        if (ir_body.nodes[i].op == ir::Op::load) loads.push_back(ir::NodeId(i));
+      }
+      check(stores.size() == 2 && loads.size() == 2, "each local has an initializer store and a subsequent read");
+      if (stores.size() == 2 && loads.size() == 2) {
+        const auto copy = ir_body.operands_of(stores[1]);
+        const auto returned = ir_body.operands_of(ir::NodeId(ir_body.nodes.size() - 1));
+        check(stores[0] < loads[0] && loads[0] < stores[1] && stores[1] < loads[1] &&
+              copy.size() == 3 && copy.back() == ir_body.results_of(loads[0]).back() &&
+              returned.size() == 2 && returned.back() == ir_body.results_of(loads[1]).back(),
+              "L1 sequences the first store, its read, the second store and the returned read");
+      }
+    }
+  }
+
+  auto check_typed_return = [&](std::string_view expression, ast::Builtin common, ir::Op op, bool nsw) {
+    const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "typed.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, expression);
+    if (!body) return;
+    const auto locals = in.ast.get<ast::Compound>(body->tree);
+    const auto statement = in.ast.children(locals.stmts).front();
+    const auto ret = in.ast.get<ast::Return>(statement.id);
+    const auto type = ast::builtin(in, common);
+    check(in.ast.is<ast::ImplicitConversion>(ret.value.id), "the int return has its own conversion node");
+    if (in.ast.is<ast::ImplicitConversion>(ret.value.id)) {
+      const auto c = in.ast.get<ast::ImplicitConversion>(ret.value.id);
+      check(c.conversion == ast::ConversionKind::integral && c.info.type == int_type &&
+            c.operand.at == 0 && in.ast.width(c.operand.id) == in.ast.width(ret.value.id) &&
+            in.ast.is<ast::Binary>(c.operand.id) && in.ast.get<ast::Binary>(c.operand.id).info.type == type,
+            "return conversion preserves the typed expression and its source span");
+    }
+
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "typed integer return lowers to verified L1");
+    if (!lowered) return;
+    const auto& body_ir = lowered->body;
+    const auto operation = std::ranges::find(body_ir.nodes, op, &ir::Node::op);
+    if (operation == body_ir.nodes.end()) {
+      check(false, "expected typed operation in L1");
+      return;
+    }
+    const auto op_id = ir::NodeId(operation - body_ir.nodes.begin());
+    const auto operands = body_ir.operands_of(op_id);
+    const auto operation_value = body_ir.results_of(op_id).front();
+    check(operands.size() == 2 && std::ranges::all_of(operands, [&](ir::ValueId operand) {
+            return body_ir.value(operand).type == ir::Ty::of(type);
+          }) && body_ir.value(operation_value).type == ir::Ty::of(type) &&
+          ((operation->flags & ir::bit(ir::Flag::nsw)) != 0) == nsw,
+          "L1 arithmetic uses the common type and attaches nsw only to signed arithmetic");
+    const auto returned = body_ir.operands_of(ir::NodeId(body_ir.nodes.size() - 1));
+    if (returned.size() == 2) {
+      const auto& value = body_ir.value(returned[1]);
+      const auto conversion = ir::NodeId(value.def);
+      check(body_ir.nodes.back().op == ir::Op::ret && !value.param && value.type == ir::Ty::of(int_type) &&
+            body_ir.nodes[value.def].op == ir::Op::iconv &&
+            body_ir.operands_of(conversion).size() == 1 &&
+            body_ir.operands_of(conversion).front() == operation_value,
+            "the L1 return consumes the assignment-style conversion to int");
+    } else {
+      check(false, "expected a state and converted return value");
+    }
+  };
+  check_typed_return("4294967295U + 1U", ast::Builtin::unsigned_int, ir::Op::add, false);
+  check_typed_return("1L + 2U", ast::Builtin::long_, ir::Op::add, true);
+  check_typed_return("1LL * 2UL", ast::Builtin::unsigned_long_long, ir::Op::mul, false);
+
+  struct ComparisonCase {
+    std::string_view expression;
+    ast::Builtin common_type;
+    ir::Pred predicate;
+  };
+  using enum ast::Builtin;
+  constexpr std::array comparisons{
+      ComparisonCase{"1 < 2", int_, ir::Pred::slt},
+      ComparisonCase{"1 < 2U", unsigned_int, ir::Pred::ult},
+      ComparisonCase{"1LL >= 2UL", unsigned_long_long, ir::Pred::uge},
+      ComparisonCase{"1U <= 2L", long_, ir::Pred::sle},
+      ComparisonCase{"2 > 3U", unsigned_int, ir::Pred::ugt},
+      ComparisonCase{"2 == 3U", unsigned_int, ir::Pred::eq},
+      ComparisonCase{"2 != 3L", long_, ir::Pred::ne},
+  };
+  for (const auto& [expression, common_type, predicate] : comparisons) {
+    const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "predicate.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, expression);
+    if (!body) continue;
+    const auto lowered = generate(*body, body_begin(input.region));
+    check(lowered && ir::verify(lowered->body).has_value(), "integer comparison lowers to verified L1");
+    if (!lowered) continue;
+    const auto& ir_body = lowered->body;
+    const auto compare = std::ranges::find(ir_body.nodes, ir::Op::icmp, &ir::Node::op);
+    check(compare != ir_body.nodes.end(), "emits the shared integer compare");
+    if (compare == ir_body.nodes.end()) continue;
+    const auto compare_id = ir::NodeId(compare - ir_body.nodes.begin());
+    const auto operands = ir_body.operands_of(compare_id);
+    const auto immediate = ir_body.imms_of(compare_id);
+    const auto result = ir_body.results_of(compare_id).front();
+    const auto common = ir::Ty::of(ast::builtin(in, common_type));
+    check(operands.size() == 2 && ir_body.value(operands[0]).type == common &&
+          ir_body.value(operands[1]).type == common &&
+          ir_body.value(result).type == ir::Ty::of(ast::builtin(in, bool_)) && immediate.size() == 1 &&
+          immediate.front() == std::to_underlying(predicate), "predicate and both operands reflect their common integer type");
+    const auto returned = ir_body.operands_of(ir_body.terminator(ir::BlockId{0}));
+    check(returned.size() == 2, "the return carries state and the normalized int result");
+    if (returned.size() != 2) continue;
+    const auto& value = ir_body.value(returned.back());
+    const auto conversion = ir::NodeId(value.def);
+    const auto from = ir_body.operands_of(conversion);
+    check(!value.param && value.type == ir::Ty::of(int_type) && ir_body.node(conversion).op == ir::Op::iconv &&
+          from.size() == 1 && from.front() == result, "the int result is formed from the bool result of the comparison");
+  }
+
+  constexpr std::string_view operand_source = "int answer(void) { int y = 5; return 2U + (y); }";
+  const auto operand_input = pp::preprocess(operand_source, "operand.c");
+  const auto operand_body = analyze(operand_input.region);
+  check(operand_input.diags.empty() && operand_body, "load an initialized int object in mixed-sign arithmetic");
+  if (operand_body) {
+    const auto start = body_begin(operand_input.region);
+    const auto block = in.ast.get<ast::Compound>(operand_body->tree);
+    const auto stmt = in.ast.children(block.stmts).back();
+    const auto returned = in.ast.get<ast::Return>(stmt.id).value;
+    const auto result_conversion = in.ast.get<ast::ImplicitConversion>(returned.id);
+    const auto add = in.ast.get<ast::Binary>(result_conversion.operand.id);
+    const auto operand_conversion = in.ast.get<ast::ImplicitConversion>(add.rhs.id);
+    const auto read = in.ast.get<ast::ImplicitConversion>(operand_conversion.operand.id);
+    const auto paren = in.ast.get<ast::Paren>(read.operand.id);
+    const auto name_at = start + stmt.at + returned.at + add.rhs.at + paren.operand.at;
+    check(result_conversion.conversion == ast::ConversionKind::integral &&
+          result_conversion.info.type == int_type && add.op == ast::BinaryOp::add &&
+          add.info.type == ast::builtin(in, ast::Builtin::unsigned_int) &&
+          operand_conversion.conversion == ast::ConversionKind::integral &&
+          read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          paren.info.category == ast::ValueCategory::lvalue &&
+          in.ast.get<ast::LocalRef>(paren.operand.id).local == 0 && in.ast.width(add.rhs.id) == 3 &&
+          operand_input.region.locs[name_at].offset == operand_source.find("y)"),
+          "preserve the parenthesized lvalue and its identifier token before the read and conversion");
+
+    const auto lowered = generate(*operand_body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "a local arithmetic return lowers to verified shared L1");
+    if (lowered) {
+      const auto& ir_body = lowered->body;
+      auto operation = [&](ir::Op op) {
+        return std::ranges::find(ir_body.nodes, op, &ir::Node::op);
+      };
+      const auto load = operation(ir::Op::load);
+      const auto convert = operation(ir::Op::iconv);
+      const auto addition = operation(ir::Op::add);
+      check(operation(ir::Op::store) < load && load < convert && convert < addition &&
+            addition != ir_body.nodes.end() && !(addition->flags & ir::bit(ir::Flag::nsw)),
+            "initialize and read the object before converting and adding as unsigned");
+      if (load < convert && convert < addition && addition != ir_body.nodes.end()) {
+        const auto load_id = ir::NodeId(load - ir_body.nodes.begin());
+        const auto convert_id = ir::NodeId(convert - ir_body.nodes.begin());
+        const auto add_id = ir::NodeId(addition - ir_body.nodes.begin());
+        const auto convert_args = ir_body.operands_of(convert_id);
+        const auto add_args = ir_body.operands_of(add_id);
+        check(convert_args.size() == 1 && add_args.size() == 2 &&
+              convert_args.front() == ir_body.results_of(load_id).back() &&
+              add_args.back() == ir_body.results_of(convert_id).front(),
+              "converted load result is an actual operand of the shared addition");
+      }
+    }
+  }
+
+  constexpr std::string_view conditional_source =
+      "int answer(void) { int n = 2; if ((n)) return 7; return 11; }";
+  const auto conditional_input = pp::preprocess(conditional_source, "conditional.c");
+  const auto conditional_body = analyze(conditional_input.region);
+  check(conditional_input.diags.empty() && conditional_body, "an initialized local can control a conditional return");
+  if (conditional_body) {
+    const auto start = body_begin(conditional_input.region);
+    const auto block = in.ast.get<ast::Compound>(conditional_body->tree);
+    const auto statements = in.ast.children(block.stmts);
+    const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
+    check(statements.size() == 3 && in.ast.is<ast::If>(statements[1].id), "keep the conditional and final return distinct");
+    if (statements.size() == 3 && in.ast.is<ast::If>(statements[1].id)) {
+      const auto if_node = in.ast.get<ast::If>(statements[1].id);
+      const auto test = in.ast.get<ast::ImplicitConversion>(if_node.condition.id);
+      const auto load = in.ast.get<ast::ImplicitConversion>(test.operand.id);
+      const auto paren = in.ast.get<ast::Paren>(load.operand.id);
+      const auto found_at = start + statements[1].at;
+      const auto& locs = conditional_input.region.locs;
+      check(if_node.init.id == ast::NodeId::none && if_node.else_.id == ast::NodeId::none &&
+            in.ast.width(statements[1].id) == 9 &&
+            test.conversion == ast::ConversionKind::boolean && test.info.type == bool_type &&
+            load.conversion == ast::ConversionKind::lvalue_to_rvalue && load.info.type == int_type &&
+            paren.info.category == ast::ValueCategory::lvalue &&
+            locs[found_at + if_node.condition.at + paren.operand.at].offset == conditional_source.find("n))") &&
+            locs[found_at + if_node.then_.at].offset == conditional_source.find("return 7") &&
+            locs[start + statements[2].at].offset == conditional_source.find("return 11"),
+            "the shared If converts the read to truth and preserves both return sites");
+    }
+    const auto lowered = generate(*conditional_body, start);
+    check(lowered && ir::verify(lowered->body).has_value(), "the conditional return lowers to verified shared L1");
+    if (lowered) {
+      const auto& ir_body = lowered->body;
+      const auto branch = ir_body.terminator(ir::BlockId{0});
+      const auto test = ir_body.operands_of(branch);
+      const auto edges = ir_body.succs_of(branch);
+      check(ir_body.node(branch).op == ir::Op::cond_br && test.size() == 1 && edges.size() == 2,
+            "the entry branches on one truth value with a selected and a fallthrough edge");
+      if (test.size() == 1 && edges.size() == 2) {
+        const auto& value = ir_body.value(test.front());
+        const auto truth = ir::NodeId(value.def);
+        const auto operand = ir_body.operands_of(truth);
+        check(!value.param && value.type == ir::Ty::of(bool_type) && ir_body.node(truth).op == ir::Op::tobool &&
+              operand.size() == 1 && ir_body.value(operand.front()).type == ir::Ty::of(int_type) &&
+              ir_body.node(ir::NodeId(ir_body.value(operand.front()).def)).op == ir::Op::load,
+              "the branch consumes conversion of the complete loaded int to bool");
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+          const auto ret = ir_body.terminator(edges[i].target);
+          const auto result = ir_body.operands_of(ret);
+          check(ir_body.node(ret).op == ir::Op::ret && result.size() == 2, "the edge reaches its own return");
+          if (result.size() != 2) continue;
+          const auto literal = ir::NodeId(ir_body.value(result.back()).def);
+          const auto immediate = ir_body.imms_of(literal);
+          const auto expected = ast::int_value(in, target, int_type, i == 0 ? 7 : 11);
+          check(ir_body.node(literal).op == ir::Op::const_ && immediate.size() == 1 &&
+                immediate.front() == std::to_underlying(expected),
+                "each return uses the value from its selected source path");
+        }
+      }
+    }
+  }
+
+  // The pointer parameter has a value in its original slot and the written indirection
+  // designates an int object (N3096 §6.5.3.2/4, N3220 §6.5.4.2/4).
+  struct PointerCase {
+    std::string_view spelling;
+    ast::Cv pointee;
+    ast::Cv pointer;
+  };
+  constexpr std::array pointers{
+      PointerCase{"int *", ast::Cv::none, ast::Cv::none},
+      PointerCase{"const int *", ast::Cv::const_, ast::Cv::none},
+      PointerCase{"const int *const ", ast::Cv::const_, ast::Cv::const_},
+  };
+  for (const auto& [spelling, pointee_cv, pointer_cv] : pointers) {
+    const auto text = std::format("int read(int ignored, {}value) {{ return *value; }}", spelling);
+    const auto input = pp::preprocess(text, "pointer-body.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, "read the pointer parameter's prototype");
+    if (!parsed) continue;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), text);
+    if (!body) continue;
+    const auto pointee = ast::with_cv(int_type, pointee_cv);
+    const auto pointer = ast::pointer_to(in, pointee, pointer_cv);
+    const auto locals = in.seqs.elements(body->locals);
+    check(locals.size() == 2 && locals[0].type == int_type && locals[1].type == pointer,
+          "the int and pointer occupy their original parameter slots with object qualifiers");
+    if (locals.size() != 2) continue;
+    const auto block = in.ast.get<ast::Compound>(body->tree);
+    const auto statement = in.ast.children(block.stmts).front();
+    const auto ret = in.ast.get<ast::Return>(statement.id).value;
+    const auto read = in.ast.get<ast::ImplicitConversion>(ret.id);
+    const auto dereference = in.ast.get<ast::Unary>(read.operand.id);
+    const auto pointer_read = in.ast.get<ast::ImplicitConversion>(dereference.operand.id);
+    const auto reference = in.ast.get<ast::LocalRef>(pointer_read.operand.id);
+    const auto star_at = start + statement.at + ret.at;
+    const auto name_at = star_at + dereference.operand.at;
+    check(read.conversion == ast::ConversionKind::lvalue_to_rvalue && read.info.type == int_type &&
+          read.info.category == ast::ValueCategory::prvalue && read.operand.at == 0 &&
+          dereference.op == ast::UnaryOp::deref && dereference.info.type == pointee &&
+          dereference.info.category == ast::ValueCategory::lvalue && dereference.operand.at == 1 &&
+          pointer_read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+          pointer_read.info.type == ast::without_cv(pointer) && pointer_read.operand.at == 0 &&
+          reference.local == 1 && reference.info.type == pointer &&
+          reference.info.category == ast::ValueCategory::lvalue && in.ast.width(ret.id) == 2 &&
+          input.region.locs[star_at].offset == text.find("*value;") &&
+          input.region.locs[name_at].offset == text.find("*value;") + 1,
+          "read the pointer, keep the qualified dereference lvalue, and read unqualified int at the return");
+    auto declaration = decl;
+    declaration.type = parsed->function_type;
+    const std::array parameters{
+        ast::ParamSema{ast::EntityId::none, locals[0].type, locals[0].name, ast::NodeId::none, 0},
+        ast::ParamSema{ast::EntityId::none, locals[1].type, locals[1].name, ast::NodeId::none, 0},
+    };
+    declaration.params = in.intern_seq(std::span<const ast::ParamSema>(parameters));
+    const auto lowered = irgen::function_ir(in, irgen::FunctionInput{entity, declaration, *body, item, start}, facts);
+    check(lowered && ir::verify(lowered->body).has_value(), "the pointer read lowers to verified common L1");
+    if (!lowered) continue;
+    const auto& ir_body = lowered->body;
+    std::vector<ir::NodeId> loads;
+    for (ast::u32 i = 0; i < ir_body.nodes.size(); ++i)
+      if (ir_body.nodes[i].op == ir::Op::load) loads.push_back(ir::NodeId(i));
+    check(loads.size() == 2, "read the parameter pointer and then its pointee");
+    if (loads.size() != 2) continue;
+    const auto returned = ir_body.operands_of(ir_body.terminator(ir::BlockId{0}));
+    const auto address = ir_body.results_of(loads[0]).back();
+    const auto value = ir_body.results_of(loads[1]).back();
+    check(ir_body.operands_of(loads[1]).back() == address && returned.size() == 2 && returned.back() == value &&
+          ir_body.value(value).type == ir::Ty::of(int_type),
+          "L1 reads through the loaded address and returns the resulting int");
+  }
+
+  auto expect_failure = [&](std::string_view text, auto problem, ast::u32 relative) {
+    const auto input = pp::preprocess(text, "unsupported.c");
+    const auto result = analyze(input.region);
+    check(!result && has_problem(result.error(), problem) && result.error().token == body_begin(input.region) + relative,
+          text);
+  };
+  expect_failure("int f(void) { return; }", IntReturnBodyProblem::missing_return_value, 2);
+  expect_failure("int f(void) { int x; return 1; }", IntReturnBodyProblem::missing_local_initializer, 3);
+  expect_failure("int f(void) { int x = x; return 1; }", IntReturnBodyProblem::self_initializer, 4);
+  expect_failure("int f(void) { int x = y; int y = 1; return 1; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
+  expect_failure("int f(void) { int x = 1; int x = 2; return x; }", IntReturnBodyProblem::duplicate_local_name, 7);
+  expect_failure("int f(void) { int *x = 0; return 1; }", IntReturnBodyProblem::unsupported_local_declarator, 2);
+  expect_failure("int f(void) { int x = 1 + 2; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 5);
+  expect_failure("int f(void) { int x = 1; int y = x + 1; return y; }",
+                 IntReturnBodyProblem::unsupported_local_initializer, 10);
+  expect_failure("int f(void) { int x = 1u; return x; }", IntReturnBodyProblem::unsupported_local_initializer, 4);
+  expect_failure("int f(void) { int x = 1; return x += 1; }", c23::IntExpressionProblem::unsupported_infix_operator, 8);
+  expect_failure("int f(void) { static int x = 1; return x; }", IntReturnBodyProblem::unsupported_statement, 1);
+  expect_failure("int f(void) { return 1 << 2; }", c23::IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("int f(void) { return 1uz; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
+  expect_failure("int f(void) { return 9223372036854775808; }", c23::IntExpressionProblem::unsupported_integer_constant, 2);
+  expect_failure("int f(void) { return 1 }", IntReturnBodyProblem::expected_semicolon, 3);
+  expect_failure("int f(void) { return 1;", IntReturnBodyProblem::expected_close_brace, 4);
+  expect_failure("int f(void) { return 1; {} }", IntReturnBodyProblem::unsupported_statement, 4);
+  expect_failure("int f(void) { return 1; } int g(void);", IntReturnBodyProblem::unexpected_token_after_body, 5);
+  expect_failure("int f(void) { if 1) return 7; return 11; }", IntReturnBodyProblem::expected_if_open_paren, 2);
+  expect_failure("int f(void) { if (1 return 7; return 11; }", IntReturnBodyProblem::expected_if_close_paren, 4);
+  expect_failure("int f(void) { if () return 7; return 11; }", c23::IntExpressionProblem::expected_expression, 3);
+  expect_failure("int f(void) { if (1.0) return 7; return 11; }", c23::IntExpressionProblem::unsupported_literal_type, 3);
+  expect_failure("int f(void) { if (1) { return 7; } return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
+  expect_failure("int f(void) { if (1) if (2) return 7; return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
+  expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
+  const auto invalid_constant = pp::preprocess("int f(void) { return 08; }", "bad-octal.c");
+  const auto invalid = analyze(invalid_constant.region);
+  check(!invalid_constant.diags.empty() && !invalid &&
+        has_problem(invalid.error(), c23::IntExpressionProblem::invalid_integer_constant) &&
+        invalid.error().token == body_begin(invalid_constant.region) + 2,
+        "the malformed octal constant keeps its preprocessing diagnostics and body token");
+  return unit::result("c23.int_return_body");
+}
