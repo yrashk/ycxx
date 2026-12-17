@@ -1,0 +1,217 @@
+module ycxx.c23.translation_unit;
+
+import std;
+import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
+import ycxx.c23.direct_int_call;
+import ycxx.c23.direct_prototype;
+import ycxx.c23.function_declarations;
+import ycxx.c23.int_expression;
+import ycxx.c23.int_return_body;
+import ycxx.lex;
+import ycxx.pp;
+import ycxx.sema;
+
+namespace ycxx::c23 {
+namespace {
+
+// Find an item boundary without parsing statements. The body analyzer owns the grammar.
+ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
+  ast::u32 braces = 1;
+  ast::u32 pos = open + 1;
+  for (; pos < tokens.size() && tokens[pos].kind != lex::Tk::eof; ++pos) {
+    if (tokens[pos].kind == lex::Tk::l_brace) ++braces;
+    if (tokens[pos].kind == lex::Tk::r_brace && --braces == 0) return pos + 1;
+  }
+  return pos;
+}
+
+}  // namespace
+
+std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_translation_unit(
+    ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
+    ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
+    std::optional<BindFileFunction> bind) {
+  using ast::u32;
+  using enum lex::Tk;
+  using enum TranslationUnitProblem;
+  const std::span tokens(region.tokens);
+  const auto kind = [&](u32 token) { return token < tokens.size() ? tokens[token].kind : eof; };
+  const auto failure = [&](u32 token, TranslationUnitFailure problem, std::optional<ast::Loc> previous = {}) {
+    return std::unexpected(TranslationUnitError{ast::Loc{source_item, token}, previous, std::move(problem)});
+  };
+  FileScopeFunctions functions(in, owner);
+  std::vector<FileScopeFunction> items;
+  std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
+  const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
+    if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
+  };
+  u32 pos = 0;
+
+  // The translation unit is a sequence of external declarations and definitions
+  // (N3096 §6.9/1, N3220 §6.9.1/1).
+  if (kind(pos) == eof) return failure(pos, empty_translation_unit);
+  while (kind(pos) != eof) {
+    const u32 begin = pos;
+    ast::Storage storage = ast::Storage::none;
+    BuiltinSpecifiers specifiers;
+    for (;;) {
+      const auto token = kind(pos);
+      // Storage-class and type specifiers can be interleaved (N3096 §§6.7/1, 6.7.1/2,
+      // N3220 §§6.7.1/1, 6.7.2/2). This slice supports only ordinary, extern and static.
+      if (token == kw_extern || token == kw_static) {
+        if (storage != ast::Storage::none) return failure(pos, repeated_storage_class);
+        storage = token == kw_extern ? ast::Storage::extern_ : ast::Storage::static_;
+      } else if (token == kw_inline || token == kw_typedef || token == kw_constexpr ||
+                 token == kw_register || token == kw_auto || token == kw_thread_local ||
+                 token == kw_struct || token == kw_union || token == kw_enum || token == kw_static_assert) {
+        return failure(pos, unsupported_declaration_specifier);
+      } else if (!specifiers.add(token, pos)) {
+        break;
+      }
+      ++pos;
+    }
+    const auto type = specifiers.resolve(in);
+    if (!type) return failure(type.error().token, type.error());
+    if (!*type) return failure(pos, missing_type_specifier);
+    if (kind(pos) == star || kind(pos) == l_paren || kind(pos) == l_square)
+      return failure(pos, unsupported_declarator);
+    if (kind(pos) != identifier) return failure(pos, expected_function_name);
+    const u32 name_token = pos++;
+    const auto name = in.names.intern(region.name(tokens[name_token]));
+    if (kind(pos) != l_paren) return failure(pos, unsupported_declarator);
+
+    const auto prototype = parse_direct_prototype(in, **type, compatibility, tokens.subspan(pos), pos);
+    if (!prototype) {
+      if (const auto* error = std::get_if<PrototypeError>(&prototype.error())) {
+        const auto previous = error->prior_token.transform([&](u32 token) { return ast::Loc{source_item, token}; });
+        return failure(error->token, *error, previous);
+      }
+      const auto& error = std::get<BuiltinSpecifierError>(prototype.error());
+      return failure(error.token, error);
+    }
+    pos = prototype->next_token;
+    const bool definition = kind(pos) == l_brace;
+    if (kind(pos) == comma || kind(pos) == l_square) return failure(pos, unsupported_declarator);
+    if (!definition && kind(pos) != semi) return failure(pos, expected_declaration_end);
+
+    const auto group = functions.declare({name, {prototype->function_type, {source_item, name_token}},
+                                          storage, definition});
+    if (!group) {
+      const auto& error = group.error();
+      const auto previous = error.previous.transform([](const PrototypeSite& site) { return site.at; });
+      return failure(error.declaration.at.offset, error, previous);
+    }
+
+    std::vector<ast::ParamSema> params;
+    params.reserve(prototype->parameters.size());
+    for (const auto& param : prototype->parameters) {
+      const auto spelling = param.name ? region.name(tokens[*param.name]) : std::string_view{};
+      params.push_back({ast::EntityId::none, param.object_type, in.names.intern(spelling), ast::NodeId::none, 0});
+    }
+    const auto canonical = in.canonical(prototype->function_type);
+    const auto function = in.types.get<ast::TFunction>(canonical);
+    // These bits are part of DeclSema's publication contract. Reuse the definitions
+    // exported by ycxx.sema without invoking its C++ analysis.
+    ast::u16 flags = sema::decl_flag::lang_c;
+    if (definition) flags |= sema::decl_flag::definition;
+    if (function.variadic) flags |= sema::decl_flag::variadic;
+    const auto entity = bind ? (*bind)(name, *group) : in.entities.add<ast::EntityId>(group->identity);
+    const ast::DeclSema declaration{entity,
+        prototype->function_type, ast::DeclKind::function, group->linkage, storage, ast::Access::none, flags,
+        in.intern_seq(std::span<const ast::NodeId>{}), ast::NodeId::none, ast::ConstId::none, ast::NodeId::none,
+        in.intern_seq(std::span<const ast::ParamSema>(params)),
+        in.intern_seq(std::span<const ast::TemplateParamSema>{})};
+
+    // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
+    // Earlier groups appear in the source-ordered items, and their admitted redeclarations
+    // share the first declaration's canonical type.
+    auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
+      if (callee == name) return &declaration;
+      const auto prior = functions.lookup(callee);
+      if (!prior) return nullptr;
+      const auto after = std::ranges::upper_bound(items, prior->first.at.offset, {}, &FileScopeFunction::begin);
+      return &std::prev(after)->declaration;
+    };
+    std::optional<FunctionDefinition> body;
+    if (definition) {
+      const u32 end = body_end(tokens, pos);
+      auto sema = analyze_int_return_body(in, target, *prototype, region, pos, end, arena, lookup,
+                                          NoteFunctionUse{note_function_use});
+      if (!sema) return failure(sema.error().token, sema.error());
+      body = FunctionDefinition{*sema, pos};
+      pos = end;
+    } else {
+      ++pos;
+    }
+    items.push_back({name, declaration, *group, begin, pos, body});
+  }
+  // A called internal function needs a definition in this translation unit.
+  // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
+  for (const auto& [name, token] : internal_function_uses) {
+    const auto group = functions.lookup(name);
+    if (group && !group->definition) return failure(token, missing_internal_function_definition, group->first.at);
+  }
+  return items;
+}
+
+std::string_view describe(const TranslationUnitFailure& failure) {
+  if (const auto* problem = std::get_if<TranslationUnitProblem>(&failure)) {
+    using enum TranslationUnitProblem;
+    switch (*problem) {
+      case empty_translation_unit: return "C translation unit requires an external declaration";
+      case missing_type_specifier: return "expected a supported C type specifier";
+      case repeated_storage_class: return "repeated C storage-class specifier";
+      case unsupported_declaration_specifier: return "unsupported C declaration specifier";
+      case unsupported_declarator: return "unsupported C declarator";
+      case expected_function_name: return "expected a C function name";
+      case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
+      case expected_declaration_end: return "expected ';' or a C function body";
+    }
+  }
+  if (const auto* problem = std::get_if<BuiltinSpecifierError>(&failure))
+    return problem->problem == BuiltinSpecifierProblem::repeated
+        ? "repeated C type specifier" : "incompatible C type specifiers";
+  if (const auto* problem = std::get_if<FunctionDeclarationError>(&failure)) {
+    using enum FunctionDeclarationProblem;
+    switch (problem->problem) {
+      case unsupported_type: return "unsupported C function type";
+      case unsupported_storage: return "unsupported C function storage class";
+      case conflicting_linkage: return "conflicting linkage for C function";
+      case incompatible_type: return "incompatible declarations of C function";
+      case duplicate_definition: return "redefinition of C function";
+    }
+  }
+  if (const auto* problem = std::get_if<PrototypeError>(&failure)) {
+    if (problem->problem == PrototypeProblem::repeated_parameter_name) return "duplicate C parameter name";
+    if (problem->problem == PrototypeProblem::invalid_void_parameter) return "invalid void parameter";
+    return "invalid or unsupported C function prototype";
+  }
+  const auto& body = std::get<IntReturnBodyError>(failure);
+  if (const auto* call = std::get_if<DirectIntCallProblem>(&body.problem)) {
+    using enum DirectIntCallProblem;
+    switch (*call) {
+      case unresolved_function: return "call to an undeclared C function";
+      case wrong_argument_count: return "incorrect number of C function arguments";
+      case unsupported_address_operand: return "C address argument needs an initialized automatic int local";
+      case incompatible_address_argument: return "C address argument needs a matching pointer parameter";
+      case pointer_argument_requires_address: return "unsupported C pointer argument; use the address of an int local";
+      default: return "invalid or unsupported C function call";
+    }
+  }
+  if (const auto* problem = std::get_if<IntReturnBodyProblem>(&body.problem)) {
+    using enum IntReturnBodyProblem;
+    switch (*problem) {
+      case body_too_large: return "C function body exceeds the syntax tree size limit";
+      case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
+      case missing_indirection_operand: return "expected an operand after C indirection operator";
+      case unsupported_indirection: return "unsupported C indirection expression";
+      case indirection_requires_pointer: return "C indirection requires a pointer operand";
+      default: break;
+    }
+  }
+  if (std::holds_alternative<IntExpressionProblem>(body.problem)) return "invalid or unsupported C expression";
+  return "invalid or unsupported C function body";
+}
+
+}  // namespace ycxx::c23

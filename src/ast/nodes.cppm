@@ -320,6 +320,17 @@ struct ImplicitConversion {
   [[=sequenced]] Child operand;
 };
 
+// The caller selects a built-in conversion after language-specific checks
+// (N3096 §6.3, [conv]). A read retains the source bit-field width for
+// promotion. Other prvalues no longer designate the bit-field.
+constexpr ImplicitConversion builtin_conversion(NodeId operand, ConversionKind kind, QualType to,
+                                                ValueCategory category = ValueCategory::prvalue,
+                                                u8 source_bit_width = 0) {
+  const bool keep_width = kind == ConversionKind::lvalue_to_rvalue || category != ValueCategory::prvalue;
+  const ExprInfo info{to, category, 0, keep_width ? source_bit_width : u8(0)};
+  return {info, kind, EntityId::none, {operand, 0}};
+}
+
 // Class member access ([expr.ref]): `object.member`, or with `arrow` 1 `object->member`, whose
 // object is then the pointer. `field` is the member's position among its class's non-static data
 // members, the access path step the IR takes. With `reference` 1 the member is a reference, and

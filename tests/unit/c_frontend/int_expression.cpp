@@ -1,0 +1,253 @@
+// Feed shared preprocessing token fixtures directly to the C analyzer.
+import std;
+import ycxx.ast;
+import ycxx.c23.int_expression;
+import ycxx.pp;
+import ycxx.unit;
+
+using namespace ycxx;
+using c23::IntExpressionProblem;
+using unit::check;
+
+int main() {
+  ast::Interners in;
+  const auto& target = ast::x86_64_linux;
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  constexpr ast::u32 begin = 1;  // skip the written `return`
+  auto preprocessed = [](std::string_view source) {
+    return pp::preprocess(std::format("return {};", source), "int-expression.c");
+  };
+  auto parse = [&](ast::Builder& builder, const pp::Region& region) {
+    return c23::analyze_int_expression(in, builder, target, region, begin,
+                                       ast::u32(region.tokens.size() - 2));  // exclude the semicolon and EOF
+  };
+  auto normalize = [&](std::string_view source) {
+    const auto pp = preprocessed(source);
+    ast::Builder builder(in);
+    const auto node = parse(builder, pp.region);
+    check(pp.diags.empty() && node.has_value(), source);
+    return node ? builder.commit(node->node) : ast::NodeId::none;
+  };
+  auto binary = [&](ast::NodeId node, ast::BinaryOp op, ast::u32 width,
+                    ast::Builtin type = ast::Builtin::int_) -> std::optional<ast::Binary> {
+    if (node == ast::NodeId::none || !in.ast.is<ast::Binary>(node)) {
+      check(false, "expected a shared binary node");
+      return std::nullopt;
+    }
+    const auto result = in.ast.get<ast::Binary>(node);
+    check(result.op == op && in.ast.width(node) == width && result.info.type == ast::builtin(in, type) &&
+          result.info.category == ast::ValueCategory::prvalue, "binary operation, result type and token width");
+    return result;
+  };
+  auto literal = [&](ast::NodeId node, ast::u64 v, ast::Builtin builtin = ast::Builtin::int_) {
+    bool matches = in.ast.is<ast::Literal>(node);
+    if (matches) {
+      const auto expr = in.ast.get<ast::Literal>(node);
+      const auto type = ast::builtin(in, builtin);
+      const auto expected = ast::int_value(in, target, type, ast::Bits128{v, 0});
+      matches = expr.info.type == type && expr.info.category == ast::ValueCategory::prvalue && expr.value == expected;
+    }
+    check(matches, "typed literal value");
+  };
+
+  // N3096 §§6.5.5 and 6.5.6. Multiplication binds more tightly and subtraction groups to the left.
+  const auto precedence = normalize("2+3*4");
+  if (const auto add = binary(precedence, ast::BinaryOp::add, 5)) {
+    check(add->lhs.at == 0 && add->rhs.at == 2, "add children are placed at their own first tokens");
+    literal(add->lhs.id, 2);
+    if (const auto mul = binary(add->rhs.id, ast::BinaryOp::mul, 3)) {
+      check(mul->lhs.at == 0 && mul->rhs.at == 2, "multiply children have parent-relative positions");
+      literal(mul->lhs.id, 3);
+      literal(mul->rhs.id, 4);
+    }
+  }
+  if (const auto sub = binary(normalize("9-3-2"), ast::BinaryOp::sub, 5)) {
+    check(sub->rhs.at == 4, "left-associative root's right operand is the last literal");
+    literal(sub->rhs.id, 2);
+    if (const auto first = binary(sub->lhs.id, ast::BinaryOp::sub, 3)) {
+      literal(first->lhs.id, 9);
+      literal(first->rhs.id, 3);
+    }
+  }
+
+  const auto grouped = normalize("(2+3)*4");
+  if (const auto mul = binary(grouped, ast::BinaryOp::mul, 7)) {
+    check(mul->rhs.at == 6, "right operand follows the closing parenthesis and multiply token");
+    if (in.ast.is<ast::Paren>(mul->lhs.id)) {
+      const auto paren = in.ast.get<ast::Paren>(mul->lhs.id);
+      check(paren.operand.at == 1 && in.ast.width(mul->lhs.id) == 5 && paren.info.type == int_type,
+            "parentheses retain their own span and int value type");
+      binary(paren.operand.id, ast::BinaryOp::add, 3);
+    } else {
+      check(false, "written parentheses are represented in the tree");
+    }
+  }
+  check(normalize("0b10 + (03 * 0x4)") != precedence, "written grouping retains a distinct tree");
+  check(normalize("0b10 + 03 * 0x4") == precedence, "constant spellings normalize to the same typed expression");
+
+  const auto character = normalize("'A'");
+  literal(character, 65);
+  check(character == normalize("65") && in.ast.width(character) == 1,
+        "ordinary character constant is the same canonical int value, with a single token width");
+  literal(normalize(R"('\n')"), 10);
+  literal(normalize(R"('\x41')"), 65);
+  literal(normalize(R"('\101')"), 65);
+  literal(normalize(R"('\0')"), 0);
+  const auto from_macro = pp::preprocess("#define LETTER 'A'\nreturn LETTER;", "character-macro.c");
+  ast::Builder macro_builder(in);
+  const auto expanded = parse(macro_builder, from_macro.region);
+  check(expanded && macro_builder.commit(expanded->node) == character && from_macro.region.locs[begin].expansion != 0,
+        "a macro-expanded character keeps attribution and the same typed value");
+  if (const auto add = binary(normalize("'A'+2"), ast::BinaryOp::add, 3)) {
+    check(add->lhs.at == 0 && add->rhs.at == 2, "character and integer operands keep their token locations");
+    literal(add->lhs.id, 65);
+    literal(add->rhs.id, 2);
+  }
+
+  using enum ast::Builtin;
+  literal(normalize("2147483648"), 2147483648u, long_);
+  literal(normalize("0x80000000"), 2147483648u, unsigned_int);
+  literal(normalize("020000000000"), 2147483648u, unsigned_int);
+  literal(normalize("0b10000000000000000000000000000000"), 2147483648u, unsigned_int);
+  literal(normalize("0x8000000000000000L"), ast::u64{1} << 63, unsigned_long);
+  literal(normalize("18446744073709551615ULL"), ~ast::u64{0}, unsigned_long_long);
+  auto conversion = [&](ast::NodeId node, ast::Builtin from, ast::Builtin to, ast::u64 value) {
+    const bool is_conversion = in.ast.is<ast::ImplicitConversion>(node);
+    check(is_conversion, "usual arithmetic conversion has an explicit node");
+    if (!is_conversion) return;
+    const auto expr = in.ast.get<ast::ImplicitConversion>(node);
+    check(expr.info.type == ast::builtin(in, to) && expr.conversion == ast::ConversionKind::integral &&
+          expr.operand.at == 0 && in.ast.width(node) == 1, "integral conversion preserves operand type and span");
+    literal(expr.operand.id, value, from);
+  };
+  if (const auto add = binary(normalize("1L + 2U"), ast::BinaryOp::add, 3, long_)) {
+    literal(add->lhs.id, 1, long_);
+    conversion(add->rhs.id, unsigned_int, long_, 2);
+  }
+  if (const auto mul = binary(normalize("1LL * 2UL"), ast::BinaryOp::mul, 3, unsigned_long_long)) {
+    conversion(mul->lhs.id, long_long, unsigned_long_long, 1);
+    conversion(mul->rhs.id, unsigned_long, unsigned_long_long, 2);
+  }
+  if (const auto sub = binary(normalize("1ULL - 2L"), ast::BinaryOp::sub, 3, unsigned_long_long)) {
+    literal(sub->lhs.id, 1, unsigned_long_long);
+    conversion(sub->rhs.id, long_, unsigned_long_long, 2);
+  }
+  if (const auto add = binary(normalize("'A' + 2U"), ast::BinaryOp::add, 3, unsigned_int)) {
+    conversion(add->lhs.id, int_, unsigned_int, 65);
+    literal(add->rhs.id, 2, unsigned_int);
+  }
+
+  auto comparison = [&](ast::NodeId node, ast::BinaryOp op, ast::u32 width) -> std::optional<ast::Binary> {
+    if (!in.ast.is<ast::ImplicitConversion>(node)) {
+      check(false, "the shared predicate must be normalized to the C int result type");
+      return std::nullopt;
+    }
+    const auto normalized = in.ast.get<ast::ImplicitConversion>(node);
+    check(normalized.conversion == ast::ConversionKind::integral && normalized.info.type == int_type &&
+          normalized.operand.at == 0 && in.ast.width(node) == width,
+          "the C comparison has an explicit int result and keeps its token range");
+    return binary(normalized.operand.id, op, width, bool_);
+  };
+  if (const auto lt = comparison(normalize("1LL < 2UL"), ast::BinaryOp::lt, 3)) {
+    conversion(lt->lhs.id, long_long, unsigned_long_long, 1);
+    conversion(lt->rhs.id, unsigned_long, unsigned_long_long, 2);
+  }
+  if (const auto eq = comparison(normalize("1+2*3<8==9>=9"), ast::BinaryOp::eq, 11)) {
+    check(eq->rhs.at == 8, "the right relational operand begins after equality");
+    if (const auto lt = comparison(eq->lhs.id, ast::BinaryOp::lt, 7)) {
+      check(lt->rhs.at == 6, "arithmetic binds more tightly than the relational predicate");
+      binary(lt->lhs.id, ast::BinaryOp::add, 5);
+    }
+    comparison(eq->rhs.id, ast::BinaryOp::ge, 3);
+  }
+  if (const auto lt = comparison(normalize("3<2<1"), ast::BinaryOp::lt, 5)) {
+    comparison(lt->lhs.id, ast::BinaryOp::lt, 3);
+    literal(lt->rhs.id, 1);
+  }
+  if (const auto ne = comparison(normalize("2!=3!=1"), ast::BinaryOp::ne, 5)) {
+    comparison(ne->lhs.id, ast::BinaryOp::ne, 3);
+    literal(ne->rhs.id, 1);
+  }
+  comparison(normalize("2 <= 3"), ast::BinaryOp::le, 3);
+  comparison(normalize("2 > 3"), ast::BinaryOp::gt, 3);
+
+  auto expect_failure = [&](std::string_view source, IntExpressionProblem problem, ast::u32 offset) {
+    const auto pp = preprocessed(source);
+    ast::Builder builder(in);
+    const auto result = parse(builder, pp.region);
+    check(!result && result.error().problem == problem && result.error().token == begin + offset, source);
+  };
+  expect_failure("2+", IntExpressionProblem::expected_expression, 2);
+  expect_failure("(2+3", IntExpressionProblem::expected_close_paren, 4);
+  expect_failure("(2/3)", IntExpressionProblem::unsupported_infix_operator, 2);
+  expect_failure("2<<3", IntExpressionProblem::unsupported_infix_operator, 1);
+  expect_failure("1 < 2 && 2 > 1", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1 < 2.0", IntExpressionProblem::unsupported_literal_type, 2);
+  expect_failure("1 <", IntExpressionProblem::expected_expression, 2);
+  expect_failure("-2", IntExpressionProblem::unsupported_unary_operator, 0);
+  expect_failure("2- -3", IntExpressionProblem::unsupported_unary_operator, 2);
+  expect_failure("1.0", IntExpressionProblem::unsupported_literal_type, 0);
+  expect_failure("2 3", IntExpressionProblem::unsupported_token, 1);
+  expect_failure("2 + absent", IntExpressionProblem::unresolved_identifier, 2);
+  expect_failure("2+3z", IntExpressionProblem::unsupported_integer_constant, 2);
+  expect_failure("1uz", IntExpressionProblem::unsupported_integer_constant, 0);
+  expect_failure("1wb", IntExpressionProblem::unsupported_integer_constant, 0);
+  expect_failure("9223372036854775808", IntExpressionProblem::unsupported_integer_constant, 0);
+  expect_failure("08+1", IntExpressionProblem::invalid_integer_constant, 0);
+  expect_failure("2+L'A'", IntExpressionProblem::unsupported_character_prefix, 2);
+  expect_failure("u8'A'", IntExpressionProblem::unsupported_character_prefix, 0);
+  expect_failure("u'A'", IntExpressionProblem::unsupported_character_prefix, 0);
+  expect_failure("U'A'", IntExpressionProblem::unsupported_character_prefix, 0);
+  expect_failure("'AB'", IntExpressionProblem::unsupported_multicharacter_constant, 0);
+  expect_failure(R"('\xFF')", IntExpressionProblem::unsupported_character_code_unit, 0);
+  expect_failure("'é'", IntExpressionProblem::unsupported_character_code_unit, 0);
+  expect_failure(R"('\x{41}')", IntExpressionProblem::unsupported_character_spelling, 0);
+  expect_failure(R"('\u0041')", IntExpressionProblem::unsupported_character_spelling, 0);
+  expect_failure("'A'_tag", IntExpressionProblem::unsupported_character_spelling, 0);
+  expect_failure(R"('\q')", IntExpressionProblem::invalid_character_constant, 0);
+
+  constexpr ast::u32 depth_limit = 128;
+  const auto chain = [](ast::u32 operations, std::string_view op = "+") {
+    std::string text = "1";
+    for (ast::u32 i = 0; i < operations; ++i) {
+      text += op;
+      text += '1';
+    }
+    return text;
+  };
+  const auto surround = [](std::string_view expression, ast::u32 levels) {
+    std::string text(levels, '(');
+    text += expression;
+    text.append(levels, ')');
+    return text;
+  };
+  const auto expect_width = [&](std::string_view source, ast::u32 width, std::string_view description) {
+    const auto node = normalize(source);
+    check(node != ast::NodeId::none && in.ast.width(node) == width, description);
+  };
+
+  constexpr auto full_width = 2 * depth_limit + 1;
+  expect_width(chain(depth_limit), full_width, "128 flat additions retain their complete source range");
+  expect_failure(chain(depth_limit + 1), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_failure(chain(4096), IntExpressionProblem::nested_too_deeply, full_width);
+  expect_width(chain(depth_limit, "=="), full_width, "conversion of comparison results adds no source nesting");
+  expect_failure(chain(depth_limit + 1, "=="), IntExpressionProblem::nested_too_deeply, full_width);
+
+  // N3096 and N3220 §5.2.4.1 require at least 63 nested parenthesized expressions.
+  expect_width(surround("1", 63), 127, "honor the translation minimum for nested parentheses");
+  expect_width(surround("1", depth_limit), full_width, "128 parenthesized expressions fit by themselves");
+  expect_failure(surround("1", depth_limit + 1), IntExpressionProblem::nested_too_deeply, 0);
+
+  const auto mixed = surround(chain(depth_limit / 2), depth_limit / 2);
+  expect_width(mixed, full_width, "64 binary and 64 parenthesized levels fit together");
+  expect_failure(surround(mixed, 1), IntExpressionProblem::nested_too_deeply, 0);
+  expect_failure(mixed + "+1", IntExpressionProblem::nested_too_deeply, full_width);
+  expect_width("1+" + surround("1", depth_limit - 1), full_width, "the right operand can use the remaining depth");
+  expect_failure("1+" + surround("1", depth_limit), IntExpressionProblem::nested_too_deeply, 1);
+
+  // The 1023 operations add two levels per round. The deepest path has 20 levels.
+  std::string balanced = "1";
+  for (int level = 0; level < 10; ++level) balanced = "(" + balanced + "+" + balanced + ")";
+  expect_width(balanced, 4093, "a large balanced expression keeps its full range after an over-limit expression");
+  return unit::result("c23.int_expression");
+}

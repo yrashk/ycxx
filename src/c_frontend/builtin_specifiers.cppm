@@ -1,0 +1,36 @@
+// C23 standard real scalar and void type specifiers. The declaration parser supplies the
+// tokens it encounters, including those interleaved with other declaration specifiers.
+export module ycxx.c23.builtin_specifiers;
+
+import std;
+import ycxx.ast;
+import ycxx.lex;
+import ycxx.sema.builtin_specifiers;
+
+export namespace ycxx::c23 {
+
+using sema::BuiltinSpecifierProblem;
+
+struct BuiltinSpecifierError {
+  ast::u32 token;
+  BuiltinSpecifierProblem problem;
+};
+
+class BuiltinSpecifiers {
+public:
+  // A false return leaves the token for another declaration production. A recognized
+  // invalid specifier is consumed, with its region token index retained for diagnostics.
+  bool add(lex::Tk kind, ast::u32 token);
+  ast::Cv qualifiers() const { return qualifiers_; }
+
+  // No type is present if only qualifiers or other declaration specifiers were seen.
+  // The enclosing declaration decides whether inference permits this.
+  std::expected<std::optional<ast::QualType>, BuiltinSpecifierError> resolve(ast::Interners& in) const;
+
+private:
+  sema::BuiltinSpecifierCounts specifiers_;
+  ast::Cv qualifiers_ = ast::Cv::none;
+  std::optional<BuiltinSpecifierError> error_;
+};
+
+}  // namespace ycxx::c23

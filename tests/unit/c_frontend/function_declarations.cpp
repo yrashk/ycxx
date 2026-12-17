@@ -1,0 +1,164 @@
+import std;
+import ycxx.ast;
+import ycxx.c23.direct_prototype;
+import ycxx.c23.function_declarations;
+import ycxx.lex;
+import ycxx.unit;
+
+using namespace ycxx;
+using c23::FileScopeFunctions;
+using c23::FunctionDeclaration;
+using c23::FunctionDeclarationProblem;
+using c23::PrototypeSite;
+using unit::check;
+
+namespace {
+
+ast::Loc at(ast::u32 item, ast::u32 token) { return {ast::ItemId(item), token}; }
+
+void expect_problem(FileScopeFunctions& functions, const FunctionDeclaration& declaration,
+                    FunctionDeclarationProblem problem, std::optional<PrototypeSite> previous) {
+  const auto result = functions.declare(declaration);
+  check(!result && result.error().problem == problem && result.error().declaration == declaration.prototype &&
+        result.error().previous == previous, "retain the problem and the two relevant prototype sites");
+}
+
+void return_qualifiers(ast::Interners& in, ast::Fp128 owner, ast::QualType int_type) {
+  using ast::Compatibility;
+  using lex::Tk;
+  const lex::Tok no_params[] = {{Tk::l_paren}, {Tk::kw_void}, {Tk::r_paren}};
+  const auto name = in.names.intern("probe");
+  const auto check_pair = [&](Compatibility mode, ast::QualType first, ast::QualType second, bool compatible) {
+    const auto left = c23::parse_direct_prototype(in, first, mode, no_params, 3);
+    const auto right = c23::parse_direct_prototype(in, second, mode, no_params, 8);
+    check(left && right, "parse both function prototypes before checking redeclaration");
+    if (!left || !right) return;
+
+    FileScopeFunctions groups(in, owner);
+    const PrototypeSite prior{left->function_type, at(1, 2)};
+    const PrototypeSite later{right->function_type, at(1, 7)};
+    const auto initial = groups.declare({name, prior});
+    check(initial && initial->first == prior, "retain the first function prototype and location");
+    if (compatible) {
+      const auto repeated = groups.declare({name, later});
+      check(initial && repeated && *repeated == *initial,
+            "top-level result qualification does not split the declaration group");
+    } else {
+      expect_problem(groups, {name, later}, FunctionDeclarationProblem::incompatible_type, prior);
+      check(initial && groups.lookup(name) == *initial, "rejected redeclaration keeps the original result type and site");
+    }
+  };
+  // N3096 §6.7.6.3/4,14 and N3220 §6.7.7.4/4,14 unqualify the
+  // returned object type. Clang's profile retains top-level result CV.
+  for (auto mode : {Compatibility::spec, Compatibility::gcc, Compatibility::clang}) {
+    for (auto cv : {ast::Cv::const_, ast::Cv::volatile_}) {
+      const auto qualified = ast::with_cv(int_type, cv);
+      check_pair(mode, qualified, int_type, mode != Compatibility::clang);
+      check_pair(mode, int_type, qualified, mode != Compatibility::clang);
+    }
+    const auto pointer = ast::pointer_to(in, int_type);
+    const auto const_pointee = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
+    check_pair(mode, pointer, const_pointee, false);
+    check_pair(mode, const_pointee, pointer, false);
+  }
+}
+
+}  // namespace
+
+int main() {
+  ast::Interners in;
+  const auto owner = ast::seed("unit-a.c");
+  const auto other_owner = ast::seed("unit-b.c");
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto uint_type = ast::builtin(in, ast::Builtin::unsigned_int);
+  const auto plain = ast::function_type(in, int_type, {}, {.linkage = ast::LangLinkage::c});
+  const auto different = ast::function_type(in, int_type, std::array{int_type}, {.linkage = ast::LangLinkage::c});
+  FileScopeFunctions functions(in, owner);
+  return_qualifiers(in, owner, int_type);
+
+  // The direct parser maps both `(void)` and `()` to an empty parameter list (N3096 §6.7.6.3/9,13).
+  const auto name = in.names.intern("answer");
+  const PrototypeSite explicit_void{plain, at(1, 1)};
+  const PrototypeSite empty_list{plain, at(3, 1)};
+  const auto original = functions.declare({name, explicit_void});
+  const auto repeated = functions.declare({name, empty_list, ast::Storage::extern_});
+  check(original && repeated && *original == *repeated && original->linkage == ast::Linkage::external,
+        "equivalent empty prototypes and extern share the original group");
+
+  expect_problem(functions, {name, {different, at(4, 1)}}, FunctionDeclarationProblem::incompatible_type, explicit_void);
+  check(original && functions.lookup(name) == *original, "an incompatible declaration leaves the group untouched");
+
+  const PrototypeSite definition{plain, at(5, 1)};
+  const auto defined = functions.declare({name, definition, ast::Storage::none, true});
+  check(original && defined && defined->identity == original->identity && defined->first == explicit_void &&
+        defined->definition == definition, "a definition records its site without changing group identity");
+  const auto after_definition = functions.declare({name, {plain, at(6, 1)}});
+  check(after_definition && defined && *after_definition == *defined, "a later prototype preserves the definition");
+  expect_problem(functions, {name, {plain, at(7, 1)}, ast::Storage::none, true},
+                 FunctionDeclarationProblem::duplicate_definition, definition);
+  check(defined && functions.lookup(name) == *defined, "a rejected second definition preserves the first");
+
+  FileScopeFunctions edited(in, owner);
+  const auto edited_group = edited.declare({name, {different, at(9, 10)}});
+  check(original && edited_group && original->identity == edited_group->identity &&
+        edited_group->first.type != original->first.type,
+        "editing the signature and declaration site leaves the ordinary group identity stable");
+
+  const auto header_name = in.names.intern("header_helper");
+  const PrototypeSite header{plain, at(11, 3)};
+  FileScopeFunctions second_tu(in, other_owner);
+  const auto header_a = functions.declare({header_name, header, ast::Storage::static_});
+  const auto header_b = second_tu.declare({header_name, header, ast::Storage::static_});
+  check(header_a && header_b && header_a->first == header_b->first && header_a->identity != header_b->identity,
+        "the same static header site belongs to different groups in different TUs");
+  const auto header_extern = functions.declare({header_name, {plain, at(12, 1)}, ast::Storage::extern_});
+  const auto header_plain = functions.declare({header_name, {plain, at(13, 1)}});
+  check(header_a && header_a->linkage == ast::Linkage::internal && header_extern && header_plain &&
+        *header_extern == *header_a && *header_plain == *header_a, "later extern and plain declarations inherit internal linkage");
+  expect_problem(functions, {name, {plain, at(14, 2)}, ast::Storage::static_},
+                 FunctionDeclarationProblem::conflicting_linkage, explicit_void);
+
+  const auto alias = in.entities.add<ast::EntityId>(ast::seed("result_type"));
+  const auto alias_ret = in.intern_type(ast::STypedef{int_type, alias});
+  const auto spelled = ast::function_type(in, alias_ret, {}, {.linkage = ast::LangLinkage::c});
+  const auto alias_name = in.names.intern("aliased");
+  const PrototypeSite spelled_site{spelled, at(15, 1)};
+  const auto spelled_group = functions.declare({alias_name, spelled_site});
+  const auto canonical_group = functions.declare({alias_name, {plain, at(16, 1)}});
+  check(spelled != plain && spelled_group && canonical_group && *spelled_group == *canonical_group &&
+        canonical_group->first == spelled_site, "canonical comparison keeps the original written prototype handle");
+
+  const auto different_sign = ast::function_type(in, int_type, std::array{uint_type}, {.linkage = ast::LangLinkage::c});
+  const auto scalar = in.names.intern("scalar");
+  const PrototypeSite signed_parameter{different, at(17, 1)};
+  check(functions.declare({scalar, signed_parameter}).has_value(), "admit a standard int parameter");
+  expect_problem(functions, {scalar, {different_sign, at(18, 1)}},
+                 FunctionDeclarationProblem::incompatible_type, signed_parameter);
+
+  const auto pointer = ast::pointer_to(in, int_type);
+  const auto ptr_param = ast::function_type(in, int_type, std::array{pointer}, {.linkage = ast::LangLinkage::c});
+  const auto cv_param = ast::function_type(in, int_type, std::array{ast::with_cv(pointer, ast::Cv::const_)},
+                                           {.linkage = ast::LangLinkage::c});
+  const auto const_pointer = ast::pointer_to(in, ast::with_cv(int_type, ast::Cv::const_));
+  const auto const_param = ast::function_type(in, int_type, std::array{const_pointer}, {.linkage = ast::LangLinkage::c});
+  const auto pointer_name = in.names.intern("pointer_param");
+  const PrototypeSite pointer_site{ptr_param, at(19, 1)};
+  const auto pointer_group = functions.declare({pointer_name, pointer_site});
+  const auto pointer_repeat = functions.declare({pointer_name, {cv_param, at(20, 1)}});
+  check(pointer_group && pointer_repeat && *pointer_group == *pointer_repeat,
+        "adjusted top-level parameter cv does not distinguish simple pointer prototypes");
+  expect_problem(functions, {pointer_name, {const_param, at(21, 1)}},
+                 FunctionDeclarationProblem::incompatible_type, pointer_site);
+
+  const auto array = ast::array_of(in, ast::x86_64_linux, int_type, ast::ConstId::none);
+  const auto array_pointer = ast::pointer_to(in, array);
+  const auto composite = ast::function_type(in, int_type, std::array{array_pointer}, {.linkage = ast::LangLinkage::c});
+  const auto unsupported = in.names.intern("outside_subset");
+  expect_problem(functions, {unsupported, {composite, at(22, 1)}}, FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  const auto cxx = ast::function_type(in, int_type, {});
+  expect_problem(functions, {unsupported, {cxx, at(23, 1)}}, FunctionDeclarationProblem::unsupported_type, std::nullopt);
+  expect_problem(functions, {unsupported, {plain, at(24, 1)}, ast::Storage::thread_local_},
+                 FunctionDeclarationProblem::unsupported_storage, std::nullopt);
+  check(!functions.lookup(unsupported), "unsupported forms create no group");
+  return unit::result("c23.function_declarations");
+}
