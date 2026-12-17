@@ -1,6 +1,7 @@
 import std;
 import ycxx.ast;
 import ycxx.ir;
+import ycxx.ir.l2;
 import ycxx.obj;
 import ycxx.lex;
 import ycxx.obj.elf;
@@ -163,6 +164,55 @@ void void_definitions() {
         "a bare return restores the ordered calls and agrees with a cold native build");
 }
 
+// N3096 §§6.3.1.1, 6.5.2.1, 6.5.15 and [conv.prom], [expr.sub], [expr.cond].
+// Both languages evaluate the byte load only on the selected path. Its
+// unsigned extension is independent of the target's plain-char signedness.
+void conditional_byte_load() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  const auto verify = [](pl::Session& session) {
+    const auto& unit = session.get<pl::TuUnit>(tu);
+    if (unit.functions.size() != 1) return false;
+    const pl::FnKey key{tu, unit.functions.front().entity};
+    const auto& generated = session.get<pl::FunctionIr>(key);
+    if (!generated.body || !ir::verify(*generated.body)) return false;
+    const auto& graph = *generated.body;
+    if (std::ranges::count(graph.nodes, ir::Op::ptr_add, &ir::Node::op) != 1 ||
+        std::ranges::count(graph.nodes, ir::Op::cond_br, &ir::Node::op) != 1) return false;
+    const auto& result = session.get<pl::Lower>(key);
+    if (!result.body) return false;
+    const auto& lowered = result.body->f;
+    unsigned loads = 0, extensions = 0;
+    for (std::uint32_t i = 0; i < lowered.nodes.size(); ++i) {
+      const auto id = ir::NodeId(i);
+      const auto& node = lowered.node(id);
+      if (node.op == l2::Op::load && node.nres && lowered.type(lowered.result(id)) == l2::Type::i8) {
+        if (node.block == 0) return false;
+        ++loads;
+      }
+      if (node.op != l2::Op::zext || node.nres != 1 || lowered.operands_of(id).size() != 1) continue;
+      const auto operand = lowered.operands_of(id).front();
+      if (lowered.type(operand) == l2::Type::i8 && lowered.type(lowered.result(id)) == l2::Type::i32 &&
+          !lowered.value(operand).param && lowered.nodes[lowered.value(operand).def].op == l2::Op::load)
+        ++extensions;
+    }
+    return loads == 1 && extensions == 1;
+  };
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = target;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int pick(int flag, const unsigned char *p) {{ return flag ? p[1] : 7; }}",
+                                    cpp ? "extern \"C\" " : "");
+      session.set_source(tu, cpp ? "/c23-address/pick.cpp" : "/c23-address/pick.c", text, "pick.o", {}, config);
+      check(verify(session), text);
+    }
+  }
+}
+
 void write_fixture_object(const char* input, const char* output) {
   std::ifstream file(input);
   std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -185,6 +235,7 @@ int main(int argc, char** argv) {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
     discarded_call_results();
     void_definitions();
+    conditional_byte_load();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
 }
