@@ -1224,6 +1224,12 @@ title = "Type names"
 scope = "leaf"
 owner = 3420
 tags = ["unspecified"]
+tests = [
+  "expressions/sizeof/direct-pointer-types.run.c",
+  "expressions/sizeof/incomplete-void-sizeof.reject.c",
+  "expressions/sizeof/integer-names.run.c",
+  "expressions/sizeof/named-declarator-sizeof.reject.c",
+]
 
 [[clauses]]
 id = "6.7.9"

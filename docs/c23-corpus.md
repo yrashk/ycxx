@@ -71,7 +71,7 @@ The [standalone runner][#3502] discovers 179 C23 cases
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 177 distinct fixtures to 92 clause entries. These include
+The inventory maps 177 distinct fixtures to 93 clause entries. These include
 175 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
