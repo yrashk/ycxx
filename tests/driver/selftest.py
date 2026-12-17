@@ -91,7 +91,13 @@ class C23Fixtures(unittest.TestCase):
 
     def test_wg14_driver_uses_exact_source_root_and_test_id(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
+            # Model macOS's symlinked temporary root on every host. The driver
+            # resolves its repository before making resolved filters relative to TESTS.
+            checkout = Path(tmp) / 'checkout'
+            checkout.mkdir()
+            alias = Path(tmp) / 'alias'
+            alias.symlink_to(checkout, target_is_directory=True)
+            repo = alias.resolve()
             tests = repo / 'tests'
             reject = 'wg14/c23/diagnostics/constraint.reject.c'
             accept = 'wg14/c23/diagnostics/compatible.accept.c'
@@ -106,7 +112,7 @@ class C23Fixtures(unittest.TestCase):
             def listed(*what, status=0):
                 prior_directory = Path.cwd()
                 try:
-                    os.chdir(repo)
+                    os.chdir(alias)
                     with (mock.patch.multiple(driver, REPO=repo, TESTS=tests),
                           mock.patch.object(toolchain, 'discover', return_value=compilers),
                           mock.patch.dict(os.environ, {'YCXX_TEST_DAEMON': '0'}),
