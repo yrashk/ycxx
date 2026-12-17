@@ -53,6 +53,8 @@ public:
     u32 depth = 0;
     auto expr = binary(depth);
     if (expr && pos_ != end_) return invalid_continuation();
+    if (expr && ast::is_pointer(in_, expr->type))
+      return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
     return expr;
   }
 
@@ -104,6 +106,12 @@ private:
   // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
   static constexpr u32 max_depth = 128;
 
+  ast::NodeId qualified_pointer(IntExpression from, ast::QualType to) {
+    if (from.type == to) return from.node;
+    return builder_.add(ast::builtin_conversion(from.node, ast::ConversionKind::qualification, to),
+                        builder_.width(from.node));
+  }
+
   Expression call(u32& depth) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
@@ -140,8 +148,8 @@ private:
         const auto param = params[args.size()];
         const auto at = pos_;
         ast::NodeId value;
-        if (param == pointer || param == const_pointer) {
-          if (kind() != Tk::amp) return fail(pos_, pointer_argument_requires_address);
+        const bool pointer_param = param == pointer || param == const_pointer;
+        if (pointer_param && kind() == Tk::amp) {
           ++pos_;
           if (kind() != Tk::identifier || !calls_->address) return fail(pos_, unsupported_address_operand);
           const auto slot = (*calls_->address)(in_.names.intern(region_.name(region_.tokens[pos_])));
@@ -154,7 +162,7 @@ private:
           if (param == const_pointer)
             value = builder_.add(ast::builtin_conversion(value, ast::ConversionKind::qualification, param), 2);
         } else {
-          if (!admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
+          if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
           if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
           u32 arg_depth = 0;
           const auto arg = binary(arg_depth);
@@ -166,7 +174,14 @@ private:
           }
           depth = std::max(depth, arg_depth);
           // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
-          value = convert_int_expression(builder_, *arg, param);
+          if (pointer_param) {
+            if (arg->type != param && !(param == const_pointer && arg->type == pointer))
+              return fail(at, pointer_argument_requires_address);
+            value = qualified_pointer(*arg, param);
+          } else {
+            if (ast::is_pointer(in_, arg->type)) return fail(at, unsupported_argument);
+            value = convert_int_expression(builder_, *arg, param);
+          }
         }
         args.push_back({value, at - begin});
         if (kind() == Tk::r_paren) break;
@@ -204,6 +219,29 @@ private:
           return call(depth);
         if (!resolve_) return failure(unresolved_identifier);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
+        // N3096 §6.3.2.1. Only completed arrays and pointer parameters
+        // enter value contexts here. Address-of keeps its own designator.
+        if (calls_ && calls_->find_slot) {
+          const auto slot = (*calls_->find_slot)(name);
+          if (slot && *slot < calls_->locals.size()) {
+            const auto& local = calls_->locals[*slot];
+            const auto type = local.type;
+            const bool array = ast::is_array(in_, type) && local.decl != ast::NodeId::none;
+            if (array || ast::is_pointer(in_, type)) {
+              const auto value = array ? ast::pointer_to(in_, in_.types.get<ast::TArray>(type).elem)
+                                       : ast::without_cv(type);
+              const auto element = ast::pointee_of(in_, value);
+              const auto integer = ast::builtin(in_, ast::Builtin::int_);
+              if (element != integer && element != ast::with_cv(integer, ast::Cv::const_))
+                return failure(unsupported_identifier_operand);
+              const auto object = int_local_designator(builder_, type, *slot);
+              const auto conversion = array ? ast::ConversionKind::array_to_pointer
+                                            : ast::ConversionKind::lvalue_to_rvalue;
+              ++pos_;
+              return IntExpression{builder_.add(ast::builtin_conversion(object.node, conversion, value), 1), value};
+            }
+          }
+        }
         const auto index = (*resolve_)(name);
         if (!index) return failure(index.error());
         ++pos_;
@@ -267,6 +305,8 @@ private:
     u32 at = pos_;
     auto operand = primary(depth);
     if (!operand) return operand;
+    if (at != begin && ast::is_pointer(in_, operand->type))
+      return failure_at(at, IntExpressionProblem::unsupported_identifier_operand);
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
     while (at != begin) {
@@ -314,6 +354,28 @@ private:
       depth = 1 + std::max(depth, right_depth);
       if (depth > max_depth)
         return std::unexpected(IntExpressionError{right_at - 1, IntExpressionProblem::nested_too_deeply});
+      const bool lp = ast::is_pointer(in_, left->type);
+      const bool rp = ast::is_pointer(in_, right->type);
+      if (lp || rp) {
+        // N3096 §§6.5.6, 6.5.9. Keep the source order for either form of
+        // pointer addition. Shared lowering supplies element scaling.
+        const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality;
+        if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus))
+          return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
+        auto pointer_type = lp ? left->type : right->type;
+        if (equality && left->type != right->type)
+          pointer_type = ast::pointer_to(in_, ast::with_cv(ast::builtin(in_, ast::Builtin::int_), ast::Cv::const_));
+        const auto operand = [&](IntExpression expr, bool pointer) {
+          return pointer ? qualified_pointer(expr, pointer_type)
+                         : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
+        };
+        const auto result = equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
+        const ast::ExprInfo info{result, ast::ValueCategory::prvalue, 0};
+        const auto node = builder_.add(ast::Binary{info, std::get<ast::BinaryOp>(op->c_op),
+            {operand(*left, lp), 0}, {operand(*right, rp), right_at - begin}}, pos_ - begin);
+        left = equality ? predicate_result(node, result) : IntExpression{node, result};
+        continue;
+      }
       if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
         // && and || share the C++ short-circuit node. Test each operand
         // independently, without applying the usual arithmetic conversions.
