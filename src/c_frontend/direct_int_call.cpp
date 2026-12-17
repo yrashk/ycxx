@@ -39,12 +39,12 @@ std::expected<ast::NodeId, DirectIntCallError> analyze_direct_int_call(
     if (kind(stop) == r_paren) --depth;
     ++stop;
   }
-  return builder.try_append([&]() -> std::expected<ast::NodeId, DirectIntCallError> {
-    const auto result = analyze_int_expression(in, builder, target, region, begin, stop, resolve, &calls);
-    if (!result) return failure(result.error().call.value_or(unsupported_argument), result.error().token);
-    if (stop != end) return failure(unexpected_token_after_call, stop);
-    return result->node;
+  if (stop != end) return failure(unexpected_token_after_call, stop);
+  const auto result = builder.try_append([&] {
+    return analyze_int_expression(in, builder, target, region, begin, stop, resolve, &calls);
   });
+  if (!result) return failure(result.error().call.value_or(unsupported_argument), result.error().token);
+  return result->node;
 }
 
 }  // namespace ycxx::c23
