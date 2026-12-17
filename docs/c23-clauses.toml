@@ -579,6 +579,7 @@ owner = 3418
 tags = ["implementation-defined"]
 tests = [
   "preprocess/phase3/literal-boundaries.pp.c",
+  "string-length/plain-char-byte.run.c",
 ]
 
 [[clauses]]
@@ -602,6 +603,10 @@ tests = [
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "preprocess/phase3/literal-boundaries.pp.c",
   "procedural/string-length.run.c",
+  "string-length/exact-and-padded.run.c",
+  "string-length/mutable-copies.run.c",
+  "string-length/plain-char-byte.run.c",
+  "string-length/too-short.reject.c",
 ]
 
 [[clauses]]
@@ -694,6 +699,7 @@ tests = [
   "search/subscript-orders.run.c",
   "search/two-integer-subscript.reject.c",
   "search/two-pointer-subscript.reject.c",
+  "string-length/byte-cursor.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
 ]
 
@@ -743,6 +749,7 @@ tests = [
   "index-update/nested-index-stores.run.c",
   "index-update/unsigned-index-updates.run.c",
   "procedural/array-sum.run.c",
+  "string-length/byte-cursor.run.c",
 ]
 
 [[clauses]]
@@ -779,6 +786,10 @@ owner = 3421
 tests = [
   "first-native/pointer-roundtrip.run.c",
   "procedural/array-sum.run.c",
+  "string-length/exact-and-padded.run.c",
+  "string-length/integer-stride.run.c",
+  "string-length/mutable-copies.run.c",
+  "string-length/plain-char-byte.run.c",
 ]
 
 [[clauses]]
@@ -846,6 +857,11 @@ tests = [
   "procedural/array-sum.run.c",
   "procedural/fibonacci.run.c",
   "procedural/string-length.run.c",
+  "string-length/exact-and-padded.run.c",
+  "string-length/incompatible-difference.reject.c",
+  "string-length/integer-stride.run.c",
+  "string-length/mutable-copies.run.c",
+  "string-length/void-difference.reject.c",
 ]
 
 [[clauses]]
@@ -980,6 +996,7 @@ tests = [
   "index-update/unsigned-index-updates.run.c",
   "index-update/unsigned-to-signed-argument.reject.c",
   "procedural/insertion-sort.run.c",
+  "string-length/drop-const.reject.c",
 ]
 
 [[clauses]]
@@ -1227,6 +1244,12 @@ tests = [
   "procedural/histogram.run.c",
   "procedural/string-length.run.c",
   "string-compare/automatic-promotion.run.c",
+  "string-length/byte-cursor.run.c",
+  "string-length/drop-const.reject.c",
+  "string-length/exact-and-padded.run.c",
+  "string-length/mutable-copies.run.c",
+  "string-length/plain-char-byte.run.c",
+  "string-length/too-short.reject.c",
 ]
 
 [[clauses]]
