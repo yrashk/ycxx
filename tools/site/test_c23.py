@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Check the C23 publication against the first native C build on main (#3428), offline."""
+"""Check the first C23 publication and the CI report refresh offline (#3428)."""
 
 from collections import Counter
+from contextlib import redirect_stderr
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sitegen import c23  # noqa: E402
+from sitegen import c23, c23_reports  # noqa: E402
 
 
 revision = '4dbf7fe7e3328a628182b210270016ee83893e56'
@@ -47,4 +50,107 @@ for case in cases:
 
 assert 'data/c23-coverage.json' in page.body
 assert 'guides/c23/' in page.body
+assert data.get('current') is None
+with patch.object(c23_reports, 'api', side_effect=OSError('offline')), redirect_stderr(StringIO()):
+    missing = c23_reports.fetch(Path.cwd(), checkout)
+    assert missing is None and c23.page(checkout, missing) == (page, data)
+
+# An offline build has only the dated snapshot. A complete later run can
+# have a different inventory and different observed outcomes on each host.
+pp = 'own/c23/new.pp.c'
+reject = 'wg14/c23/constraint.reject.c'
+run = 'own/c23/new.run.c'
+expected = {pp: 'preprocess', reject: 'reject', run: 'run'}
+x86 = 'test-logs-linux-x86_64'
+arm = 'test-logs-linux-arm64'
+mac1 = 'test-logs-macos-arm64-shard-1'
+mac2 = 'test-logs-macos-arm64-shard-2'
+version = f'ycxx 0.0.1 (git {checkout[:9]}, 2026-12-17)'
+unsafe = '<script>alert(1)</script>'
+
+
+def report(host, rows):
+    meta = {'compiler under test': 'ycxx', 'revision': checkout, 'dirty': False, 'target host': host,
+            'ycxx': version, 'ycxx (c23)': version}
+    return dict(meta=meta, tests=[dict(name=name, standard='c23', kind=expected[name], steps=steps,
+                                       code=code, output=unsafe) for name, code, steps in rows])
+
+
+def fixtures():
+    passed = (pp, 'PASS', ['ycxx -E new.pp.c exit 0 0.01s'])
+    failed = (pp, 'FAIL', ['ycxx -E new.pp.c exit 1 0.01s'])
+    gated = (reject, 'UNSUPPORTED', [])
+    skipped = (run, 'UNSUPPORTED', [])
+    executed = (run, 'PASS', ['build exit 0 0.01s', 'run exit 42 0.01s'])
+    return {x86: report('linux-x86_64', [passed, gated, executed]),
+            arm: report('linux-arm64', [failed, gated, skipped]),
+            mac1: report('darwin-arm64', [gated, skipped]),
+            mac2: report('darwin-arm64', [passed])}
+
+
+reports = fixtures()
+reports[x86]['tests'].append(dict(name='own/c23/word.pp.cpp', kind='preprocess', standard='c++26',
+                                  code='PASS', steps=['ycxx -E word.pp.cpp exit 0 0.01s']))
+observed = c23_reports.collect(expected, checkout, reports)
+common = {pp: 'PASS', reject: 'UNSUPPORTED', run: 'UNSUPPORTED'}
+assert observed == {'linux-x86_64': common | {run: 'PASS'},
+                    'linux-arm64': common | {pp: 'FAIL'},
+                    'darwin-arm64': common}
+current = dict(revision=checkout, run=1234, date='2026-12-17T02:03:04Z', results=observed)
+assert c23.page(checkout, current | {'revision': revision}) == (page, data)
+fresh, combined = c23.page(checkout, current)
+assert combined['current'] == current
+assert combined['cases'] == cases and combined['revision'] == revision
+assert unsafe not in json.dumps(combined)
+for text in (fresh.body, fresh.markdown):
+    assert unsafe not in text and '/actions/runs/1234' in text
+    assert f'/blob/{checkout}/tests/{pp}' in text
+    assert text.count('Linux x86-64 · 1 PASS') == 2
+    assert text.count('Linux Arm64 · 1 FAIL') == 1
+    assert text.count('macOS Arm64 · 1 UNSUPPORTED') == 2
+    assert f'/blob/{revision}/tests/{cases[0]["name"]}' in text
+
+
+def invalid(reports, inventory=expected):
+    try:
+        c23_reports.collect(inventory, checkout, reports)
+    except ValueError:
+        return
+    raise AssertionError('accepted invalid C23 evidence')
+
+
+bad = fixtures()
+bad[x86]['tests'][2]['steps'].pop()
+invalid(bad)
+bad = fixtures()
+del bad[mac2]
+invalid(bad)
+bad = fixtures()
+bad[x86]['tests'].pop()
+invalid(bad)
+bad = fixtures()
+bad[mac2]['tests'].append(bad[mac1]['tests'][0])
+invalid(bad)
+bad = fixtures()
+bad[x86]['tests'].append(bad[x86]['tests'][0])
+invalid(bad)
+for key, value in [('revision', revision), ('dirty', True), ('target host', 'linux-arm64'),
+                   ('compiler under test', 'clang'), ('ycxx (c23)', version.replace(checkout[:9], revision[:9]))]:
+    bad = fixtures()
+    bad[mac1]['meta'][key] = value
+    invalid(bad)
+for key, value in [('code', 'MAYBE'), ('standard', 'c++26'), ('steps', []), ('kind', 'accept')]:
+    bad = fixtures()
+    bad[x86]['tests'][0][key] = value
+    invalid(bad)
+
+# Don't rely on inventory equality alone to protect generated links.
+for name in ('own/c23/../outside.pp.c', 'own/c23/<img>.pp.c'):
+    bad = fixtures()
+    for shard in bad.values():
+        for row in shard['tests']:
+            if row['name'] == pp:
+                row['name'] = name
+    invalid(bad, {name: 'preprocess', reject: 'reject', run: 'run'})
+
 print('site C23 evidence: ok')
