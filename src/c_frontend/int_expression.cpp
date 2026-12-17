@@ -49,8 +49,20 @@ public:
          u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls)
       : in_(in), builder_(builder), target_(target), region_(region), pos_(begin), end_(end), resolve_(resolve), calls_(calls) {}
 
-  Expression run() {
+  Expression run(ExpressionUse use) {
     u32 depth = 0;
+    if (use == ExpressionUse::discarded_call) {
+      if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
+        return failure(IntExpressionProblem::expected_expression);
+      root_ = pos_;
+      ++frames_;
+      auto result = call(depth, use);
+      --frames_;
+      if (result && pos_ != end_)
+        return Expression(std::unexpect, pos_, IntExpressionProblem::unsupported_token,
+                          DirectIntCallProblem::unexpected_token_after_call);
+      return result;
+    }
     auto expr = binary(depth);
     if (expr && pos_ != end_) return invalid_continuation();
     if (expr && ast::is_pointer(in_, expr->type))
@@ -112,7 +124,7 @@ private:
                         builder_.width(from.node));
   }
 
-  Expression call(u32& depth) {
+  Expression call(u32& depth, ExpressionUse use) {
     using enum DirectIntCallProblem;
     const auto fail = [](u32 at, DirectIntCallProblem problem) {
       return Expression(std::unexpect, at, IntExpressionProblem::unsupported_nested_call, problem);
@@ -129,9 +141,10 @@ private:
         !in_.types.is<ast::TFunction>(type))
       return fail(begin, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
+    const bool discarded_void = use == ExpressionUse::discarded_call && fn.ret == ast::builtin(in_, ast::Builtin::void_);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
-        !admitted_call_integer(in_, fn.ret))
+        (!discarded_void && !admitted_call_integer(in_, fn.ret)))
       return fail(begin, unsupported_prototype);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto pointer = ast::pointer_to(in_, int_type);
@@ -216,7 +229,7 @@ private:
     switch (kind()) {
       case Tk::identifier: {
         if (pos_ + 1 < end_ && region_.tokens[pos_ + 1].kind == Tk::l_paren)
-          return call(depth);
+          return call(depth, ExpressionUse::integer_value);
         if (!resolve_) return failure(unresolved_identifier);
         const auto name = in_.names.intern(region_.name(region_.tokens[pos_]));
         // N3096 §6.3.2.1. Only completed arrays and pointer parameters
@@ -456,11 +469,12 @@ private:
 
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
-    const pp::Region& region, u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls) {
+    const pp::Region& region, u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls,
+    ExpressionUse use) {
   const u32 eof_at = region.tokens.empty() ? 0 : u32(region.tokens.size() - 1);
   if (region.tokens.empty() || begin > end || end > eof_at)
     return std::unexpected(IntExpressionError{std::min(begin, eof_at), IntExpressionProblem::invalid_range});
-  return Parser(in, builder, target, region, begin, end, resolve, calls).run();
+  return Parser(in, builder, target, region, begin, end, resolve, calls).run(use);
 }
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {

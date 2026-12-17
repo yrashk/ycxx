@@ -23,6 +23,7 @@ enum class IntReturnBodyProblem {
   self_initializer,
   unsupported_statement,
   missing_return_value,
+  value_in_void_return,
   expected_semicolon,
   expected_close_brace,
   unexpected_token_after_body,

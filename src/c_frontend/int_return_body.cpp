@@ -47,9 +47,10 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   if (!in.types.is<ast::TFunction>(function_type)) return failure(unsupported_function_type, 0);
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
+  const bool returns_void = function.ret == ast::builtin(in, ast::Builtin::void_);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
-      !admitted_call_integer(in, ast::without_cv(function.ret)))
+      (!returns_void && !admitted_call_integer(in, ast::without_cv(function.ret))))
     return failure(unsupported_function_type, 0);
   const auto int_type = ast::builtin(in, ast::Builtin::int_);
   const auto readable_int_pointee = [&](ast::QualType type) -> std::optional<ast::QualType> {
@@ -272,7 +273,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return semicolon_at;
   };
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
-    if (kind(at + 1) == semi) return failure(missing_return_value, at + 1);
+    // A void return cannot carry even a void expression (N3096 §6.8.6.4/1).
+    if (returns_void && kind(at + 1) != semi) return failure(value_in_void_return, at + 1);
+    if (!returns_void && kind(at + 1) == semi) return failure(missing_return_value, at + 1);
     const auto end_at = expression_end(at + 1);
     if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
     return end_at;
@@ -313,6 +316,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), width);
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
+    if (returns_void) return builder.add(ast::Return{}, 2);
     const u32 expression_at = at + 1;
     ast::NodeId expression;
     if (kind(expression_at) == star) {
@@ -415,6 +419,18 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   constexpr u32 max_nesting = 128;
   const auto statement = [&](this auto&& parse, u32 at, u32 nesting) -> ParsedNode {
     const auto token = kind(at);
+    if (token == identifier && kind(at + 1) == l_paren) {
+      const auto end_at = expression_end(at + 2);
+      if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
+      const auto calls = call_context();
+      const auto value = analyze_int_expression(in, builder, target, region, begin + at, begin + end_at,
+                                                ResolveIntLocal{resolve}, &calls, ExpressionUse::discarded_call);
+      if (!value) return std::unexpected(expression_error(value.error()));
+      // Each statement discards the result of one full expression. Preserve
+      // the true call type for ABI lowering (N3096 §§6.3.2.2/1, 6.8.3/2).
+      const auto stmt = builder.add(ast::ExprStmt{{value->node, 0}}, end_at + 1 - at);
+      return std::pair{stmt, end_at + 1};
+    }
     if (token == identifier) return build_assignment(at);
     if (token == kw_return) {
       const auto semicolon = return_end(at);
@@ -436,13 +452,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       while (kind(next) != r_brace) {
         if (kind(next) == eof) return failure(expected_close_brace, next);
         if (final_return) return failure(unsupported_statement, next);
-        final_return = outer && kind(next) == kw_return;
+        final_return = outer && !returns_void && kind(next) == kw_return;
         const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1);
         if (!item) return std::unexpected(item.error());
         children.push_back({item->first, next - at});
         next = item->second;
       }
-      if (outer && !final_return) return failure(unsupported_statement, next);
+      // Shared function lowering terminates a live void fallthrough.
+      if (outer && !returns_void && !final_return) return failure(unsupported_statement, next);
       // Bindings end at the closing brace. The shared Compound ends each
       // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
       for (const auto& [name, previous] : scope.previous) {

@@ -81,13 +81,16 @@ struct IntCallContext {
 
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
+// Only the outermost call in an expression statement can discard a void result.
+enum class ExpressionUse { integer_value, discarded_call };
+
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
 // which uses the same interners as in. Failures carry region token indices.
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
     const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
-    const IntCallContext* calls = nullptr);
+    const IntCallContext* calls = nullptr, ExpressionUse use = ExpressionUse::integer_value);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 
