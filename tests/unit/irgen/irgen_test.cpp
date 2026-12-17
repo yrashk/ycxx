@@ -900,6 +900,41 @@ func @d {
 )");
 }
 
+// N3096 §6.7.10, [basic.indet] and [dcl.link]. Each uninitialized
+// declaration selects its own initial bytes. Neither object needs a store.
+void uninitialized_automatics() {
+  const auto test = [](ast::LangLinkage linkage, ast::u16 scalar_flags, ast::u16 array_flags,
+                       std::string_view scalar_fill, std::string_view array_fill) {
+    World w;
+    Body b{w};
+    const auto scalar = b.declare("x", w.int_t);
+    const auto array = b.declare("a", w.f.array_type(w.int_t, 3));
+    b.locals[scalar].flags = scalar_flags;
+    b.locals[array].flags = array_flags;
+    const auto body = b.finish(b.block({b.var(scalar), b.var(array)}));
+    const auto type = ast::function_type(w.in, w.void_t, {}, {.linkage = linkage});
+    expect(w, {w.f.entity("objects"), type, {}}, body, std::format(R"(
+func @objects {{
+^0(%0: !state):
+  %1: !state, %2: int* = alloc %0 [int, automatic, {}]
+  %3: !state = obj.begin %1, %2 [int]
+  %4: !state, %5: int[3]* = alloc %3 [int[3], automatic, {}]
+  %6: !state = obj.begin %4, %5 [int[3]]
+  %7: !state = obj.end %6, %5
+  %8: !state = dealloc %7, %5 [automatic]
+  %9: !state = obj.end %8, %2
+  %10: !state = dealloc %9, %2 [automatic]
+  ret %10
+}}
+)", scalar_fill, array_fill));
+  };
+  using ast::local_flag::indeterminate;
+  test(ast::LangLinkage::c, indeterminate, indeterminate, "indeterminate", "indeterminate");
+  test(ast::LangLinkage::c, 0, 0, "erroneous", "erroneous");  // C++ extern "C"
+  test(ast::LangLinkage::cxx, 0, 0, "erroneous", "erroneous");
+  test(ast::LangLinkage::cxx, indeterminate, 0, "indeterminate", "erroneous");
+}
+
 void void_return() {
   // void g(); void h() { return g(); }: [stmt.return] allows a void operand.
   World w;
@@ -1008,6 +1043,7 @@ int main() {
   more_expressions();
   unsequenced();
   division_shifts_and_pointers();
+  uninitialized_automatics();
   void_return();
   debug_and_fingerprint();
   unsupported();
