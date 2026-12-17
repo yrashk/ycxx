@@ -11,6 +11,7 @@ enum class IntExpressionProblem {
   invalid_range,
   expected_expression,
   expected_close_paren,
+  expected_conditional_colon,
   unsupported_token,
   unsupported_unary_operator,
   unsupported_infix_operator,

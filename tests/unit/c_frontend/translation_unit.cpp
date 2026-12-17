@@ -971,9 +971,15 @@ int main() {
       "int f(void) { return later(4,7); } extern int later(int,int);", "later", {}, [](auto error) {
     return has_return_problem(error, c23::DirectIntCallProblem::unresolved_function);
   });
+  {
+    constexpr std::string_view text = "int f(int x) { if (x ? 1 : 0) return 7; return 11; }";
+    const auto input = pp::preprocess(session, text, "/c23-unit/conditional.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+  }
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(int x) { if (x ? 1 : 0) return 7; return 11; }", "?", {}, [](auto error) {
-    return has_return_problem(error, c23::IntExpressionProblem::unsupported_infix_operator);
+      "int f(int x) { if (x ? 1) return 7; return 11; }", ")", {}, [](auto error) {
+    return error.token == 12 && has_return_problem(error, c23::IntExpressionProblem::expected_conditional_colon);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(int,int); int g(int); int m(void) { return f(4,g()); }", ")", {}, [](auto error) {

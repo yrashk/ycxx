@@ -236,6 +236,8 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     }
   }
   if (const auto* problem = std::get_if<IntExpressionProblem>(&body.problem)) {
+    if (*problem == IntExpressionProblem::expected_conditional_colon)
+      return "expected ':' after the middle operand of C '?:'";
     if (*problem == IntExpressionProblem::nested_too_deeply) return "C expression nested too deeply";
     return "invalid or unsupported C expression";
   }

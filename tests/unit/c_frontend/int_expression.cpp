@@ -85,6 +85,37 @@ int main() {
   check(normalize("0b10 + (03 * 0x4)") != precedence, "written grouping retains a distinct tree");
   check(normalize("0b10 + 03 * 0x4") == precedence, "constant spellings normalize to the same typed expression");
 
+  const auto choice = normalize("1 ? -1 : 2u");
+  if (in.ast.is<ast::Conditional>(choice)) {
+    const auto conditional = in.ast.get<ast::Conditional>(choice);
+    const auto unsigned_type = ast::builtin(in, ast::Builtin::unsigned_int);
+    check(conditional.info.type == unsigned_type && conditional.info.category == ast::ValueCategory::prvalue &&
+          in.ast.width(choice) == 6, "the conditional has the common unsigned prvalue type and retains its span");
+    check(conditional.condition.at == 0 && conditional.then_.at == 2 && conditional.else_.at == 5,
+          "conditional children begin at the written first token of each operand");
+    const auto condition = in.ast.get<ast::ImplicitConversion>(conditional.condition.id);
+    check(condition.conversion == ast::ConversionKind::boolean &&
+          condition.info.type == ast::builtin(in, ast::Builtin::bool_), "convert the full first operand to bool");
+    const auto converted = in.ast.get<ast::ImplicitConversion>(conditional.then_.id);
+    check(converted.conversion == ast::ConversionKind::integral && converted.info.type == unsigned_type &&
+          in.ast.is<ast::Unary>(converted.operand.id), "the signed arm is converted inside its branch");
+    literal(conditional.else_.id, 2, ast::Builtin::unsigned_int);
+  } else {
+    check(false, "reuse the shared conditional node");
+  }
+
+  const auto nested = normalize("0 || 1 ? 0 ? 8 : 5 : 0 ? 9 : 4");
+  if (in.ast.is<ast::Conditional>(nested)) {
+    const auto conditional = in.ast.get<ast::Conditional>(nested);
+    check(conditional.then_.at == 4 && conditional.else_.at == 10 && in.ast.width(nested) == 15 &&
+          in.ast.is<ast::Conditional>(conditional.then_.id) && in.ast.is<ast::Conditional>(conditional.else_.id) &&
+          in.ast.width(conditional.then_.id) == 5 && in.ast.width(conditional.else_.id) == 5,
+          "logical OR binds first and both inner conditionals retain independent operand spans");
+    check(in.ast.width(conditional.condition.id) == 3, "the whole logical OR feeds the condition");
+  } else {
+    check(false, "nested choices form a shared conditional");
+  }
+
   const auto character = normalize("'A'");
   literal(character, 65);
   check(character == normalize("65") && in.ast.width(character) == 1,
@@ -315,6 +346,11 @@ int main() {
   expect_failure("(2+3", IntExpressionProblem::expected_close_paren, 4);
   expect_failure("(2/)", IntExpressionProblem::expected_expression, 3);
   expect_failure("2 % 3.0", IntExpressionProblem::unsupported_literal_type, 2);
+  expect_failure("1 ? 2", IntExpressionProblem::expected_conditional_colon, 3);
+  expect_failure("1 ? : 3", IntExpressionProblem::expected_expression, 2);
+  expect_failure("1 ? 2 :", IntExpressionProblem::expected_expression, 4);
+  expect_failure("1 ? 2, 3 : 4", IntExpressionProblem::unsupported_infix_operator, 3);
+  expect_failure("1 ? 2 : missing", IntExpressionProblem::unresolved_identifier, 4);
   expect_failure("2 <<", IntExpressionProblem::expected_expression, 2);
   expect_failure("1 < 2 &&", IntExpressionProblem::expected_expression, 4);
   expect_failure("1 || absent", IntExpressionProblem::unresolved_identifier, 2);
@@ -378,6 +414,10 @@ int main() {
 
   expect_width(chain(depth_limit, "&&"), full_width, "truth conversions add no source nesting");
   expect_failure(chain(depth_limit + 1, "||"), IntExpressionProblem::nested_too_deeply, full_width);
+  const auto choices = chain(depth_limit, "?1:");
+  expect_width(choices, 4 * depth_limit + 1, "128 right-associated choices retain their full range");
+  expect_failure("1?1:" + choices, IntExpressionProblem::nested_too_deeply, 1);
+  expect_failure("1?" + choices + ":0", IntExpressionProblem::nested_too_deeply, 1);
   const auto unary_chain = std::string(depth_limit, '!') + "1";
   expect_width(unary_chain, depth_limit + 1, "128 unary operations retain their source range");
   expect_failure("~" + unary_chain, IntExpressionProblem::nested_too_deeply, 0);
