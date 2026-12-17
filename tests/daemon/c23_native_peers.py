@@ -10,6 +10,15 @@ from c23_native_activation import TARGET, driver_image, execute
 from process import Env, failures
 
 
+# Bootstrap peers using -std=c2x may predate the bool keyword.
+BOOL_TYPE = """#if __STDC_VERSION__ >= 202311L
+typedef bool NarrowBool;
+#else
+typedef _Bool NarrowBool;
+#endif
+"""
+
+
 # N3096 §§6.2.2, 6.5.2.2 and 6.5.3.2. System V AMD64 psABI §3.2.3 passes the
 # seventh INTEGER argument on the stack. The call back reads a live automatic
 # object through a pointer. A permutation of the first six values reduces the sum.
@@ -41,7 +50,19 @@ from process import Env, failures
 # N3096 §§6.3.2.1 and 6.4.5 (#3968). Retain both pointers beyond
 # publish_text and intervening calls. Never write through the mutable
 # pointer or compare addresses of potentially pooled literal objects.
-CALLER = """int relay(int, int, int, int, int, int, int);
+#
+# N3096 §§6.3.1.2–3, 6.5.2.2 and 6.8.6.4 (#4107). Each narrow type
+# crosses the boundary in a register and on the stack (AMD64 psABI §3.2.3).
+# Plain char is signed on this target. The true inputs have zero low bytes.
+CALLER = BOOL_TYPE + """int relay(int, int, int, int, int, int, int);
+int narrow_args(char, signed char, unsigned char, short, unsigned short, NarrowBool,
+                char, signed char, unsigned char, short, unsigned short, _Bool);
+char as_char(int);
+signed char as_signed_byte(int);
+unsigned char as_byte(int);
+short as_short(int);
+unsigned short as_unsigned_short(int);
+_Bool as_truth(unsigned long);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
 long range_sum(const int *, const int *);
@@ -60,6 +81,17 @@ unsigned long byte_word(const unsigned char *, unsigned int);
 void retain_text(char *, const char *);
 int check_retained(void);
 void publish_text(void) { retain_text("A\\0B", ""); }
+int check_narrow(int high) {
+    if (narrow_args(-97, -128, high + 255, -32768, high + 65535, high,
+                    -111, -123, high + 129, -30001, high + 32769, 0) != 2) return 26;
+    if (narrow_args(-97, -128, high + 255, -32768, high + 65535, 0,
+                    -111, -123, high + 129, -30001, high + 32769, high) != 1) return 27;
+    if (as_char(-91) != -91 || as_signed_byte(-127) != -127) return 28;
+    if (as_byte(high + 251) != 251) return 29;
+    if (as_short(-32767) != -32767 || as_unsigned_short(high + 65533) != 65533) return 30;
+    if (as_truth(0x100000000UL) != 1 || as_truth(0) != 0) return 31;
+    return 0;
+}
 int check_bytes(void) {
     unsigned char packet[] = {23, 128, 0, 255, 17};
     const unsigned char padded[7] = {3, 255, 128, 1};
@@ -111,6 +143,8 @@ int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
     int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    int narrow = check_narrow(65536);
+    if (narrow) return narrow;
     publish_text();
     if (check_bytes() != 0) return 24;
     if (check_sort() != 0) return 22;
@@ -139,7 +173,7 @@ int main(void) {
     return relay(1, 2, 3, 4, 5, 6, 42);
 }
 """
-PROVIDER = """int inspect(const int *);
+PROVIDER = BOOL_TYPE + """int inspect(const int *);
 unsigned int previous(long long);
 int value_tick(int);
 void void_tick(int);
@@ -148,6 +182,18 @@ void save_const(const void *);
 void restore_mutable(int *);
 void restore_const(const int *);
 void save_text(char *, const char *);
+int narrow_args(char a, signed char b, unsigned char c, short d, unsigned short e, _Bool reg_flag,
+                char g, signed char h, unsigned char i, short j, unsigned short k, NarrowBool stack_flag) {
+    if (a != -97 || b != -128 || c != 255 || d != -32768 || e != 65535) return -1;
+    if (g != -111 || h != -123 || i != 129 || j != -30001 || k != 32769) return -2;
+    return 2 * reg_flag + stack_flag;
+}
+char as_char(int n) { return n; }
+signed char as_signed_byte(int n) { return n; }
+unsigned char as_byte(int n) { return n; }
+short as_short(int n) { return n; }
+unsigned short as_unsigned_short(int n) { return n; }
+NarrowBool as_truth(unsigned long n) { return n; }
 void retain_text(char *p, const char *q) { save_text(p, q); }
 int verify_text(const char *p, const char *q) {
     return p[0] == 'A' && p[1] == 0 && p[2] == 'B' && p[3] == 0 && q[0] == 0;
@@ -292,7 +338,8 @@ def symbols(work, readelf, owner):
     caller = ('inspect', 'previous')
     provider = ('relay', 'accumulate', 'advance', 'range_sum', 'last_match',
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const', 'descending', 'histogram',
-                'leading_byte', 'byte_word', 'retain_text')
+                'leading_byte', 'byte_word', 'retain_text', 'narrow_args', 'as_char', 'as_signed_byte',
+                'as_byte', 'as_short', 'as_unsigned_short', 'as_truth')
     for part, defined, imported in (
         ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses', 'check_retained')),
         ('provider', (*provider, 'verify_text'), (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
