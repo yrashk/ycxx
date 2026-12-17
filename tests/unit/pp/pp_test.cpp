@@ -1571,6 +1571,34 @@ void presumed_pragma_markers() {
   }
 }
 
+void escaped_line_names() {
+  // [cpp.line], N3096 §6.10.5 and N3220 §6.10.6. Decode the filename once.
+  // A literal backslash before t stays distinct from a tab. The digit after
+  // a three-digit octal escape starts a new character.
+  constexpr std::string_view input = R"src(#line 21 "tab\tand\\t.h"
+const char *first = __FILE__;
+#line 43 "octal\1017\011\0337.h"
+const char *second = __FILE__;
+)src";
+  constexpr std::string_view expected = R"src(# 21 "tab\tand\\t.h"
+const char *first = "tab\tand\\t.h";
+# 43 "octalA7\t\0337.h"
+const char *second = "octalA7\t\0337.h";
+)src";
+  for (auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    for (auto profile : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+      MemHost host;
+      pp::Config config;
+      config.standard = standard;
+      config.compatibility = profile;
+      pp::Session session(host, config);
+      const auto [output, diagnostics] = pp::preprocess_to_text(session, input, "physical.h");
+      check(diagnostics.empty() && output == expected,
+            "line markers and __FILE__ quote decoded tab and octal filename escapes identically");
+    }
+  }
+}
+
 void file_macro_names() {
   struct PathCase {
     std::string directory;
@@ -2670,6 +2698,7 @@ int main() {
   has_builtin_expressions();
   marker_names();
   presumed_pragma_markers();
+  escaped_line_names();
   file_macro_names();
   c23_pragma_text_encodings();
   c23_pragma_text_once_edits();
