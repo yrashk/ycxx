@@ -29,6 +29,27 @@ std::optional<std::vector<std::uint8_t>> image(pl::Session& session) {
   return std::move(*linked);
 }
 
+// N3096 §§6.5.16, 6.8.5.1 and [expr.assign], [stmt.while]. The assignment
+// category differs, but the discarded operation on a plain slot has the same L1.
+void equivalent_loop() {
+  pl::Session session;
+  const auto lower = [&](pl::TuId id, ycxx::lex::SourceStandard standard, std::string file, std::string linkage) {
+    pp::Config config;
+    config.target = &ycxx::ast::x86_64_linux;
+    config.freestanding = true;
+    config.standard = standard;
+    session.set_source(id, std::move(file), linkage +
+        "int l1_while(void) { int value = 5; while (value) value = value - 1; return value; }", "loop.o", {}, config);
+    const auto& unit = session.get<pl::TuUnit>(id);
+    if (unit.functions.size() != 1) return std::string{};
+    const auto& ir = session.get<pl::FunctionIr>({id, unit.functions.front().entity});
+    return ir.body && !ir.error ? pl::FunctionIr::show(ir) : std::string{};
+  };
+  const auto c = lower(tu, ycxx::lex::SourceStandard::c23, "loop.c", "");
+  const auto cpp = lower(pl::TuId{1}, ycxx::lex::SourceStandard::cxx26, "loop.cpp", "extern \"C\" ");
+  check(!c.empty() && c == cpp, "C and C++ lower the equivalent discarded assignment loop to the same L1");
+}
+
 void resident(const std::optional<std::filesystem::path>& output) {
   constexpr auto file = "/c23-while/count.c";
   const std::string definition = "int count_down(int count) {\n"
@@ -55,7 +76,8 @@ void resident(const std::optional<std::filesystem::path>& output) {
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
         diagnosed.messages.front().text == "C while body needs a simple assignment operator" &&
-        !image(warm), "a compound assignment in the loop reports its unsupported operator before object emission");
+        diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
+        "a compound assignment in the loop reports its unsupported operator before object emission");
   source(warm, file, initial);
   const auto restored = image(warm);
   check(first && restored == first, "repair restores the original native image");
@@ -82,6 +104,9 @@ void write_fixture(const char* input, const char* output) {
 
 int main(int argc, char** argv) {
   if (argc == 3) write_fixture(argv[1], argv[2]);
-  else resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+  else {
+    equivalent_loop();
+    resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+  }
   return ycxx::unit::result("pipeline.c23_while_assignment");
 }
