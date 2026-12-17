@@ -1500,6 +1500,35 @@ void marker_names() {
   }
 }
 
+void presumed_pragma_markers() {
+  // [cpp.line], N3096 §6.10.5, N3220 §6.10.6. The first two pragmas share
+  // the next ordinary token's index. The filename changes at a constant line
+  // delta, then the number changes without replacing the presumed filename.
+  constexpr std::string_view input =
+      "#line 40 \"first.h\"\n"
+      "#pragma first\n"
+      "#line 42 \"second.h\"\n"
+      "#pragma second\n"
+      "#line 8\n"
+      "int line = __LINE__;\n"
+      "#line 90 \"last.h\"\n"
+      "#pragma last\n";
+  constexpr std::string_view expected =
+      "# 40 \"first.h\"\n#pragma first\n"
+      "# 42 \"second.h\"\n#pragma second\n"
+      "# 8 \"second.h\"\nint line = 8;\n"
+      "# 90 \"last.h\"\n#pragma last\n";
+  for (const auto standard : {lex::SourceStandard::c23, lex::SourceStandard::cxx26}) {
+    MemHost host;
+    pp::Config config;
+    config.standard = standard;
+    pp::Session session(host, config);
+    const auto [output, diagnostics] = pp::preprocess_to_text(session, input, "physical.h");
+    check(diagnostics.empty() && output == expected,
+          "each pragma retains its own presumed marker before a shared token and at end of file");
+  }
+}
+
 void file_macro_names() {
   struct PathCase {
     std::string directory;
@@ -2597,6 +2626,7 @@ int main() {
   c23_attribute_macro_argument();
   has_builtin_expressions();
   marker_names();
+  presumed_pragma_markers();
   file_macro_names();
   c23_pragma_text_encodings();
   c23_pragma_text_once_edits();
