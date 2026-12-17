@@ -1324,13 +1324,13 @@ status = "partial"
 mode_status = { spec = "supported", gcc = "partial", clang = "partial" }
 reference = "GCC and Clang driver pedantic options. #3666"
 probe = "Compare -pedantic and -Wpedantic with C23 and C++26 syntax, a GNU named variadic macro, -Wno-pedantic in either order, -Werror, -w, and -pedantic-errors."
-spec = "Accept -pedantic through the same warning selector as -Wpedantic. The selector currently enables no warning."
-gcc = "Accept the spelling through the same selector. The peer's extension warnings remain outside this option change."
-clang = "Accept the spelling through the same selector. The peer's extension warnings and the precedence of its separate -pedantic flag remain outside this option change."
+spec = "Accept -pedantic through the same warning selector as -Wpedantic. An evaluated comma in a C conditional directive remains an error in specification mode."
+gcc = "Accept the spelling through the same selector, including the C evaluated comma warning (#3754). The peer's extension warnings remain outside this option change."
+clang = "Accept the spelling through the same selector, including the C evaluated comma warning (#3754). The peer's extension warnings and the precedence of its separate -pedantic flag remain outside this option change."
 gcc_observed = "GCC 16.2.0 gives identical exit status and diagnostics for both spellings in all measured cases."
 clang_observed = "Clang 23.1.6 warns for a named GNU variadic macro with -Wno-pedantic -Wpedantic and is silent with -Wno-pedantic -pedantic in both languages. The other measured pairs agree."
-limits = "Option recognition only. The separate -pedantic-errors promotion and other warning controls retain their existing behavior."
-evidence = ["tests/daemon/diagnostics.py"]
+limits = "The separate -pedantic-errors promotion and other warning controls retain their existing behavior."
+evidence = ["tests/daemon/diagnostics.py", "tests/daemon/c23_pp_comma_warnings.py"]
 
 [[divergence]]
 id = "multichar-warning-group"

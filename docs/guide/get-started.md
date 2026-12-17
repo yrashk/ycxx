@@ -222,7 +222,9 @@ The driver and editor recognize:
 - the sized-deallocation and attribute warning controls used by freestanding libycxx
 
 `-Wno-multichar` suppresses the multicharacter-literal warning. `-pedantic` is an alias for
-`-Wpedantic`. These two spellings and `-Wno-pedantic` currently select no warning. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
+`-Wpedantic`. In C mode with `-fcompat=gcc` or `-fcompat=clang`, either spelling warns about
+an evaluated comma in `#if (0, 1)`. Use `-Wno-pedantic` to suppress that warning. In specification
+mode the evaluated comma is a constraint violation. [#1014](https://github.com/yrashk/ycxx/issues/1014) ·
 [#1172](https://github.com/yrashk/ycxx/issues/1172)
 
 ### Errors and diagnostics
