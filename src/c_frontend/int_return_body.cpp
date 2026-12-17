@@ -11,6 +11,7 @@ import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
 import ycxx.sema.integer_literal;
+import ycxx.stack;
 
 namespace ycxx::c23 {
 
@@ -78,7 +79,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   }
 
   ast::Builder builder(in, arena);
-  std::vector<ast::Child> statements;
   const auto name_at = [&](u32 offset) {
     return in.names.intern(region.name(tokens[offset]));
   };
@@ -272,7 +272,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return semicolon_at;
   };
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
-    if (kind(at) != kw_return) return failure(unsupported_statement, at);
     if (kind(at + 1) == semi) return failure(missing_return_value, at + 1);
     const auto end_at = expression_end(at + 1);
     if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
@@ -335,7 +334,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
 
   const auto build_assignment = [&](u32 at) -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
-    if (kind(at) != identifier) return failure(unsupported_while_body, at);
     const auto slot = find_local(name_at(at));
     if (!slot || !admitted_call_integer(in, locals[*slot].type)) return failure(unsupported_while_assignment_target, at);
     const auto slot_type = locals[*slot].type;
@@ -384,18 +382,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return std::pair{statement, rhs_end + 1};
   };
 
-  Scope outer{0, false, {}};
-  u32 statement_at = 1;
-  while (kind(statement_at) == kw_if || kind(statement_at) == kw_while || starts_declaration(statement_at)) {
-    if (starts_declaration(statement_at)) {
-      const auto item = declaration(statement_at, outer);
-      if (!item) return std::unexpected(item.error());
-      statements.push_back({item->first, statement_at});
-      statement_at = item->second;
-      continue;
-    }
-    const bool looping = kind(statement_at) == kw_while;
-    const u32 control_at = statement_at;
+  using ParsedNode = std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError>;
+  const auto condition = [&](u32 control_at, bool looping) -> ParsedNode {
     if (kind(control_at + 1) != l_paren)
       return failure(looping ? expected_while_open_paren : expected_if_open_paren, control_at + 1);
     const u32 condition_at = control_at + 2;
@@ -419,63 +407,81 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
     const auto truth = int_truth_value(builder, *test, bool_type);
-    const u32 body_at = close_paren + 1;
-    if (looping) {
-      const bool braced = kind(body_at) == l_brace;
-      Scope inner{u32(locals.size()), true, {}};
-      u32 next = body_at + braced;
-      std::vector<ast::Child> children;
-      ast::NodeId body = ast::NodeId::none;
-      do {
-        if (braced && (kind(next) == eof || (kind(next) == kw_return && !children.empty())))
-          return failure(expected_while_compound_close, next);
-        const auto item = braced && starts_declaration(next) ? declaration(next, inner) : build_assignment(next);
-        if (!item) return std::unexpected(item.error());
-        body = item->first;
-        if (braced) children.push_back({body, next - body_at});
-        next = item->second;
-      } while (braced && kind(next) != r_brace);
-      if (braced) {
-        ++next;
-        if (kind(next) == eof) return failure(expected_close_brace, next);
-        for (const auto& [name, previous] : inner.previous) {
-          if (previous) slots.at(name) = *previous;
-          else slots.erase(name);
-        }
-        // The shared compound runs declarations and statements in order
-        // and ends the locals on each exit (N3096 §§6.2.4/6, 6.8.2).
-        body = builder.add(ast::Compound{builder.list(children)}, next - body_at);
-      }
-      statement_at = next;
-      // The shared loop lowers the condition before each execution of the body
-      // (N3096 §6.8.5.1/1 and N3220 §6.8.6.2/1).
-      const auto loop = builder.add(ast::While{{truth, condition_at - control_at}, {body, body_at - control_at}},
-                                    statement_at - control_at);
-      statements.push_back({loop, control_at});
-    } else {
-      const auto then_end = return_end(body_at);
-      if (!then_end) return std::unexpected(then_end.error());
-      const auto then_return = build_return(body_at, *then_end);
-      if (!then_return) return std::unexpected(then_return.error());
-      statement_at = *then_end + 1;
-      const auto conditional = builder.add(ast::If{{}, {truth, condition_at - control_at},
-          {*then_return, body_at - control_at}, {}}, statement_at - control_at);
-      statements.push_back({conditional, control_at});
-    }
-  }
+    return std::pair{truth, close_paren + 1};
+  };
 
-  const auto semicolon_at = return_end(statement_at);
-  if (!semicolon_at) return std::unexpected(semicolon_at.error());
-  const u32 closing_at = *semicolon_at + 1;
-  if (kind(closing_at) == eof) return failure(expected_close_brace, closing_at);
-  if (kind(closing_at) != r_brace) return failure(unsupported_statement, closing_at);
-  const u32 body_width = closing_at + 1;
-  if (tokens.size() != body_width) return failure(unexpected_token_after_body, body_width);
-  const auto statement = build_return(statement_at, *semicolon_at);
-  if (!statement) return std::unexpected(statement.error());
-  statements.push_back({*statement, statement_at});
-  const auto body = builder.add(ast::Compound{builder.list(statements)}, body_width);
-  return builder.commit(ast::BodySema{.tree = body,
+  // Bound recursive statement consumers as well as descent. The outer
+  // function body is level zero and siblings do not consume depth.
+  constexpr u32 max_nesting = 128;
+  const auto statement = [&](this auto&& parse, u32 at, u32 nesting) -> ParsedNode {
+    const auto token = kind(at);
+    if (token == identifier) return build_assignment(at);
+    if (token == kw_return) {
+      const auto semicolon = return_end(at);
+      if (!semicolon) return std::unexpected(semicolon.error());
+      const auto result = build_return(at, *semicolon);
+      if (!result) return std::unexpected(result.error());
+      return std::pair{*result, *semicolon + 1};
+    }
+    if (token != l_brace && token != kw_if && token != kw_while)
+      return failure(unsupported_statement, at);
+    if (nesting > max_nesting || stack::deep()) return failure(statement_nesting_too_deep, at);
+
+    if (token == l_brace) {
+      const bool outer = nesting == 0;
+      Scope scope{outer ? 0u : u32(locals.size()), !outer, {}};
+      std::vector<ast::Child> children;
+      u32 next = at + 1;
+      bool final_return = false;
+      while (kind(next) != r_brace) {
+        if (kind(next) == eof) return failure(expected_close_brace, next);
+        if (final_return) return failure(unsupported_statement, next);
+        final_return = outer && kind(next) == kw_return;
+        const auto item = starts_declaration(next) ? declaration(next, scope) : parse(next, nesting + 1);
+        if (!item) return std::unexpected(item.error());
+        children.push_back({item->first, next - at});
+        next = item->second;
+      }
+      if (outer && !final_return) return failure(unsupported_statement, next);
+      // Bindings end at the closing brace. The shared Compound ends each
+      // local's lifetime on exit (N3096 §§6.2.1, 6.2.4/6, 6.8.2).
+      for (const auto& [name, previous] : scope.previous) {
+        if (previous) slots.at(name) = *previous;
+        else slots.erase(name);
+      }
+      ++next;
+      return std::pair{builder.add(ast::Compound{builder.list(children)}, next - at), next};
+    }
+
+    const bool looping = token == kw_while;
+    const auto test = condition(at, looping);
+    if (!test) return std::unexpected(test.error());
+    const ast::Child truth{test->first, 2};
+    const auto body = parse(test->second, nesting + 1);
+    if (!body) return std::unexpected(body.error());
+    const ast::Child controlled{body->first, test->second - at};
+    u32 next = body->second;
+    if (looping) {
+      // The shared loop retests before every execution (N3096 §6.8.5.1).
+      return std::pair{builder.add(ast::While{truth, controlled}, next - at), next};
+    }
+    // The recursive call has consumed any else belonging to a nearer if
+    // (N3096 §6.8.4.1/3, N3220 §6.8.5.2/3).
+    ast::Child alternative;
+    if (kind(next) == kw_else) {
+      const u32 start = next + 1;
+      const auto other = parse(start, nesting + 1);
+      if (!other) return std::unexpected(other.error());
+      alternative = {other->first, start - at};
+      next = other->second;
+    }
+    return std::pair{builder.add(ast::If{{}, truth, controlled, alternative}, next - at), next};
+  };
+
+  const auto body = statement(0, 0);
+  if (!body) return std::unexpected(body.error());
+  if (tokens.size() != body->second) return failure(unexpected_token_after_body, body->second);
+  return builder.commit(ast::BodySema{.tree = body->first,
                                       .locals = builder.seq(std::span<const ast::LocalRec>(locals)),
                                       .expansions = builder.seq(std::span<const ast::ExpansionRec>{}),
                                       .dependent_calls = builder.seq(std::span<const u32>{}),
