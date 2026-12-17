@@ -124,6 +124,14 @@ int main(int argc, char** argv) {
     equivalent_loop("int l1_jumps(void) { int n = 0; for (int i = 4; i; --i) { if (i) { while (i) break; "
                     "++n; continue; } break; } return n; }");
     equivalent_loop("int l1_null(void) { int n = 2; do ; while (0); for (; n; --n) ; return n; }");
+    // N3096 §§6.8.4.2, 6.8.6.2–3 and [stmt.switch]. A break targets
+    // the innermost switch. A continue crosses it to the enclosing for.
+    equivalent_loop("int l1_switch(void) { int n = 0; for (int i = 4; i; --i) { switch (i) { "
+                    "case 4: continue; case 3: n += 1; break; default: n += 2; } ++n; } return n; }");
+    equivalent_loop("int l1_nested(void) { int n = 1; switch (n) { case 1: switch (n) { "
+                    "case 1: ++n; break; default: n = 0; } ++n; break; default: n = 7; } return n; }");
+    equivalent_loop("int l1_labels(void) { int n = 2; switch (n) { case -1: case +2: ++n; "
+                    "case 5: n += 3; break; default: ; } return n; }");
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
   }
   return ycxx::unit::result("pipeline.c23_while_assignment");
