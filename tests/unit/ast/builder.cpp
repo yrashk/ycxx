@@ -79,6 +79,50 @@ int main() {
   }
   check(in.ast.node_count() == 5, "in.ast.node_count() == 5");
 
+  // A failed outer parse discards successful inner drafts. A successful
+  // outer parse can replace a failed operand without losing earlier lists.
+  {
+    Builder b(in, &arena);
+    const auto one = b.add(Literal{rv, one_c}, 1);
+    const auto f = b.add(DeclRef{rv, f_e}, 1);
+    const auto prior = b.add(Call{rv, f_e, {f, 0}, b.list({{one, 2}})}, 4);
+    const auto before = b.draft_count();
+    auto append_call = [&] {
+      const auto two = b.add(Literal{rv, two_c}, 1);
+      return b.add(Call{rv, f_e, {f, 0}, b.list({{two, 2}, {one, 4}})}, 6);
+    };
+    const auto rejected = b.try_append([&] {
+      const auto inner = b.try_append([&] { return std::optional{append_call()}; });
+      check(inner && b.draft_count() == before + 2 && b.get<Call>(*inner).args.offset == 1,
+            "a nested success appends to the existing drafts and edges");
+      return false;
+    });
+    check(!rejected && b.draft_count() == before && b.get<Literal>(one).value == one_c,
+          "outer failure restores the original drafts");
+
+    const auto accepted = b.try_append([&] {
+      const auto two = b.add(Literal{rv, two_c}, 1);
+      const auto failed = b.try_append([&]() -> std::expected<NodeId, int> {
+        append_call();
+        return std::unexpected(7);
+      });
+      check(!failed && failed.error() == 7 && b.draft_count() == before + 1,
+            "inner failure preserves the outer operand and returns its error");
+      const auto args = b.list({{prior, 2}, {two, 7}});
+      check(args.offset == 1 && args.size == 2 && b.children(args)[0] == Child{prior, 2} &&
+            b.children(args)[1] == Child{two, 7}, "reuse the discarded edge range after both rollbacks");
+      return std::optional{b.add(Call{rv, f_e, {f, 0}, args}, 9)};
+    });
+    check(accepted && b.draft_count() == before + 2, "retain the recovered outer call");
+    if (accepted) {
+      const auto call = in.ast.get<Call>(b.commit(*accepted));
+      const auto children = in.ast.children(call.args);
+      check(children.size() == 2 && children[0] == Child{item.tree, 2} && children[1].at == 7 &&
+            in.ast.get<Literal>(children[1].id).value == two_c,
+            "commit the original nested call and the surviving operand at their written positions");
+    }
+  }
+
   // [conv.lval], [conv.prom] and C23 §6.3.1.1: the read carries a bit-field's
   // width into promotion. The resulting integer no longer has that width.
   {

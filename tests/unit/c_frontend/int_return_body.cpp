@@ -498,6 +498,41 @@ int main() {
     }
   }
 
+  // N3096 §§6.8.4.1 and 6.8.6.4. Only the false edge of each guard
+  // reaches the next statement. Keep the final unconditional return.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int n = 2; if (n == 1) return 3; if (n == 2) return 5; return 7; }";
+    const auto input = pp::preprocess(text, "guards.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto start = body_begin(input.region);
+      const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      check(stmts.size() == 4 && in.ast.is<ast::If>(stmts[1].id) && in.ast.is<ast::If>(stmts[2].id) &&
+            in.ast.is<ast::Return>(stmts[3].id) &&
+            input.region.locs[start + stmts[2].at].offset == text.rfind("if") &&
+            input.region.locs[start + stmts[3].at].offset == text.rfind("return"),
+            "retain both guard statements and the final return at their own source positions");
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value(), "two guards lower to verified L1");
+      if (lowered) {
+        const auto& graph = lowered->body;
+        auto block = ir::BlockId{0};
+        for (int guard = 0; guard < 2; ++guard) {
+          const auto branch = graph.terminator(block);
+          const auto edges = graph.succs_of(branch);
+          check(graph.node(branch).op == ir::Op::cond_br && edges.size() == 2,
+                "each guard branches to a return or the following statement");
+          if (edges.size() != 2) break;
+          check(graph.node(graph.terminator(edges[0].target)).op == ir::Op::ret, "a true guard returns");
+          block = edges[1].target;
+        }
+        check(graph.node(graph.terminator(block)).op == ir::Op::ret, "two false guards reach the trailing return");
+      }
+    }
+  }
+
   // The pointer parameter has a value in its original slot and the written indirection
   // designates an int object (N3096 §6.5.3.2/4, N3220 §6.5.4.2/4).
   struct PointerCase {
@@ -604,6 +639,9 @@ int main() {
   expect_failure("int f(void) { if (1) { return 7; } return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) if (2) return 7; return 11; }", IntReturnBodyProblem::unsupported_statement, 5);
   expect_failure("int f(void) { if (1) return 7; else return 11; }", IntReturnBodyProblem::unsupported_statement, 8);
+  expect_failure("int f(void) { if (1) return 7; if (2) return 11; }", IntReturnBodyProblem::unsupported_statement, 15);
+  expect_failure("int f(void) { if (1) return 7; if () return 11; return 3; }",
+                 c23::IntExpressionProblem::expected_expression, 10);
   const auto invalid_constant = pp::preprocess("int f(void) { return 08; }", "bad-octal.c");
   const auto invalid = analyze(invalid_constant.region);
   check(!invalid_constant.diags.empty() && !invalid &&
