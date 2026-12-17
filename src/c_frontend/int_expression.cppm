@@ -1,4 +1,4 @@
-// Ordinary C23 integer constants, plain-int local operands, and integer arithmetic.
+// Ordinary C23 integer constants, integer operands, direct calls, and integer arithmetic.
 export module ycxx.c23.int_expression;
 
 import std;
@@ -28,9 +28,32 @@ enum class IntExpressionProblem {
   nested_too_deeply,
 };
 
+enum class DirectIntCallProblem {
+  invalid_range,
+  unsupported_designator,
+  unresolved_function,
+  unsupported_prototype,
+  expected_open_paren,
+  expected_close_paren,
+  expected_argument,
+  unsupported_argument,
+  unsupported_address_operand,
+  incompatible_address_argument,
+  pointer_argument_requires_address,
+  invalid_integer_constant,
+  wrong_argument_count,
+  unexpected_token_after_call,
+};
+
+struct DirectIntCallError {
+  ast::u32 token;
+  DirectIntCallProblem problem;
+};
+
 struct IntExpressionError {
   ast::u32 token;
   IntExpressionProblem problem;
+  std::optional<DirectIntCallProblem> call = std::nullopt;
 };
 
 struct IntExpression {
@@ -39,15 +62,31 @@ struct IntExpression {
   ast::ValueCategory category = ast::ValueCategory::prvalue;
 };
 
-// Resolve a name to the body slot of a scoped plain int object.
+// Resolve a name to the body slot of a scoped integer object.
 using ResolveIntLocal = std::function_ref<std::expected<ast::u32, IntExpressionProblem>(ast::NameId)>;
+
+using LookupReturnFunction = std::function_ref<const ast::DeclSema*(ast::NameId)>;
+
+// The translation unit checks calls against definitions after all declarations.
+using NoteFunctionUse = std::function_ref<void(ast::NameId, ast::u32, ast::Linkage)>;
+
+struct IntCallContext {
+  LookupReturnFunction lookup;
+  std::optional<NoteFunctionUse> note_use;
+  std::optional<ResolveIntLocal> address;
+  std::span<const ast::LocalRec> locals;
+  std::function_ref<bool(ast::NameId)> hidden;
+};
+
+bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,
 // which uses the same interners as in. Failures carry region token indices.
 std::expected<IntExpression, IntExpressionError> analyze_int_expression(
     ast::Interners& in, ast::Builder& builder, const ast::Target& target,
-    const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt);
+    const pp::Region& region, ast::u32 begin, ast::u32 end, std::optional<ResolveIntLocal> resolve = std::nullopt,
+    const IntCallContext* calls = nullptr);
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, ast::u32 index);
 

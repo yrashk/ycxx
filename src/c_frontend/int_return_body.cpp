@@ -41,7 +41,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
-      params.size() != prototype.parameters.size() || ast::builtin_of(in, function.ret) != ast::Builtin::int_)
+      params.size() != prototype.parameters.size() ||
+      !admitted_call_integer(in, ast::without_cv(function.ret)))
     return failure(unsupported_function_type, 0);
   const auto int_type = ast::builtin(in, ast::Builtin::int_);
   const auto readable_int_pointee = [&](ast::QualType type) -> std::optional<ast::QualType> {
@@ -59,7 +60,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   slots.reserve(params.size());
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (type != int_type && !readable_int_pointee(type)) {
+    if (!admitted_call_integer(in, type) && !readable_int_pointee(type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -132,7 +133,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // N3096 §§6.8.2 and 6.8.6.4 (N3220 §§6.8.3 and 6.8.7.5).
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
-      if (locals[*index].type == int_type) return *index;
+      if (admitted_call_integer(in, locals[*index].type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
@@ -142,9 +143,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     auto index = resolve(operand);
     // A body local gains its declaration only after its initializer is checked.
     // Parameter slots have no such declaration in this subset.
-    if (index && locals[*index].decl == ast::NodeId::none)
+    if (index && (locals[*index].type != int_type || locals[*index].decl == ast::NodeId::none))
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return index;
+  };
+  const auto hidden = [&](ast::NameId name) { return find_local(name).has_value(); };
+  const IntCallContext calls{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden};
+  const auto expression_error = [](IntExpressionError error) {
+    if (error.call) return IntReturnBodyError{error.token, *error.call};
+    return IntReturnBodyError{error.token, error.problem};
   };
   const auto expression_end = [&](u32 semicolon_at) -> std::expected<u32, IntReturnBodyError> {
     while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
@@ -159,19 +166,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const u32 expression_at = at + 1;
     ast::NodeId expression;
-    const auto name = kind(expression_at) == identifier ? std::optional(name_at(expression_at)) : std::nullopt;
-    if (name && kind(expression_at + 1) == l_paren) {
-      if (find_local(*name))
-        return std::unexpected(IntReturnBodyError{begin + expression_at, DirectIntCallProblem::unsupported_designator});
-      const auto* declaration = lookup(*name);
-      if (!declaration)
-        return std::unexpected(IntReturnBodyError{begin + expression_at, DirectIntCallProblem::unresolved_function});
-      const auto call = analyze_direct_int_call(in, builder, target, *name, *declaration, region,
-          begin + expression_at, begin + semicolon_at, ResolveIntLocal{resolve}, ResolveIntLocal{resolve_address});
-      if (!call) return std::unexpected(IntReturnBodyError{call.error().token, call.error().problem});
-      if (note_function_use) (*note_function_use)(*name, begin + expression_at, declaration->linkage);
-      expression = *call;
-    } else if (kind(expression_at) == star) {
+    if (kind(expression_at) == star) {
       const u32 operand_at = expression_at + 1;
       if (operand_at == semicolon_at) return failure(missing_indirection_operand, operand_at);
       if (kind(operand_at) != identifier) return failure(unsupported_indirection, operand_at);
@@ -189,29 +184,29 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
 
       // Indirection preserves the pointed-to qualifiers on the lvalue. Each read removes
       // only that object's top-level qualifiers (both drafts §6.3.2.1/2, N3096 §6.5.3.2/2,4,
-      // N3220 §6.5.4.2/2,4). The pointed-to int read already has the return type.
+      // N3220 §6.5.4.2/2,4).
       using enum ast::ValueCategory;
       const auto object = builder.add(ast::LocalRef{{pointer_type, lvalue, 0}, *index}, 1);
       const auto address = builder.add(
           ast::builtin_conversion(object, ast::ConversionKind::lvalue_to_rvalue, ast::without_cv(pointer_type)), 1);
       const auto referent = builder.add(ast::Unary{{*pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, 2);
-      expression = builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
+      const auto read = builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
+      expression = convert_int_expression(builder, {read, int_type}, ast::without_cv(function.ret));
     } else {
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
-                                                ResolveIntLocal{resolve});
-      if (!value) return std::unexpected(IntReturnBodyError{value.error().token, value.error().problem});
+                                                ResolveIntLocal{resolve}, &calls);
+      if (!value) return std::unexpected(expression_error(value.error()));
       // Return applies assignment conversion (N3096 §6.8.6.4/3, N3220 §6.8.7.5/3).
-      // For an unrepresentable conversion to signed int, current x86-64 Linux,
+      // For an unrepresentable conversion to a signed type, current x86-64 Linux,
       // AArch64 Linux and AArch64 Darwin use the low bits at the destination
       // width interpreted as two's complement (both drafts §6.3.1.3/3).
-      expression = convert_int_expression(builder, *value, int_type);
+      expression = convert_int_expression(builder, *value, ast::without_cv(function.ret));
     }
     return builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at);
   };
 
-  const auto control = kind(statement_at);
-  if (control == kw_if || control == kw_while) {
-    const bool looping = control == kw_while;
+  while (kind(statement_at) == kw_if || kind(statement_at) == kw_while) {
+    const bool looping = kind(statement_at) == kw_while;
     const u32 control_at = statement_at;
     if (kind(control_at + 1) != l_paren)
       return failure(looping ? expected_while_open_paren : expected_if_open_paren, control_at + 1);
@@ -229,8 +224,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (token == r_paren) --depth;
     }
     const auto test = analyze_int_expression(in, builder, target, region, begin + condition_at, begin + close_paren,
-                                             ResolveIntLocal{resolve});
-    if (!test) return std::unexpected(IntReturnBodyError{test.error().token, test.error().problem});
+                                             ResolveIntLocal{resolve}, &calls);
+    if (!test) return std::unexpected(expression_error(test.error()));
     // Convert the controlling full expression by comparing its value with zero in its
     // own type (N3096 §§6.8, 6.8.4.1, 6.8.5; N3220 §§6.8.1, 6.8.5.2, 6.8.6.1).
     const auto bool_type = ast::builtin(in, ast::Builtin::bool_);
@@ -246,8 +241,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       const auto rhs_end = expression_end(rhs_at);
       if (!rhs_end) return std::unexpected(rhs_end.error());
       const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
-                                              ResolveIntLocal{resolve});
-      if (!rhs) return std::unexpected(IntReturnBodyError{rhs.error().token, rhs.error().problem});
+                                              ResolveIntLocal{resolve}, &calls);
+      if (!rhs) return std::unexpected(expression_error(rhs.error()));
       const auto converted = convert_int_expression(builder, *rhs, int_type);
       const auto object = int_local_designator(builder, int_type, *slot);
       const u32 assignment_width = *rhs_end - body_at;

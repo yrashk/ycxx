@@ -2884,7 +2884,9 @@ std::uint32_t written_call_tokens(const ast::Interners& in, const FunctionDef& d
   std::uint32_t tokens = 0;
   ast::Red(in.ast, def.body.tree, def.body_offset).find(at.offset, [&](const ast::Red& node) {
     for (const ast::Red* cursor = &node; cursor && cursor->offset() == at.offset; cursor = cursor->parent()) {
-      if (!cursor->is<ast::Call>() || cursor->get<ast::Call>().function != callee) continue;
+      if (!(cursor->is<ast::Call>() && cursor->get<ast::Call>().function == callee) &&
+          !(cursor->is<ast::UnsequencedCall>() && cursor->get<ast::UnsequencedCall>().function == callee))
+        continue;
       // Nested calls can start at the same token. Use a span only when the callee
       // distinguishes the written call that produced the failure.
       if (tokens) { tokens = 0; return; }

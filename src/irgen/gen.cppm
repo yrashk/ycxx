@@ -4563,6 +4563,11 @@ class Gen {
       return std::nullopt;
     }
     if (is<ast::Call>(a)) return call(a);
+    if (is<ast::UnsequencedCall>(a)) {
+      // Commit to one permitted order at lowering, after semantic analysis.
+      const auto c = get<ast::UnsequencedCall>(a);
+      return lower_call(a, {c.info, c.function, c.callee, c.args}, std::nullopt, nullptr);
+    }
     if (member_call_expression(a)) return member_call(a);
     if (is<ast::VariadicBuiltin>(a)) return variadic_builtin(a);
     if (is<ast::AtomicCall>(a)) return atomic_builtin(a);
@@ -6431,7 +6436,11 @@ class Gen {
   // `evaluated`, if given, receives the values and by-value mask of the written arguments.
   std::optional<ValueId> call(At a, std::optional<ValueId> into = std::nullopt,
                               EvaluatedCallArguments* evaluated = nullptr) {
-    auto c = get<ast::Call>(a);
+    return lower_call(a, get<ast::Call>(a), into, evaluated);
+  }
+
+  std::optional<ValueId> lower_call(At a, ast::Call c, std::optional<ValueId> into,
+                                    EvaluatedCallArguments* evaluated) {
     if (a.id == fn_.cleanup_call) {
       const auto normal = b_.add_block({});
       const ir::Ty pending[] = {ir::Ty::state(), ir::Ty::exn()};
