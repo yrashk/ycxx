@@ -75,9 +75,9 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(warm, file, invalid);
   const auto& diagnosed = warm.get<pl::TuFront>(tu);
   check(diagnosed.has_errors() && diagnosed.messages.size() == 1 &&
-        diagnosed.messages.front().text == "C while body needs a simple assignment operator" &&
+        diagnosed.messages.front().text == "C while body requires '=' or '+='" &&
         diagnosed.messages.front().offset == invalid.find("-=") && !image(warm),
-        "a compound assignment in the loop reports its unsupported operator before object emission");
+        "the loop reports unsupported subtraction assignment before object emission");
   source(warm, file, initial);
   const auto restored = image(warm);
   check(first && restored == first, "repair restores the original native image");

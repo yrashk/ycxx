@@ -733,7 +733,7 @@ int main() {
     return has_return_problem(error, c23::IntExpressionProblem::unresolved_identifier);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(long n) { while (n) { n = 0; n += 1; } return n; }", "+=", {}, [](auto error) {
+      "int f(long n) { while (n) { n = 0; n -= 1; } return n; }", "-=", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::expected_while_assignment);
   });
   reject.operator()<c23::IntReturnBodyError>(
