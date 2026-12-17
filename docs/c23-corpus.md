@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 243 C23 cases
-(13 preprocessing, 13 acceptance, 105 rejection and 112 execution) and five
+The [standalone runner][#3502] discovers 251 C23 cases
+(13 preprocessing, 13 acceptance, 108 rejection and 117 execution) and five
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 241 distinct fixtures to 95 clause entries. These include
-239 standalone C cases and two multi-source directories,
+The inventory maps 249 distinct fixtures to 95 clause entries. These include
+247 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -237,6 +237,12 @@ cases assume eight-bit bytes, 16-bit short and 32-bit int.
 The null argument and comparison group (#3531, #3543, #3882) pairs
 null and live pointer inputs with both equality operand orders. The C++
 observer checks qualified pointer calls across a translation-unit boundary.
+
+The pointer store group (#4051) checks grouped `(void *)0`, integer
+zero and `nullptr` in initializers, assignments, comparisons and calls.
+The `<stddef.h>` case checks the platform definition of `NULL` (N3096
+§7.21). Separate C++ controls accept zero and `nullptr` and reject an
+implicit conversion from `void *` to `int *`.
 
 ## Procedural C workloads
 
