@@ -91,7 +91,10 @@ public:
          u32 begin, u32 end, std::optional<ResolveIntLocal> resolve, const IntCallContext* calls)
       : in_(in), builder_(builder), target_(target), region_(region), pos_(begin), end_(end), resolve_(resolve), calls_(calls) {}
 
-  Expression run(ExpressionUse use) {
+  u32 next() const { return pos_; }
+
+  Expression run(ExpressionUse use, bool stop_at_comma = false) {
+    const auto complete = [&] { return pos_ == end_ || (stop_at_comma && kind() == Tk::comma); };
     u32 depth = 0;
     if (use != ExpressionUse::integer_value) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
@@ -100,13 +103,13 @@ public:
       ++frames_;
       auto result = call(depth, use);
       --frames_;
-      if (result && pos_ != end_)
+      if (result && !complete())
         return Expression(std::unexpect, pos_, IntExpressionProblem::unsupported_token,
                           DirectIntCallProblem::unexpected_token_after_call);
       return result;
     }
     auto expr = expression(depth);
-    if (expr && pos_ != end_) return invalid_continuation();
+    if (expr && !complete()) return invalid_continuation();
     if (expr && ast::is_pointer(in_, expr->type))
       return failure_at(root_, IntExpressionProblem::unsupported_identifier_operand);
     return expr;
@@ -730,6 +733,19 @@ std::expected<IntExpression, IntExpressionError> analyze_int_expression(
   if (region.tokens.empty() || begin > end || end > eof_at)
     return std::unexpected(IntExpressionError{std::min(begin, eof_at), IntExpressionProblem::invalid_range});
   return Parser(in, builder, target, region, begin, end, resolve, calls).run(use);
+}
+
+std::expected<CommaOperand, IntExpressionError> analyze_comma_operand(
+    ast::Interners& in, ast::Builder& builder, const ast::Target& target,
+    const pp::Region& region, u32 begin, u32 end, ResolveIntLocal resolve,
+    const IntCallContext& calls, ExpressionUse use) {
+  if (begin > end || end >= region.tokens.size())
+    return std::unexpected(IntExpressionError{std::min(begin, region.tokens.empty() ? 0u : u32(region.tokens.size() - 1)),
+                                              IntExpressionProblem::invalid_range});
+  Parser parser(in, builder, target, region, begin, end, resolve, &calls);
+  const auto value = parser.run(use, true);
+  if (!value) return std::unexpected(value.error());
+  return CommaOperand{*value, parser.next()};
 }
 
 IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type, u32 index) {
