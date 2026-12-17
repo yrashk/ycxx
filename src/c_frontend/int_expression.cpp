@@ -244,8 +244,13 @@ private:
         const auto param = params[args.size()];
         const auto at = pos_;
         IntExpression argument;
-        const bool pointer_param = admitted_call_pointer(in_, param);
+        // A null constant converts to any declared pointer type without
+        // accessing its pointee (both drafts §6.3.2.3/3). Passing an address
+        // or an existing pointer value still needs the supported subset.
+        const bool pointer_param = ast::is_pointer(in_, param);
+        const bool null_only = pointer_param && !admitted_call_pointer(in_, param);
         if (pointer_param && kind() == Tk::amp) {
+          if (null_only) return fail(begin, unsupported_prototype);
           ++pos_;
           if (kind() != Tk::identifier || !calls_->address) return fail(pos_, unsupported_address_operand);
           const auto slot = (*calls_->address)(in_.names.intern(region_.name(region_.tokens[pos_])));
@@ -276,6 +281,7 @@ private:
           if (!converted) return fail(*argument.literal_token, nonzero_pointer_argument);
           value = converted->node;
         } else if (pointer_param) {
+          if (null_only) return fail(begin, unsupported_prototype);
           if (!ast::is_pointer(in_, argument.type)) return fail(at, pointer_argument_requires_address);
           const auto from = ast::pointee_of(in_, argument.type);
           const auto to = ast::pointee_of(in_, param);
