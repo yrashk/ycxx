@@ -3,6 +3,7 @@ import std;
 import ycxx.ast;
 import ycxx.c23.direct_int_call;
 import ycxx.c23.int_expression;
+import ycxx.lex;
 import ycxx.pp;
 import ycxx.unit;
 
@@ -68,6 +69,61 @@ int main() {
       check(node.info.type == int_type && node.info.category == ast::ValueCategory::prvalue &&
             node.value == ast::int_value(in, target, int_type, expected[i]), "keep each typed literal in argument order");
     }
+  }
+
+  // N3096 §§6.4.5, 6.3.2.1, 6.3.2.3, 6.5.2.2. Mirror the narrow cases
+  // in sema's C++ string_literal_elements_and_decay. C adds const only
+  // after decay when the destination pointer requires it.
+  const auto char_type = ast::builtin(in, ast::Builtin::char_);
+  const auto char_pointer = ast::pointer_to(in, char_type);
+  const auto const_chars = ast::pointer_to(in, ast::with_cv(char_type, ast::Cv::const_));
+  auto text_function = decl;
+  const auto formals = std::array{char_pointer, const_chars, char_pointer, const_chars};
+  text_function.type = ast::function_type(in, int_type, formals, {.linkage = ast::LangLinkage::c});
+  constexpr std::string_view text_source = R"(return callee("Q", "", "A\0B", "\x41" "\000" "B");)";
+  pp::DiskHost host;
+  pp::Config config;
+  config.standard = lex::SourceStandard::c23;
+  config.target = &target;
+  pp::Session session(host, config);
+  const auto text_input = pp::preprocess(session, text_source, "text.c");
+  const auto text_call = analyze(text_input.region, text_function);
+  check(text_input.diags.empty() && text_call, "pass C strings to both char and const char pointer formals");
+  if (text_call) {
+    const ast::Red text_root(in.ast, builder.commit(*text_call), 1);
+    const auto args = in.ast.children(text_root.get<ast::Call>().args);
+    const std::array expected{std::vector<ast::u32>{'Q', 0}, std::vector<ast::u32>{0},
+                              std::vector<ast::u32>{'A', 0, 'B', 0}, std::vector<ast::u32>{'A', 0, 'B', 0}};
+    const std::array spellings{R"("Q")", R"("")", R"("A\0B")", R"("\x41")"};
+    std::vector<ast::ConstId> constants;
+    check(args.size() == expected.size() && text_root.width() == 12, "retain the full call and adjacent spellings");
+    for (std::size_t i = 0; i < args.size() && i < expected.size(); ++i) {
+      const auto width = i == 3 ? 3u : 1u;
+      auto id = args[i].id;
+      if (formals[i] == const_chars) {
+        const auto qualify = in.ast.get<ast::ImplicitConversion>(id);
+        check(qualify.conversion == ast::ConversionKind::qualification && qualify.info.type == const_chars &&
+              qualify.operand.at == 0 && in.ast.width(id) == width, "add pointee const after C array decay");
+        id = qualify.operand.id;
+      }
+      const auto decay = in.ast.get<ast::ImplicitConversion>(id);
+      check(decay.conversion == ast::ConversionKind::array_to_pointer && decay.info.type == char_pointer &&
+            decay.info.category == ast::ValueCategory::prvalue && decay.operand.at == 0 &&
+            in.ast.width(id) == width && in.ast.width(decay.operand.id) == width &&
+            text_input.region.site(text_root.offset() + args[i].at).offset == text_source.find(spellings[i]),
+            spellings[i]);
+      if (!in.ast.is<ast::Literal>(decay.operand.id)) continue;
+      const auto literal = in.ast.get<ast::Literal>(decay.operand.id);
+      const auto value = in.values.get<ast::VString>(literal.value);
+      const auto array = in.types.get<ast::TArray>(literal.info.type);
+      check(literal.info.category == ast::ValueCategory::lvalue && array.elem == char_type &&
+            value.type == literal.info.type && array.bound != ast::ConstId::none &&
+            ast::int_bits(in, array.bound) == ast::Bits128{expected[i].size(), 0} &&
+            std::ranges::equal(in.seqs.elements(value.units), expected[i]), spellings[i]);
+      constants.push_back(literal.value);
+    }
+    check(constants.size() == 4 && constants[2] == constants[3],
+          "equivalent decoded sequences share a constant across different spellings and argument qualifiers");
   }
 
   const auto saved = in.names.intern("saved");
@@ -229,6 +285,9 @@ int main() {
   auto with_pointer = decl;
   with_pointer.type = ast::function_type(in, int_type, std::array{int_type, pointer}, {.linkage = ast::LangLinkage::c});
   const c23::ResolveIntLocal slot{resolve};
+  reject(R"(callee("Q", L"x", "A", "B"))", text_function, unsupported_argument, 4);
+  reject(R"(callee(4,"Q"))", with_pointer, incompatible_address_argument, 4);
+  reject(R"(callee("Q",7))", decl, unsupported_argument, 2);
   reject("callee(4,&saved)", decl, incompatible_address_argument, 4, slot, slot);
   reject("callee(4,saved)", with_pointer, pointer_argument_requires_address, 4, slot, slot);
   reject("callee(4,0)", with_pointer, pointer_argument_requires_address, 4, slot, slot);

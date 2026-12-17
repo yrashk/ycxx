@@ -942,6 +942,18 @@ int main() {
     check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
   }
 
+  // N3096 §§6.4.5, 6.5.2.1, 6.5.6. Adjacent spellings are one array,
+  // including embedded zeros. A subscript can name the final terminator.
+  for (const auto text : {
+           R"(int f(void) { return "A\0" "B"[3]; })",
+           R"(int f(void) { return 2["\x41" "\000" "B"]; })",
+           R"(int read(char *p) { return p[0]; } int f(void) { return read("AB" + 1); })",
+           R"(int read(const char *p) { return p[0]; } int f(void) { return read(1 + "A" "B"); })"}) {
+    const auto input = pp::preprocess(session, text, "/c23-unit/string.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && !tu->empty() && tu->back().definition, text);
+  }
+
   auto reject = [&]<class Problem, class Predicate>(std::string_view text, std::string_view spelling,
                                                     std::optional<std::size_t> prior_offset, Predicate problem) {
     const auto input = pp::preprocess(session, text, "/c23-unit/error.c");
@@ -959,6 +971,14 @@ int main() {
                                input.region.locs[error.previous->offset].offset == *prior_offset)), text);
   };
   using enum c23::IntReturnBodyProblem;
+  reject.operator()<c23::IntReturnBodyError>(
+      R"(int use(const unsigned char *); int f(void) { return use("Q"); })", R"("Q")", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::incompatible_address_argument);
+  });
+  reject.operator()<c23::IntReturnBodyError>(
+      "void use(char *); void f(const char *p) { use(p); }", "p", {}, [](auto error) {
+    return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+  });
   // The byte object path does not yet admit by-value byte calls or stores.
   reject.operator()<c23::IntReturnBodyError>("unsigned char f(void) { return 1; }", "{", {}, [](auto error) {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_function_type);
