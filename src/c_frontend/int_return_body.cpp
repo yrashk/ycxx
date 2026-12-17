@@ -10,6 +10,7 @@ import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
 import ycxx.sema.binary_operator;
+import ycxx.sema.integer_literal;
 
 namespace ycxx::c23 {
 
@@ -36,6 +37,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // two promotions, a predicate and its int conversion. The braces cover the
   // compound, statement list and body metadata. A depth bound alone cannot
   // protect the index from a wide, balanced expression (#4071).
+  // A single shared ValueInit per partially initialized array covers its
+  // entire omitted tail. Bound expanded edges separately across the body.
+  constexpr u32 max_array_elements = 4096;
   constexpr auto max_body_tokens = ast::max_node_index / 8;
   if (tokens.size() > max_body_tokens) return failure(body_too_large, max_body_tokens);
   const auto function_type = in.canonical(prototype.function_type);
@@ -120,6 +124,111 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   const auto starts_declaration = [&](u32 at) {
     return kind(at) == kw_int || kind(at) == kw_long || kind(at) == kw_signed || kind(at) == kw_unsigned;
   };
+  u32 remaining_elements = max_array_elements;
+  struct Initializer {
+    ast::QualType type;
+    ast::NodeId node;
+    u32 at;
+  };
+  const auto array_initializer = [&](ast::NameId name, u32& pos) -> std::expected<Initializer, IntReturnBodyError> {
+    // Only explicit positive literal bounds and inferred bounds (N3096
+    // §§6.7.6.2, 6.7.10). Check the target and expansion budget before
+    // materializing elements, including a large unwritten tail.
+    ++pos;
+    const auto fits = [&](ast::u64 count) {
+      return count && count <= remaining_elements &&
+             ast::array_size_fits(target[ast::Builtin::int_].size, count, ast::ptrdiff_max_bytes(target));
+    };
+    u32 count = 0;
+    if (kind(pos) != r_square) {
+      if (kind(pos) != int_lit) return failure(unsupported_local_declarator, pos);
+      const auto& literal = region.literal(tokens[pos]);
+      if (literal.bad || literal.ud_suffix != lex::no_name || !sema::select_integer_literal_type(target, literal) ||
+          !fits(literal.value))
+        return failure(unsupported_local_declarator, pos);
+      count = u32(literal.value);
+      ++pos;
+      if (kind(pos) != r_square) return failure(unsupported_local_declarator, pos);
+    }
+    ++pos;
+    if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
+      return failure(missing_local_initializer, pos);
+    if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+    const u32 init = ++pos;
+    if (kind(pos) != l_brace) return failure(unsupported_local_initializer, pos);
+    ++pos;
+    std::vector<ast::Child> elements;
+    while (kind(pos) != r_brace) {
+      if (count && elements.size() == count) return failure(unsupported_local_initializer, pos);
+      if (!fits(elements.size() + 1)) return failure(unsupported_local_declarator, pos);
+      // Restrict each expression to one literal and an optional unary
+      // operator. No evaluation order is observable in this shared InitList.
+      const u32 start = pos;
+      if (sema::arithmetic_prefix_operator(kind(pos))) ++pos;
+      if (kind(pos) == identifier && name_at(pos) == name) return failure(self_initializer, pos);
+      if (kind(pos) != int_lit && kind(pos) != char_lit) return failure(unsupported_local_initializer, pos);
+      ++pos;
+      const auto value = analyze_int_expression(in, builder, target, region, begin + start, begin + pos);
+      if (!value) return std::unexpected(expression_error(value.error()));
+      elements.push_back({convert_int_expression(builder, *value, int_type), start - init});
+      if (kind(pos) == r_brace) break;
+      if (kind(pos) != comma) return failure(unsupported_local_initializer, pos);
+      ++pos;
+    }
+    if (!count) count = u32(elements.size());
+    if (!count) return failure(unsupported_local_initializer, pos);
+    remaining_elements -= count;
+    const auto type = sema::Types(in, target).array(int_type, count);
+    using enum ast::ValueCategory;
+    if (elements.size() < count) {
+      const auto zero = builder.add(ast::ValueInit{{int_type, prvalue, 0}}, 1);
+      elements.resize(count, ast::Child{zero, pos - init});
+    }
+    ++pos;
+    const auto list = builder.add(ast::InitList{{type, prvalue, 0}, builder.list(elements)}, pos - init);
+    return Initializer{type, list, init};
+  };
+  const auto scalar_initializer = [&](ast::NameId name, ast::QualType type, u32& pos)
+      -> std::expected<Initializer, IntReturnBodyError> {
+    if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
+      return failure(missing_local_initializer, pos);
+    if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
+    const u32 init = ++pos;
+    // Only a top-level comma separates declarators. Argument lists and
+    // parenthesized subexpressions belong to the initializer.
+    u32 depth = 0;
+    while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
+      if (!depth && kind(pos) == comma) break;
+      if (kind(pos) == l_paren) ++depth;
+      if (kind(pos) == r_paren && depth) --depth;
+      ++pos;
+    }
+    if (pos == init) return failure(missing_local_initializer, init);
+    if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
+
+    bool self = false;
+    const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
+      if (operand == name) {
+        self = true;
+        return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
+      }
+      return resolve(operand);
+    };
+    const auto calls = call_context();
+    const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
+                                              ResolveIntLocal{read}, &calls);
+    if (!value) {
+      const auto error = value.error();
+      if (self) return failure(self_initializer, error.token - begin);
+      if (!error.call && (error.problem == IntExpressionProblem::unresolved_identifier ||
+                          error.problem == IntExpressionProblem::unsupported_identifier_operand))
+        return failure(unsupported_local_initializer, error.token - begin);
+      return std::unexpected(expression_error(error));
+    }
+    // Each initializer is a full expression, converted as for assignment
+    // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
+    return Initializer{type, convert_int_expression(builder, *value, type), init};
+  };
   const auto declaration = [&](u32 at, Scope& scope)
       -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
     BuiltinSpecifiers specs;
@@ -137,51 +246,19 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (prior && *prior >= scope.first) return failure(duplicate_local_name, pos);
       const u32 first = vars.empty() ? at : pos;
       ++pos;
-      if (kind(pos) == semi || kind(pos) == comma || kind(pos) == eof || kind(pos) == r_brace)
-        return failure(missing_local_initializer, pos);
-      if (kind(pos) != equal) return failure(unsupported_local_declarator, pos);
-      const u32 init = ++pos;
-      // Only a top-level comma separates declarators. Argument lists and
-      // parenthesized subexpressions belong to the initializer.
-      u32 depth = 0;
-      while (kind(pos) != semi && kind(pos) != eof && kind(pos) != r_brace) {
-        if (!depth && kind(pos) == comma) break;
-        if (kind(pos) == l_paren) ++depth;
-        if (kind(pos) == r_paren && depth) --depth;
-        ++pos;
-      }
-      if (pos == init) return failure(missing_local_initializer, init);
-      if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
-
+      const bool array = kind(pos) == l_square;
+      if (array && type != int_type) return failure(unsupported_local_declarator, pos);
       // Scope starts after the declarator (N3096 §6.2.1/7). Until the
       // initializer completes, the new slot cannot be read or addressed.
       const u32 index = u32(locals.size());
       if (scope.nested) scope.previous.emplace_back(name, prior);
       slots.insert_or_assign(name, index);
       locals.push_back({name, type, ast::EntityId::none, ast::NodeId::none, 0});
-      bool self = false;
-      const auto read = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
-        if (operand == name) {
-          self = true;
-          return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
-        }
-        return resolve(operand);
-      };
-      const auto calls = call_context();
-      const auto value = analyze_int_expression(in, builder, target, region, begin + init, begin + pos,
-                                                ResolveIntLocal{read}, &calls);
-      if (!value) {
-        const auto error = value.error();
-        if (self) return failure(self_initializer, error.token - begin);
-        if (!error.call && (error.problem == IntExpressionProblem::unresolved_identifier ||
-                            error.problem == IntExpressionProblem::unsupported_identifier_operand))
-          return failure(unsupported_local_initializer, error.token - begin);
-        return std::unexpected(expression_error(error));
-      }
-      // Each initializer is a full expression, converted as for assignment
-      // (N3096 §§6.7.10/12, 6.8/3–5). The shared LocalVar runs on every entry.
-      const auto converted = convert_int_expression(builder, *value, type);
-      const auto var = builder.add(ast::LocalVar{index, {converted, init - first}, ast::EntityId::none},
+      const auto init = array ? array_initializer(name, pos) : scalar_initializer(name, type, pos);
+      if (!init) return std::unexpected(init.error());
+      if (kind(pos) != semi && kind(pos) != comma) return failure(expected_semicolon, pos);
+      locals[index].type = init->type;
+      const auto var = builder.add(ast::LocalVar{index, {init->node, init->at - first}, ast::EntityId::none},
                                    pos + 1 - first);
       locals[index].decl = var;
       vars.push_back({var, first - at});
