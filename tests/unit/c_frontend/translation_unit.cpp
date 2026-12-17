@@ -714,6 +714,72 @@ int main() {
           "the address and lvalue retain pointee qualifiers until the unqualified byte read");
   }
 
+  // N3096 §§6.2.5, 6.3.1.1–3, 6.3.2.1, 6.5.16.1 and 6.7.10.
+  // Const qualifies the slot. Initialization, reads and assignment
+  // results keep the distinct unqualified type before int promotion.
+  {
+    auto c_config = config;
+    c_config.standard = lex::SourceStandard::c23;
+    pp::Session c_session(host, c_config);
+    using B = ast::Builtin;
+    using K = ast::ConversionKind;
+    for (const auto& [spelling, kind] : std::array{
+             std::pair{"bool", B::bool_}, std::pair{"_Bool", B::bool_}, std::pair{"char", B::char_},
+             std::pair{"signed char", B::signed_char}, std::pair{"unsigned char", B::unsigned_char},
+             std::pair{"short", B::short_}, std::pair{"unsigned short int", B::unsigned_short}}) {
+      const auto text = std::format("int f(unsigned long n) {{ const {0} a = 4294967296UL; "
+                                    "{0} b = a; return (b = n) + 1; }}", spelling);
+      const auto input = pp::preprocess(c_session, text, "/c23-unit/narrow.c");
+      const auto tu = analyze(input.region, owner);
+      check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+      if (!tu || tu->size() != 1 || !tu->front().definition) continue;
+      const auto& fn = *tu->front().definition;
+      const auto slots = in.seqs.elements(fn.body.locals);
+      const auto type = ast::builtin(in, kind);
+      const auto qualified = ast::with_cv(type, ast::Cv::const_);
+      const auto integer = ast::builtin(in, B::int_);
+      const auto wide = ast::builtin(in, B::unsigned_long);
+      const auto conversion = kind == B::bool_ ? K::boolean : K::integral;
+      check(slots.size() == 3 && slots[1].type == qualified && slots[2].type == type, text);
+      if (slots.size() != 3) continue;
+      const auto init = [&](unsigned i) {
+        return in.ast.get<ast::ImplicitConversion>(in.ast.get<ast::LocalVar>(slots[i].decl).init.id);
+      };
+      const auto first = init(1);
+      const auto copy = init(2);
+      check(first.conversion == conversion && first.info.type == type &&
+            in.ast.get<ast::Literal>(first.operand.id).info.type == wide &&
+            copy.conversion == K::lvalue_to_rvalue && copy.info.type == type &&
+            in.ast.get<ast::LocalRef>(copy.operand.id).info.type == qualified, text);
+      const auto sum = in.ast.get<ast::Binary>(returned_expression(in, fn));
+      const auto promotion = in.ast.get<ast::ImplicitConversion>(sum.lhs.id);
+      const auto group = in.ast.get<ast::Paren>(promotion.operand.id);
+      const auto store = in.ast.get<ast::ScalarAssign>(group.operand.id);
+      const auto rhs = in.ast.get<ast::ImplicitConversion>(store.rhs.id);
+      check(sum.op == ast::BinaryOp::add && sum.info.type == integer &&
+            promotion.conversion == K::integral && promotion.info.type == integer &&
+            group.info.type == type && store.info.type == type && store.info.category == ast::ValueCategory::prvalue &&
+            rhs.conversion == conversion && rhs.info.type == type &&
+            in.ast.get<ast::ImplicitConversion>(rhs.operand.id).info.type == wide, text);
+    }
+    constexpr std::string_view text = "int f(void) { _Bool a=true, b=false; return a + b; }";
+    const auto input = pp::preprocess(c_session, text, "/c23-unit/bool.c");
+    const auto tu = analyze(input.region, owner);
+    check(input.diags.empty() && tu && tu->size() == 1 && tu->front().definition, text);
+    if (tu && tu->size() == 1 && tu->front().definition) {
+      const auto slots = in.seqs.elements(tu->front().definition->body.locals);
+      check(slots.size() == 2, "both Boolean declarators retain a slot");
+      if (slots.size() == 2) {
+        for (unsigned i = 0; i < 2; ++i) {
+          const auto value = in.ast.get<ast::LocalVar>(slots[i].decl).init.id;
+          check(in.ast.is<ast::Literal>(value) && in.ast.get<ast::Literal>(value).info.type == ast::builtin(in, B::bool_) &&
+                in.ast.get<ast::Literal>(value).value == ast::bool_value(in, i == 0),
+                "C true and false directly initialize Boolean objects");
+        }
+      }
+    }
+  }
+
   // N3096 §§6.3.1.1, 6.3.1.3, 6.7.10 (#4096). Narrow the initializer
   // into a byte slot, then promote the byte before signed subtraction.
   {
@@ -1739,8 +1805,20 @@ int main() {
     return has_return_problem(error, c23::IntReturnBodyProblem::unsupported_parameter_type);
   });
   reject.operator()<c23::IntReturnBodyError>(
-      "int f(void) { const unsigned char b = 1; return b; }", "const", {}, [](auto error) {
-    return has_return_problem(error, unsupported_local_declarator);
+      "int f(void) { const unsigned char b=1; b=2; return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_while_assignment_target);
+  }, 13);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { const short b=1; return b=2; }", "=", {}, [](auto error) {
+    return has_return_problem(error, c23::IntExpressionProblem::invalid_assignment_target);
+  }, 14);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(void) { short b=1; b++; return b; }", "b", {}, [](auto error) {
+    return has_return_problem(error, unsupported_for_step_target);
+  }, 11);
+  reject.operator()<c23::IntReturnBodyError>(
+      "int f(bool b) { return b; }", "bool", {}, [](auto error) {
+    return has_return_problem(error, unsupported_parameter_type);
   });
   reject.operator()<c23::IntReturnBodyError>(
       "int f(void) { unsigned volatile char b = 1; return b; }", "unsigned", {}, [](auto error) {
@@ -1788,6 +1866,8 @@ int main() {
            BadArray{"int a[4095] = {}, b[2] = {};", "2", unsupported_local_declarator},
            BadArray{"int a[2 = {1};", "=", unsupported_local_declarator},
            BadArray{"int a[2];", ";", missing_local_initializer},
+           BadArray{"short a[1] = {1};", "[", unsupported_local_declarator},
+           BadArray{"bool a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"long a[1] = {1};", "[", unsupported_local_declarator},
            BadArray{"int a[] = {};", "}", unsupported_local_initializer},
            BadArray{"int a[1] = {1, 2};", "2", unsupported_local_initializer},

@@ -265,6 +265,51 @@ void integer_casts() {
   }
 }
 
+// N3096 §§6.2.5, 6.3.1.1–2 and [basic.fundamental], [conv.prom],
+// [conv.bool]. Check full-width truth conversion and plain char promotion
+// through actual object storage in the two source languages.
+void narrow_locals() {
+  namespace ast = ycxx::ast;
+  namespace ir = ycxx::ir;
+  namespace l2 = ycxx::l2;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    for (const bool cpp : {false, true}) {
+      pl::Session session;
+      pp::Config config;
+      config.target = target;
+      config.standard = cpp ? ycxx::lex::SourceStandard::cxx26 : ycxx::lex::SourceStandard::c23;
+      const auto text = std::format("{}int narrow(unsigned long n) {{ bool b=n; char c=n; return c+b; }}",
+                                    cpp ? "extern \"C\" " : "");
+      session.set_source(tu, cpp ? "narrow.cpp" : "narrow.c", text, "narrow.o", {}, config);
+      const auto& unit = session.get<pl::TuUnit>(tu);
+      check(unit.functions.size() == 1, text);
+      if (unit.functions.size() != 1) continue;
+      const pl::FnKey key{tu, unit.functions.front().entity};
+      const auto& generated = session.get<pl::FunctionIr>(key);
+      const auto& lowered = session.get<pl::Lower>(key);
+      check(generated.body && ir::verify(*generated.body) && lowered.body, text);
+      if (!generated.body || !lowered.body) continue;
+      const auto& graph = *generated.body;
+      const auto wide = ast::builtin(session.interners(), ast::Builtin::unsigned_long);
+      const auto truth = std::ranges::find(graph.nodes, ir::Op::tobool, &ir::Node::op);
+      check(truth != graph.nodes.end() &&
+            graph.value(graph.operands_of(ir::NodeId(truth - graph.nodes.begin())).front()).type == ir::Ty::of(wide),
+            "bool initialization tests every input bit before storing");
+      const auto& f = lowered.body->f;
+      const auto extension = target->char_signed ? l2::Op::sext : l2::Op::zext;
+      bool promoted = false;
+      for (std::uint32_t i = 0; i < f.nodes.size(); ++i) {
+        const auto id = ir::NodeId(i);
+        if (f.node(id).op != extension || f.type(f.result(id)) != l2::Type::i32) continue;
+        const auto value = f.operands_of(id).front();
+        if (f.type(value) == l2::Type::i8 && !f.value(value).param &&
+            f.nodes[f.value(value).def].op == l2::Op::load) promoted = true;
+      }
+      check(promoted, std::format("plain char promotion follows {} in {}", target->triple, text));
+    }
+  }
+}
+
 // N3096 §6.5.6/9 and [expr.add]. Pointer differences count elements.
 // On x86-64 Linux the shared lowering divides the signed byte distance
 // by four for int, while char requires no scaling.
@@ -343,6 +388,7 @@ int main(int argc, char** argv) {
     void_definitions();
     conditional_byte_load();
     integer_casts();
+    narrow_locals();
     pointer_distances();
   }
   return ycxx::unit::result("pipeline.c23_address_call");
