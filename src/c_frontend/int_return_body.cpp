@@ -54,7 +54,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       params.size() != prototype.parameters.size() ||
       (!returns_void && !admitted_call_integer(in, ast::without_cv(function.ret))))
     return failure(unsupported_function_type, 0);
-  const auto int_type = ast::builtin(in, ast::Builtin::int_);
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
@@ -107,14 +106,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     return std::unexpected(IntExpressionProblem::unresolved_identifier);
   };
-  const auto resolve_address = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
-    auto index = resolve(operand);
-    // A body local gains its declaration only after its initializer is checked.
-    // Parameter slots have no such declaration in this subset.
-    if (index && (locals[*index].type != int_type || locals[*index].decl == ast::NodeId::none))
-      return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
-    return index;
-  };
   const auto file_object = [&](ast::NameId name) {
     return lookup_object && (*lookup_object)(name) != ast::EntityId::none;
   };
@@ -128,7 +119,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // A declaration may relocate locals. Borrow the current span only for
   // the duration of one expression.
   const auto call_context = [&] {
-    return IntCallContext{lookup, note_function_use, ResolveIntLocal{resolve_address}, locals, hidden, find_local,
+    return IntCallContext{lookup, note_function_use, locals, hidden, find_local,
                           LookupTypedef{visible_typedef}, lookup_object};
   };
   const auto expression_error = [](IntExpressionError error) {
