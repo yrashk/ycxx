@@ -47,7 +47,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   if (!in.types.is<ast::TFunction>(function_type)) return failure(unsupported_function_type, 0);
   const auto function = in.types.get<ast::TFunction>(function_type);
   const auto params = in.seqs.elements(function.params);
-  const bool returns_void = function.ret == ast::builtin(in, ast::Builtin::void_);
+  const bool returns_void = ast::is_void(in, function.ret);
   if (function.linkage != ast::LangLinkage::c || function.variadic ||
       params.size() != prototype.parameters.size() ||
       (!returns_void && !admitted_call_integer(in, ast::without_cv(function.ret))))

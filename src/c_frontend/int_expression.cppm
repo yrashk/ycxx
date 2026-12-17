@@ -82,7 +82,7 @@ struct IntCallContext {
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.
-enum class ExpressionUse { integer_value, discarded_call };
+enum class ExpressionUse { integer_value, integer_call, discarded_call };
 
 // Analyze the whole [begin, end) expression, before the region's EOF. Node widths and
 // child positions are relative to their own first token. The result is a draft in builder,

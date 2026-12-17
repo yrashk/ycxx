@@ -51,7 +51,7 @@ public:
 
   Expression run(ExpressionUse use) {
     u32 depth = 0;
-    if (use == ExpressionUse::discarded_call) {
+    if (use != ExpressionUse::integer_value) {
       if (kind() != Tk::identifier || pos_ + 1 >= end_ || region_.tokens[pos_ + 1].kind != Tk::l_paren)
         return failure(IntExpressionProblem::expected_expression);
       root_ = pos_;
@@ -141,7 +141,7 @@ private:
         !in_.types.is<ast::TFunction>(type))
       return fail(begin, unsupported_prototype);
     const auto fn = in_.types.get<ast::TFunction>(type);
-    const bool discarded_void = use == ExpressionUse::discarded_call && fn.ret == ast::builtin(in_, ast::Builtin::void_);
+    const bool discarded_void = use == ExpressionUse::discarded_call && ast::is_void(in_, fn.ret);
     if (fn.linkage != ast::LangLinkage::c || fn.variadic || fn.cv != ast::Cv::none ||
         fn.ref != ast::RefQual::none || fn.noexcept_ != ast::bool_value(in_, false) ||
         (!discarded_void && !admitted_call_integer(in_, fn.ret)))
