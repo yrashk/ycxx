@@ -6126,7 +6126,7 @@ public:
     auto apply = [&](Ex l, Ex r) -> Ex {
       if (op == Tk::comma) return s_->binary(sema::Sema::BinOp::comma, l, r, at);
       if (auto info = binary_operator(op)) return s_->binary(info->op, l, r, at);
-      if (auto a = assignment_operator(op)) return s_->assign(*a, l, r, at);
+      if (auto a = sema::assignment_operator(op)) return s_->assign(*a, l, r, at);
       s_->diag(at, Diag::not_supported, op);
       return {NodeId::none, l.begin, r.end};
     };
@@ -6233,24 +6233,6 @@ public:
 
   Ex constant_expression() { return conditional_expression(); }
 
-  static std::optional<sema::Sema::AsgOp> assignment_operator(Tk k) {
-    using A = sema::Sema::AsgOp;
-    switch (k) {
-    case Tk::equal: return A::assign;
-    case Tk::starequal: return A::mul;
-    case Tk::slashequal: return A::div;
-    case Tk::percentequal: return A::rem;
-    case Tk::plusequal: return A::add;
-    case Tk::minusequal: return A::sub;
-    case Tk::lesslessequal: return A::shl;
-    case Tk::greatergreaterequal: return A::shr;
-    case Tk::ampequal: return A::bit_and;
-    case Tk::caretequal: return A::bit_xor;
-    case Tk::pipeequal: return A::bit_or;
-    default: return std::nullopt;
-    }
-  }
-
   // assignment-expression ([expr.assign]): right-associative; its left operand is a
   // logical-or-expression.
   Ex assignment_expression(NestedConstraintSpans* spans = nullptr) {
@@ -6270,7 +6252,7 @@ public:
       if (spans) spans->decomposable = false;
       return conditional_rest(l);
     }
-    if (auto op = assignment_operator(kind())) {
+    if (auto op = sema::assignment_operator(kind())) {
       if (spans) spans->decomposable = false;
       const Tk token = kind();
       u32 at = pos();
@@ -9402,7 +9384,7 @@ public:
         break;
       default:
         if (grouped_auto && depth == 0 && !trailing_return &&
-            (binary_operator(kind(j)) || assignment_operator(kind(j)) ||
+            (binary_operator(kind(j)) || sema::assignment_operator(kind(j)) ||
             kind(j) == Tk::question || kind(j) == Tk::comma || kind(j) == Tk::period ||
             kind(j) == Tk::plusplus || kind(j) == Tk::minusminus))
           return false;

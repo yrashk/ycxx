@@ -17,17 +17,35 @@ from process import Env, failures
 # N3096 §§6.3.1.3, 6.5.2.2 and 6.8.6.4 (#4085). Each recursive step adds
 # UINT_MAX via a peer callback. The inner call produces 2*UINT_MAX - 3,
 # which must survive both return and argument passing before the final step.
+#
+# N3096 §§6.5.16.1, 6.8.2 and 6.8.5.1 (#3929). A count of 2^32
+# visits the body three times (2^32, 2^16, 1). Incrementing the unsigned
+# step before adding it yields UINT_MAX, 0 and 1, in that order.
+#
+# N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.4, 6.5.6 and 6.5.16.2 (#4089).
+# The full sum is 2^32 on AMD64. The empty range starts one past the
+# array, and the single negative element checks sign extension to long.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
+long long advance(long long, long long, unsigned int);
+long range_sum(const int *, const int *);
 unsigned int previous(long long value) {
     if (value < 0) return 0;
     return value - 1;
 }
 int inspect(const int *p) { return *p; }
 int main(void) {
+    int values[] = {-7, 2147483647, 11, 2147483645};
+    if (range_sum(values + 4, values + 4) != 0) return 8;
+    if (range_sum(values, values + 1) != -7) return 9;
+    if (range_sum(values + 2, values + 3) != 11) return 10;
+    if (range_sum(values, values + 4) - 2147483647 - 2147483647 != 2) return 11;
     if (accumulate(2, -3, 0) / 4 != 2147483646) return 2;
     if (accumulate(1, accumulate(2, -3, 0), 0) - 6 * accumulate(0, 2147483647, 0) != 0) return 3;
     if (accumulate(1, -2147483647, -1) != 2147483647) return 4;
+    if (advance(0, 17, 4) != 17) return 5;
+    if (advance(1, -7, 4) != -7) return 6;
+    if (advance(accumulate(1, 1, 0), 0, -2) - 2 * accumulate(0, 2147483647, 0) != 2) return 7;
     return relay(1, 2, 3, 4, 5, 6, 42);
 }
 """
@@ -36,6 +54,20 @@ unsigned int previous(long long);
 long long accumulate(unsigned int count, long long seed, unsigned int term) {
     if (count == 0) return seed;
     return previous(term) + accumulate(count - 1, seed, term);
+}
+long long advance(long long count, long long seed, unsigned int step) {
+    if (seed < 0) return seed;
+    while (count) {
+        step = step + 1;
+        seed = seed + step;
+        count = count / 65536;
+    }
+    return seed;
+}
+long range_sum(const int *first, const int *last) {
+    long total = 0;
+    while (first != last) total += *first++;
+    return total;
 }
 int relay(int a, int b, int c, int d, int e, int f, int g) {
     int stored = g;
@@ -68,8 +100,8 @@ def native(work, *args):
 
 def symbols(work, readelf, owner):
     for part, defined, imported in (
-        ('caller', ('inspect', 'previous'), ('relay', 'accumulate')),
-        ('provider', ('relay', 'accumulate'), ('inspect', 'previous')),
+        ('caller', ('inspect', 'previous'), ('relay', 'accumulate', 'advance', 'range_sum')),
+        ('provider', ('relay', 'accumulate', 'advance', 'range_sum'), ('inspect', 'previous')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):

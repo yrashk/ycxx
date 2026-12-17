@@ -76,6 +76,7 @@ struct IntCallContext {
   std::optional<ResolveIntLocal> address;
   std::span<const ast::LocalRec> locals;
   std::function_ref<bool(ast::NameId)> hidden;
+  std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
 };
 
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
