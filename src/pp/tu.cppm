@@ -409,7 +409,7 @@ Preprocessed to_region(Session& s, const Flat& flat) {
   auto lines_for = [&](u16 file) -> const std::vector<u32>& {
     auto [entry, inserted] = physical_lines.try_emplace(file);
     if (inserted) {
-      const Files::Content* content = s.files.content(flfiles[file]);
+      const Files::Content* content = s.files.content(flat.files[file]);
       entry->second = line_starts(content ? std::string_view(content->text) : std::string_view());
     }
     return entry->second;
