@@ -16,9 +16,10 @@ static_assert(is_expression(^^Binary) && is_expression(^^Call) && !is_expression
 static_assert(operands<Binary>.size() == 2 && relation<Binary>(0, 1) == Relation::unsequenced);
 // [expr.assign]: the right operand is sequenced before the left.
 static_assert(relation<Assign>(0, 1) == Relation::after && relation<Assign>(1, 0) == Relation::before);
-// N3096 §6.5.16/3. The C store follows the value computations, but
-// neither operand is sequenced before the other.
+// N3096 §§6.5.16/3, 6.5.16.2. Simple and compound C stores follow
+// the value computations of the same two unsequenced operands.
 static_assert(is_expression(^^ScalarAssign) && operands<ScalarAssign>.size() == 2);
+static_assert(operands<ScalarAssign>[0].seq == unsequenced && operands<ScalarAssign>[1].seq == unsequenced);
 static_assert(relation<ScalarAssign>(0, 1) == Relation::unsequenced);
 static_assert(relation<ScalarAssign>(1, 0) == Relation::unsequenced);
 // [expr.shift], [expr.log.and], [expr.comma]: left before right.
@@ -99,6 +100,7 @@ struct Renamed { u32 y; };
 static_assert(schema_seed_v<SameShapeA> != schema_seed_v<SameShapeB>);  // the kind is identity
 static_assert(schema_seed_v<Binary> != schema_seed_v<OrderedBinary>);
 static_assert(schema_seed_v<Call> != schema_seed_v<UnsequencedCall>);
+static_assert(schema_seed_v<Assign> != schema_seed_v<ScalarAssign>);
 consteval Fp128 seed_of_shape_a_renamed() { return schema_seed(^^Renamed); }
 static_assert(seed_of_shape_a_renamed() != schema_seed_v<SameShapeA>);
 
