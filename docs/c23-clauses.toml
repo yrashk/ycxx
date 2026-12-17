@@ -460,6 +460,8 @@ tests = [
   "expressions/fixed-string-arguments/embedded-units.run.c",
   "expressions/fixed-string-arguments/integer-pointer.reject.c",
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
+  "expressions/sizeof/fixed-arrays.run.c",
+  "expressions/sizeof/string-bounds.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
 ]
@@ -812,6 +814,21 @@ owner = 3421
 related = [3422, 3423]
 tags = ["implementation-defined"]
 tests = [
+  "expressions/sizeof/direct-pointer-types.run.c",
+  "expressions/sizeof/fixed-arrays.run.c",
+  "expressions/sizeof/incompatible-specifiers.reject.c",
+  "expressions/sizeof/incomplete-void-sizeof.reject.c",
+  "expressions/sizeof/integer-names.run.c",
+  "expressions/sizeof/named-declarator-sizeof.reject.c",
+  "expressions/sizeof/pointer-expressions.run.c",
+  "expressions/sizeof/sizeof-c-compare-and-char.run.c",
+  "expressions/sizeof/sizeof-local-and-nested.run.c",
+  "expressions/sizeof/sizeof-malformed-operand.reject.c",
+  "expressions/sizeof/sizeof-mixed-rank-result.run.c",
+  "expressions/sizeof/sizeof-unary-boundary.run.c",
+  "expressions/sizeof/sizeof-undeclared-operand.reject.c",
+  "expressions/sizeof/sizeof-unevaluated-division.run.c",
+  "expressions/sizeof/string-bounds.run.c",
   "variably-modified/adjusted-matrix-parameter.run.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
@@ -1073,6 +1090,8 @@ tests = [
   "declarations/scalar-specifiers/floating-and-integer.reject.c",
   "declarations/scalar-specifiers/scalar-spellings.accept.c",
   "declarations/scalar-specifiers/too-many-longs.reject.c",
+  "expressions/sizeof/incompatible-specifiers.reject.c",
+  "expressions/sizeof/integer-names.run.c",
 ]
 
 [[clauses]]
@@ -1168,6 +1187,9 @@ id = "6.7.7.2"
 title = "Pointer declarators"
 scope = "leaf"
 owner = 3420
+tests = [
+  "expressions/sizeof/direct-pointer-types.run.c",
+]
 
 [[clauses]]
 id = "6.7.7.3"
@@ -1210,6 +1232,10 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "expressions/sizeof/direct-pointer-types.run.c",
+  "expressions/sizeof/incomplete-void-sizeof.reject.c",
+  "expressions/sizeof/integer-names.run.c",
+  "expressions/sizeof/named-declarator-sizeof.reject.c",
   "variably-modified/typedef-bound-evaluation.run.c",
 ]
 
