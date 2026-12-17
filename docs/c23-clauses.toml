@@ -428,6 +428,7 @@ owner = 3421
 tests = [
   "bit-precise/advertised-limit.accept.c",
   "bit-precise/promotions-and-conversions.run.c",
+  "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "procedural/factorial.run.c",
 ]
 
@@ -789,6 +790,7 @@ title = "Multiplicative operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "first-native/scalar-call.run.c",
   "procedural/binary-search.run.c",
   "procedural/factorial.run.c",
@@ -947,6 +949,7 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "expressions/loop-integer-compound/loop-integer-compound.run.c",
   "procedural/array-sum.run.c",
   "procedural/crc32.run.c",
 ]
