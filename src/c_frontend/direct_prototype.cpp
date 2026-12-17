@@ -90,7 +90,7 @@ private:
     BuiltinSpecifiers specifiers;
     while (specifiers.add(kind(), token())) ++pos_;
     auto base = specifiers.resolve(in_);
-    if (!base) return std::unexpected(DirectPrototypeError{base.error()});
+    if (!base) return std::expected<ParameterDeclaration, DirectPrototypeError>(std::unexpect, base.error());
     if (!*base) {
       const auto problem = kind() == Tk::eof || kind() == Tk::comma || kind() == Tk::r_paren
           ? PrototypeProblem::expected_parameter_type : PrototypeProblem::unsupported_parameter_type;

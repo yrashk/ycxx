@@ -5252,3 +5252,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   enabling a new warning category. Check alias precedence with both peers
   and verify a real existing warning during cold and resident replay.
   Learned on #3666.
+
+- **Check optimized frontend objects before pushing.** Dev disables
+  `-Wmaybe-uninitialized`. Replaying the individual compile commands with
+  `-O3 -DNDEBUG` and the warning enabled reproduced release failures in three
+  C analysis units. Construct the active expected alternative directly and
+  avoid forwarding a second temporary result for a local read. Check all
+  changed units even when CI stops at the first one. (#4079)
