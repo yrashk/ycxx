@@ -203,6 +203,7 @@ std::string_view describe(const TranslationUnitFailure& failure) {
     using enum IntReturnBodyProblem;
     switch (*problem) {
       case unsupported_statement: return "unsupported C statement";
+      case body_too_large: return "C function body exceeds the syntax tree size limit";
       case unsupported_pointer_parameter: return "unsupported C pointer parameter in this function body";
       case missing_indirection_operand: return "expected an operand after C indirection operator";
       case unsupported_indirection: return "unsupported C indirection expression";
