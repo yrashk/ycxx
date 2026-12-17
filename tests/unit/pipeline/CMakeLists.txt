@@ -15,6 +15,7 @@ add_test(NAME unit.tuning_profile_schema
 
 ycxxc_unit_test(pipeline_elf_executable elf_executable_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_aarch64_runtime aarch64_runtime_test.cpp ycxxc_pipeline)
+ycxxc_unit_test(pipeline_c23_array_prototype c23_array_prototype_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_c23_address_call c23_address_call_test.cpp ycxxc_pipeline)
 ycxxc_unit_test(pipeline_c23_while_assignment c23_while_assignment_test.cpp ycxxc_pipeline)
 add_test(NAME unit.linux_ycxx_static
