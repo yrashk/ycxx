@@ -4180,7 +4180,8 @@ engine::query_task<FrontResult> TuFront::run(engine::Ctx& cx, TuId tu) {
       const auto spelling = locations.at(loc);
       if (!spelling.empty() && spelling != where) where += std::format(" (spelled at {})", spelling);
     }
-    return where;
+    // Both expansion and spelling paths can contain control characters.
+    return diagnostics::display_diagnostic_text(where);
   };
   const auto& nodes = universe().in->ast;
   for (const auto& [token, node] : sema.static_assertions) {

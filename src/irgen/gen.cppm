@@ -5823,7 +5823,13 @@ class Gen {
       // Ordinary C shifts use these unsequenced operators. Signed left
       // shift requires a nonnegative left operand and a representable result.
       case shl: case shr: {
-        const auto strict = ir::bit(ir::Flag::nsw) | ir::bit(ir::Flag::nonnegative_lhs);
+        // Clang 23 permits the sign bit in a C integer constant expression
+        // if the product fits the corresponding unsigned type (#3505, #3574).
+        // This affects the constant thunk only. Counts and negative inputs
+        // keep the same checks in every profile.
+        const auto overflow = fn_.thunk && fn_.compatibility == ast::Compatibility::clang
+                                  ? ir::Flag::nuw : ir::Flag::nsw;
+        const auto strict = ir::bit(overflow) | ir::bit(ir::Flag::nonnegative_lhs);
         return shift(bn.op == shl, t, x, y, is_signed(t) ? strict : 0);
       }
       case lt: case gt: case le: case ge: case eq: case ne: {

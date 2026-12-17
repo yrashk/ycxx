@@ -84,7 +84,10 @@ void file_scope_assertions() {
       RejectedAssertion{"static_assert(0 || (2147483647 + 2));", Kind::evaluation, "constant expression", "2147483647"},
       RejectedAssertion{"static_assert(1 && (9 / 0));", Kind::evaluation, "constant expression", "9"},
       RejectedAssertion{"static_assert(0 || (-3 << 1));", Kind::evaluation, "left shift of a negative signed value", "-3"},
-      RejectedAssertion{"static_assert(2 << 30);", Kind::evaluation, "signed integer overflow", "2"},
+      RejectedAssertion{"static_assert((4 << 30) || 1);", Kind::evaluation, "integer overflow", "4"},
+      RejectedAssertion{"static_assert(1 << -1);", Kind::evaluation, "shift count", "1"},
+      RejectedAssertion{"static_assert(1 << 32);", Kind::evaluation, "shift count", "1"},
+      RejectedAssertion{"static_assert(1LL << 64);", Kind::evaluation, "shift count", "1LL"},
       RejectedAssertion{"static_assert(0 || (7U >> 4294967296ULL));", Kind::evaluation, "shift count", "7U"},
       RejectedAssertion{"static_assert(9U << 32ULL);", Kind::evaluation, "shift count", "9U"},
       RejectedAssertion{"static_assert((1, 2));", Kind::unsupported, "constant expression", ","},
@@ -119,6 +122,22 @@ void file_scope_assertions() {
       }
     }
 
+    // Clang accepts a product that fits the corresponding unsigned type
+    // (#3505, #3574). The shift still yields a signed value.
+    for (const std::string_view input : {"static_assert(2 << 30);", "static_assert(3 << 30);",
+                                         "static_assert((3 << 30) == -1073741824);", "static_assert(1LL << 63);"}) {
+      const auto shifted = pp::preprocess(session, input, file);
+      const auto result = analyze(shifted.region);
+      if (mode == ast::Compatibility::clang) {
+        check(shifted.diags.empty() && result && result->static_assertions.size() == 1, input);
+      } else {
+        const auto* error = result ? nullptr : std::get_if<c23::StaticAssertionError>(&result.error().failure);
+        check(shifted.diags.empty() && error && error->kind == Kind::evaluation &&
+              error->detail == "signed integer overflow" && result.error().at.item == item &&
+              result.error().at.offset < shifted.region.size() &&
+              shifted.region.site(result.error().at.offset).offset == input.find_first_of("123"), input);
+      }
+    }
     for (const auto& [input, expected, message, anchor] : rejected_assertions) {
       const auto bad_source = pp::preprocess(session, input, file);
       const auto rejected = analyze(bad_source.region);
