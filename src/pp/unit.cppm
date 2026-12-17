@@ -39,16 +39,22 @@ inline lex::LineSplicing line_splicing(const Config& config) {
 
 // A classifier reports offsets in the logical spelling. Verify that the token
 // is present at the claimed physical location before mapping a byte within it.
-inline std::optional<u32> physical_spelling_byte(const lex::Source& source, u32 at,
-                                                 std::string_view spelling, u32 offset) {
-  if (offset >= spelling.size()) return std::nullopt;
+inline std::optional<u32> logical_spelling_start(const lex::Source& source, u32 at, std::string_view spelling) {
   const auto text = source.text();
   const auto logical = std::views::iota(u32{0}, u32(text.size()));
   const auto physical = [&](u32 i) { return source.physical(i); };
   const auto start = std::ranges::lower_bound(logical, at, {}, physical);
   if (start == logical.end() || physical(*start) != at || !text.substr(*start).starts_with(spelling))
     return std::nullopt;
-  return physical(*start + offset);
+  return *start;
+}
+
+inline std::optional<u32> physical_spelling_byte(const lex::Source& source, u32 at,
+                                                 std::string_view spelling, u32 offset) {
+  if (offset >= spelling.size()) return std::nullopt;
+  const auto start = logical_spelling_start(source, at, spelling);
+  if (!start) return std::nullopt;
+  return source.physical(*start + offset);
 }
 
 }  // namespace detail
