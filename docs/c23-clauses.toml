@@ -263,6 +263,7 @@ title = "Scopes of identifiers, type names, and compound literals"
 scope = "leaf"
 owner = 3420
 tests = [
+  "auto-storage/mixed-declarators.run.c",
   "for-loops/body-local-in-step.reject.c",
   "for-loops/expired-for-index.reject.c",
   "for-loops/nested-for-shadow.run.c",
@@ -317,6 +318,8 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "auto-storage/nested-first-store.run.c",
+  "auto-storage/pointer-and-array.run.c",
   "loop-scope/while-shadow-order.run.c",
   "variably-modified/automatic-vla-scope-exits.run.c",
 ]
@@ -1301,6 +1304,7 @@ scope = "leaf"
 owner = 3420
 tags = ["implementation-defined"]
 tests = [
+  "auto-storage/trailing-comma.reject.c",
   "external-int/qualifier-conflict.reject.c",
   "external-int/rank-conflict.reject.c",
   "external-int/signedness-conflict.reject.c",
@@ -1541,6 +1545,11 @@ tests = [
   "array-range/inferred-array-range.run.c",
   "array-range/partial-array-range.run.c",
   "atomic/core-operations.run.c",
+  "auto-storage/empty-unknown-bound.reject.c",
+  "auto-storage/explicit-empty.run.c",
+  "auto-storage/missing-initializer.reject.c",
+  "auto-storage/mixed-declarators.run.c",
+  "auto-storage/pointer-and-array.run.c",
   "byte-range/byte-conversion.run.c",
   "byte-range/partial-dynamic.run.c",
   "external-int/initialized.run.c",
@@ -1781,6 +1790,8 @@ title = "The for statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "auto-storage/nested-first-store.run.c",
+  "auto-storage/zero-trip.run.c",
   "expressions/loop-comma/continue-step.run.c",
   "expressions/loop-comma/loop-comma.run.c",
   "first-native/control-flow.run.c",
