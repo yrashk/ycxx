@@ -417,6 +417,9 @@ void direct_call_statements() {
     constexpr std::string_view duplicate =
         "int take(int); int f(void) { return take(_Generic(1, int: 2, signed int: 3)); }";
     reject(duplicate, c23::IntExpressionProblem::duplicate_generic_type, duplicate.find("signed"));
+    constexpr std::string_view discarded =
+        "int take(int); void f(void) { take(_Generic(1, int: 2, signed int: 3)); }";
+    reject(discarded, c23::IntExpressionProblem::duplicate_generic_type, discarded.find("signed"));
     constexpr std::string_view frozen = "int f(const unsigned short n) { return n=1; }";
     reject(frozen, c23::IntExpressionProblem::invalid_assignment_target, frozen.find('='));
     constexpr std::string_view arity = "bool check(bool); int f(void) { return check(); }";

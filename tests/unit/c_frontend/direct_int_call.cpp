@@ -367,6 +367,18 @@ int main() {
   reject("callee(saved,)", decl, expected_argument, 4, c23::ResolveIntLocal{resolve});
   reject("callee(saved+3,missing)", decl, unsupported_argument, 6, c23::ResolveIntLocal{resolve});
   reject("callee(4+3,)", decl, expected_argument, 6);
+  {
+    constexpr std::string_view nested = "return callee(4, _Generic(1, int: 2, signed int: 3));";
+    const auto input = pp::preprocess(session, nested, "reject.c");
+    const auto before = builder.draft_count();
+    const auto rejected = analyze(input.region, decl);
+    check(input.diags.empty() && !rejected && rejected.error().problem == unsupported_argument &&
+          rejected.error().argument == c23::IntExpressionProblem::duplicate_generic_type &&
+          rejected.error().token < input.region.size() &&
+          input.region.site(rejected.error().token).offset == nested.find("signed"),
+          "the standalone call retains the nested expression problem and its token");
+    check(builder.draft_count() == before, "a rejected generic association leaves no argument drafts");
+  }
   reject("callee(4,7.0)", decl, unsupported_argument, 4);
   reject("callee(4,08)", decl, invalid_integer_constant, 4);
   reject("callee(4,7)+1", decl, unexpected_token_after_call, 6);
