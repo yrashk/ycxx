@@ -31,10 +31,20 @@ enum class TranslationUnitProblem {
   unsupported_typedef_declarator,
   conflicting_typedef_type,
   ordinary_name_conflict,
+  expected_assertion_open_paren,
+  expected_assertion_close_paren,
+  expected_assertion_end,
+  unsupported_assertion_message,
+};
+
+struct StaticAssertionError {
+  enum class Kind { ineligible, unsupported, evaluation, failed };
+  Kind kind;
+  std::string detail;
 };
 
 using TranslationUnitFailure = std::variant<TranslationUnitProblem, BuiltinSpecifierError, PrototypeError,
-                                            FunctionDeclarationError, IntReturnBodyError>;
+                                            FunctionDeclarationError, IntReturnBodyError, StaticAssertionError>;
 
 struct TranslationUnitError {
   ast::Loc at;
@@ -73,6 +83,8 @@ struct FileScopeIntObject {
 struct FileScopeDeclarations {
   std::vector<FileScopeFunction> functions;
   std::vector<FileScopeIntObject> objects;
+  // TU token and semantic node for each checked assertion declaration.
+  std::vector<std::pair<ast::u32, ast::NodeId>> static_assertions;
 };
 
 // A consumer may publish the normalized declaration in its own entity table before
@@ -94,6 +106,6 @@ std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_u
     std::optional<BindFileFunction> bind = std::nullopt, bool hosted = false,
     std::optional<BindFileIntObject> bind_object = std::nullopt);
 
-std::string_view describe(const TranslationUnitFailure& failure);
+std::string describe(const TranslationUnitFailure& failure);
 
 }  // namespace ycxx::c23

@@ -52,6 +52,92 @@ bool has_return_problem(const c23::IntReturnBodyError& error, Problem expected) 
   return problem && *problem == expected;
 }
 
+// N3096 §§6.5.7, 6.6 and 6.7.11. Ineligible operands, evaluated UB and
+// a well-formed false predicate require different diagnostics.
+void file_scope_assertions() {
+  using Kind = c23::StaticAssertionError::Kind;
+  const auto& target = ast::x86_64_linux;
+  ast::Interners in;
+  constexpr ast::ItemId item{1};
+  const auto owner = ast::seed("/c23-unit/assertions.c");
+  HeaderHost host;
+  constexpr auto file = "/c23-unit/assertions.c";
+  constexpr std::string_view valid =
+      "static_assert(true, \"checked \" \"once\");\n"
+      "_Static_assert(!false && -3 && (0xffffffffU + 1U == 0));\n"
+      "static_assert(3 || (9 / 0));\n"
+      "static_assert(sizeof(unsigned long long) == 8 && (1U << 31) == 0x80000000U);\n"
+      "static_assert(sizeof((1, 9 / 0)) == sizeof(int));\n"
+      "static_assert((1LL << 32) == 4294967296LL);\n"
+      "static_assert(false ? (1 << 4294967296ULL) : (1 << 30));\n"
+      "static_assert(1 || (2147483647 + 2));\n";
+  struct RejectedAssertion {
+    std::string_view source;
+    Kind kind;
+    std::string_view diagnostic;
+    std::string_view anchor;
+  };
+  constexpr std::array rejected_assertions{
+      RejectedAssertion{"static_assert(0, \"need a number\");", Kind::failed, "need a number", "0"},
+      RejectedAssertion{"_Static_assert(false);", Kind::failed, "static assertion failed", "false"},
+      RejectedAssertion{"static_assert(0, \"first\\nsecond\\033\");", Kind::failed, "first\\u{a}second\\u{1b}", "0"},
+      RejectedAssertion{"static_assert(0 || (2147483647 + 2));", Kind::evaluation, "constant expression", "2147483647"},
+      RejectedAssertion{"static_assert(1 && (9 / 0));", Kind::evaluation, "constant expression", "9"},
+      RejectedAssertion{"static_assert(0 || (-3 << 1));", Kind::evaluation, "left shift of a negative signed value", "-3"},
+      RejectedAssertion{"static_assert(2 << 30);", Kind::evaluation, "signed integer overflow", "2"},
+      RejectedAssertion{"static_assert(0 || (7U >> 4294967296ULL));", Kind::evaluation, "shift count", "7U"},
+      RejectedAssertion{"static_assert(9U << 32ULL);", Kind::evaluation, "shift count", "9U"},
+      RejectedAssertion{"static_assert((1, 2));", Kind::unsupported, "constant expression", ","},
+      RejectedAssertion{"int value = 2; static_assert(1 || value);", Kind::ineligible, "constant expression", "value"}};
+  for (const auto mode : {ast::Compatibility::spec, ast::Compatibility::gcc, ast::Compatibility::clang}) {
+    pp::Config config;
+    config.standard = lex::SourceStandard::c23;
+    config.target = &target;
+    config.compatibility = mode;
+    pp::Session session(host, config);
+    std::pmr::monotonic_buffer_resource arena;
+    const auto analyze = [&](const pp::Region& region) {
+      return c23::analyze_translation_unit(in, target, mode, owner, item, region, &arena);
+    };
+    const auto source = pp::preprocess(session, valid, file);
+    const auto accepted = analyze(source.region);
+    check(source.diags.empty() && accepted && accepted->static_assertions.size() == 8 &&
+          accepted->functions.empty() && accepted->objects.empty(),
+          "accepted file-scope C assertions retain semantic declarations without native entities");
+    if (accepted && accepted->static_assertions.size() == 8) {
+      const auto [token, node] = accepted->static_assertions.front();
+      const auto assertion = in.ast.get<ast::StaticAssert>(node);
+      const bool has_message = in.values.is<ast::VString>(assertion.message);
+      check(token == 0 && assertion.condition.at == 2 && has_message &&
+            source.region.tokens[token + in.ast.width(node) - 1].kind == lex::Tk::semi,
+            "keep the assertion's full source span, written condition and optional message");
+      if (has_message) {
+        const auto value = in.values.get<ast::VString>(assertion.message);
+        constexpr std::array<ast::u32, 13> expected{'c','h','e','c','k','e','d',' ','o','n','c','e',0};
+        check(std::ranges::equal(in.seqs.elements(value.units), expected),
+              "preserve the decoded ordinary string and its terminator as a shared VString");
+      }
+    }
+
+    for (const auto& [input, expected, message, anchor] : rejected_assertions) {
+      const auto bad_source = pp::preprocess(session, input, file);
+      const auto rejected = analyze(bad_source.region);
+      const auto* problem = rejected ? nullptr : std::get_if<c23::StaticAssertionError>(&rejected.error().failure);
+      check(bad_source.diags.empty() && problem && problem->kind == expected &&
+            c23::describe(rejected.error().failure).contains(message) && rejected.error().at.item == item,
+            input);
+      check(problem && rejected.error().at.offset < bad_source.region.size() &&
+            bad_source.region.site(rejected.error().at.offset).offset == input.find(anchor, input.find('(')),
+            std::format("C assertion error at {} in {}", anchor, input));
+    }
+    const auto malformed = pp::preprocess(session, "static_assert(1, 2);", file);
+    const auto diagnostic = analyze(malformed.region);
+    check(!diagnostic && diagnostic.error().at.offset == 4 &&
+          c23::describe(diagnostic.error().failure).contains("ordinary string literal"),
+          "reject an expression in place of the C assertion message at the written token");
+  }
+}
+
 void direct_call_statements() {
   using enum c23::DirectIntCallProblem;
   constexpr auto file = "/c23-unit/direct-call-statement.c";
@@ -664,6 +750,7 @@ void sizeof_typedef_names() {
 }  // namespace
 
 int main() {
+  file_scope_assertions();
   direct_call_statements();
   sizeof_typedef_names();
   ast::Interners in;
