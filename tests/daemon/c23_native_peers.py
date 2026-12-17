@@ -25,10 +25,15 @@ from process import Env, failures
 # N3096 §§6.3.2.1, 6.3.2.3, 6.5.2.4, 6.5.6 and 6.5.16.2 (#4089).
 # The full sum is 2^32 on AMD64. The empty range starts one past the
 # array, and the single negative element checks sign extension to long.
+#
+# N3096 §§6.5.2.1, 6.5.13, 6.8.4.1 and 6.8.5.1 (#4091). Find the last
+# equal key by searching for the first greater key. The reversed subscript
+# probes the midpoint, and the final short circuit protects the lower bound.
 CALLER = """int relay(int, int, int, int, int, int, int);
 long long accumulate(unsigned int, long long, unsigned int);
 long long advance(long long, long long, unsigned int);
 long range_sum(const int *, const int *);
+int last_match(const int *, int, int);
 unsigned int previous(long long value) {
     if (value < 0) return 0;
     return value - 1;
@@ -36,6 +41,15 @@ unsigned int previous(long long value) {
 int inspect(const int *p) { return *p; }
 int main(void) {
     int values[] = {-7, 2147483647, 11, 2147483645};
+    int keys[] = {-15, -3, -3, -3, -3, 18, 99};
+    if (last_match(keys + 7, 0, 99) != -1) return 12;
+    if (last_match(keys, 7, -15) != 0) return 13;
+    if (last_match(keys, 7, 99) != 6) return 14;
+    if (last_match(keys, 7, -3) != 4) return 15;
+    if (last_match(keys, 7, 5) != -1) return 16;
+    if (last_match(keys, 7, -16) != -1) return 17;
+    if (last_match(keys, 7, 100) != -1) return 18;
+    if (last_match(keys + 1, 2, -3) != 1) return 19;
     if (range_sum(values + 4, values + 4) != 0) return 8;
     if (range_sum(values, values + 1) != -7) return 9;
     if (range_sum(values + 2, values + 3) != 11) return 10;
@@ -69,6 +83,19 @@ long range_sum(const int *first, const int *last) {
     while (first != last) total += *first++;
     return total;
 }
+int last_match(const int *base, int count, int key) {
+    int low = 0;
+    int high = count;
+    while (low < high) {
+        int mid = low + (high - low) / 2;
+        if (key < mid[base])
+            high = mid;
+        else
+            low = mid + 1;
+    }
+    if (low != 0 && base[low - 1] == key) return low - 1;
+    return -1;
+}
 int relay(int a, int b, int c, int d, int e, int f, int g) {
     int stored = g;
     if (a + 2*b + 3*c + 4*d + 5*e + 6*f != 91) return 1;
@@ -100,8 +127,8 @@ def native(work, *args):
 
 def symbols(work, readelf, owner):
     for part, defined, imported in (
-        ('caller', ('inspect', 'previous'), ('relay', 'accumulate', 'advance', 'range_sum')),
-        ('provider', ('relay', 'accumulate', 'advance', 'range_sum'), ('inspect', 'previous')),
+        ('caller', ('inspect', 'previous'), ('relay', 'accumulate', 'advance', 'range_sum', 'last_match')),
+        ('provider', ('relay', 'accumulate', 'advance', 'range_sum', 'last_match'), ('inspect', 'previous')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):
