@@ -40,6 +40,7 @@ enum class DirectIntCallProblem {
   unsupported_address_operand,
   incompatible_address_argument,
   pointer_argument_requires_address,
+  discarded_pointer_qualifiers,
   invalid_integer_constant,
   wrong_argument_count,
   unexpected_token_after_call,
@@ -79,6 +80,7 @@ struct IntCallContext {
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
 };
 
+bool admitted_call_pointer(const ast::Interners& in, ast::QualType type);
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type);
 
 // Only the outermost call in an expression statement can discard a void result.

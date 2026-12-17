@@ -53,13 +53,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       (!returns_void && !admitted_call_integer(in, ast::without_cv(function.ret))))
     return failure(unsupported_function_type, 0);
   const auto int_type = ast::builtin(in, ast::Builtin::int_);
-  const auto readable_int_pointee = [&](ast::QualType type) -> std::optional<ast::QualType> {
-    const auto cv = ast::cv_of(type);
-    if ((cv != ast::Cv::none && cv != ast::Cv::const_) || !ast::is_pointer(in, type)) return std::nullopt;
-    const auto pointee = ast::pointee_of(in, type);
-    if (pointee == int_type || pointee == ast::with_cv(int_type, ast::Cv::const_)) return pointee;
-    return std::nullopt;
-  };
   std::vector<ast::LocalRec> locals;
   locals.reserve(params.size());
   // Keep the ordered ABI slots independent of the
@@ -68,7 +61,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   slots.reserve(params.size());
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!admitted_call_integer(in, type) && !readable_int_pointee(type)) {
+    if (!admitted_call_integer(in, type) && !admitted_call_pointer(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -302,8 +295,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     }
     const auto pointer_type = locals[*index].type;
     if (!ast::is_pointer(in, pointer_type)) return failure(indirection_requires_pointer, expression_at);
-    const auto pointee = readable_int_pointee(pointer_type);
-    if (!pointee) return failure(unsupported_indirection, operand_at);
+    const auto pointee = ast::pointee_of(in, pointer_type);
+    if (ast::is_void(in, pointee)) return failure(unsupported_indirection, operand_at);
 
     if (advance && ast::cv_of(pointer_type) != ast::Cv::none)
       return failure(unmodifiable_pointer_increment, suffix);
@@ -318,7 +311,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
         : builder.add(ast::builtin_conversion(object, ast::ConversionKind::lvalue_to_rvalue,
                                                ast::without_cv(pointer_type)), 1);
     const u32 width = semicolon_at - expression_at;
-    const auto referent = builder.add(ast::Unary{{*pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, width);
+    const auto referent = builder.add(ast::Unary{{pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, width);
     return builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), width);
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {

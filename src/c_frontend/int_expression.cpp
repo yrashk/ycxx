@@ -4,11 +4,19 @@ import std;
 import ycxx.ast;
 import ycxx.lex;
 import ycxx.pp;
+import ycxx.sema;
 import ycxx.sema.binary_operator;
 import ycxx.sema.integer_literal;
 import ycxx.stack;
 
 namespace ycxx::c23 {
+bool admitted_call_pointer(const ast::Interners& in, ast::QualType type) {
+  if (!ast::is_pointer(in, type) || !sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_)) return false;
+  const auto element = ast::pointee_of(in, type);
+  return sema::Sema::cv_within(ast::cv_of(element), ast::Cv::const_) &&
+         (ast::is_void(in, element) || ast::builtin_of(in, element) == ast::Builtin::int_);
+}
+
 bool admitted_call_integer(const ast::Interners& in, ast::QualType type) {
   const auto b = ast::builtin_of(in, type);
   using enum ast::Builtin;
@@ -118,10 +126,11 @@ private:
   // be wide. Both drafts §5.2.4.1 require at least 63 parenthesized levels.
   static constexpr u32 max_depth = 128;
 
-  ast::NodeId qualified_pointer(IntExpression from, ast::QualType to) {
+  ast::NodeId convert_pointer(IntExpression from, ast::QualType to) {
     if (from.type == to) return from.node;
-    return builder_.add(ast::builtin_conversion(from.node, ast::ConversionKind::qualification, to),
-                        builder_.width(from.node));
+    const auto kind = ast::without_cv(ast::pointee_of(in_, from.type)) == ast::without_cv(ast::pointee_of(in_, to))
+                          ? ast::ConversionKind::qualification : ast::ConversionKind::pointer;
+    return builder_.add(ast::builtin_conversion(from.node, kind, to), builder_.width(from.node));
   }
 
   Expression call(u32& depth, ExpressionUse use) {
@@ -148,7 +157,6 @@ private:
       return fail(begin, unsupported_prototype);
     const auto int_type = ast::builtin(in_, ast::Builtin::int_);
     const auto pointer = ast::pointer_to(in_, int_type);
-    const auto const_pointer = ast::pointer_to(in_, ast::with_cv(int_type, ast::Cv::const_));
     const auto params = in_.seqs.elements(fn.params);
     const auto prior_calls = call_count_;
     std::vector<ast::Child> args;
@@ -161,19 +169,18 @@ private:
         const auto param = params[args.size()];
         const auto at = pos_;
         ast::NodeId value;
-        const bool pointer_param = param == pointer || param == const_pointer;
+        const bool pointer_param = admitted_call_pointer(in_, param);
         if (pointer_param && kind() == Tk::amp) {
           ++pos_;
           if (kind() != Tk::identifier || !calls_->address) return fail(pos_, unsupported_address_operand);
           const auto slot = (*calls_->address)(in_.names.intern(region_.name(region_.tokens[pos_])));
           if (!slot) return fail(pos_, unsupported_address_operand);
           ++pos_;
-          // Preserve the lvalue for & and only add pointed-to const (N3096 §§6.5.3.2, 6.3.2.3).
+          // Preserve the lvalue for & before pointer conversion (N3096 §§6.5.3.2, 6.3.2.3).
           const auto object = int_local_designator(builder_, int_type, *slot);
           const ast::ExprInfo info{pointer, ast::ValueCategory::prvalue, 0};
           value = builder_.add(ast::Unary{info, ast::UnaryOp::address_of, {object.node, 1}}, 2);
-          if (param == const_pointer)
-            value = builder_.add(ast::builtin_conversion(value, ast::ConversionKind::qualification, param), 2);
+          value = convert_pointer({value, pointer}, param);
         } else {
           if (!pointer_param && !admitted_call_integer(in_, param)) return fail(begin, unsupported_prototype);
           if (kind() == Tk::amp) return fail(pos_, incompatible_address_argument);
@@ -188,9 +195,15 @@ private:
           depth = std::max(depth, arg_depth);
           // Prototype arguments convert as if by assignment (N3096 §6.5.2.2/2,6).
           if (pointer_param) {
-            if (arg->type != param && !(param == const_pointer && arg->type == pointer))
-              return fail(at, pointer_argument_requires_address);
-            value = qualified_pointer(*arg, param);
+            if (!ast::is_pointer(in_, arg->type)) return fail(at, pointer_argument_requires_address);
+            const auto from = ast::pointee_of(in_, arg->type);
+            const auto to = ast::pointee_of(in_, param);
+            // These families have either compatible pointees or one void
+            // pointee. C permits both directions, preserving qualifiers
+            // (N3096 §§6.3.2.3, 6.5.16.1).
+            if (!sema::Sema::cv_within(ast::cv_of(from), ast::cv_of(to)))
+              return fail(at, discarded_pointer_qualifiers);
+            value = convert_pointer(*arg, param);
           } else {
             if (ast::is_pointer(in_, arg->type)) return fail(at, unsupported_argument);
             value = convert_int_expression(builder_, *arg, param);
@@ -243,9 +256,7 @@ private:
             if (array || ast::is_pointer(in_, type)) {
               const auto value = array ? ast::adjust_parameter(in_, type)
                                        : ast::without_cv(type);
-              const auto element = ast::pointee_of(in_, value);
-              const auto integer = ast::builtin(in_, ast::Builtin::int_);
-              if (element != integer && element != ast::with_cv(integer, ast::Cv::const_))
+              if (!admitted_call_pointer(in_, value))
                 return failure(unsupported_identifier_operand);
               const auto object = int_local_designator(builder_, type, *slot);
               const auto conversion = array ? ast::ConversionKind::array_to_pointer
@@ -313,10 +324,14 @@ private:
   IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
     const bool equality = op != ast::BinaryOp::add;
     auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
-    if (equality && left.type != right.type)
-      pointer_type = ast::pointer_to(in_, ast::with_cv(ast::builtin(in_, ast::Builtin::int_), ast::Cv::const_));
+    if (equality && left.type != right.type) {
+      const auto a = ast::pointee_of(in_, left.type);
+      const auto b = ast::pointee_of(in_, right.type);
+      const auto element = ast::is_void(in_, a) ? a : b;
+      pointer_type = ast::pointer_to(in_, ast::with_cv(ast::with_cv(element, ast::cv_of(a)), ast::cv_of(b)));
+    }
     const auto operand = [&](IntExpression expr) {
-      return ast::is_pointer(in_, expr.type) ? qualified_pointer(expr, pointer_type)
+      return ast::is_pointer(in_, expr.type) ? convert_pointer(expr, pointer_type)
                                              : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
     };
     const auto result = equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
@@ -340,7 +355,9 @@ private:
       ++pos_;
       depth = 2 + std::max(depth, right_depth);
       if (depth > max_depth) return failure_at(bracket, IntExpressionProblem::nested_too_deeply);
-      if (ast::is_pointer(in_, left->type) == ast::is_pointer(in_, right->type))
+      const bool lp = ast::is_pointer(in_, left->type);
+      if (lp == ast::is_pointer(in_, right->type) ||
+          ast::is_void(in_, ast::pointee_of(in_, lp ? left->type : right->type)))
         return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
       // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
       // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
@@ -417,7 +434,8 @@ private:
         // N3096 §§6.5.6, 6.5.9. Keep the source order for either form of
         // pointer addition. Shared lowering supplies element scaling.
         const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality;
-        if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus))
+        if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus &&
+                           !ast::is_void(in_, ast::pointee_of(in_, lp ? left->type : right->type))))
           return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
         left = pointer_binary(*left, *right, std::get<ast::BinaryOp>(op->c_op), begin, right_at);
         continue;
