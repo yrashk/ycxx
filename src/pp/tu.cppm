@@ -29,7 +29,12 @@ struct Flat {
   std::vector<FileId> files;
   std::vector<u32> file_names;  // presumed names, `Spellings` ids
   std::vector<Expansion> expansions{Expansion{}};
-  std::vector<std::pair<u32, std::vector<PTok>>> passthrough;
+  // Several directives can precede the same token under different #line mappings.
+  struct Directive {
+    LineDelta location;
+    std::vector<PTok> tokens;
+  };
+  std::vector<Directive> passthrough;
   std::vector<std::pair<u32, Diag>> diags;
   std::vector<u32> boundaries;  // where a region starts or resumes after an include
   // Before token `at`, `-E` continues the line of `start` through that of `end` (in one file).
@@ -172,6 +177,20 @@ public:
       }
       return l.offset;
     };
+    // Capture each occurrence before mapping files into the flat table. A
+    // physical header can appear under several presumed names ([cpp.line]).
+    auto adjustment_at = [&](TokLoc loc) {
+      Flat::LineDelta change{out_->tokens.size(), 0, std::nullopt};
+      if (!r.lines.empty()) {
+        const auto at = source_line_site(r.expansions, loc, s_->config.compatibility).offset;
+        const auto line = std::ranges::upper_bound(r.lines, at, {}, &FileRegion::Line::at);
+        if (line != r.lines.begin()) {
+          change.delta = (line - 1)->delta;
+          change.name = (line - 1)->name;
+        }
+      }
+      return change;
+    };
     std::size_t inc = 0, pass = 0, diag = 0, cont = 0;
     for (std::size_t k = 0; k <= r.tokens.size(); ++k) {
       for (; cont < r.continuations.size() && r.continuations[cont].at == k; ++cont) {
@@ -211,8 +230,9 @@ public:
         } else if (which == 1) {
           if (!diagnostics_only) {
             std::vector<PTok> line = r.passthrough[pass].tokens;
+            const auto change = adjustment_at(line.front().loc);
             for (PTok& t : line) t.loc = map(t.loc);
-            out_->passthrough.emplace_back(static_cast<u32>(out_->tokens.size()), std::move(line));
+            out_->passthrough.push_back({change, std::move(line)});
           }
           ++pass;
         } else {
@@ -229,17 +249,7 @@ public:
           out_->has_line_builtin |= t.tok.payload == line_builtin_;
           out_->has_location_builtin |= t.tok.payload == location_builtin_;
         }
-        // The same file can occur under different #line directives. Capture the adjustment
-        // here, before its physical file is shared in the flat table.
-        Flat::LineDelta change{out_->tokens.size(), 0, std::nullopt};
-        if (!r.lines.empty()) {
-          const auto at = source_line_site(r.expansions, t.loc, s_->config.compatibility).offset;
-          const auto line = std::ranges::upper_bound(r.lines, at, {}, &FileRegion::Line::at);
-          if (line != r.lines.begin()) {
-            change.delta = (line - 1)->delta;
-            change.name = (line - 1)->name;
-          }
-        }
+        const auto change = adjustment_at(t.loc);
         const Flat::LineDelta previous = out_->line_deltas.empty() ? Flat::LineDelta{} : out_->line_deltas.back();
         if (change.delta != previous.delta || change.name != previous.name)
           out_->line_deltas.push_back(change);
@@ -291,8 +301,8 @@ class Pragmas {
   Pragmas(Session& s, const Flat& flat, Region& region) : s_(&s), flat_(&flat), region_(&region) {}
 
   void advance(std::size_t i, auto&& emit_openmp) {
-    while (next_ < flat_->passthrough.size() && flat_->passthrough[next_].first <= i) {
-      const auto& line = flat_->passthrough[next_++].second;
+    while (next_ < flat_->passthrough.size() && flat_->passthrough[next_].location.at <= i) {
+      const auto& line = flat_->passthrough[next_++].tokens;
       auto at = u32(region_->tokens.size());
       if (region_->openmp && line.size() >= 3 && name(line[2], "omp"))
         emit_openmp(i, line.front().loc, std::span(line).subspan(3));
@@ -662,10 +672,17 @@ std::string print(Session& s, const Flat& flat) {
   std::size_t prev_end = 0;
   // The line of the last `)` of the invocations printed on this line: tokens up to it stay here.
   u32 cont_line = 0;
+  // Keep continuations, columns and spacing physical. Only an output marker
+  // uses the presumed line and filename (C23 N3096 §6.10.4, [cpp.line]).
+  Flat::LineDelta location{};
+  auto select_location = [&](Flat::LineDelta next) {
+    if (next.delta != location.delta || next.name != location.name) cur_file = -1;
+    location = next;
+  };
   auto marker = [&](u16 file, u32 line) {
     if (!out.empty() && out.back() != '\n') out += '\n';
-    std::format_to(std::back_inserter(out), "# {} ", line);
-    detail::append_quoted_source_name(out, s.spellings.name(flat.file_names[file]));
+    std::format_to(std::back_inserter(out), "# {} ", std::int64_t(line) + location.delta);
+    detail::append_quoted_source_name(out, s.spellings.name(location.name.value_or(flat.file_names[file])));
     out += '\n';
     cur_file = file;
     cur_line = line;
@@ -766,7 +783,8 @@ std::string print(Session& s, const Flat& flat) {
     if (static_cast<int>(at.file) == cur_file) cont_line = std::max(cont_line, close_line(t.loc));
     if (cont_line < cur_line) cont_line = 0;
   };
-  std::size_t boundary = 0, cont = 0;
+  std::size_t boundary = 0, cont = 0, next_delta = 0;
+  Flat::LineDelta token_location{};
   for (std::size_t i = 0; i <= flat.tokens.size(); ++i) {
     for (; cont < flat.continuations.size() && flat.continuations[cont].at == i; ++cont) {
       const Flat::Continuation& c = flat.continuations[cont];
@@ -774,14 +792,20 @@ std::string print(Session& s, const Flat& flat) {
     }
     fire();  // an invocation on the current line (an empty one leaves no token to fire it)
     for (; boundary < flat.boundaries.size() && flat.boundaries[boundary] == i; ++boundary) cur_file = -1;
-    for (; pass < flat.passthrough.size() && flat.passthrough[pass].first == i; ++pass) {
-      const std::vector<PTok>& line = flat.passthrough[pass].second;
+    for (; pass < flat.passthrough.size() && flat.passthrough[pass].location.at == i; ++pass) {
+      select_location(flat.passthrough[pass].location);
+      const auto& line = flat.passthrough[pass].tokens;
       for (std::size_t k = 0; k < line.size(); ++k) print_tok(line[k], k == 0);
       out += '\n';
       ++cur_line;
       line_empty = true;
     }
-    if (i < flat.tokens.size()) print_tok(flat.tokens[i], false);
+    if (i < flat.tokens.size()) {
+      if (next_delta < flat.line_deltas.size() && flat.line_deltas[next_delta].at == i)
+        token_location = flat.line_deltas[next_delta++];
+      select_location(token_location);
+      print_tok(flat.tokens[i], false);
+    }
   }
   if (!out.empty() && out.back() != '\n') out += '\n';
   return out;
