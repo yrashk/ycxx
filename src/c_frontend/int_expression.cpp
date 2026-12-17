@@ -51,11 +51,15 @@ public:
 private:
   Tk kind() const { return pos_ == end_ ? Tk::eof : region_.tokens[pos_].kind; }
 
-  std::unexpected<IntExpressionError> failure(IntExpressionProblem problem) const {
-    return std::unexpected(IntExpressionError{pos_, problem});
+  static Expression failure_at(u32 at, IntExpressionProblem problem) {
+    return Expression(std::unexpect, at, problem);
   }
 
-  std::unexpected<IntExpressionError> invalid_continuation() const {
+  Expression failure(IntExpressionProblem problem) const {
+    return failure_at(pos_, problem);
+  }
+
+  Expression invalid_continuation() const {
     using enum IntExpressionProblem;
     if (sema::common_binary_operator(kind()) || std::ranges::contains(unsupported_infix_operators, kind()))
       return failure(unsupported_infix_operator);
@@ -126,7 +130,7 @@ private:
         if (kind() != Tk::r_paren) return invalid_continuation();
         ++pos_;
         if (++depth > max_depth)
-          return std::unexpected(IntExpressionError{begin, nested_too_deeply});
+          return failure_at(begin, nested_too_deeply);
         // Parentheses preserve the operand's value category (N3096 §6.5.1/6, N3220 §6.5.2/6).
         const ast::ExprInfo info{inner->type, inner->category, 0};
         return IntExpression{builder_.add(ast::Paren{info, {inner->node, 1}}, pos_ - begin), inner->type,

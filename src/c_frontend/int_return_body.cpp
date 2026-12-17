@@ -154,32 +154,6 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     if (kind(semicolon_at) != semi) return failure(expected_semicolon, semicolon_at);
     return semicolon_at;
   };
-  const auto read_indirection = [&](u32 star_at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
-    const u32 operand_at = star_at + 1;
-    if (operand_at == semicolon_at) return failure(missing_indirection_operand, operand_at);
-    if (kind(operand_at) != identifier) return failure(unsupported_indirection, operand_at);
-    if (operand_at + 1 != semicolon_at) return failure(unsupported_indirection, operand_at + 1);
-    const auto name = name_at(operand_at);
-    const auto index = find_local(name);
-    if (!index) {
-      if (lookup(name)) return failure(unsupported_indirection, operand_at);
-      return std::unexpected(IntReturnBodyError{begin + operand_at, IntExpressionProblem::unresolved_identifier});
-    }
-    const auto pointer_type = locals[*index].type;
-    if (!ast::is_pointer(in, pointer_type)) return failure(indirection_requires_pointer, star_at);
-    const auto pointee = readable_int_pointee(pointer_type);
-    if (!pointee) return failure(unsupported_indirection, operand_at);
-
-    // Indirection preserves the pointed-to qualifiers on the lvalue. Each read removes
-    // only that object's top-level qualifiers (both drafts §6.3.2.1/2, N3096 §6.5.3.2/2,4,
-    // N3220 §6.5.4.2/2,4). The pointed-to int read already has the return type.
-    using enum ast::ValueCategory;
-    const auto object = builder.add(ast::LocalRef{{pointer_type, lvalue, 0}, *index}, 1);
-    const auto address = builder.add(
-        ast::builtin_conversion(object, ast::ConversionKind::lvalue_to_rvalue, ast::without_cv(pointer_type)), 1);
-    const auto referent = builder.add(ast::Unary{{*pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, 2);
-    return builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
-  };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const u32 expression_at = at + 1;
     ast::NodeId expression;
@@ -196,9 +170,30 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       if (note_function_use) (*note_function_use)(*name, begin + expression_at, declaration->linkage);
       expression = *call;
     } else if (kind(expression_at) == star) {
-      const auto read = read_indirection(expression_at, semicolon_at);
-      if (!read) return read;
-      expression = *read;
+      const u32 operand_at = expression_at + 1;
+      if (operand_at == semicolon_at) return failure(missing_indirection_operand, operand_at);
+      if (kind(operand_at) != identifier) return failure(unsupported_indirection, operand_at);
+      if (operand_at + 1 != semicolon_at) return failure(unsupported_indirection, operand_at + 1);
+      const auto name = name_at(operand_at);
+      const auto index = find_local(name);
+      if (!index) {
+        if (lookup(name)) return failure(unsupported_indirection, operand_at);
+        return std::unexpected(IntReturnBodyError{begin + operand_at, IntExpressionProblem::unresolved_identifier});
+      }
+      const auto pointer_type = locals[*index].type;
+      if (!ast::is_pointer(in, pointer_type)) return failure(indirection_requires_pointer, expression_at);
+      const auto pointee = readable_int_pointee(pointer_type);
+      if (!pointee) return failure(unsupported_indirection, operand_at);
+
+      // Indirection preserves the pointed-to qualifiers on the lvalue. Each read removes
+      // only that object's top-level qualifiers (both drafts §6.3.2.1/2, N3096 §6.5.3.2/2,4,
+      // N3220 §6.5.4.2/2,4). The pointed-to int read already has the return type.
+      using enum ast::ValueCategory;
+      const auto object = builder.add(ast::LocalRef{{pointer_type, lvalue, 0}, *index}, 1);
+      const auto address = builder.add(
+          ast::builtin_conversion(object, ast::ConversionKind::lvalue_to_rvalue, ast::without_cv(pointer_type)), 1);
+      const auto referent = builder.add(ast::Unary{{*pointee, lvalue, 0}, ast::UnaryOp::deref, {address, 1}}, 2);
+      expression = builder.add(ast::builtin_conversion(referent, ast::ConversionKind::lvalue_to_rvalue, int_type), 2);
     } else {
       const auto value = analyze_int_expression(in, builder, target, region, begin + expression_at, begin + semicolon_at,
                                                 ResolveIntLocal{resolve});
