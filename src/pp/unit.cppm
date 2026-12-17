@@ -241,6 +241,7 @@ private:
     std::vector<Cond> conds;
     bool in_condition = false;
     bool in_embed_probe = false;
+    unsigned embed_probe_depth = 0;
     bool in_embed_directive = false;
     bool in_global_module_fragment = false;
     bool in_module_group = false;  // the main file's group between the named and private markers
@@ -2196,6 +2197,19 @@ private:
       report(f, line.empty() ? t : line[0], lex::LexDiag::include_expected);
       return number_token(t, 0);
     }
+    // C23 limit expressions can rescan nested probes. Each active rescan keeps
+    // the enclosing operand alive. Consume the balanced operand before failing
+    // so the next tokens still belong to the enclosing condition.
+    constexpr unsigned max_probe_depth = 64;
+    if (f.embed_probe_depth >= max_probe_depth) {
+      report(f, t, lex::LexDiag::embed_probe_depth);
+      return number_token(t, 0);
+    }
+    ++f.embed_probe_depth;
+    struct Restore {
+      Frame& f;
+      ~Restore() { --f.embed_probe_depth; }
+    } restore{f};
     auto params = embed_parameters(f, std::span(line).subspan(used), true);
     if (!params || !params->supported) return number_token(t, 0);
     auto resource = embed_bytes(f, spelled, *params);
