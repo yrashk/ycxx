@@ -16,6 +16,8 @@ enum class IntExpressionProblem {
   unsupported_token,
   unsupported_unary_operator,
   unsupported_infix_operator,
+  invalid_assignment_target,
+  unsupported_assignment_effect,
   unsupported_literal_type,
   unresolved_identifier,
   unsupported_identifier_operand,
@@ -87,7 +89,7 @@ struct IntCallContext {
   std::function_ref<bool(ast::NameId)> hidden;
   std::optional<std::function_ref<std::optional<ast::u32>(ast::NameId)>> find_slot = std::nullopt;
   std::optional<LookupTypedef> lookup_typedef = std::nullopt;
-  bool allow_evaluated_calls = true;
+  bool allow_evaluated_effects = true;
 };
 
 // Element types shared by local arrays and adjusted object pointers.
