@@ -472,6 +472,7 @@ tests = [
   "expressions/fixed-string-arguments/ordinary-and-empty.accept.c",
   "expressions/sizeof/fixed-arrays.run.c",
   "expressions/sizeof/string-bounds.run.c",
+  "expressions/value-comma/sizeof-decay.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
   "typedef-chain/const-parameter-store.reject.c",
@@ -701,6 +702,7 @@ tests = [
   "byte-range/literal-walk.run.c",
   "byte-range/partial-dynamic.run.c",
   "byte-range/write-const-byte.reject.c",
+  "expressions/value-comma/control-and-subscript.run.c",
   "index-update/const-index-store.reject.c",
   "index-update/const-unsigned-update.reject.c",
   "index-update/nested-index-stores.run.c",
@@ -802,6 +804,7 @@ title = "Address and indirection operators"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/value-comma/non-lvalue.reject.c",
   "first-native/pointer-roundtrip.run.c",
   "pointer-typedef/read-through-alias.run.c",
   "procedural/array-sum.run.c",
@@ -844,6 +847,7 @@ tests = [
   "expressions/sizeof/sizeof-undeclared-operand.reject.c",
   "expressions/sizeof/sizeof-unevaluated-division.run.c",
   "expressions/sizeof/string-bounds.run.c",
+  "expressions/value-comma/sizeof-decay.run.c",
   "sizeof-alias/earlier-chain.run.c",
   "sizeof-alias/inherited-qualification.run.c",
   "sizeof-alias/local-shadow.run.c",
@@ -973,6 +977,7 @@ title = "Logical AND operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
   "procedural/binary-search.run.c",
   "procedural/insertion-sort.run.c",
@@ -984,6 +989,7 @@ title = "Logical OR operator"
 scope = "leaf"
 owner = 3421
 tests = [
+  "expressions/value-comma/short-circuit.run.c",
   "first-native/boolean-short-circuit.run.c",
 ]
 
@@ -1002,6 +1008,8 @@ tests = [
   "expressions/conditional/conditional-short-circuit.run.c",
   "expressions/conditional/conditional-unselected-malformed.reject.c",
   "expressions/conditional/conditional-unselected-unresolved.reject.c",
+  "expressions/value-comma/conditional-middle.run.c",
+  "expressions/value-comma/missing-middle.reject.c",
   "procedural/crc32.run.c",
   "procedural/string-compare.run.c",
 ]
@@ -1068,6 +1076,15 @@ tests = [
   "expressions/loop-comma/missing-step.reject.c",
   "expressions/loop-comma/nonmodifiable-later-target.reject.c",
   "expressions/loop-comma/unknown-later-target.reject.c",
+  "expressions/value-comma/conditional-middle.run.c",
+  "expressions/value-comma/control-and-subscript.run.c",
+  "expressions/value-comma/grouped-arguments.run.c",
+  "expressions/value-comma/missing-middle.reject.c",
+  "expressions/value-comma/missing-right.reject.c",
+  "expressions/value-comma/non-lvalue.reject.c",
+  "expressions/value-comma/ordered-return.run.c",
+  "expressions/value-comma/short-circuit.run.c",
+  "expressions/value-comma/sizeof-decay.run.c",
 ]
 
 [[clauses]]
@@ -1516,6 +1533,7 @@ title = "The while statement"
 scope = "leaf"
 owner = 3419
 tests = [
+  "expressions/value-comma/control-and-subscript.run.c",
   "first-native/control-flow.run.c",
   "for-loops/while-for-updates.run.c",
   "loop-jumps/nearest-loop.run.c",

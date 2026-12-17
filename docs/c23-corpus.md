@@ -66,13 +66,13 @@ validation without a PDF.
 
 ## Standalone corpus
 
-The [standalone runner][#3502] discovers 211 C23 cases
-(13 preprocessing, 13 acceptance, 91 rejection and 94 execution) and four
+The [standalone runner][#3502] discovers 220 C23 cases
+(13 preprocessing, 13 acceptance, 94 rejection and 100 execution) and four
 C++26 controls. Each case needs its corresponding
 [compiler stage](TESTING.md#independent-c23-fixtures) enabled to run on YCXX.
 
-The inventory maps 209 distinct fixtures to 95 clause entries. These include
-207 standalone C cases and two multi-source directories,
+The inventory maps 218 distinct fixtures to 95 clause entries. These include
+216 standalone C cases and two multi-source directories,
 `first-native/link/c-to-c` ([#3448]) and `procedural/mixed` ([#4082]).
 The other four standalone cases are the hosted atomic library test tracked
 below and three cases awaiting clause mapping under
@@ -218,6 +218,10 @@ a pointer alias and prototype compatibility with void pointers.
 
 The sizeof alias cases (#3637) check declaration order, inherited
 qualification and name hiding by function parameters and block locals.
+
+The value comma fixtures (#4101) check left-to-right effects,
+short circuiting, argument and initializer boundaries, and the array decay
+inside sizeof. A separate C++ control takes the address of a comma result.
 
 ## Procedural C workloads
 
