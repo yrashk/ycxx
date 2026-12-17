@@ -60,9 +60,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   // lookup index so reads and redeclarations need no scan of earlier declarations.
   std::unordered_map<ast::NameId, u32> slots;
   slots.reserve(params.size());
+  // Parameter objects retain top-level const even though the function
+  // type and the result of an lvalue conversion omit it (N3096 §§6.3.2.1/2,
+  // 6.7.6.3/14, N3220 §§6.3.2.1/2, 6.7.7.4/14). Stores check the slot type.
+  const auto integer_parameter = [&](ast::QualType type) {
+    return sema::Sema::cv_within(ast::cv_of(type), ast::Cv::const_) &&
+           admitted_call_integer(in, ast::without_cv(type));
+  };
   for (const auto& param : prototype.parameters) {
     const auto type = in.canonical(param.object_type);
-    if (!admitted_call_integer(in, type) && !admitted_call_pointer(in, type)) {
+    if (!integer_parameter(type) && !admitted_call_pointer(in, type)) {
       const auto problem = ast::is_pointer(in, type) ? unsupported_pointer_parameter : unsupported_parameter_type;
       return std::unexpected(IntReturnBodyError{param.begin, problem});
     }
@@ -90,7 +97,8 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
   };
   const auto resolve = [&](ast::NameId operand) -> std::expected<u32, IntExpressionProblem> {
     if (const auto index = find_local(operand)) {
-      if (local_integer(locals[*index].type)) return *index;
+      const auto type = locals[*index].type;
+      if (*index < params.size() ? integer_parameter(type) : local_integer(type)) return *index;
       return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
     }
     if (lookup(operand)) return std::unexpected(IntExpressionProblem::unsupported_identifier_operand);
