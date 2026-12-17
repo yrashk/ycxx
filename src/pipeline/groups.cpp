@@ -608,8 +608,44 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     error(problem.at.offset, c23::describe(problem.failure), problem.previous);
     return out;
   }
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  std::vector<std::pair<std::uint32_t, Variable>> object_definitions;
+  const auto publish_int_object = [&](const c23::FileScopeIntObject& object) {
+    const auto anchor = [&](std::uint32_t token) -> std::optional<ast::Loc> {
+      if (const auto* item = item_at(token)) return ast::Loc{item_id(*item), token - item->begin};
+      error(token, "C object declaration could not be mapped to its source item");
+      return std::nullopt;
+    };
+    // An explicit initializer overrides end-of-TU zero initialization.
+    const auto definition_token = object.initializer ? std::optional{object.initializer->definition_token}
+                                                     : object.first_tentative;
+    // Hosted startup calls a function named main (N3096 §5.1.2.2.1/1).
+    const auto spelling = in.names.spelling(object.name);
+    if (definition_token && spelling == "main" && !source.config.freestanding) {
+      error(*definition_token, "unsupported hosted C object definition of 'main'; startup requires a function");
+      return false;
+    }
+    const auto first = anchor(object.first_token);
+    if (!first) return false;
+    const auto entity = world.entities.entity({.kind = sema::EntityKind::variable, .name = object.name,
+        .type = int_type, .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external});
+    out.declared.emplace_back(entity, *first);
+    out.unit.entities.push_back({.id = entity, .name = std::string(spelling), .type = int_type,
+                                 .lang = ast::LangLinkage::c, .linkage = ast::Linkage::external, .at = *first});
+    if (definition_token) {
+      const auto definition = anchor(*definition_token);
+      if (!definition) return false;
+      const auto init = object.initializer ? object.initializer->value : ast::ConstId::none;
+      object_definitions.emplace_back(*definition_token,
+                                      Variable{.entity = entity, .type = int_type, .init = init, .at = *definition});
+    }
+    return true;
+  };
   std::set<EntityId> declared;
-  for (const auto& function : *analyzed) {
+  auto object = analyzed->objects.begin();
+  for (const auto& function : analyzed->functions) {
+    while (object != analyzed->objects.end() && object->first_token < function.begin)
+      if (!publish_int_object(*object++)) return out;
     const auto& declaration = function.declaration;
     const auto* item = item_at(function.begin);
     if (!item || item->begin != function.begin || item->end != function.end) {
@@ -643,6 +679,12 @@ SemaResult analyze_c23_unit(sema::World& world, const pp::Source& source, const 
     out.bodies.push_back({id, offset, definition.body.tree});
     out.unit.functions.push_back({declaration.entity, declaration, definition.body, id, offset});
   }
+  for (; object != analyzed->objects.end(); ++object)
+    if (!publish_int_object(*object)) return out;
+  // A declaration-only extern does not set native definition order.
+  std::ranges::sort(object_definitions, {}, &std::pair<std::uint32_t, Variable>::first);
+  out.unit.variables.reserve(object_definitions.size());
+  for (auto& definition : object_definitions) out.unit.variables.push_back(std::move(definition.second));
   return out;
 }
 

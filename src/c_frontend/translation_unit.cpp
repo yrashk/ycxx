@@ -11,6 +11,7 @@ import ycxx.c23.int_return_body;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
+import ycxx.sema.integer_literal;
 
 namespace ycxx::c23 {
 namespace {
@@ -33,7 +34,7 @@ ast::u32 body_end(std::span<const lex::Tok> tokens, ast::u32 open) {
 
 }  // namespace
 
-std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_translation_unit(
+std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind) {
@@ -53,7 +54,14 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     if (found == typedefs.end()) return std::nullopt;
     return found->second.type;
   };
-  std::vector<FileScopeFunction> items;
+  FileScopeDeclarations result;
+  std::unordered_map<ast::NameId, std::size_t> object_names;
+  const auto int_type = ast::builtin(in, ast::Builtin::int_);
+  const auto object_location = [&](ast::NameId name) -> std::optional<ast::Loc> {
+    const auto object = object_names.find(name);
+    if (object == object_names.end()) return std::nullopt;
+    return ast::Loc{source_item, result.objects[object->second].first_token};
+  };
   std::vector<std::pair<ast::NameId, u32>> internal_function_uses;
   const auto note_function_use = [&](ast::NameId name, u32 token, ast::Linkage linkage) {
     if (linkage == ast::Linkage::internal) internal_function_uses.emplace_back(name, token);
@@ -104,6 +112,7 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
       if (kind(pos) != semi) return failure(pos, unsupported_typedef_declarator);
       if (const auto function = functions.lookup(name))
         return failure(name_token, ordinary_name_conflict, function->first.at);
+      if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
       if (const auto prior = typedefs.find(name); prior != typedefs.end()) {
         // Same-type redefinitions keep the original binding and location
         // (N3096 §6.7/3, N3220 §6.7.1/4).
@@ -124,7 +133,47 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     if (kind(pos) != identifier) return failure(pos, expected_function_name);
     const u32 name_token = pos++;
     const auto name = name_at(name_token);
+    if ((kind(pos) == semi || kind(pos) == equal) && in.canonical(**type) == int_type) {
+      if (storage == ast::Storage::static_) return failure(name_token, unsupported_object_declaration);
+      if (const auto alias = typedefs.find(name); alias != typedefs.end())
+        return failure(name_token, object_name_conflict, alias->second.at);
+      if (const auto function = functions.lookup(name))
+        return failure(name_token, object_name_conflict, function->first.at);
+      const auto [object, fresh] = object_names.emplace(name, result.objects.size());
+      if (fresh) result.objects.push_back({name, name_token, std::nullopt, std::nullopt});
+      auto& declared = result.objects[object->second];
+      // An initializer defines the object, including with extern. A declaration
+      // without either is tentative (N3096 §6.9.2/1–2, N3220 §6.9.3/1–2).
+      if (kind(pos) == equal) {
+        if (declared.initializer)
+          return failure(name_token, duplicate_initialized_object,
+                         ast::Loc{source_item, declared.initializer->definition_token});
+        const u32 initializer = ++pos;
+        const bool negative = kind(pos) == minus;
+        if (negative || kind(pos) == plus) ++pos;
+        if (kind(pos) != int_lit) return failure(pos, unsupported_object_initializer);
+        const auto& literal = region.literal(tokens[pos]);
+        if (literal.bad) return failure(pos, invalid_object_initializer_literal);
+        if (kind(pos + 1) != semi) return failure(pos + 1, unsupported_object_initializer);
+        const auto literal_type = sema::select_integer_literal_type(target, literal);
+        if (literal.ud_suffix != lex::no_name || !literal_type || !ast::is_signed(target, *literal_type))
+          return failure(pos, unsupported_object_initializer);
+        // Apply the unary sign before converting to the destination int
+        // (N3096 §§6.5.3.3/2–3, 6.7.10/12, N3220 §§6.5.4.3/2–3, 6.7.11/12).
+        const auto magnitude = ast::bits_of(literal.value);
+        const auto value = negative ? ast::wide::neg(magnitude) : magnitude;
+        if (ast::wrap(value, ast::width_of(target, ast::Builtin::int_), true) != value)
+          return failure(initializer, object_initializer_out_of_range);
+        declared.initializer = FileScopeIntInitializer{name_token, ast::int_value(in, target, int_type, value)};
+        ++pos;
+      } else if (!declared.first_tentative && storage == ast::Storage::none) {
+        declared.first_tentative = name_token;
+      }
+      ++pos;
+      continue;
+    }
     if (kind(pos) != l_paren) return failure(pos, unsupported_declarator);
+    if (const auto object = object_location(name)) return failure(name_token, object_name_conflict, object);
     if (const auto alias = typedefs.find(name); alias != typedefs.end())
       return failure(name_token, ordinary_name_conflict, alias->second.at);
 
@@ -172,13 +221,13 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
         in.intern_seq(std::span<const ast::TemplateParamSema>{})};
 
     // The current function's name is visible in its body (N3096 and N3220 §6.2.1/7).
-    // Earlier groups appear in the source-ordered items, and their admitted redeclarations
+    // Earlier groups appear in the source-ordered functions, and their admitted redeclarations
     // share the first declaration's canonical type.
     auto lookup = [&](ast::NameId callee) -> const ast::DeclSema* {
       if (callee == name) return &declaration;
       const auto prior = functions.lookup(callee);
       if (!prior) return nullptr;
-      const auto after = std::ranges::upper_bound(items, prior->first.at.offset, {}, &FileScopeFunction::begin);
+      const auto after = std::ranges::upper_bound(result.functions, prior->first.at.offset, {}, &FileScopeFunction::begin);
       return &std::prev(after)->declaration;
     };
     std::optional<FunctionDefinition> body;
@@ -192,7 +241,7 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     } else {
       ++pos;
     }
-    items.push_back({name, declaration, *group, begin, pos, body});
+    result.functions.push_back({name, declaration, *group, begin, pos, body});
   }
   // A called internal function needs a definition in this translation unit.
   // A later definition suffices (N3096 §6.9/3, N3220 §6.9.1/3).
@@ -200,7 +249,7 @@ std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_tran
     const auto group = functions.lookup(name);
     if (group && !group->definition) return failure(token, missing_internal_function_definition, group->first.at);
   }
-  return items;
+  return result;
 }
 
 std::string_view describe(const TranslationUnitFailure& failure) {
@@ -219,6 +268,12 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case expected_function_name: return "expected a C function name";
       case missing_internal_function_definition: return "used internal C function needs a definition in this translation unit";
       case expected_declaration_end: return "expected ';' or a C function body";
+      case unsupported_object_declaration: return "unsupported C file-scope object declaration";
+      case object_name_conflict: return "C object and a different ordinary declaration use the same name";
+      case unsupported_object_initializer: return "C file-scope int initializer needs a supported signed integer literal";
+      case invalid_object_initializer_literal: return "invalid C integer literal in file-scope initializer";
+      case object_initializer_out_of_range: return "C file-scope initializer value is outside the representable int range";
+      case duplicate_initialized_object: return "redefinition of initialized C object";
     }
   }
   if (const auto* problem = std::get_if<BuiltinSpecifierError>(&failure))

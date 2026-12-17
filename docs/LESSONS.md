@@ -2696,6 +2696,12 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   valid artifact moved to the other path is rejected. Replay each order in fresh processes
   and check that a warm import keeps the same artifact.
 
+- **Check C first declarations and definitions in separate orders.** Put one
+  object's extern declaration before another object's definition. Changing
+  the extern's position moves the source declaration without moving either
+  emitted definition. A later initialized definition supersedes a tentative
+  one and retains its own source location. [#3547](https://github.com/yrashk/ycxx/issues/3547)
+
 ## Evidence and tests
 
 - **Replay a resource lookup in its original search path.** An explicit

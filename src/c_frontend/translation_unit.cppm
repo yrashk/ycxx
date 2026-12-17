@@ -1,4 +1,4 @@
-// File-scope declarations and constant-return definitions in a preprocessed C23 unit.
+// File-scope declarations and definitions in a preprocessed C23 unit.
 export module ycxx.c23.translation_unit;
 
 import std;
@@ -19,6 +19,12 @@ enum class TranslationUnitProblem {
   unsupported_declarator,
   expected_function_name,
   expected_declaration_end,
+  unsupported_object_declaration,
+  object_name_conflict,
+  unsupported_object_initializer,
+  invalid_object_initializer_literal,
+  object_initializer_out_of_range,
+  duplicate_initialized_object,
   missing_internal_function_definition,
   expected_typedef_name,
   unsupported_typedef_declarator,
@@ -50,6 +56,23 @@ struct FileScopeFunction {
   std::optional<FunctionDefinition> definition;
 };
 
+struct FileScopeIntInitializer {
+  ast::u32 definition_token;
+  ast::ConstId value;
+};
+
+struct FileScopeIntObject {
+  ast::NameId name;
+  ast::u32 first_token;
+  std::optional<ast::u32> first_tentative;
+  std::optional<FileScopeIntInitializer> initializer;
+};
+
+struct FileScopeDeclarations {
+  std::vector<FileScopeFunction> functions;
+  std::vector<FileScopeIntObject> objects;
+};
+
 // A consumer may publish the normalized declaration in its own entity table before
 // the body refers to it. The source-level group and its compatibility rules are C's.
 using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const FunctionDeclarationGroup&)>;
@@ -57,7 +80,7 @@ using BindFileFunction = std::function_ref<ast::EntityId(ast::NameId, const Func
 // Analyze an already preprocessed C23 region. `owner` identifies the TU across edits and
 // `source_item` anchors region token offsets until the resident item splitter supplies its
 // own item coordinates. Without a binder, entity handles identify declarations within this TU.
-std::expected<std::vector<FileScopeFunction>, TranslationUnitError> analyze_translation_unit(
+std::expected<FileScopeDeclarations, TranslationUnitError> analyze_translation_unit(
     ast::Interners& in, const ast::Target& target, ast::Compatibility compatibility, ast::Fp128 owner,
     ast::ItemId source_item, const pp::Region& region, std::pmr::memory_resource* arena,
     std::optional<BindFileFunction> bind = std::nullopt);
