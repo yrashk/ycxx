@@ -34,6 +34,7 @@ enum class IntReturnBodyProblem {
   indirection_requires_pointer,
   expected_while_open_paren,
   expected_while_close_paren,
+  expected_while_compound_close,
   unsupported_while_body,
   unsupported_while_assignment_target,
   expected_while_assignment,

@@ -205,6 +205,35 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return builder.add(ast::Return{{expression, 1}}, semicolon_at + 1 - at);
   };
 
+  const auto build_assignment = [&](u32 at) -> std::expected<std::pair<ast::NodeId, u32>, IntReturnBodyError> {
+    if (kind(at) != identifier) return failure(unsupported_while_body, at);
+    const auto slot = find_local(name_at(at));
+    if (!slot || !admitted_call_integer(in, locals[*slot].type)) return failure(unsupported_while_assignment_target, at);
+    const auto slot_type = locals[*slot].type;
+    if (kind(at + 1) != equal) return failure(expected_while_assignment, at + 1);
+    const u32 rhs_at = at + 2;
+    if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
+    const auto rhs_end = expression_end(rhs_at);
+    if (!rhs_end) return std::unexpected(rhs_end.error());
+    const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
+                                            ResolveIntLocal{resolve}, &calls);
+    if (!rhs) return std::unexpected(expression_error(rhs.error()));
+    const auto converted = convert_int_expression(builder, *rhs, slot_type);
+    const auto object = int_local_designator(builder, slot_type, *slot);
+    const u32 assignment_width = *rhs_end - at;
+    // In C the assignment result is a non-lvalue and this grammar discards it.
+    // Normalize the storage operation under a void conversion. The shared RHS-first
+    // lowering is valid because designating a known nonvolatile slot has no observable
+    // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
+    const auto store = builder.add(ast::Assign{{slot_type, ast::ValueCategory::lvalue, 0}, ast::AssignOp::assign,
+        {object.node, 0}, {converted, rhs_at - at}, slot_type}, assignment_width);
+    const auto void_type = ast::builtin(in, ast::Builtin::void_);
+    const auto discarded = builder.add(
+        ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
+    const auto statement = builder.add(ast::ExprStmt{{discarded, 0}}, assignment_width + 1);
+    return std::pair{statement, *rhs_end + 1};
+  };
+
   while (kind(statement_at) == kw_if || kind(statement_at) == kw_while) {
     const bool looping = kind(statement_at) == kw_while;
     const u32 control_at = statement_at;
@@ -232,31 +261,27 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto truth = int_truth_value(builder, *test, bool_type);
     const u32 body_at = close_paren + 1;
     if (looping) {
-      if (kind(body_at) != identifier) return failure(unsupported_while_body, body_at);
-      const auto slot = find_local(name_at(body_at));
-      if (!slot || locals[*slot].type != int_type) return failure(unsupported_while_assignment_target, body_at);
-      if (kind(body_at + 1) != equal) return failure(expected_while_assignment, body_at + 1);
-      const u32 rhs_at = body_at + 2;
-      if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
-      const auto rhs_end = expression_end(rhs_at);
-      if (!rhs_end) return std::unexpected(rhs_end.error());
-      const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
-                                              ResolveIntLocal{resolve}, &calls);
-      if (!rhs) return std::unexpected(expression_error(rhs.error()));
-      const auto converted = convert_int_expression(builder, *rhs, int_type);
-      const auto object = int_local_designator(builder, int_type, *slot);
-      const u32 assignment_width = *rhs_end - body_at;
-      // In C the assignment result is a non-lvalue and this grammar discards it.
-      // Normalize the storage operation under a void conversion. The shared RHS-first
-      // lowering is valid because designating a known plain int slot has no observable
-      // effect (N3096 §§6.5.16/3, 6.5.16.1/2; N3220 §§6.5.17.1/3, 6.5.17.2/2).
-      const auto store = builder.add(ast::Assign{{int_type, ast::ValueCategory::lvalue, 0}, ast::AssignOp::assign,
-          {object.node, 0}, {converted, rhs_at - body_at}, int_type}, assignment_width);
-      const auto void_type = ast::builtin(in, ast::Builtin::void_);
-      const auto discarded = builder.add(
-          ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
-      const auto body = builder.add(ast::ExprStmt{{discarded, 0}}, assignment_width + 1);
-      statement_at = *rhs_end + 1;
+      const bool braced = kind(body_at) == l_brace;
+      u32 next = body_at + braced;
+      std::vector<ast::Child> children;
+      ast::NodeId body = ast::NodeId::none;
+      do {
+        if (braced && (kind(next) == eof || (kind(next) == kw_return && !children.empty())))
+          return failure(expected_while_compound_close, next);
+        const auto assignment = build_assignment(next);
+        if (!assignment) return std::unexpected(assignment.error());
+        body = assignment->first;
+        if (braced) children.push_back({body, next - body_at});
+        next = assignment->second;
+      } while (braced && kind(next) != r_brace);
+      if (braced) {
+        ++next;
+        if (kind(next) == eof) return failure(expected_close_brace, next);
+        // Each assignment is a full expression in written order. This block
+        // has no declarations (N3096 §§6.8/4, 6.8.2–3, N3220 §§6.8.1/4, 6.8.3–4).
+        body = builder.add(ast::Compound{builder.list(children)}, next - body_at);
+      }
+      statement_at = next;
       // The shared loop lowers the condition before each execution of the body
       // (N3096 §6.8.5.1/1 and N3220 §6.8.6.2/1).
       const auto loop = builder.add(ast::While{{truth, condition_at - control_at}, {body, body_at - control_at}},
