@@ -214,6 +214,12 @@ std::string_view describe(const TranslationUnitFailure& failure) {
       case unsupported_indirection: return "unsupported C indirection expression";
       case unmodifiable_pointer_increment: return "C pointer increment requires a modifiable pointer";
       case indirection_requires_pointer: return "C indirection requires a pointer operand";
+      case expected_for_open_paren: return "expected '(' after C for";
+      case expected_for_header_semicolon: return "expected ';' in C for header";
+      case expected_for_close_paren: return "expected ')' after C for clauses";
+      case expected_for_step_target: return "expected a named C assignment or increment/decrement target";
+      case unsupported_for_step_target: return "C increment or decrement needs an initialized integer target";
+      case unexpected_for_step_tail: return "unexpected token after C increment or decrement";
       case expected_while_open_paren: return "expected '(' after C while";
       case expected_while_close_paren: return "expected ')' after C while condition";
       case statement_nesting_too_deep: return "C statement nested too deeply";
