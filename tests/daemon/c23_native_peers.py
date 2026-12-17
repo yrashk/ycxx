@@ -89,8 +89,17 @@ int value_tick(int);
 void void_tick(int);
 void save_mutable(void *);
 void save_const(const void *);
-void forward_mutable(void *p) { save_mutable(p); }
-void forward_const(const void *q) { save_const(q); return; }
+void restore_mutable(int *);
+void restore_const(const int *);
+void forward_mutable(void *p) {
+    save_mutable(p);
+    restore_mutable(p);
+}
+void forward_const(const void *q) {
+    save_const(q);
+    restore_const(q);
+    return;
+}
 void explicit_end(int n) {
     void_tick(n);
     value_tick(n + 1);
@@ -152,10 +161,15 @@ int value_tick(int digit) {
 int read_ticks(void) { return ticks; }
 static void *saved_mutable;
 static const void *saved_const;
+static int *restored_mutable;
+static const int *restored_const;
+void restore_mutable(int *p) { restored_mutable = p; }
+void restore_const(const int *q) { restored_const = q; }
 void save_mutable(void *p) { saved_mutable = p; }
 void save_const(const void *q) { saved_const = q; }
 int same_addresses(int *p, const int *q) {
-    return saved_mutable == p && saved_const == q;
+    return saved_mutable == p && saved_const == q &&
+           restored_mutable == p && restored_const == q;
 }
 """
 
@@ -187,7 +201,8 @@ def symbols(work, readelf, owner):
                 'explicit_end', 'implicit_end', 'forward_mutable', 'forward_const')
     for part, defined, imported in (
         ('caller', caller, (*provider, 'value_tick', 'read_ticks', 'same_addresses')),
-        ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const')),
+        ('provider', provider, (*caller, 'value_tick', 'void_tick', 'save_mutable', 'save_const',
+                                         'restore_mutable', 'restore_const')),
     ):
         rows = native(work, readelf, '-Ws', f'{owner}-{part}.o').splitlines()
         for name in (*defined, *imported):

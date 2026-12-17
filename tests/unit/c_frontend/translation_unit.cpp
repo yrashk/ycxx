@@ -1068,10 +1068,13 @@ int main() {
       return has_return_problem(error, c23::IntExpressionProblem::unsupported_identifier_operand);
     });
   }
-  reject.operator()<c23::IntReturnBodyError>(
-      "void g(void *); void f(const void *p) { g(p); }", "p", {}, [](auto error) {
-    return has_return_problem(error, c23::DirectIntCallProblem::pointer_argument_requires_address);
-  });
+  for (const auto text : {"void g(void *); void f(const void *p) { g(p); }",
+                          "void g(int *); void f(const void *p) { g(p); }",
+                          "void g(void *); void f(const int *p) { g(p); }"}) {
+    reject.operator()<c23::IntReturnBodyError>(text, "p", {}, [](auto error) {
+      return has_return_problem(error, c23::DirectIntCallProblem::discarded_pointer_qualifiers);
+    });
+  }
   reject.operator()<c23::IntReturnBodyError>("int f(int *p) { return p[]; }", "]", {}, [](auto error) {
     return has_return_problem(error, c23::IntExpressionProblem::expected_expression);
   });
