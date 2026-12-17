@@ -413,6 +413,132 @@ void incompatible_object_types() {
   }
   source(session, prefix);
   check(initial && session.get<pl::Tu>({tu}).object == initial, "removing the conflict restores the tentative object");
+  for (const auto& [left, right] : std::array{
+           std::pair{"char", "signed char"}, std::pair{"unsigned char", "char"},
+           std::pair{"bool", "unsigned char"}, std::pair{"long", "long long"},
+           std::pair{"unsigned short", "short"}}) {
+    const auto earlier = std::format("extern {} quota;", left);
+    const auto later = std::format("{} quota;", right);
+    source(session, earlier + "\n" + later);
+    const auto& front = session.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C object" &&
+          names_object(front.messages.front().source, 2, later) &&
+          front.messages.front().notes.size() == 1 && names_object(front.messages.front().notes[0].source, 1, earlier) &&
+          !session.get<pl::Tu>({tu}).object, "equal storage size does not imply C type compatibility");
+  }
+}
+
+// N3096 §§6.2.8, 6.9.2. LP64 SysV AMD64 and AAPCS64 integer layout.
+// A one-byte prefix makes the alignment padding independently observable.
+void integer_object_layout() {
+  namespace obj = ycxx::obj;
+  for (const auto* target : {&ast::x86_64_linux, &ast::aarch64_linux, &ast::aarch64_darwin}) {
+    pl::Session session;
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = target;
+    const bool darwin = target == &ast::aarch64_darwin;
+    const auto arch = darwin ? obj::target::aarch64_macos :
+        target == &ast::x86_64_linux ? obj::target::x86_64_linux : obj::target::aarch64_linux;
+    for (const auto& [type, width] : std::array{
+             std::pair{"bool", 1u}, std::pair{"char", 1u}, std::pair{"signed char", 1u},
+             std::pair{"unsigned char", 1u}, std::pair{"short", 2u}, std::pair{"unsigned short", 2u},
+             std::pair{"int", 4u}, std::pair{"unsigned", 4u}, std::pair{"long", 8u},
+             std::pair{"unsigned long", 8u}, std::pair{"long long", 8u}, std::pair{"unsigned long long", 8u}}) {
+      const auto declaration = std::format("extern {} payload;", type);
+      session.set_source(tu, "layout.c", declaration, "layout.o", {}, config);
+      const auto& declared = session.get<pl::TuUnit>(tu);
+      const auto& empty = session.get<pl::Tu>({tu}).object;
+      check(!declared.front_failed && declared.entities.size() == 1 && declared.variables.empty() &&
+            empty && empty->symbols.empty(), declaration);
+      const auto text = std::format("char prefix; extern {0} payload; {0} payload; {0} payload;", type);
+      session.set_source(tu, "layout.c", text, "layout.o", {}, config);
+      const auto& native = session.get<pl::Tu>({tu}).object;
+      const auto description = std::format("{}: {}", target->triple, text);
+      check(native && native->arch == arch && native->symbols.size() == 2, description);
+      if (!native || native->symbols.size() != 2) continue;
+      const auto payload = std::ranges::find_if(native->symbols, [&](const auto& symbol) {
+        return symbol.name_view() == (darwin ? "_payload" : "payload");
+      });
+      check(payload != native->symbols.end() && payload->section && payload->offset == width, description);
+      if (payload == native->symbols.end() || !payload->section) continue;
+      const auto& section = native->sections[*payload->section];
+      check(section.is_zerofill() && section.size() == 2 * width &&
+            section.align_log2 == std::countr_zero(width), description);
+    }
+  }
+}
+
+// N3096 §§6.2.7, 6.3.2.1 and 6.5.3.4. Retain the same external
+// name and function bodies across edits that change only the header.
+void resident_object_types() {
+  namespace ir = ycxx::ir;
+  using B = ast::Builtin;
+  constexpr auto path = "/c23-object/width.h";
+  constexpr auto body = "#include \"width.h\"\n"
+                        "Count meter; unsigned long extent(void) { return sizeof meter; }\n"
+                        "unsigned long long read_meter(void) { return meter; }\n";
+  const auto edit = [&](pl::Session& session, std::string text) {
+    session.db().set<pp::FileContent>(pp::path_id(path), std::move(text));
+  };
+  const auto setup = [&](pl::Session& session) {
+    pp::Config config;
+    config.standard = ycxx::lex::SourceStandard::c23;
+    config.target = &ast::x86_64_linux;
+    session.set_source(tu, "/c23-object/source.c", body, "width.o", {}, config);
+  };
+  pl::Session warm;
+  setup(warm);
+  struct Case { std::string_view spelling; B kind; unsigned width; };
+  for (const auto& [spelling, kind, bytes] : std::array{
+           Case{"unsigned char", B::unsigned_char, 1}, Case{"long long", B::long_long, 8},
+           Case{"unsigned short", B::unsigned_short, 2}, Case{"short", B::short_, 2},
+           Case{"bool", B::bool_, 1}, Case{"unsigned char", B::unsigned_char, 1}}) {
+    const auto header = std::format("typedef {} Count;\nextern Count meter;\n", spelling);
+    edit(warm, header);
+    auto& in = warm.interners();
+    const auto type = ast::builtin(in, kind);
+    const auto& unit = warm.get<pl::TuUnit>(tu);
+    check(!unit.front_failed && unit.variables.size() == 1 && unit.entities.size() == 3 &&
+          unit.entities.front().type == type && unit.variables.front().type == type &&
+          unit.variables.front().init == ast::ConstId::none && unit.functions.size() == 2, header);
+    if (unit.functions.size() != 2) continue;
+    const auto tree = unit.functions.front().body.tree;
+    const auto statements = in.ast.children(in.ast.get<ast::Compound>(tree).stmts);
+    const auto size = in.ast.get<ast::Return>(statements.front().id).value.id;
+    const auto size_type = ast::builtin(in, ast::x86_64_linux.size_type);
+    check(in.ast.is<ast::Literal>(size) &&
+          in.ast.get<ast::Literal>(size).value == ast::int_value(in, ast::x86_64_linux, size_type, bytes), header);
+    const auto& read = warm.get<pl::FunctionIr>({tu, unit.functions.back().entity});
+    check(read.body && ir::verify(*read.body), header);
+    if (read.body) {
+      const auto& graph = *read.body;
+      const auto load = std::ranges::find(graph.nodes, ir::Op::load, &ir::Node::op);
+      check(load != graph.nodes.end() &&
+            graph.value(graph.results_of(ir::NodeId(load - graph.nodes.begin())).back()).type == ir::Ty::of(type),
+            header);
+    }
+    pl::Session cold;
+    setup(cold);
+    edit(cold, header);
+    const auto native = warm.get<pl::Tu>({tu}).object;
+    check(native && native == cold.get<pl::Tu>({tu}).object &&
+          std::ranges::any_of(native->sections, [&](const auto& sec) {
+            return sec.is_zerofill() && sec.size() == bytes;
+          }), header);
+    edit(warm, header + "extern int meter;\n");
+    const auto& front = warm.get<pl::TuFront>(tu);
+    check(front.has_errors() && front.messages.size() == 1 &&
+          front.messages.front().text == "incompatible declarations of C object" &&
+          front.messages.front().where.ends_with("width.h:3:12") &&
+          front.messages.front().notes.size() == 1 && front.messages.front().notes.front().source &&
+          front.messages.front().notes.front().source->first.line == 2 &&
+          front.messages.front().notes.front().source->first.column == 14 &&
+          !warm.get<pl::Tu>({tu}).object, header);
+    edit(warm, header);
+    check(native && warm.get<pl::Tu>({tu}).object == native, "repair restores the typed native object");
+  }
 }
 
 void source_order_of_definitions() {
@@ -462,6 +588,8 @@ int main() {
   aliased_object();
   ordinary_namespace_conflicts();
   incompatible_object_types();
+  integer_object_layout();
+  resident_object_types();
   source_order_of_definitions();
   mixed_declaration_order();
   return ycxx::unit::result("pipeline.c23_tentative_object");
