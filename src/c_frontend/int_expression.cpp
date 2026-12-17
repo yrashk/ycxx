@@ -296,6 +296,50 @@ private:
     return {convert_int_expression(builder_, {node, bool_type}, type), type};
   }
 
+  // N3096 §§6.5.6, 6.5.9. The caller has checked the operand pair.
+  IntExpression pointer_binary(IntExpression left, IntExpression right, ast::BinaryOp op, u32 begin, u32 right_at) {
+    const bool equality = op != ast::BinaryOp::add;
+    auto pointer_type = ast::is_pointer(in_, left.type) ? left.type : right.type;
+    if (equality && left.type != right.type)
+      pointer_type = ast::pointer_to(in_, ast::with_cv(ast::builtin(in_, ast::Builtin::int_), ast::Cv::const_));
+    const auto operand = [&](IntExpression expr) {
+      return ast::is_pointer(in_, expr.type) ? qualified_pointer(expr, pointer_type)
+                                             : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
+    };
+    const auto result = equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
+    const ast::ExprInfo info{result, ast::ValueCategory::prvalue, 0};
+    const auto node = builder_.add(ast::Binary{info, op, {operand(left), 0}, {operand(right), right_at - begin}},
+                                   pos_ - begin);
+    return equality ? predicate_result(node, result) : IntExpression{node, result};
+  }
+
+  Expression postfix(u32& depth) {
+    const auto begin = pos_;
+    auto left = primary(depth);
+    while (left && kind() == Tk::l_square) {
+      const auto bracket = pos_++;
+      if (kind() == Tk::r_square) return failure(IntExpressionProblem::expected_expression);
+      const auto right_at = pos_;
+      u32 right_depth = 0;
+      const auto right = binary(right_depth);
+      if (!right) return right;
+      if (kind() != Tk::r_square) return invalid_continuation();
+      ++pos_;
+      depth = 2 + std::max(depth, right_depth);
+      if (depth > max_depth) return failure_at(bracket, IntExpressionProblem::nested_too_deeply);
+      if (ast::is_pointer(in_, left->type) == ast::is_pointer(in_, right->type))
+        return failure_at(bracket, IntExpressionProblem::unsupported_identifier_operand);
+      // E1[E2] is *((E1)+(E2)) in either operand order. The C++ subscript
+      // would sequence its operands (N3096 §§6.5/3, 6.5.2.1/2).
+      const auto address = pointer_binary(*left, *right, ast::BinaryOp::add, begin, right_at);
+      const auto element = ast::pointee_of(in_, address.type);
+      const ast::ExprInfo info{element, ast::ValueCategory::lvalue, 0};
+      const auto node = builder_.add(ast::Unary{info, ast::UnaryOp::deref, {address.node, 0}}, pos_ - begin);
+      left = IntExpression{node, element, ast::ValueCategory::lvalue};
+    }
+    return left;
+  }
+
   Expression unary(u32& depth) {
     const u32 begin = pos_;
     while (sema::arithmetic_prefix_operator(kind())) {
@@ -303,7 +347,7 @@ private:
       ++pos_;
     }
     u32 at = pos_;
-    auto operand = primary(depth);
+    auto operand = postfix(depth);
     if (!operand) return operand;
     if (at != begin && ast::is_pointer(in_, operand->type))
       return failure_at(at, IntExpressionProblem::unsupported_identifier_operand);
@@ -327,7 +371,7 @@ private:
 
   Expression binary(u32& depth, unsigned minimum_precedence = std::to_underlying(BinaryPrecedence::logical_or)) {
     // Bound descent even on threads without discoverable stack bounds. A
-    // recursive edge enters an argument, parentheses or a right operand.
+    // recursive edge enters an argument, parentheses, a subscript or a right operand.
     // The post-order checks also count iteratively parsed left and unary chains.
     if (frames_ == 0) root_ = pos_;
     // Allow one excess level so the post-order diagnostic can name the offending operator.
@@ -362,18 +406,7 @@ private:
         const bool equality = lp && rp && op->precedence == BinaryPrecedence::equality;
         if (!equality && !(lp != rp && region_.tokens[right_at - 1].kind == Tk::plus))
           return failure_at(rp ? right_at : begin, IntExpressionProblem::unsupported_identifier_operand);
-        auto pointer_type = lp ? left->type : right->type;
-        if (equality && left->type != right->type)
-          pointer_type = ast::pointer_to(in_, ast::with_cv(ast::builtin(in_, ast::Builtin::int_), ast::Cv::const_));
-        const auto operand = [&](IntExpression expr, bool pointer) {
-          return pointer ? qualified_pointer(expr, pointer_type)
-                         : convert_int_expression(builder_, expr, ast::promoted(in_, target_, expr.type));
-        };
-        const auto result = equality ? ast::builtin(in_, ast::Builtin::bool_) : pointer_type;
-        const ast::ExprInfo info{result, ast::ValueCategory::prvalue, 0};
-        const auto node = builder_.add(ast::Binary{info, std::get<ast::BinaryOp>(op->c_op),
-            {operand(*left, lp), 0}, {operand(*right, rp), right_at - begin}}, pos_ - begin);
-        left = equality ? predicate_result(node, result) : IntExpression{node, result};
+        left = pointer_binary(*left, *right, std::get<ast::BinaryOp>(op->c_op), begin, right_at);
         continue;
       }
       if (const auto* ordered = std::get_if<ast::OrderedOp>(&op->c_op)) {
@@ -440,7 +473,8 @@ ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, as
   auto value = from.node;
   const auto width = builder.width(value);
   if (from.category == ast::ValueCategory::lvalue) {
-    // Read the object in its declared integer type (both drafts §6.3.2.1/2).
+    // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
+    from.type = ast::without_cv(from.type);
     value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
   }
   if (from.type == to) return value;
@@ -448,7 +482,7 @@ ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, as
 }
 
 ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type) {
-  const auto value = convert_int_expression(builder, from, from.type);
+  const auto value = convert_int_expression(builder, from, ast::without_cv(from.type));
   return builder.add(ast::builtin_conversion(value, ast::ConversionKind::boolean, bool_type), builder.width(value));
 }
 
