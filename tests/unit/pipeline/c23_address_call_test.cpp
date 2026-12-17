@@ -53,7 +53,7 @@ void resident(const std::optional<std::filesystem::path>& output) {
   source(warm, file, bad_call);
   const auto& invalid = warm.get<pl::TuFront>(tu);
   check(invalid.has_errors() && invalid.messages.size() == 1 &&
-        invalid.messages.front().text == "unsupported C pointer argument; use the address of an int local" &&
+        invalid.messages.front().text == "expected a C pointer, nullptr or a zero integer literal" &&
         invalid.messages.front().offset == bad_call.rfind("stored") && !image(warm),
         "an int argument at the pointer slot is diagnosed at the written token without native output");
   source(warm, file, initial);
@@ -65,6 +65,34 @@ void resident(const std::optional<std::filesystem::path>& output) {
     check(!pl::write_file(*output / "edited", *updated, true), "write the edited native image");
     check(!pl::write_file(*output / "restored", *restored, true), "write the restored native image");
   }
+}
+
+// N3096 §§6.3.2.3, 6.5.2.2 and 6.5.9. Exercise lowering through
+// the shared native linker as well as invalidation of a bad argument.
+void resident_null() {
+  constexpr auto file = "/c23-address/null-call.c";
+  const std::string provider =
+      "int inspect(const void *p, int *q) { return p == nullptr && 0 == q; }\n";
+  const auto typed = provider + "int main(void) { return inspect(nullptr, (nullptr)); }\n";
+  const auto zeros = provider + "int main(void) { return inspect(0x0UL, 0); }\n";
+  pl::Session warm;
+  source(warm, file, typed);
+  check(image(warm).has_value(), "link a C program passing and comparing nullptr");
+  source(warm, file, zeros);
+  const auto first = image(warm);
+  check(first.has_value(), "link after replacing both arguments with integer zero literals");
+  const auto bad = provider + "int main(void) { return inspect(0x1UL, 0); }\n";
+  source(warm, file, bad);
+  const auto& invalid = warm.get<pl::TuFront>(tu);
+  check(invalid.has_errors() && invalid.messages.size() == 1 &&
+        invalid.messages.front().text == "nonzero C integer literal does not convert implicitly to a pointer" &&
+        invalid.messages.front().offset == bad.find("0x1UL") && !image(warm),
+        "a nonzero edit diagnoses the literal and suppresses native output");
+  source(warm, file, zeros);
+  const auto restored = image(warm);
+  pl::Session cold;
+  source(cold, file, zeros);
+  check(first && restored == first && image(cold) == first, "repair restores the same native image as a cold build");
 }
 
 void discarded_call_results() {
@@ -418,6 +446,7 @@ int main(int argc, char** argv) {
   if (argc == 3) write_fixture_object(argv[1], argv[2]);
   else {
     resident(argc == 2 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt);
+    resident_null();
     discarded_call_results();
     assignment_arguments();
     void_definitions();
