@@ -189,15 +189,16 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     return std::pair{builder.add(ast::DeclStmt{builder.list(vars)}, pos - at), pos};
   };
 
-  const auto expression_end = [&](u32 semicolon_at) -> std::expected<u32, IntReturnBodyError> {
+  const auto expression_end = [&](u32 semicolon_at) {
     while (kind(semicolon_at) != semi && kind(semicolon_at) != r_brace && kind(semicolon_at) != eof) ++semicolon_at;
-    if (kind(semicolon_at) != semi) return failure(expected_semicolon, semicolon_at);
     return semicolon_at;
   };
   const auto return_end = [&](u32 at) -> std::expected<u32, IntReturnBodyError> {
     if (kind(at) != kw_return) return failure(unsupported_statement, at);
     if (kind(at + 1) == semi) return failure(missing_return_value, at + 1);
-    return expression_end(at + 1);
+    const auto end_at = expression_end(at + 1);
+    if (kind(end_at) != semi) return failure(expected_semicolon, end_at);
+    return end_at;
   };
   const auto build_return = [&](u32 at, u32 semicolon_at) -> std::expected<ast::NodeId, IntReturnBodyError> {
     const u32 expression_at = at + 1;
@@ -251,14 +252,14 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const u32 rhs_at = at + 2;
     if (kind(rhs_at) == semi) return failure(missing_assignment_value, rhs_at);
     const auto rhs_end = expression_end(rhs_at);
-    if (!rhs_end) return std::unexpected(rhs_end.error());
+    if (kind(rhs_end) != semi) return failure(expected_semicolon, rhs_end);
     const auto calls = call_context();
-    const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + *rhs_end,
+    const auto rhs = analyze_int_expression(in, builder, target, region, begin + rhs_at, begin + rhs_end,
                                             ResolveIntLocal{resolve}, &calls);
     if (!rhs) return std::unexpected(expression_error(rhs.error()));
     const auto converted = convert_int_expression(builder, *rhs, slot_type);
     const auto object = int_local_designator(builder, slot_type, *slot);
-    const u32 assignment_width = *rhs_end - at;
+    const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.
     // Normalize the storage operation under a void conversion. The shared RHS-first
     // lowering is valid because designating a known nonvolatile slot has no observable
@@ -269,7 +270,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     const auto discarded = builder.add(
         ast::builtin_conversion(store, ast::ConversionKind::to_void, void_type), assignment_width);
     const auto statement = builder.add(ast::ExprStmt{{discarded, 0}}, assignment_width + 1);
-    return std::pair{statement, *rhs_end + 1};
+    return std::pair{statement, rhs_end + 1};
   };
 
   Scope outer{0, false, {}};
