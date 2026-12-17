@@ -12,11 +12,11 @@ as C23 and links their objects into the C++26 program.
 ```sh
 check_range() (
     set -eu
-    out=$(mktemp -d)
+    out=$(mktemp -d) || exit 1
     trap 'rm -rf "$out"' EXIT
-    "$1" -std=c23 -c minimum.c -o "$out/minimum.o"
-    "$1" -std=c23 -c maximum.c -o "$out/maximum.o"
-    "$2" -std=c++26 consumer.cpp "$out/minimum.o" "$out/maximum.o" -o "$out/consumer"
+    "$1" -std=c23 -c minimum.c -o "$out/minimum.o" || exit 1
+    "$1" -std=c23 -c maximum.c -o "$out/maximum.o" || exit 1
+    "$2" -std=c++26 consumer.cpp "$out/minimum.o" "$out/maximum.o" -o "$out/consumer" || exit 1
     "$out/consumer"
 )
 check_range gcc-16 g++-16 &&
