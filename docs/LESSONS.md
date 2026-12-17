@@ -2705,6 +2705,10 @@ applies. A lesson that becomes a rule moves to DECISIONS or AGENTS.md and leaves
   - Record syntax, interface or object emission, and separate consumption at the stage that
     ran. Name the exact declarations or macros used in a probe. Learned on #2864.
 
+- **The function name's language linkage can differ for equal function types.** GCC and Clang
+  modes merge C and C++ function types. Include C function name linkage in the entity identity
+  so a resident edit cannot retain the previous mangling. Learned on #3954.
+
 - **Trace metadata can push a related span below a short test viewport.** Give a fixture that
   checks both source excerpts room for the metadata and the full report. Keep the assertions
   on the selected event and both colored underlines. Learned on #3472.
