@@ -226,6 +226,42 @@ int main() {
     }
   }
 
+  // N3096 and N3220 §6.2.1: the parameter and earlier locals remain in scope
+  // as the block grows. Each pair of declarations reads the same earlier slot.
+  auto check_many_locals = [&] {
+    constexpr ast::u32 count = 1024;
+    std::string text = "int many(int v0) {\n";
+    for (ast::u32 i = 1; i <= count; ++i) text += std::format("int v{} = v{};\n", i, i / 2);
+    text += std::format("return v{};\n}}", count);
+    const auto input = pp::preprocess(text, "many-locals.c");
+    const auto start = body_begin(input.region);
+    const auto params = std::span(input.region.tokens).subspan(2, start - 2);
+    const auto parsed = c23::parse_direct_prototype(in, int_type, ast::Compatibility::spec, params, 2);
+    check(input.diags.empty() && parsed && parsed->next_token == start, "parse the named parameter of many");
+    if (!parsed) return;
+    const auto body = analyze_int_return_body(in, target, *parsed, input.region, start, body_end(input.region),
+                                              &arena, lookup);
+    check(body.has_value(), "analyze a large block of initialized locals");
+    if (!body) return;
+    const auto locals = in.seqs.elements(body->locals);
+    const auto stmts = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+    const auto reads = [&](ast::NodeId id, ast::u32 slot) {
+      if (!in.ast.is<ast::ImplicitConversion>(id)) return false;
+      const auto read = in.ast.get<ast::ImplicitConversion>(id);
+      return read.conversion == ast::ConversionKind::lvalue_to_rvalue &&
+             in.ast.is<ast::LocalRef>(read.operand.id) && in.ast.get<ast::LocalRef>(read.operand.id).local == slot;
+    };
+    check(locals.size() == count + 1 && stmts.size() == count + 1, "retain every slot and statement");
+    if (locals.size() != count + 1 || stmts.size() != count + 1) return;
+    for (ast::u32 i = 1; i <= count; ++i) {
+      const auto local = in.ast.get<ast::LocalVar>(locals[i].decl);
+      check(local.local == i && reads(local.init.id, i / 2),
+            std::format("v{} occupies slot {} and reads slot {}", i, i, i / 2));
+    }
+    check(reads(in.ast.get<ast::Return>(stmts.back().id).value.id, count), "return reads the final slot");
+  };
+  check_many_locals();
+
   auto check_typed_return = [&](std::string_view expression, ast::Builtin common, ir::Op op, bool nsw) {
     const auto input = pp::preprocess(std::format("int answer(void) {{ return {}; }}", expression), "typed.c");
     const auto body = analyze(input.region);
