@@ -1278,6 +1278,59 @@ int main() {
           "execute the iteration store after the body and loop back to the condition");
   }
 
+  // N3096 §§6.5.17, 6.8.3, 6.8.5.3. Each comma sequences the
+  // complete left operand before the next effect. Only the statement
+  // (or the initializer statement) owns a trailing semicolon.
+  {
+    constexpr std::string_view text =
+        "int f(void) { int i=1; int n=0; for (i=2, n=i; i; --i, n+=i) n++, n+=i, ++n; return n; }";
+    const auto input = pp::preprocess(text, "comma.c");
+    const auto body = analyze(input.region);
+    check(input.diags.empty() && body, text);
+    if (body) {
+      const auto statements = in.ast.children(in.ast.get<ast::Compound>(body->tree).stmts);
+      const auto loop = in.ast.get<ast::For>(statements[2].id);
+      const auto start = body_begin(input.region);
+      const auto at = start + statements[2].at;
+      const auto void_type = ast::builtin(in, ast::Builtin::void_);
+      const auto sequence = [&](ast::NodeId id, ast::u32 width, ast::u32 rhs) {
+        const auto comma = in.ast.get<ast::OrderedBinary>(id);
+        check(comma.op == ast::OrderedOp::comma && comma.info.type == void_type &&
+              comma.info.category == ast::ValueCategory::prvalue && in.ast.width(id) == width &&
+              comma.lhs.at == 0 && comma.rhs.at == rhs && in.ast.width(comma.lhs.id) + 1 == rhs &&
+              in.ast.width(comma.rhs.id) + rhs == width, "ordered discarded comma spans both operands");
+        return comma;
+      };
+      const auto effect = [&](ast::Child child) {
+        const auto discard = in.ast.get<ast::ImplicitConversion>(child.id);
+        check(discard.info.type == void_type && discard.conversion == ast::ConversionKind::to_void &&
+              discard.operand.at == 0 && in.ast.width(discard.operand.id) == in.ast.width(child.id),
+              "each individual update is discarded at its own source range");
+        return discard.operand.id;
+      };
+      const auto init = sequence(in.ast.get<ast::ExprStmt>(loop.init.id).expr.id, 7, 4);
+      const auto step = sequence(loop.increment.id, 6, 3);
+      const auto outer = sequence(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id, 9, 7);
+      const auto inner = sequence(outer.lhs.id, 6, 3);
+      check(in.ast.width(loop.init.id) == 8 && in.ast.width(loop.body.id) == 10 &&
+            input.region.locs[at + loop.init.at + init.rhs.at].offset == text.find("n=i") &&
+            input.region.locs[at + loop.increment.at + step.rhs.at].offset == text.find("n+=i") &&
+            input.region.locs[at + loop.body.at + inner.rhs.at].offset == text.rfind("n+=i") &&
+            input.region.locs[at + loop.body.at + outer.rhs.at].offset == text.find("++n"),
+            "preserve each right operand position in a left-associated chain");
+      check(in.ast.is<ast::Assign>(effect(init.lhs)) && in.ast.is<ast::Assign>(effect(init.rhs)) &&
+            in.ast.get<ast::Unary>(effect(step.lhs)).op == ast::UnaryOp::pre_dec &&
+            in.ast.get<ast::Assign>(effect(step.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::Unary>(effect(inner.lhs)).op == ast::UnaryOp::post_inc &&
+            in.ast.get<ast::Assign>(effect(inner.rhs)).op == ast::AssignOp::add &&
+            in.ast.get<ast::Unary>(effect(outer.rhs)).op == ast::UnaryOp::pre_inc, text);
+      const auto lowered = generate(*body, start);
+      check(lowered && ir::verify(lowered->body).has_value() &&
+            std::ranges::count(lowered->body.nodes, ir::Op::store, &ir::Node::op) == 9,
+            "the loop preserves two declarations and all seven sequenced stores");
+    }
+  }
+
   // N3096 §§6.5.2.4 and 6.5.3.1. Reuse the update under a discard
   // in either position, with the slot at its written side of the operator.
   struct Step {
@@ -1487,6 +1540,22 @@ int main() {
   expect_failure("int f(void) { for (;;) { if (0) break; return 1; } }", IntReturnBodyProblem::unsupported_statement, 17);
   expect_failure("int f(void) { do { int i = 1; } while (i); return 0; }",
                  c23::IntExpressionProblem::unresolved_identifier, 11);
+  expect_failure("int f(void) { int i=0; i++,; return i; }", IntReturnBodyProblem::missing_comma_operand, 9);
+  expect_failure("int f(void) { int i=0; i++,,i++; return i; }", IntReturnBodyProblem::missing_comma_operand, 9);
+  expect_failure("int f(void) { int i=0; for (; i; i++,) {} return i; }",
+                 IntReturnBodyProblem::missing_comma_operand, 14);
+  expect_failure("int f(void) { int i=0; for (i=1,; i; i--) {} return i; }",
+                 IntReturnBodyProblem::missing_comma_operand, 12);
+  expect_failure("int f(void) { int i=0; i++, missing++; return i; }",
+                 IntReturnBodyProblem::unsupported_for_step_target, 9);
+  {
+    std::string chain = "int f(void) { int n=0; n++";
+    for (unsigned i = 1; i < 128; ++i) chain += ", n++";
+    const auto input = pp::preprocess(chain + "; return n; }", "comma-limit.c");
+    const auto body = analyze(input.region);
+    check(body && input.diags.empty(), "accept all 128 discarded updates in one expression");
+    expect_failure(chain + ", n++; return n; }", IntReturnBodyProblem::too_many_comma_operands, 6 + 3 * 128 - 1);
+  }
   expect_failure("int f(void) { for ; return 0; }", IntReturnBodyProblem::expected_for_open_paren, 2);
   expect_failure("int f(void) { for (; 1) {} return 0; }", IntReturnBodyProblem::expected_for_header_semicolon, 5);
   expect_failure("int f(void) { int i=0; for (; i; i++ { } return i; }",

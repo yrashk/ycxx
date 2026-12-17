@@ -81,6 +81,47 @@ void direct_call_statements() {
           "retain the true result type, resolved callee and complete written statement extent");
   }
 
+  // N3096 §§6.5.2.2, 6.5.17. A comma between arguments belongs
+  // to the call. Only the comma after the call sequences two effects.
+  {
+    constexpr std::string_view text =
+        "int pair(int,int); void record(int); int f(int n) { "
+        "for (pair(n,0), record(n); n; --n, pair(n,1)) record(n), n=pair(n,0); return n; }";
+    const auto input = pp::preprocess(session, text, file);
+    const auto tu = analyze(input.region);
+    check(input.diags.empty() && tu && tu->size() == 3 && tu->back().definition, text);
+    if (tu && tu->size() == 3 && tu->back().definition) {
+      const auto& fn = *tu->back().definition;
+      const auto statements = in.ast.children(in.ast.get<ast::Compound>(fn.body.tree).stmts);
+      const auto loop = in.ast.get<ast::For>(statements.front().id);
+      const auto init = in.ast.get<ast::OrderedBinary>(in.ast.get<ast::ExprStmt>(loop.init.id).expr.id);
+      const auto step = in.ast.get<ast::OrderedBinary>(loop.increment.id);
+      const auto body = in.ast.get<ast::OrderedBinary>(in.ast.get<ast::ExprStmt>(loop.body.id).expr.id);
+      const auto check_pair = [&](ast::NodeId id) {
+        const auto call = in.ast.get<ast::Call>(id);
+        const auto args = in.ast.children(call.args);
+        check(call.function == tu->front().declaration.entity && call.info.type == ast::builtin(in, ast::Builtin::int_) &&
+              in.ast.width(id) == 6 && args.size() == 2 && args[0].at == 2 && args[1].at == 4,
+              "both arguments stay inside the six-token call");
+      };
+      for (const auto child : {init.lhs, step.rhs}) {
+        const auto discarded = in.ast.get<ast::ImplicitConversion>(child.id);
+        check(discarded.conversion == ast::ConversionKind::to_void && discarded.operand.at == 0,
+              "a discarded integer call retains its result type below the conversion");
+        check_pair(discarded.operand.id);
+      }
+      for (const auto child : {init.rhs, body.lhs}) {
+        const auto call = in.ast.get<ast::Call>(child.id);
+        check(call.function == (*tu)[1].declaration.entity && ast::is_void(in, call.info.type) &&
+              in.ast.width(child.id) == 4, "a void call needs no conversion");
+      }
+      const auto store = in.ast.get<ast::ImplicitConversion>(body.rhs.id);
+      check_pair(in.ast.get<ast::Assign>(store.operand.id).rhs.id);
+      check(init.rhs.at == 7 && step.rhs.at == 3 && body.rhs.at == 5,
+            "locate the next effect after the complete preceding expression");
+    }
+  }
+
   const auto reject = [&](std::string_view text, auto reason, std::size_t offset) {
     const auto input = pp::preprocess(session, text, file);
     const auto parsed = analyze(input.region);
@@ -96,6 +137,10 @@ void direct_call_statements() {
   reject(absent, unresolved_function, absent.find("missing"));
   constexpr std::string_view arity = "int step(int); int run(void) { step(); return 0; }";
   reject(arity, wrong_argument_count, arity.rfind("step()") + sizeof("step(") - 1);
+  constexpr std::string_view bad_call = "int step(int); int run(int i) { i++, step(); return i; }";
+  reject(bad_call, wrong_argument_count, bad_call.rfind(')'));
+  constexpr std::string_view bad_step = "int run(int i) { for (; i; --i, absent(i)) ; return i; }";
+  reject(bad_step, unresolved_function, bad_step.find("absent"));
   constexpr std::string_view suffix = "int step(int); int run(void) { step(4) + 1; return 0; }";
   reject(suffix, unexpected_token_after_call, suffix.find('+'));
   constexpr std::string_view value = "void step(int); int run(void) { return step(4); }";
