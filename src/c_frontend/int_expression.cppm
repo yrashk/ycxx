@@ -27,6 +27,7 @@ enum class IntExpressionProblem {
   unsupported_character_code_unit,
   unsupported_character_spelling,
   nested_too_deeply,
+  unsupported_body_int_cast_type,
 };
 
 enum class DirectIntCallProblem {

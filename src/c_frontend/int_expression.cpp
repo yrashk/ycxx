@@ -2,6 +2,7 @@ module ycxx.c23.int_expression;
 
 import std;
 import ycxx.ast;
+import ycxx.c23.builtin_specifiers;
 import ycxx.lex;
 import ycxx.pp;
 import ycxx.sema;
@@ -57,6 +58,23 @@ bool supported_ordinary_character_spelling(std::string_view spelling) {
 }
 
 using Expression = std::expected<IntExpression, IntExpressionError>;
+
+// Read an lvalue at its own type before converting. A written cast also
+// retains its type-name span when the source and destination types agree.
+ast::NodeId integer_conversion(ast::Builder& builder, IntExpression from, ast::QualType to,
+                               ast::ConversionKind conversion, u32 prefix = 0) {
+  auto value = from.node;
+  const auto width = builder.width(value);
+  if (from.category == ast::ValueCategory::lvalue) {
+    // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
+    from.type = ast::without_cv(from.type);
+    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
+  }
+  if (!prefix && from.type == to && conversion == ast::ConversionKind::integral) return value;
+  auto node = ast::builtin_conversion(value, conversion, to);
+  node.operand.at = prefix;
+  return builder.add(node, prefix + width);
+}
 
 class Parser {
 public:
@@ -406,9 +424,41 @@ private:
 
   Expression unary(u32& depth) {
     const u32 begin = pos_;
-    while (sema::arithmetic_prefix_operator(kind())) {
-      if (pos_ - begin == max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
-      ++pos_;
+    // C cast-expressions and prefix arithmetic operators associate to the
+    // right (N3096 §§6.5.3, 6.5.4). A parenthesis without a type specifier
+    // still begins an ordinary grouped expression. Only casts need storage.
+    struct Cast {
+      u32 begin, operand;
+      ast::QualType type;
+    };
+    std::vector<Cast> casts;
+    for (u32 count = 0;; ++count) {
+      if (kind() == Tk::l_paren && pos_ + 1 < end_) {
+        BuiltinSpecifiers specs;
+        u32 next = pos_ + 1;
+        using enum IntExpressionProblem;
+        while (next < end_ && specs.add(region_.tokens[next].kind, next)) {
+          if (specs.qualifiers() != ast::Cv::none) return failure_at(next, unsupported_body_int_cast_type);
+          ++next;
+        }
+        if (next == pos_ + 1) break;
+        const auto type = specs.resolve(in_);
+        if (!type) return failure_at(type.error().token, unsupported_body_int_cast_type);
+        if (!*type || !ast::is_integral(*ast::builtin_of(in_, **type)))
+          return failure_at(pos_ + 1, unsupported_body_int_cast_type);
+        if (next == end_ || region_.tokens[next].kind != Tk::r_paren) {
+          if (next < end_ && (region_.tokens[next].kind == Tk::star || region_.tokens[next].kind == Tk::l_square))
+            return failure_at(next, unsupported_body_int_cast_type);
+          return failure_at(next, expected_close_paren);
+        }
+        casts.push_back({pos_, next + 1, **type});
+        pos_ = next + 1;
+      } else if (sema::arithmetic_prefix_operator(kind())) {
+        ++pos_;
+      } else {
+        break;
+      }
+      if (count == max_depth) return failure_at(begin, IntExpressionProblem::nested_too_deeply);
     }
     u32 at = pos_;
     auto operand = postfix(depth);
@@ -418,8 +468,21 @@ private:
     // Fold prefixes from the inside out without recursing per token. A
     // parenthesized operand has already consumed part of the depth budget.
     while (at != begin) {
-      --at;
+      const u32 operand_at = at;
+      const bool cast = !casts.empty() && casts.back().operand == at;
+      at = cast ? casts.back().begin : at - 1;
       if (++depth > max_depth) return failure_at(at, IntExpressionProblem::nested_too_deeply);
+      if (cast) {
+        // N3096 §§6.3.1.2–3. Test bool in the full source width. Signed
+        // narrowing uses the same low-bit policy as return conversion.
+        const auto type = casts.back().type;
+        casts.pop_back();
+        const auto conversion = type == ast::builtin(in_, ast::Builtin::bool_)
+                                    ? ast::ConversionKind::boolean : ast::ConversionKind::integral;
+        const auto node = integer_conversion(builder_, *operand, type, conversion, operand_at - at);
+        operand = IntExpression{node, type};
+        continue;
+      }
       const auto op = *sema::arithmetic_prefix_operator(region_.tokens[at].kind);
       const bool logical = op == ast::UnaryOp::not_;
       const auto type = logical ? ast::builtin(in_, ast::Builtin::bool_)
@@ -572,20 +635,11 @@ IntExpression int_local_designator(ast::Builder& builder, ast::QualType int_type
 }
 
 ast::NodeId convert_int_expression(ast::Builder& builder, IntExpression from, ast::QualType to) {
-  auto value = from.node;
-  const auto width = builder.width(value);
-  if (from.category == ast::ValueCategory::lvalue) {
-    // The read drops top-level qualifiers (both drafts §6.3.2.1/2).
-    from.type = ast::without_cv(from.type);
-    value = builder.add(ast::builtin_conversion(value, ast::ConversionKind::lvalue_to_rvalue, from.type), width);
-  }
-  if (from.type == to) return value;
-  return builder.add(ast::builtin_conversion(value, ast::ConversionKind::integral, to), width);
+  return integer_conversion(builder, from, to, ast::ConversionKind::integral);
 }
 
 ast::NodeId int_truth_value(ast::Builder& builder, IntExpression from, ast::QualType bool_type) {
-  const auto value = convert_int_expression(builder, from, ast::without_cv(from.type));
-  return builder.add(ast::builtin_conversion(value, ast::ConversionKind::boolean, bool_type), builder.width(value));
+  return integer_conversion(builder, from, bool_type, ast::ConversionKind::boolean);
 }
 
 }  // namespace ycxx::c23
