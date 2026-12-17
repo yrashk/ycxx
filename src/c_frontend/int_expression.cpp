@@ -142,7 +142,7 @@ private:
     if (literal.encoding != lex::Encoding::ordinary) return failure(unsupported_character_prefix);
     if (literal.ud_suffix != lex::no_name) return failure(unsupported_character_spelling);
     if (literal.multichar) return failure(unsupported_multicharacter_constant);
-    if (literal.value >= 0x80 ||
+    if (literal.value > 0xff ||
         std::ranges::any_of(literal.spelling, [](unsigned char byte) { return byte >= 0x80; }))
       return failure(unsupported_character_code_unit);
     if (literal.bad) return failure(invalid_character_constant);
@@ -150,9 +150,11 @@ private:
 
     // An integer character constant has type int (N3096 §6.4.4.4/11,
     // N3220 §6.4.4.5/11). The shared lexer supplies the ordinary UTF-8 code unit.
-    // Its admitted 7-bit values are unchanged by conversion from char to int
-    // under either plain-char signedness.
-    return integer_value(ast::Builtin::int_, literal.value);
+    // Numeric escapes denote a byte. Interpret it as plain char before
+    // promotion to int, independent of the host compiler's char mode.
+    const auto value = target_.char_signed && literal.value >= 0x80
+                           ? literal.value | ~ast::u64{0xff} : literal.value;
+    return integer_value(ast::Builtin::int_, value);
   }
 
   // Bound the source tree traversed by recursive consumers even when parsing

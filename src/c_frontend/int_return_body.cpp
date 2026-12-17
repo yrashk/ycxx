@@ -457,8 +457,9 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
       // A discarded pointer step uses the shared scaled update. The
       // pointer object must be modifiable, its element need not be
       // (N3096 §§6.5.2.4, 6.5.3.1, 6.5.6).
-      const bool pointer_step = step && admitted_call_pointer(in, type) && ast::cv_of(type) == ast::Cv::none &&
-                                !ast::is_void(in, ast::pointee_of(in, type));
+      const bool offset = kind(after) == plusequal || kind(after) == minusequal;
+      const bool pointer_step = (step || offset) && admitted_call_pointer(in, type) &&
+                                ast::cv_of(type) == ast::Cv::none && !ast::is_void(in, ast::pointee_of(in, type));
       if (!pointer_step && !admitted_call_integer(in, type)) return failure(problem, target_at);
       object = int_local_designator(builder, type, *slot);
     }
@@ -485,7 +486,7 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     IntExpression value;
     if (compound && rhs_end == rhs_at + 3 && kind(rhs_at) == star &&
         kind(rhs_at + 1) == identifier && kind(rhs_at + 2) == plusplus) {
-      if (indexed) return failure(unsupported_indirection, rhs_at + 2);
+      if (indexed || ast::is_pointer(in, slot_type)) return failure(unsupported_indirection, rhs_at + 2);
       const auto read = read_and_advance(rhs_at);
       if (!read) return std::unexpected(read.error());
       value = *read;
@@ -511,12 +512,15 @@ std::expected<ast::BodySema, IntReturnBodyError> analyze_int_return_body(
     // back once at the store (N3096 §§6.3.1.8, 6.5.16.2/3). Only a distinct
     // pointer slot can advance during evaluation of the right operand.
     auto computation = slot_type;
-    if (compound) {
+    if (compound && !ast::is_pointer(in, slot_type)) {
       const auto common = ast::usual_arithmetic(in, target, slot_type, value.type);
       if (!common) return failure(unsupported_compound_assignment_operand, rhs_at);
       computation = *common;
     }
-    const auto converted = convert_int_expression(builder, value, computation);
+    // N3096 §§6.5.6 and 6.5.16.2. Keep the pointer computation type,
+    // promoting only the offset for the shared scaled addition or subtraction.
+    const auto operand = ast::is_pointer(in, slot_type) ? ast::promoted(in, target, value.type) : computation;
+    const auto converted = convert_int_expression(builder, value, operand);
     const u32 assignment_width = rhs_end - at;
     // In C the assignment result is a non-lvalue and this grammar discards it.
     // Normalize the storage operation under a void conversion. The shared RHS-first
