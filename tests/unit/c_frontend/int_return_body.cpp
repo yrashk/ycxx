@@ -1360,7 +1360,7 @@ int main() {
       check(discard.conversion == ast::ConversionKind::to_void && in.ast.width(expression.id) == 2 &&
             update.op == op && slot.local == 0 && slot.info.type == ast::builtin(in, ast::Builtin::unsigned_long) &&
             update.operand.at == name_at && input.region.locs[at].offset == byte &&
-            input.region.locs[at + name_at].offset == byte + name_at, text);
+            input.region.locs[at + name_at].offset == byte + step.find('i'), text);
     };
     check_step(loop.increment, anchor, text.find(step));
     check_step(in.ast.get<ast::ExprStmt>(items[0].id).expr, anchor + loop.body.at + items[0].at, text.rfind(step));
