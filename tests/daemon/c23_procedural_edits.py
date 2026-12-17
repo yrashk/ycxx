@@ -54,9 +54,9 @@ def trace(records, rc, stage, workers=None):
     require('ignoring YCXX_THREADS' not in end['diagnostics'], 'worker count was not honored')
     if workers is not None:
         # In docs/TRACE.md, -1 is the requesting thread, outside the pool.
-        ids = {r[key] for r in records for key in ('worker', 'end_worker') if key in r}
+        ids = {r[key] for r in records if 'id' in r for key in ('worker', 'end_worker')}
         stage['workers'] = sorted(ids)
-        require(summary['executed'] > 0 and all(-1 <= i < workers for i in ids),
+        require(summary['executed'] > 0 and ids and all(-1 <= i < workers for i in ids),
                 'cold trace has no execution or an out-of-range worker')
 
 
@@ -201,7 +201,11 @@ def measure(world, row):
     change('YCXX_EDIT_RESULT')
     reference = build('instrument', world.daemon, 41)
     change('YCXX_UNKNOWN_RESULT')
-    build('error', world.daemon, error_line=prefix.count('\n') + 1)
+    error_line = prefix.count('\n') + 1
+    build('error', world.daemon, error_line=error_line)
+    build('error_cold', world.cold, error_line=error_line)
+    require(stages['error']['diagnostic'] == stages['error_cold']['diagnostic'],
+            'resident error diagnostic differs from cold')
     change('YCXX_EDIT_RESULT + 1')
     repaired = build('repair', world.daemon, 42)
     require(repaired == build('repair_cold', world.cold, 42), 'repaired image differs from cold')
